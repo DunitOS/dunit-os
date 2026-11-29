@@ -1,0 +1,24 @@
+{
+  "description": "Verify P0.1 userspace dynamic linking with musl ld.so (/system/lib/ld-musl-x86_64.so.1): PIE + ET_EXEC PT_INTERP, GNU_HASH/SYSV_HASH, R_X86_64_RELATIVE/GLOB_DAT/JUMP_SLOT/COPY, DT_NEEDED transitive graph, /system/lib lookup, PT_GNU_RELRO, .init_array/.fini_array order, dlopen/dlsym/dlclose, and multi-threaded dynamic TLS (DTV).",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": [
+      "exec /app/musl_ldso"
+    ]
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[LDSO] dynamic PIE + DT_NEEDED + /system/lib + getrandom PASS",
+    "[LDSO] multi-thread dynamic TLS (DTV) PASS",
+    "[LDSO] dlopen + dlsym + transitive DT_NEEDED + dlclose PASS",
+    "[LDSO] .fini_array order PASS",
+    "[LDSO] ET_EXEC PT_INTERP + R_X86_64_COPY PASS",
+    "[LDSO] PT_GNU_RELRO read-only enforcement PASS",
+    "[LDSO] all checks PASS",
+    "[EXEC] /app/musl_ldso returned code=0"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[LDSO] FAIL"
+  ]
+}

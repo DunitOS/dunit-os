@@ -14,7 +14,7 @@ class InvalidElf(ValueError):
     pass
 
 
-def check(data, allowed_osabi=(0,)):
+def check(data, allowed_osabi=(0,), allow_dynamic=False):
     def require(condition, reason):
         if not condition:
             raise InvalidElf(reason)
@@ -29,19 +29,26 @@ def check(data, allowed_osabi=(0,)):
     require(data[7] in allowed_osabi and data[8] == 0, "unsupported ELF OSABI/version")
     (kind, machine, version, entry, phoff, shoff, flags, ehsize, phsize,
      phnum, shsize, shnum, shstr) = struct.unpack_from("<HHIQQQIHHHHHH", data, 16)
-    require(kind == 2, "expected static ET_EXEC")
+    if allow_dynamic:
+        require(kind in (2, 3), "expected ET_EXEC or ET_DYN")
+    else:
+        require(kind == 2, "expected static ET_EXEC")
     require(machine == 62 and version == 1 and flags == 0, "expected x86_64 ABI v0")
     require(ehsize == 64 and phsize == 56 and 0 < phnum < 65535,
             "invalid/extended program-header layout")
     region(phoff, phsize * phnum)
-    entry_ok = False
+    entry_ok = kind == 3 and entry == 0
     stack = False
+    has_dynamic = False
     loads = 0
     for i in range(phnum):
         typ, pf, off, va, _, fs, ms, align = struct.unpack_from("<IIQQQQQQ", data, phoff+i*56)
         region(off, fs)
-        require(typ != 3, "PT_INTERP is outside the static profile")
-        require(typ != 2, "PT_DYNAMIC/NEEDED is outside the static profile")
+        if typ == 2:
+            has_dynamic = True
+        if not allow_dynamic:
+            require(typ != 3, "PT_INTERP is outside the static profile")
+            require(typ != 2, "PT_DYNAMIC/NEEDED is outside the static profile")
         if typ == 0x6474e551:
             stack = True
             require(not pf & 1, "executable GNU_STACK")
@@ -62,12 +69,30 @@ def check(data, allowed_osabi=(0,)):
     require(shsize == 64 and shnum > 0, "invalid/extended section-header layout")
     region(shoff, shnum * shsize)
     sections = [struct.unpack_from("<IIQQQQIIQQ", data, shoff+i*64) for i in range(shnum)]
+    dynsym_undefs = set()
+    if allow_dynamic and has_dynamic:
+        for sec in sections:
+            _, typ, _, _, off, size, link, _, _, entsize = sec
+            if typ != 11:
+                continue
+            require(entsize == 24 and size % 24 == 0 and link < shnum, "invalid symbol table")
+            strings_sec = sections[link]
+            require(strings_sec[1] == 3, "symbol table does not link to a string table")
+            strings = region(strings_sec[4], strings_sec[5])
+            for pos in range(off, off + size, 24):
+                name, info, _, index, _, _ = struct.unpack_from("<IBBHQQ", data, pos)
+                require(name < len(strings), "symbol name outside string table")
+                end = strings.find(b"\0", name)
+                require(end >= 0, "unterminated symbol name")
+                if name and index == 0 and info >> 4 in (1, 2):
+                    dynsym_undefs.add(strings[name:end])
     symbols = 0
     for sec in sections:
         _, typ, _, _, off, size, link, _, _, entsize = sec
         if typ != 8:  # NOBITS has no bytes in the file.
             region(off, size)
-        require(typ != 6, "dynamic section/NEEDED outside static profile")
+        if not allow_dynamic:
+            require(typ != 6, "dynamic section/NEEDED outside static profile")
         if typ not in (2, 11):
             continue
         require(entsize == 24 and size % 24 == 0 and link < shnum, "invalid symbol table")
@@ -80,7 +105,9 @@ def check(data, allowed_osabi=(0,)):
             end = strings.find(b"\0", name)
             require(end >= 0, "unterminated symbol name")
             if name and index == 0 and info >> 4 in (1, 2):
-                raise InvalidElf("undefined symbol: " + strings[name:end].decode("utf8", "replace"))
+                sym_name = strings[name:end]
+                if not (allow_dynamic and has_dynamic and (typ == 11 or sym_name in dynsym_undefs)):
+                    raise InvalidElf("undefined symbol: " + sym_name.decode("utf8", "replace"))
             symbols += 1
     return {"loads": loads, "symbols": symbols}
 
@@ -90,11 +117,13 @@ def main():
     parser.add_argument("files", type=Path, nargs="+")
     parser.add_argument("--allowed-osabi", type=int, action="append", default=None,
                         help="allowed ELF identification OSABI (default: System V=0)")
+    parser.add_argument("--allow-dynamic", action="store_true",
+                        help="allow ET_DYN, PT_INTERP, PT_DYNAMIC and undefined .dynsym imports")
     args = parser.parse_args()
     failed = False
     for path in args.files:
         try:
-            result = check(path.read_bytes(), args.allowed_osabi or (0,))
+            result = check(path.read_bytes(), args.allowed_osabi or (0,), allow_dynamic=args.allow_dynamic)
             print(f"[ELF] OK {path} loads={result['loads']} symbols={result['symbols']}")
         except (OSError, InvalidElf, struct.error) as error:
             failed = True

@@ -35,9 +35,9 @@ Supporting desktop/platform services (`P4` — entropy, audio, font discovery, c
 
 ### P0.1 Complete Userspace Dynamic Linker (`musl ldso` on `x86_64-dunit`)
 - [x] Kernel VM/mapping and ELF execution prerequisites for `ld.so`: `MAP_FIXED` anonymous & `MAP_PRIVATE | MAP_FIXED` file mappings (preserving guard/shared regions while replacing private ranges cleanly), over-EOF DSO virtual-span `sys_vm_map_file` (`W^X` `protect_range` enforcement), and general VFS `PT_INTERP` (`ET_EXEC` & `ET_DYN` PIE + interpreter) loading in `exec`/`spawn` (`kernel/src/process/mod.rs`, `kernel/src/syscall/mod.rs`, `kernel/src/syscall/native_fd.rs`, `kernel/src/elf/`).
-- [ ] Build & package `musl ld.so` / shared `.so` toolchain sysroot support and enable full dynamic relocation & symbol resolution: `R_X86_64_RELATIVE`, `GLOB_DAT`, `JUMP_SLOT`, `COPY`, `64`, `DT_NEEDED` transitive graph, `DT_RUNPATH`/`RPATH`, `/system/lib` lookup, `GNU_HASH`/`SYSV_HASH`.
-- [ ] Enforce `PT_GNU_RELRO` (read-only after relocation) and `.init_array`/`.fini_array` execution order.
-- [ ] Support `dlopen` / `dlsym` / `dlclose` and dynamic per-module TLS (`DTV` + `__tls_get_addr` / `TLSDESC`) across multi-threaded processes.
+- [x] Build & package `musl ld.so` / shared `.so` toolchain sysroot support and enable full dynamic relocation & symbol resolution: `R_X86_64_RELATIVE`, `GLOB_DAT`, `JUMP_SLOT`, `COPY`, `64`, `DT_NEEDED` transitive graph, `DT_RUNPATH`/`RPATH`, `/system/lib` lookup, `GNU_HASH`/`SYSV_HASH`.
+- [x] Enforce `PT_GNU_RELRO` (read-only after relocation) and `.init_array`/`.fini_array` execution order.
+- [x] Support `dlopen` / `dlsym` / `dlclose` (musl handle validation; `.fini_array` executes on exit) and dynamic per-module TLS (`DTV` + `__tls_get_addr` / `TLSDESC`) across multi-threaded processes (`tools/m6_ldso_markers.json`).
 - [x] Keep static `ET_EXEC` verification and W^X enforcement intact alongside dynamic `ET_DYN` gates.
 
 ### P0.2 C++20 / C++23 Cross-Toolchain (`x86_64-dunit`)

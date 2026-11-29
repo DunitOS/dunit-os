@@ -367,8 +367,8 @@ const USER_MMAP_END: usize = 0x0000_7000_0000_0000;
 const USER_ADDRESS_END: u64 = 0x0000_8000_0000_0000;
 const USER_PAGE_SIZE: usize = 4096;
 
-fn vm_range_end(start: usize, length: usize) -> Result<usize, ProcessError> {
-    if start < USER_MMAP_BASE || start & (USER_PAGE_SIZE - 1) != 0 || length == 0 {
+fn vm_range_bounds(start: usize, length: usize, min_addr: usize) -> Result<usize, ProcessError> {
+    if start < min_addr || start & (USER_PAGE_SIZE - 1) != 0 || length == 0 {
         return Err(ProcessError::InvalidMemoryRange);
     }
     let length = length.checked_add(USER_PAGE_SIZE - 1)
@@ -377,6 +377,10 @@ fn vm_range_end(start: usize, length: usize) -> Result<usize, ProcessError> {
     let end = start.checked_add(length).ok_or(ProcessError::InvalidMemoryRange)?;
     if end > USER_MMAP_END { return Err(ProcessError::InvalidMemoryRange); }
     Ok(end)
+}
+
+fn vm_range_end(start: usize, length: usize) -> Result<usize, ProcessError> {
+    vm_range_bounds(start, length, USER_MMAP_BASE)
 }
 
 impl Process {
@@ -820,7 +824,7 @@ impl Process {
         &mut self, start: usize, length: usize, writable: bool,
         executable: bool, present: bool,
     ) -> Result<(), ProcessError> {
-        let end = vm_range_end(start, length)?;
+        let end = vm_range_bounds(start, length, USER_PAGE_SIZE)?;
         for (usable, len) in &self.guard_regions {
             if start <= *usable - USER_PAGE_SIZE && end > *usable - USER_PAGE_SIZE
                 || start <= *usable + *len && end > *usable + *len {

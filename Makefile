@@ -48,6 +48,7 @@ LUA_FULL_SOURCES = $(addprefix third_party/lua/src/,$(addsuffix .c,$(LUA_FULL_UN
 
 MUSL_CTESTS = dwm_lua_test musl_io musl_hello musl_stdio musl_malloc musl_file musl_thread musl_read musl_stat musl_dir musl_cwd musl_time musl_fsmgmt wc_demo musl_child musl_spawn fault_child musl_harden nx_child musl_wx slow_child musl_reap cap_child musl_cap musl_cond musl_lseek musl_fstat musl_dup musl_pipe musl_direxcl musl_fileops musl_profile musl_terminal musl_native_fd musl_persist musl_thread_stress
 MUSL_SOCKET_CTESTS = net_socket_posix net_dns_posix net_listen_posix net_ipv6_posix
+MUSL_DSO_TESTS = musl_ldso musl_ldso_nopie
 
 # Dunit TinyCC port (M6 capstone): the x86_64-dunit tcc fork lives in the
 # submodule toolchains/dunit-tcc. tools/dunit/build-tcc.sh builds a host-hosted
@@ -68,6 +69,7 @@ ifneq ($(IMAGE_PROFILE),full)
 USERSPACE_APPS := $(shell python3 tools/image_profile.py $(IMAGE_PROFILE) --field programs)
 MUSL_CTESTS :=
 MUSL_SOCKET_CTESTS :=
+MUSL_DSO_TESTS :=
 TCC_CTESTS :=
 endif
 
@@ -211,6 +213,28 @@ ifneq ($(WITH_TOOLCHAIN),false)
 				-o $(USERSPACE_BUILD_DIR)/$$prog $(USERSPACE_DIR)/ctests/$$prog.c \
 				-ldunit_posix_sockets; \
 		done; \
+		echo "  [MUSL-DSO] libdunit_test_dep.so"; \
+		CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -shared -O2 -Wall -Wextra -Werror \
+			-Wl,-soname,libdunit_test_dep.so -Wl,-z,relro,-z,now \
+			-o $(USERSPACE_BUILD_DIR)/libdunit_test_dep.so \
+			$(USERSPACE_DIR)/ctests/dso_dep.c; \
+		echo "  [MUSL-DSO] libdunit_test_plugin.so"; \
+		CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -shared -O2 -Wall -Wextra -Werror \
+			-Wl,-soname,libdunit_test_plugin.so -Wl,-z,relro,-z,now \
+			-L$(USERSPACE_BUILD_DIR) -ldunit_test_dep \
+			-o $(USERSPACE_BUILD_DIR)/libdunit_test_plugin.so \
+			$(USERSPACE_DIR)/ctests/dso_plugin.c; \
+		echo "  [MUSL-DSO] musl_ldso"; \
+		CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -dynamic -O2 -Wall -Wextra -Werror \
+			-Wl,-z,relro,-z,now -Wl,--hash-style=gnu -Wl,-rpath,/system/lib \
+			-L$(USERSPACE_BUILD_DIR) -ldunit_test_dep \
+			-o $(USERSPACE_BUILD_DIR)/musl_ldso \
+			$(USERSPACE_DIR)/ctests/musl_ldso.c; \
+		echo "  [MUSL-DSO] musl_ldso_nopie"; \
+		CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -dynamic -no-pie -O2 -Wall -Wextra -Werror \
+			-Wl,-z,relro -L$(USERSPACE_BUILD_DIR) -ldunit_test_dep \
+			-o $(USERSPACE_BUILD_DIR)/musl_ldso_nopie \
+			$(USERSPACE_DIR)/ctests/musl_ldso_nopie.c; \
 	else echo "[USERSPACE] WARNING: $(MUSL_DIR) unavailable (not a git checkout or offline); musl ctests skipped. Fetch with: git submodule update --init --recursive"; fi
 	@echo "[USERSPACE] building tcc ctests ($(TCC_CTESTS)) with the Dunit cross-tcc"
 	@if [ ! -f $(TCC_DIR)/tools/dunit/build-tcc.sh ] && [ -f .gitmodules ] && \
@@ -253,7 +277,17 @@ ifneq ($(WITH_TOOLCHAIN),false)
 	else echo "[USERSPACE] on-device tcc skipped (tcc fork/config/sysroot missing)"; fi
 	python3 tools/libc_test.py build --cc $(abspath $(MUSL_SYSROOT))/bin/dunit-cc --out-dir $(USERSPACE_BUILD_DIR)
 	python3 tools/dunit_sdk.py --sysroot $(MUSL_SYSROOT) --output $(MUSL_SYSROOT)/share/dunit-sdk/cross
-	python3 tools/check_userspace_elf.py $(USERSPACE_BUILD_DIR)/* $(BUILD_DIR)/dunit-lua $(BUILD_DIR)/dunit-luac $(BUILD_DIR)/dunit-tcc
+	@static_elfs=""; dyn_elfs=""; \
+	for f in $(USERSPACE_BUILD_DIR)/*; do \
+		case "$$(basename "$$f")" in \
+			*.so|musl_ldso|musl_ldso_nopie) dyn_elfs="$$dyn_elfs $$f" ;; \
+			*) static_elfs="$$static_elfs $$f" ;; \
+		esac; \
+	done; \
+	python3 tools/check_userspace_elf.py $$static_elfs $(BUILD_DIR)/dunit-lua $(BUILD_DIR)/dunit-luac $(BUILD_DIR)/dunit-tcc; \
+	if [ -n "$$dyn_elfs" ]; then \
+		python3 tools/check_userspace_elf.py --allow-dynamic $$dyn_elfs $(MUSL_SYSROOT)/lib/libc.so; \
+	fi
 else
 	python3 tools/check_userspace_elf.py $(USERSPACE_BUILD_DIR)/*
 endif

@@ -67,6 +67,9 @@ def collect(args: argparse.Namespace) -> list[tuple[str, bytes]]:
     for source in sources:
         if source.name in profile.get("libexec", []):
             continue
+        if source.suffix == ".so":
+            add(f"/system/lib/{source.name}", source, executable=False)
+            continue
         if source.is_file():
             add(f"/app/{source.name}", source, executable=True)
         elif profile["apps"] is not None:
@@ -145,7 +148,7 @@ def collect(args: argparse.Namespace) -> list[tuple[str, bytes]]:
                     rel = host_path.relative_to(inc).as_posix()
                     add(f"/system/include/{rel}", host_path)
             lib = sysroot / "lib"
-            for name in ("libc.a", "libdunit_ui.a", "libdunit_posix_sockets.a", "crt1.o", "crti.o", "crtn.o"):
+            for name in ("libc.a", "libc.so", "ld-musl-x86_64.so.1", "libdunit_ui.a", "libdunit_posix_sockets.a", "crt1.o", "Scrt1.o", "rcrt1.o", "crti.o", "crtn.o"):
                 p = lib / name
                 if p.is_file():
                     add(f"/system/lib/{name}", p)
