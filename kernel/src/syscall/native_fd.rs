@@ -73,7 +73,7 @@ pub(super) fn fcntl(fd: u32, command: u32, arg: u64) -> i64 {
     }
 }
 
-pub(super) fn readiness(fd: i32, events: u16) -> u16 {
+pub(crate) fn readiness(fd: i32, events: u16) -> u16 {
     if fd < 0 {
         return 0;
     }
@@ -135,6 +135,11 @@ pub(super) fn readiness(fd: i32, events: u16) -> u16 {
             }
             if closed {
                 result |= if write { POLL_ERROR } else { POLL_HUP };
+            }
+        }
+        FdTarget::WaitSet { id } => {
+            if crate::wait_set::has_ready_hint(id) {
+                result |= events & POLL_READ;
             }
         }
     }

@@ -119,3 +119,6 @@
 109	SigSuspend
 110	IpcSendFd
 111	IpcReceiveFd
+112	WaitSetCreate
+113	WaitSetCtl
+114	WaitSetPoll

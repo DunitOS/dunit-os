@@ -447,18 +447,21 @@ pub(super) fn cleanup_owned_threads(owner: ProcessId) -> Result<(), ProcessError
 }
 
 pub fn wake_ipc_waiters(pid: ProcessId) {
+    crate::wait_set::notify_source(crate::wait_set::SourceKey::Ipc(pid));
     wake_wait_set_waiters();
     let _irq = InterruptGuard::new();
     wake_matching(&WAIT_QUEUE, |entry| entry.key == WaitKey::Ipc(pid), 0, wake_entry);
 }
 
 pub fn wake_poll_waiters() {
+    crate::wait_set::notify_poll_sources();
     let _irq = InterruptGuard::new();
     wake_matching(&WAIT_QUEUE, |entry| matches!(entry.key, WaitKey::Poll | WaitKey::WaitSet), 0, wake_entry);
 }
 /// Event-driven rescan of call-scoped sets. Unrelated producers may cause a
 /// spurious rescan; the original snapshot/deadline is preserved across restart.
 pub(crate) fn wake_wait_set_waiters() {
+    crate::wait_set::notify_process_exits();
     let _irq = InterruptGuard::new();
     wake_matching(&WAIT_QUEUE, |entry| entry.key == WaitKey::WaitSet, 0, wake_entry);
 }
@@ -467,8 +470,23 @@ pub fn terminal_input_ready() -> bool {
     TERMINAL_STATE.lock().stdin.is_ready(pid.0)
 }
 
-/// Wake every process blocked on the pipe end `id`.
+/// Wake every process blocked on the pipe end `id` (both read and write).
 pub fn wake_pipe_waiters(id: u64) {
+    crate::wait_set::notify_pipe(id, 1 | 2);
+    wake_poll_waiters();
+    let _irq = InterruptGuard::new();
+    wake_matching(&WAIT_QUEUE, |entry| entry.key == WaitKey::Pipe(id), 0, wake_entry);
+}
+
+pub fn wake_pipe_read_waiters(id: u64) {
+    crate::wait_set::notify_pipe(id, 1);
+    wake_poll_waiters();
+    let _irq = InterruptGuard::new();
+    wake_matching(&WAIT_QUEUE, |entry| entry.key == WaitKey::Pipe(id), 0, wake_entry);
+}
+
+pub fn wake_pipe_write_waiters(id: u64) {
+    crate::wait_set::notify_pipe(id, 2);
     wake_poll_waiters();
     let _irq = InterruptGuard::new();
     wake_matching(&WAIT_QUEUE, |entry| entry.key == WaitKey::Pipe(id), 0, wake_entry);

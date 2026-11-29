@@ -173,3 +173,130 @@ pub(super) fn wait(
         }
     }
 }
+
+pub(super) fn create_persistent(flags: u32) -> i64 {
+    if flags & !crate::wait_set::WAITSET_CLOEXEC != 0 {
+        return EINVAL;
+    }
+    let Some(owner) = crate::process::with_current_process(|p| p.pid) else {
+        return EINVAL;
+    };
+    let ws_id = crate::wait_set::create(owner);
+    let mut entry = crate::process::FdEntry::new(crate::process::FdTarget::WaitSet { id: ws_id }, 1);
+    entry.cloexec = (flags & crate::wait_set::WAITSET_CLOEXEC) != 0;
+    match crate::process::allocate_fd(entry) {
+        Ok(fd) => fd as i64,
+        Err(error) => {
+            crate::wait_set::destroy(ws_id);
+            process_error_to_errno(error)
+        }
+    }
+}
+
+pub(super) fn ctl_persistent(
+    ws_fd: u32,
+    op: u32,
+    kind: u32,
+    object: u64,
+    events: u32,
+    token: u64,
+) -> i64 {
+    if !is_valid_fd_number(ws_fd) {
+        return EBADF;
+    }
+    let Some(owner) = crate::process::with_current_process(|p| p.pid) else {
+        return EINVAL;
+    };
+    let ws_id = match crate::process::get_fd(ws_fd).map(|e| e.target) {
+        Some(crate::process::FdTarget::WaitSet { id }) => id,
+        Some(_) => return EINVAL,
+        None => return EBADF,
+    };
+    crate::wait_set::ctl(owner, ws_id, op, kind, object, events, token)
+}
+
+pub(super) fn poll_persistent(
+    ws_fd: u32,
+    output: u64,
+    max_events: usize,
+    deadline_ns: u64,
+    sigmask_ptr: u64,
+    sigsetsize: usize,
+) -> i64 {
+    if max_events == 0 || max_events > 1024 {
+        return EINVAL;
+    }
+    if sigmask_ptr != 0 && sigsetsize != 8 {
+        return EINVAL;
+    }
+    if !is_valid_fd_number(ws_fd) {
+        return EBADF;
+    }
+    let Some(owner) = crate::process::with_current_process(|p| p.pid) else {
+        return EINVAL;
+    };
+    let ws_id = match crate::process::get_fd(ws_fd).map(|e| e.target) {
+        Some(crate::process::FdTarget::WaitSet { id }) => id,
+        Some(_) => return EINVAL,
+        None => return EBADF,
+    };
+    if let Err(error) = user_memory::validate_user_pages(output, max_events * 24, true) {
+        return error;
+    }
+    let has_sigmask = sigmask_ptr != 0;
+    if has_sigmask {
+        let mask_bytes = match copy_buffer_from_user(sigmask_ptr as *const u8, 8) {
+            Ok(b) => b,
+            Err(e) => return e,
+        };
+        let temp_mask = u64::from_le_bytes(mask_bytes[0..8].try_into().unwrap());
+        let _ = crate::process::with_current_thread_mut(|thread| {
+            if thread.signal_state.saved_suspend_mask.is_none() {
+                thread.signal_state.saved_suspend_mask = Some(thread.signal_state.mask);
+            }
+            thread.signal_state.mask = temp_mask & !((1u64 << 8) | (1u64 << 18));
+        });
+    }
+
+    let restore_mask = || {
+        if has_sigmask {
+            let _ = crate::process::with_current_thread_mut(|thread| {
+                if let Some(saved) = thread.signal_state.saved_suspend_mask.take() {
+                    thread.signal_state.mask = saved;
+                }
+            });
+        }
+    };
+
+    let checkpoint = crate::process::wait_checkpoint();
+    let ready = match crate::wait_set::poll_ready(owner, ws_id, max_events) {
+        Ok(list) => list,
+        Err(error) => {
+            restore_mask();
+            return error;
+        }
+    };
+    let now = crate::clock::monotonic_ns();
+    if !ready.is_empty() || deadline_ns == 0 || now >= deadline_ns {
+        let mut bytes = Vec::with_capacity(ready.len() * 24);
+        for ev in &ready {
+            bytes.extend_from_slice(&ev.encode());
+        }
+        let copy_res = copy_buffer_to_user(output as *mut u8, &bytes);
+        restore_mask();
+        return match copy_res {
+            Ok(()) => ready.len() as i64,
+            Err(error) => error,
+        };
+    }
+
+    match crate::process::wait_set_block_current(deadline_ns, checkpoint) {
+        Ok(()) => USER_CONTEXT_RETURN_MAGIC,
+        Err(error) => {
+            if error != crate::process::ProcessError::Interrupted {
+                restore_mask();
+            }
+            process_error_to_errno(error)
+        }
+    }
+}

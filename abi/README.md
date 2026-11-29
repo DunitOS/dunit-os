@@ -264,6 +264,14 @@ atomically across processes alongside an IPC message (Dunit equivalent of
 explicitly rejected with `EOPNOTSUPP`. Messages carrying attached descriptors
 cannot be drained or stripped by legacy `ReceiveMessage` or `IpcReceiveHandle`.
 
+## Persistent WaitSets (`epoll` parity)
+
+Syscalls 112–114 (`WaitSetCreate`, `WaitSetCtl`, `WaitSetPoll`) provide
+persistent, descriptor-backed readiness sets with O(ready) dispatch, supporting
+level-triggered, edge-triggered (`1<<31`), and one-shot (`1<<30`) registrations
+plus atomic signal mask swap during wait (`epoll_create1`, `epoll_ctl`,
+`epoll_wait`, `epoll_pwait`).
+
 ## Native Ethernet packet queue
 
 `NetDeviceGrant` (95) inserts a nontransferable device handle into a selected

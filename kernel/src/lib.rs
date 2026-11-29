@@ -24,6 +24,7 @@ pub mod ipc;
 pub mod memory;
 mod byte_ring;
 pub mod pipe;
+pub mod wait_set;
 pub mod power;
 pub mod process;
 pub mod pty;

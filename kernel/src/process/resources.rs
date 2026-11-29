@@ -46,6 +46,9 @@ impl FdResources {
                 FdTarget::NetSocket { .. } | FdTarget::NetService { .. } => {
                     crate::syscall::net_socket::close(entry.target);
                 }
+                FdTarget::WaitSet { id } => {
+                    crate::wait_set::destroy(id);
+                }
                 FdTarget::Vfs(_) | FdTarget::Stdin | FdTarget::Stdout | FdTarget::Stderr => {}
             }
         }

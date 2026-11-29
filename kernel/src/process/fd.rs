@@ -62,6 +62,13 @@ impl Process {
                     FdCleanup::CloseSocket(target)
                 }
             }
+            FdTarget::WaitSet { id } => {
+                if self.fd_table.values().any(|entry| entry.target == target) {
+                    FdCleanup::None
+                } else {
+                    FdCleanup::CloseWaitSet(id)
+                }
+            }
             FdTarget::Stdin | FdTarget::Stdout | FdTarget::Stderr => FdCleanup::None,
         }
     }
@@ -73,7 +80,7 @@ impl Process {
             }
             FdTarget::Pipe { id, write } => crate::pipe::retain(id, write),
             FdTarget::Stdin | FdTarget::Stdout | FdTarget::Stderr | FdTarget::Packet { .. }
-            | FdTarget::NetSocket { .. } | FdTarget::NetService { .. } => {}
+            | FdTarget::NetSocket { .. } | FdTarget::NetService { .. } | FdTarget::WaitSet { .. } => {}
         }
     }
 

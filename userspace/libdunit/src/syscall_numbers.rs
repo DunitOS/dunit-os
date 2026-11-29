@@ -113,3 +113,6 @@ pub const SYSCALL_SIG_PENDING: usize = 108;
 pub const SYSCALL_SIG_SUSPEND: usize = 109;
 pub const SYSCALL_IPC_SEND_FD: usize = 110;
 pub const SYSCALL_IPC_RECEIVE_FD: usize = 111;
+pub const SYSCALL_WAIT_SET_CREATE: usize = 112;
+pub const SYSCALL_WAIT_SET_CTL: usize = 113;
+pub const SYSCALL_WAIT_SET_POLL: usize = 114;

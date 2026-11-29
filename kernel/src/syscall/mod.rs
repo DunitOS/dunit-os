@@ -2,7 +2,7 @@ mod display;
 pub use display::FbInfo;
 use display::{sys_get_framebuffer, sys_get_terminal_cursor, sys_draw_pixel,
     sys_draw_rect, sys_fb_present, sys_set_video_mode};
-mod native_fd;
+pub(crate) mod native_fd;
 mod packet;
 pub(crate) mod net_socket;
 mod pointer_input;
@@ -137,6 +137,9 @@ pub enum Syscall {
     SigSuspend = 109,
     IpcSendFd = 110,
     IpcReceiveFd = 111,
+    WaitSetCreate = 112,
+    WaitSetCtl = 113,
+    WaitSetPoll = 114,
 }
 
 impl Syscall {
@@ -254,6 +257,9 @@ impl Syscall {
             109 => Some(Syscall::SigSuspend),
             110 => Some(Syscall::IpcSendFd),
             111 => Some(Syscall::IpcReceiveFd),
+            112 => Some(Syscall::WaitSetCreate),
+            113 => Some(Syscall::WaitSetCtl),
+            114 => Some(Syscall::WaitSetPoll),
             _ => None,
         }
     }
@@ -606,6 +612,13 @@ pub extern "C" fn syscall_handler(
         Syscall::SigSuspend => signal::sys_sig_suspend(arg0 as *const u8, arg1 as usize),
         Syscall::IpcSendFd => attached_ipc::send_fds(arg0, arg1, arg2, arg3, arg4, arg5),
         Syscall::IpcReceiveFd => attached_ipc::receive_fds(arg0, arg1, arg2, arg3, arg4, arg5),
+        Syscall::WaitSetCreate => wait_set::create_persistent(arg0 as u32),
+        Syscall::WaitSetCtl => {
+            wait_set::ctl_persistent(arg0 as u32, arg1 as u32, arg2 as u32, arg3, arg4 as u32, arg5)
+        }
+        Syscall::WaitSetPoll => {
+            wait_set::poll_persistent(arg0 as u32, arg1, arg2 as usize, arg3, arg4, arg5 as usize)
+        }
         Syscall::NetQueueOpen => packet::open(arg0, arg1 as *const u8, arg2 as usize),
         Syscall::HandleRead => sys_handle_read(arg0 as u32, arg1 as *mut u8, arg2 as usize),
         Syscall::HandleWrite => sys_handle_write(arg0 as u32, arg1 as *const u8, arg2 as usize),
@@ -948,6 +961,7 @@ fn sys_read(fd: u32, buf: *mut u8, count: usize) -> i64 {
         target @ (crate::process::FdTarget::NetSocket { .. } | crate::process::FdTarget::NetService { .. }) => {
             return net_socket::read(target, buf, count);
         }
+        crate::process::FdTarget::WaitSet { .. } => return EBADF,
         crate::process::FdTarget::Vfs(_) => {}
     }
 
@@ -1022,7 +1036,7 @@ fn sys_pipe_read(id: u64, buf: *mut u8, count: usize, nonblocking: bool) -> i64 
         crate::pipe::PipeRead::Data(n) => {
             let copied = copy_buffer_to_user(buf, &kbuf[..n]);
             // Data was already drained, including when copyout fails.
-            crate::process::wake_pipe_waiters(id);
+            crate::process::wake_pipe_write_waiters(id);
             copied.map_or_else(|error| error, |()| n as i64)
         }
         crate::pipe::PipeRead::Eof => 0,
@@ -1039,7 +1053,7 @@ fn sys_pipe_write(id: u64, data: &[u8], nonblocking: bool) -> i64 {
     match crate::pipe::write(id, data) {
         crate::pipe::PipeWrite::Wrote(n) => {
             // New data — wake any reader blocked on an empty pipe.
-            crate::process::wake_pipe_waiters(id);
+            crate::process::wake_pipe_read_waiters(id);
             n as i64
         }
         crate::pipe::PipeWrite::Broken => EPIPE,
@@ -1178,6 +1192,7 @@ fn sys_write(fd: u32, buf: *const u8, count: usize) -> i64 {
         Some(target @ (FdTarget::NetSocket { .. } | FdTarget::NetService { .. })) => {
             return net_socket::write(target, buf, count);
         }
+        Some(FdTarget::WaitSet { .. }) => return EBADF,
         _ => {}
     }
 
@@ -1206,7 +1221,7 @@ fn sys_write(fd: u32, buf: *const u8, count: usize) -> i64 {
             return sys_pipe_write(id, &data, entry.status() & 64 != 0);
         }
         crate::process::FdTarget::Pipe { .. } => return EBADF, // write on read end
-        FdTarget::Packet { .. } | FdTarget::NetSocket { .. } | FdTarget::NetService { .. } => {
+        FdTarget::Packet { .. } | FdTarget::NetSocket { .. } | FdTarget::NetService { .. } | FdTarget::WaitSet { .. } => {
             unreachable!("owner-bound write handled before copy")
         }
 
@@ -1491,6 +1506,9 @@ fn apply_fd_cleanup(cleanup: crate::process::FdCleanup) {
         crate::process::FdCleanup::WakePipe(id) => {
             crate::process::wake_pipe_waiters(id);
         }
+        crate::process::FdCleanup::CloseWaitSet(id) => {
+            crate::wait_set::destroy(id);
+        }
     }
 }
 
@@ -1521,7 +1539,8 @@ fn sys_fsync(fd: u32) -> i64 {
         crate::process::FdTarget::Pipe { .. }
         | crate::process::FdTarget::Packet { .. }
         | crate::process::FdTarget::NetSocket { .. }
-        | crate::process::FdTarget::NetService { .. } => EINVAL,
+        | crate::process::FdTarget::NetService { .. }
+        | crate::process::FdTarget::WaitSet { .. } => EINVAL,
     }
 }
 
@@ -1860,7 +1879,8 @@ fn process_vfs_fd(fd: u32) -> Result<crate::fs::vfs::FileDescriptor, i64> {
         Some(crate::process::FdTarget::Pipe { .. }
             | crate::process::FdTarget::Packet { .. }
             | crate::process::FdTarget::NetSocket { .. }
-            | crate::process::FdTarget::NetService { .. }) => Err(EBADF),
+            | crate::process::FdTarget::NetService { .. }
+            | crate::process::FdTarget::WaitSet { .. }) => Err(EBADF),
         None => Err(EBADF),
     }
 }

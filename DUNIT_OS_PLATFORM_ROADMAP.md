@@ -53,7 +53,7 @@ Supporting desktop/platform services (`P4` — entropy, audio, font discovery, c
 - [x] **musl `getrandom`/`getentropy` Wiring**: remap `SYS_getrandom` -> `101` inside `toolchains/dunit-musl` so libc `getrandom()`/`getentropy()` work across static & dynamic programs without calling raw `SYS_GET_RANDOM`.
 - [x] **POSIX Signals & Fault Semantics**: signal frame delivery/return on user stack, `sigaction` (`SA_SIGINFO`, `SA_RESTART`, `SA_ONSTACK`, `SA_NODEFER`, `SA_RESETHAND`), signal masks (`sigprocmask`/`sigpending`/`sigsuspend`), `sigaltstack`, and thread-targeted signals (`pthread_kill`) with defined syscall interruption semantics (`EINTR` vs `SA_RESTART`) and recoverable fault delivery (`SIGSEGV`, `SIGFPE`, `SIGILL`, `SIGBUS`).
 - [x] **Multi-process Handle Passing & Spawn**: capability/fd transfer across IPC (`IpcSendFd`/`IpcReceiveFd` with shared VFS/pipe refcounting, `FD_CLOEXEC`, owner-bound exclusion, alongside `IpcSendHandle`/`IpcReceiveHandle`) and `posix_spawn` hardening (`SpawnArgs` private fd-table & `FD_CLOEXEC`) for multi-process sandboxes.
-- [ ] **Non-blocking & Poll Parity**: complete `epoll`/high-density `poll`/`wait_set` scaling for event-driven runtimes without per-call linear scans.
+- [x] **Non-blocking & Poll Parity**: persistent O(ready) `WaitSet` kernel objects (`WaitSetCreate`/`WaitSetCtl`/`WaitSetPoll`) backing `epoll_create1`/`epoll_ctl`/`epoll_wait`/`epoll_pwait` (`EPOLLET`, `EPOLLONESHOT`, high-density event loops) alongside non-blocking I/O and call-scoped `poll`/`wait_set`.
 
 **Acceptance:** A multi-threaded dynamically linked C++20 binary using `libc++.so`, exceptions, `dlopen`, `std::thread`, `getrandom`, signals, and cross-process fd handoff passes native QEMU tests under W^X.
 

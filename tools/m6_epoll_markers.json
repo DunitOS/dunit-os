@@ -1,0 +1,17 @@
+{
+  "name": "m6-epoll",
+  "description": "Verify persistent O(ready) WaitSets and musl epoll_create1/ctl/wait/pwait (level, EPOLLET, EPOLLONESHOT, high density)",
+  "commands": [
+    {
+      "cmd": "exec /app/musl_epoll",
+      "expect": [
+        "[EPOLL] Persistent WaitSet & epoll parity PASS",
+        "[EXEC] /app/musl_epoll returned code=0"
+      ],
+      "forbid": [
+        "FAIL ",
+        "Kernel panic"
+      ]
+    }
+  ]
+}
