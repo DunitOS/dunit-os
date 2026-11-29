@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/mman.h>
+#include <sys/random.h>
 #include <sys/select.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -83,6 +84,21 @@ int main(int argc,char **argv) {
     int devrnd2=open("/dev/urandom",O_RDONLY);CHECK(devrnd2>=0);CHECK(read(devrnd2,g2,sizeof g2)==sizeof g2);CHECK(close(devrnd2)==0);
     CHECK(memcmp(g1,g2,sizeof g1)!=0);
     puts("[NATIVE-FD] /dev/{null,zero,urandom} & SYS_GET_RANDOM PASS");
+
+    unsigned char m1[64]={0},m2[256]={0};
+    CHECK(getrandom(m1,0,0)==0);
+    CHECK(getrandom(m1,sizeof m1,0)==(ssize_t)sizeof m1);
+    CHECK(getrandom(m2,sizeof m2,GRND_NONBLOCK)==(ssize_t)sizeof m2);
+    CHECK(memcmp(m1,m2,sizeof m1)!=0);
+    errno=0;CHECK(getrandom(m1,sizeof m1,GRND_RANDOM)==-1 && errno==EINVAL);
+    unsigned char big_rnd[4100];
+    CHECK(getrandom(big_rnd,sizeof big_rnd,0)==4096);
+    memset(m1,0,sizeof m1);memset(m2,0,sizeof m2);
+    CHECK(getentropy(m1,sizeof m1)==0);
+    CHECK(getentropy(m2,256)==0);
+    CHECK(memcmp(m1,m2,sizeof m1)!=0);
+    errno=0;CHECK(getentropy(big_rnd,257)==-1 && errno==EIO);
+    puts("[NATIVE-FD] musl getrandom & getentropy PASS");
 
     args[1]="sleep-forever";CHECK(posix_spawn(&child,"/app/musl_native_fd",0,0,args,0)==0);
     poll(0,0,20);CHECK(clock_gettime(CLOCK_MONOTONIC,&start)==0);

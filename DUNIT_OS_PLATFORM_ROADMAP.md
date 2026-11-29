@@ -50,7 +50,7 @@ Supporting desktop/platform services (`P4` — entropy, audio, font discovery, c
 *(See open contracts in [Current System State](docs/architecture/current-state.md#open-gates) and [M6](DUNIT_OS_TECHNICAL_ROADMAP.md#m6--native-static-musl-and-c-toolchain).)*
 - [x] **Kernel CSPRNG + Hardware Entropy**: ChaCha20 pool fed by `RDSEED`/`RDRAND`, timing jitter (`kernel/src/entropy.rs`), and quarantined legacy PCI `VirtIO-RNG` (`kernel/src/drivers/virtio_rng.rs`).
 - [x] **Kernel/VFS `/dev` & CSPRNG Endpoints**: VFS `/dev` character devices (`/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom` via `kernel/src/fs/devfs.rs`), `SYS_GET_RANDOM` (`101`), and `AT_RANDOM` verified natively.
-- [ ] **musl `getrandom`/`getentropy` Wiring**: remap `SYS_getrandom` -> `101` inside `toolchains/dunit-musl` so libc `getrandom()`/`getentropy()` work across static & dynamic programs without calling raw `SYS_GET_RANDOM`.
+- [x] **musl `getrandom`/`getentropy` Wiring**: remap `SYS_getrandom` -> `101` inside `toolchains/dunit-musl` so libc `getrandom()`/`getentropy()` work across static & dynamic programs without calling raw `SYS_GET_RANDOM`.
 - [ ] **POSIX Signals & Fault Semantics**: signal frame delivery/return on user stack, `sigaction` (`SA_SIGINFO`, `SA_RESTART`), signal masks, `sigaltstack`, and thread-targeted signals (`pthread_kill`) with defined syscall interruption semantics.
 - [ ] **Multi-process Handle Passing & Spawn**: capability/fd transfer across IPC (equivalent to `SCM_RIGHTS` / descriptor passing over Dunit IPC) and `execve` / `posix_spawn` hardening for multi-process sandboxes.
 - [ ] **Non-blocking & Poll Parity**: complete `epoll`/high-density `poll`/`wait_set` scaling for event-driven runtimes without per-call linear scans.

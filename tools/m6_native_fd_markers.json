@@ -10,6 +10,7 @@
     "[DEVFS] mounted as /dev",
     "[NATIVE-FD] flags, shared status, poll sleep/wake, private mmap, spawn pipes PASS",
     "[NATIVE-FD] /dev/{null,zero,urandom} & SYS_GET_RANDOM PASS",
+    "[NATIVE-FD] musl getrandom & getentropy PASS",
     "[NATIVE-FD] cancel blocked child OK",
     "[EXEC] /app/musl_native_fd returned code=0",
     "[NATIVE-FD] unlinked open identity PASS"
