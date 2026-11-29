@@ -77,7 +77,7 @@ pub(super) fn sys_draw_pixel(x: u32, y: u32, color: u32) -> i64 {
         Ok(pid) => pid,
         Err(error) => return error,
     };
-    driver::with_framebuffer(pid, |framebuffer| {
+    driver::with_framebuffer_present(pid, Some((x, y, 1, 1)), |framebuffer| {
         if x < framebuffer.width && y < framebuffer.height {
             let offset = y as usize * (framebuffer.pitch as usize / 4) + x as usize;
             unsafe {
@@ -96,7 +96,7 @@ pub(super) fn sys_draw_rect(x: u32, y: u32, width: u32, height: u32, color: u32)
         Ok(pid) => pid,
         Err(error) => return error,
     };
-    driver::with_framebuffer(pid, |framebuffer| {
+    driver::with_framebuffer_present(pid, Some((x, y, width, height)), |framebuffer| {
         let width = width.min(framebuffer.width.saturating_sub(x));
         let height = height.min(framebuffer.height.saturating_sub(y));
         let stride = framebuffer.pitch as usize / 4;

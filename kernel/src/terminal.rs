@@ -162,6 +162,10 @@ impl FbConsole {
                 }
             });
         }
+        let flush_rows = rows.min(self.height);
+        if flush_rows > 0 && self.width > 0 {
+            display::present_console(Some((0, 0, self.width as u32, flush_rows as u32)));
+        }
     }
 
     fn follow_bottom(&mut self) {
@@ -519,6 +523,12 @@ impl FbConsole {
                 }
             }
         });
+        display::present_console(Some((
+            px_x as u32,
+            px_y as u32,
+            self.char_width as u32,
+            self.char_height as u32,
+        )));
     }
 
     pub fn draw_cursor(&mut self, visible: bool) {
@@ -547,6 +557,12 @@ impl FbConsole {
                 }
             }
         });
+        display::present_console(Some((
+            px_x as u32,
+            (px_y + self.char_height - 2) as u32,
+            self.char_width as u32,
+            2,
+        )));
     }
 }
 

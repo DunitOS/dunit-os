@@ -1,0 +1,51 @@
+{
+  "description": "VirtIO-GPU 2D display backend verification under QEMU virtio-vga. Proves PCI probe (0x1AF4:0x1050), controlq/cursorq setup, scanout activation, GUI client presentation via TRANSFER_TO_HOST_2D + RESOURCE_FLUSH, and live modeset to 1600x900.",
+  "run": {
+    "config": "limine_test_gui.conf",
+    "vga": "virtio-vga",
+    "actions": [
+      {
+        "wait_marker": "gui_server: [display] resolution set to 1600x900",
+        "timeout": 120
+      },
+      {
+        "wait_marker": "gui_server: notify expired (self-test)",
+        "timeout": 40
+      }
+    ]
+  },
+  "required": [
+    {
+      "marker": "[DISPLAY] backend: virtio-gpu",
+      "claim": "kernel probed PCI 0x1AF4:0x1050 and activated VirtIO-GPU 2D scanout",
+      "source": "kernel/src/drivers/display/mod.rs"
+    },
+    {
+      "marker": "gui_server: desktop ready",
+      "claim": "compositor presented its desktop over VirtIO-GPU 2D backing",
+      "source": "userspace/system_apps/gui_server/src/desktop_painter.rs"
+    },
+    {
+      "marker": "gui_server: served two untrusted clients OK",
+      "claim": "two untrusted gui_clients composited and presented over VirtIO-GPU",
+      "source": "userspace/system_apps/gui_server/src/protocol_runtime.rs"
+    },
+    {
+      "marker": "[DISPLAY] virtio-gpu set_mode 1600x900",
+      "claim": "VirtIO-GPU recreated 2D scanout resource and flushed live modeset to 1600x900",
+      "source": "kernel/src/drivers/display/virtio_gpu.rs"
+    },
+    {
+      "marker": "gui_server: [display] resolution set to 1600x900",
+      "claim": "compositor switched active resolution via VirtIO-GPU backend",
+      "source": "userspace/system_apps/gui_server/src/desktop_resources.rs"
+    }
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[VIRTIO-GPU] device offline",
+    "[DISPLAY] backend: bochs-vbe",
+    "gui_server: FAIL",
+    "gui_server: PANIC"
+  ]
+}

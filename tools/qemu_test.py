@@ -555,7 +555,8 @@ def resolve_ovmf() -> tuple[Path, Path]:
 
 def build_qemu_command(image: Path, is_disk: bool, accel: str, mem: str,
                        qmp_sock: Path, serial_log: Path, extra: list[str],
-                       display: str = "none", qmp_transport: str = "unix") -> list[str]:
+                       display: str = "none", qmp_transport: str = "unix",
+                       vga: str = "std") -> list[str]:
     cmd = [
         "qemu-system-x86_64",
         "-no-reboot",
@@ -563,8 +564,13 @@ def build_qemu_command(image: Path, is_disk: bool, accel: str, mem: str,
         "-display", display,
         "-serial", f"file:{serial_log}",
         "-qmp", "stdio" if qmp_transport == "stdio" else f"unix:{qmp_sock},server,nowait",
-        "-vga", "std", "-global", "VGA.vgamem_mb=32",
     ]
+    if vga == "virtio-vga":
+        cmd += ["-vga", "none", "-device", "virtio-vga,xres=1920,yres=1080"]
+    elif vga == "virtio-gpu":
+        cmd += ["-vga", "std", "-global", "VGA.vgamem_mb=32", "-device", "virtio-gpu-pci"]
+    else:
+        cmd += ["-vga", "std", "-global", "VGA.vgamem_mb=32"]
     if display != "none":
         # Interactive session: give the guest a smooth absolute pointer so the
         # user can click around without pointer-capture warping. Keyboard is the
@@ -607,6 +613,8 @@ def run(args: argparse.Namespace) -> RunResult:
         args.scratch_bus = str(run_defaults["scratch_bus"])
     if run_defaults.get("uefi") and not args.uefi:
         args.uefi = bool(run_defaults["uefi"])
+    if run_defaults.get("vga") and getattr(args, "vga", "std") == "std":
+        args.vga = str(run_defaults["vga"])
     net_test = bool(getattr(args, "net_test", False) or run_defaults.get("net_test"))
     net_live = bool(getattr(args, "net_live", False) or run_defaults.get("net_live"))
     net_dhcp = bool(getattr(args, "net_dhcp", False) or run_defaults.get("net_dhcp"))
@@ -764,7 +772,8 @@ def run(args: argparse.Namespace) -> RunResult:
                            f"socket,id=dunit-test,connect={peer.endpoint}",
                            "-device", "e1000,netdev=dunit-test,mac=52:54:00:12:34:56"]
     qemu_cmd = build_qemu_command(image, is_disk, args.accel, args.mem, qmp_sock,
-                                  serial_log, extra_args, display, qmp_transport)
+                                  serial_log, extra_args, display, qmp_transport,
+                                  getattr(args, "vga", "std"))
     print("[qemu_test] launch:", " ".join(qemu_cmd), file=sys.stderr)
 
     metadata = None
@@ -1122,6 +1131,8 @@ def main() -> int:
     parser.add_argument("--uefi", action="store_true",
                         help="boot under UEFI firmware (OVMF pflash) instead of the default "
                              "SeaBIOS; the same image's EFI boot path is exercised")
+    parser.add_argument("--vga", choices=("std", "virtio-vga", "virtio-gpu"), default="std",
+                        help="QEMU display device: std (Bochs VGA), virtio-vga, or std + virtio-gpu-pci")
     parser.add_argument("--json", action="store_true",
                         help="print the result as JSON instead of human text")
     parser.add_argument("--interactive", action="store_true",

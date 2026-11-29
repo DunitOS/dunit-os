@@ -6,6 +6,7 @@
 use crate::sync::{InterruptGuard, SpinLock};
 
 pub mod bochs;
+pub mod virtio_gpu;
 
 #[derive(Clone, Copy)]
 pub struct Mode {
@@ -49,6 +50,7 @@ trait DisplayBackend {
 enum Backend {
     Limine,
     Bochs(bochs::BochsVbe),
+    VirtioGpu(virtio_gpu::VirtioGpu),
 }
 
 impl DisplayBackend for Backend {
@@ -68,6 +70,7 @@ impl DisplayBackend for Backend {
                 1
             }
             Backend::Bochs(device) => device.query_modes(out),
+            Backend::VirtioGpu(device) => device.query_modes(out),
         }
     }
 
@@ -77,6 +80,9 @@ impl DisplayBackend for Backend {
             Backend::Bochs(device) => device
                 .set_mode(width, height)
                 .map(|()| device.framebuffer(width, height)),
+            Backend::VirtioGpu(device) => device
+                .set_mode(width, height)
+                .map(|()| device.current_framebuffer()),
         }
     }
 
@@ -84,6 +90,7 @@ impl DisplayBackend for Backend {
         match self {
             Backend::Limine => Ok(()),
             Backend::Bochs(device) => device.present(rect),
+            Backend::VirtioGpu(device) => device.present(rect),
         }
     }
 }
@@ -160,7 +167,14 @@ pub fn init() {
         crate::serial_write("[DISPLAY] no boot framebuffer — backend: none\r\n");
         return;
     };
-    if let Some(device) = bochs::BochsVbe::detect(boot) {
+    if let Some(device) = virtio_gpu::VirtioGpu::detect(boot) {
+        let framebuffer = device.current_framebuffer();
+        let mut state = STATE.lock();
+        state.framebuffer = Some(framebuffer);
+        state.backend = Backend::VirtioGpu(device);
+        drop(state);
+        crate::serial_write("[DISPLAY] backend: virtio-gpu\r\n");
+    } else if let Some(device) = bochs::BochsVbe::detect(boot) {
         let framebuffer = device.boot_framebuffer(boot);
         let mut state = STATE.lock();
         state.framebuffer = Some(framebuffer);
@@ -227,6 +241,23 @@ pub(crate) fn with_framebuffer<R>(
         .ok_or(DisplayError::Unavailable)?))
 }
 
+pub(crate) fn with_framebuffer_present<R>(
+    pid: u64,
+    rect: Option<(u32, u32, u32, u32)>,
+    op: impl FnOnce(&Framebuffer) -> R,
+) -> Result<R, DisplayError> {
+    let _access = ACCESS.lock();
+    let mut state = STATE.lock();
+    if pid == 0 || state.owner != pid {
+        return Err(DisplayError::AccessDenied);
+    }
+    let framebuffer = state.framebuffer.ok_or(DisplayError::Unavailable)?;
+    let result = op(&framebuffer);
+    let clipped = clip_rect(rect, framebuffer);
+    state.backend.present(clipped)?;
+    Ok(result)
+}
+
 pub(crate) fn with_console_framebuffer(op: impl FnOnce(&Framebuffer)) {
     let _access = ACCESS.lock();
     let state = STATE.lock();
@@ -238,6 +269,19 @@ pub(crate) fn with_console_framebuffer(op: impl FnOnce(&Framebuffer)) {
     }
 }
 
+pub(crate) fn present_console(rect: Option<(u32, u32, u32, u32)>) {
+    let _access = ACCESS.lock();
+    let mut state = STATE.lock();
+    if state.owner != 0 {
+        return;
+    }
+    let Some(framebuffer) = state.framebuffer else {
+        return;
+    };
+    let clipped = clip_rect(rect, framebuffer);
+    let _ = state.backend.present(clipped);
+}
+
 pub fn query_modes(out: &mut [Mode]) -> usize {
     let state = STATE.lock();
     state.backend.query_modes(state.framebuffer, out)
@@ -246,7 +290,7 @@ pub fn query_modes(out: &mut [Mode]) -> usize {
 pub fn set_mode(pid: u64, width: u32, height: u32) -> Result<(), DisplayError> {
     // Mask PS/2 only for programming/publication. The callback cannot wait on
     // an IRQ, task or VM owner. No serial output runs inside this scope.
-    {
+    let backend_name = {
         let _access = ACCESS.lock();
         let mut state = STATE.lock();
         let _irq = InterruptGuard::new();
@@ -268,8 +312,17 @@ pub fn set_mode(pid: u64, width: u32, height: u32) -> Result<(), DisplayError> {
             }
             Err(error) => return Err(error),
         }
-    }
-    crate::serial_write("[DISPLAY] bochs set_mode ");
+        match &state.backend {
+            Backend::Limine => "limine",
+            Backend::Bochs(_) => "bochs",
+            Backend::VirtioGpu(_) => "virtio-gpu",
+        }
+    };
+    let mut line = crate::FmtBuf::new();
+    line.push_str("[DISPLAY] ");
+    line.push_str(backend_name);
+    line.push_str(" set_mode ");
+    crate::serial_write(line.as_str());
     crate::serial::write_dec(width as u64);
     crate::serial_write("x");
     crate::serial::write_dec(height as u64);
@@ -294,14 +347,21 @@ pub(crate) fn present<R>(
         state.framebuffer.ok_or(DisplayError::Unavailable)?
     };
     let result = copy(&framebuffer);
-    let clipped = rect.and_then(|(rx, ry, rw, rh)| {
+    let clipped = clip_rect(rect, framebuffer);
+    let mut state = STATE.lock();
+    state.backend.present(clipped)?;
+    Ok(result)
+}
+
+fn clip_rect(
+    rect: Option<(u32, u32, u32, u32)>,
+    framebuffer: Framebuffer,
+) -> Option<(u32, u32, u32, u32)> {
+    rect.and_then(|(rx, ry, rw, rh)| {
         let x = rx.min(framebuffer.width);
         let y = ry.min(framebuffer.height);
         let cw = rw.min(framebuffer.width.saturating_sub(x));
         let ch = rh.min(framebuffer.height.saturating_sub(y));
         (cw > 0 && ch > 0).then_some((x, y, cw, ch))
-    });
-    let mut state = STATE.lock();
-    state.backend.present(clipped)?;
-    Ok(result)
+    })
 }

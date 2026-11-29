@@ -98,8 +98,9 @@ Even fast software blits hit MMIO/CPU memory-bandwidth limits on high-DPI full-s
 - [ ] Support double/triple-buffered scanout page flips and vsync/present completion events (`wait_set` integration) instead of synchronous CPU MMIO stalls.
 
 ### G1 — `VirtIO-GPU` 2D Driver & Zero-Copy DMA Scanout
-- [ ] PCI probe (`0x1AF4:0x1050`) and VirtIO-GPU `controlq` / `cursorq` setup using the quarantined DMA model from [OP3](DUNIT_OS_PERFORMANCE_ROADMAP.md#op3--memory-ownership-and-synchronization). *(Requires host QEMU built with `virtio-gpu-pci`/`virtio-vga` for live verification.)*
-- [ ] Implement core 2D commands: `GET_DISPLAY_INFO`, `RESOURCE_CREATE_2D`, `RESOURCE_ATTACH_BACKING` (pin userspace/compositor backing pages directly for DMA — eliminating CPU MMIO `write_volatile` copies), `SET_SCANOUT`, `TRANSFER_TO_HOST_2D` (dirty sub-rectangles only), and `RESOURCE_FLUSH`.
+- [x] PCI probe (`0x1AF4:0x1050`) and VirtIO-GPU `controlq` / `cursorq` setup using the quarantined DMA model from [OP3](DUNIT_OS_PERFORMANCE_ROADMAP.md#op3--memory-ownership-and-synchronization) (`kernel/src/drivers/display/virtio_gpu.rs`, verified live on QEMU `virtio-vga`).
+- [x] Core 2D commands over kernel RAM scanout backing (`GET_DISPLAY_INFO`, `RESOURCE_CREATE_2D`, `RESOURCE_ATTACH_BACKING`, `SET_SCANOUT`, `TRANSFER_TO_HOST_2D` for dirty sub-rectangles, `RESOURCE_FLUSH`, `RESOURCE_UNREF`) behind `DisplayBackend` (`bochs-vbe` fallback preserved).
+- [ ] Pin userspace/compositor backing pages directly for `RESOURCE_ATTACH_BACKING` zero-copy DMA (eliminating the `sys_fb_present` staging copy to kernel RAM scanout).
 - [ ] Implement **`cursorq` hardware cursor** (`UPDATE_CURSOR` / `MOVE_CURSOR`): pointer motion updates scanout directly in hardware with zero compositor frame repaint or pixel readback.
 
 ### G2 — Compositor & `gui-v1` Direct-Scanout / Damage Fast Path
