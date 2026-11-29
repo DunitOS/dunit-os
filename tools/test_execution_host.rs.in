@@ -100,8 +100,10 @@ mod process {
         registry::with_record(ProcessId(2),|p,r| {p.state=ProcessState::Ready;r.state=ProcessState::Ready;Ok(())}).unwrap();
         let mut child_lease=registry::with_record(ProcessId(2),|_,r|execution::Lease::reserve(ProcessId(2),r)).unwrap();
         child_lease.start().unwrap();
-        let cpu_mask = execution::arm_group_cancel(&mut registry::table(), ProcessId(1), -9);
-        assert_eq!(cpu_mask, 1);
+        let target = execution::arm_group_cancel(&mut registry::table(), ProcessId(1), -9);
+        assert_eq!(target.cpu_mask, 1);
+        assert_eq!(target.count, 2);
+        assert!(!target.overflow);
         assert_eq!(execution::group_cancel_code(&registry::table(), ProcessId(2)), Some(-9));
         child_lease.returned();
         drop(child_lease);

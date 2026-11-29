@@ -566,13 +566,14 @@ pub fn kill_process(pid: ProcessId, code: i32) -> Result<bool, ProcessError> {
     let exit = ProcessExit { pid, status: ProcessExitStatus::Exited(code) };
     if let Err(err) = finalization::begin(exit, false) {
         if err == ProcessError::NotRunnable {
-            let cpu_mask = {
+            let target = {
                 let _irq = InterruptGuard::new();
                 let mut table = process_table();
                 execution::arm_group_cancel(&mut table, pid, code)
             };
+            let _ = parking::cancel_waiters(&target.pids[..target.count], target.overflow);
             for cpu in 0..64 {
-                if (cpu_mask & (1u64 << cpu)) != 0 {
+                if (target.cpu_mask & (1u64 << cpu)) != 0 {
                     let _ = crate::cpu::reschedule::request(cpu);
                 }
             }

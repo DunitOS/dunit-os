@@ -56,6 +56,10 @@ pub fn run_parking_smoke() -> bool {
         if !WAIT_QUEUE.lock().changed(checkpoint) {
             return Err(ProcessError::InvalidUserContext);
         }
+        install()?;
+        if parking::cancel_waiters(&[Some(pid)], false) != 1 || is_pid_blocked(pid) || !is_pid_runnable(pid) {
+            return Err(ProcessError::NotRunnable);
+        }
         autoreap_process(pid, "parking-proof-done")?;
         Ok(())
     }

@@ -680,8 +680,10 @@ pub fn init() -> Result<()> {
 
         drop(memfs);
         vfs.mount("/", root.clone())?;
+        vfs.mount("/dev", Arc::new(IrqSafeSpinLock::new(super::devfs::DevFs::new())))?;
         ROOT_MEMFS.set(root).map_err(|_| VfsError::AlreadyExists)?;
         serial_log("[MEMFS] mounted as /\r\n");
+        serial_log("[DEVFS] mounted as /dev\r\n");
 
         *registry = Some(vfs);
     }

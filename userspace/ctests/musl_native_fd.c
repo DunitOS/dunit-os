@@ -4,6 +4,7 @@
 #include <poll.h>
 #include <sys/mman.h>
 #include <sys/select.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <spawn.h>
 #include <time.h>
@@ -28,6 +29,7 @@ int main(int argc,char **argv) {
             char b[5]={0};CHECK(read(0,b,4)==4);CHECK(!strcmp(b,"ping"));CHECK(write(1,"pong",4)==4);return 7;
         }
         if(!strcmp(argv[1],"delay")){struct timespec t={0,50000000};nanosleep(&t,0);CHECK(write(1,"x",1)==1);return 0;}
+        if(!strcmp(argv[1],"sleep-forever")){poll(0,0,10000);return 42;}
     }
     int p[2],q[2]; CHECK(pipe2(p,O_NONBLOCK|O_CLOEXEC)==0);
     CHECK(fcntl(p[0],F_GETFD)==FD_CLOEXEC);CHECK(fcntl(p[0],F_GETFL)&O_NONBLOCK);
@@ -65,5 +67,32 @@ int main(int argc,char **argv) {
     CHECK(pipe(q)==0);CHECK(posix_spawn_file_actions_init(&fa)==0);CHECK(posix_spawn_file_actions_adddup2(&fa,q[1],1)==0);CHECK(posix_spawn_file_actions_addclose(&fa,q[0])==0);
     args[1]="delay";CHECK(posix_spawn(&child,"/app/musl_native_fd",&fa,0,args,0)==0);CHECK(posix_spawn_file_actions_destroy(&fa)==0);CHECK(close(q[1])==0);
     pollfd.fd=q[0];pollfd.events=POLLIN;CHECK(poll(&pollfd,1,1000)==1 && (pollfd.revents&POLLIN));CHECK(read(q[0],b,1)==1 && b[0]=='x');CHECK(close(q[0])==0);CHECK(waitpid(child,&status,0)==child && WEXITSTATUS(status)==0);
-    puts("[NATIVE-FD] flags, shared status, poll sleep/wake, private mmap, spawn pipes PASS");return 0;
+    puts("[NATIVE-FD] flags, shared status, poll sleep/wake, private mmap, spawn pipes PASS");
+
+    int devnull=open("/dev/null",O_WRONLY|O_CREAT|O_TRUNC,0666);CHECK(devnull>=0);CHECK(write(devnull,"discard",7)==7);
+    struct stat st;CHECK(fstat(devnull,&st)==0 && st.st_size==0);CHECK(close(devnull)==0);
+    devnull=open("/dev/null",O_RDONLY);CHECK(devnull>=0);CHECK(read(devnull,b,sizeof b)==0);CHECK(close(devnull)==0);
+    int devzero=open("/dev/zero",O_RDWR);CHECK(devzero>=0);
+    unsigned char zbuf[16];memset(zbuf,0xA5,sizeof zbuf);CHECK(read(devzero,zbuf,sizeof zbuf)==sizeof zbuf);
+    for(size_t i=0;i<sizeof zbuf;i++)CHECK(zbuf[i]==0);CHECK(write(devzero,"zz",2)==2);CHECK(close(devzero)==0);
+    unsigned char r1[32]={0},r2[32]={0},g1[32]={0},g2[32]={0};
+    int devur=open("/dev/urandom",O_RDONLY);CHECK(devur>=0);CHECK(read(devur,r1,sizeof r1)==sizeof r1);CHECK(read(devur,r2,sizeof r2)==sizeof r2);
+    CHECK(memcmp(r1,r2,sizeof r1)!=0);CHECK(close(devur)==0);
+    int devrnd=open("/dev/random",O_RDONLY);CHECK(devrnd>=0);CHECK(read(devrnd,r1,16)==16);CHECK(close(devrnd)==0);
+    CHECK(syscall(101,g1,sizeof g1,0)==(ssize_t)sizeof g1);
+    int devrnd2=open("/dev/urandom",O_RDONLY);CHECK(devrnd2>=0);CHECK(read(devrnd2,g2,sizeof g2)==sizeof g2);CHECK(close(devrnd2)==0);
+    CHECK(memcmp(g1,g2,sizeof g1)!=0);
+    puts("[NATIVE-FD] /dev/{null,zero,urandom} & SYS_GET_RANDOM PASS");
+
+    args[1]="sleep-forever";CHECK(posix_spawn(&child,"/app/musl_native_fd",0,0,args,0)==0);
+    poll(0,0,20);CHECK(clock_gettime(CLOCK_MONOTONIC,&start)==0);
+    for(int tries=0;tries<20;tries++){
+        long kr=syscall(18,(long)child);
+        if(kr>=0 || (errno!=EAGAIN && kr!=-EAGAIN))break;
+        poll(0,0,5);
+    }
+    CHECK(waitpid(child,&status,0)==child);
+    CHECK(clock_gettime(CLOCK_MONOTONIC,&end)==0);
+    CHECK((end.tv_sec-start.tv_sec)*1000000000LL+end.tv_nsec-start.tv_nsec<2000000000LL);
+    puts("[NATIVE-FD] cancel blocked child OK");return 0;
 }

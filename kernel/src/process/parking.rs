@@ -24,9 +24,10 @@ fn capture_block(
             }
         }
         let mut queue = WAIT_QUEUE.lock();
-        let retry = checkpoint
-            .map(|checkpoint| queue.changed(checkpoint))
-            .unwrap_or(false)
+        let retry = record.execution.pending_cancel().is_some()
+            || checkpoint
+                .map(|checkpoint| queue.changed(checkpoint))
+                .unwrap_or(false)
             || deadline
                 .map(|deadline| crate::clock::monotonic_ticks() >= deadline)
                 .unwrap_or(false);
@@ -108,4 +109,16 @@ pub(super) fn wake_entry(entry: WaitEntry, generation: u64) {
     if ready {
         let _ = scheduler::enqueue_ready(entry.entity);
     }
+}
+
+pub(super) fn cancel_waiters(pids: &[Option<ProcessId>], overflow: bool) -> usize {
+    if pids.is_empty() && !overflow {
+        return 0;
+    }
+    wait_queue::wake_matching(
+        &WAIT_QUEUE,
+        |entry| overflow || pids.iter().flatten().any(|pid| *pid == entry.entity),
+        0,
+        wake_entry,
+    )
 }

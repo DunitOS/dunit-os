@@ -1,0 +1,239 @@
+//! Character devices mounted at `/dev` (`/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom`).
+use super::vfs::{
+    DirEntry, FileHandle, FileStat, FileSystem, FileType, OpenFlags, Result, VfsError,
+};
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DevNodeKind {
+    Root,
+    Null,
+    Zero,
+    Random,
+    Urandom,
+}
+
+impl DevNodeKind {
+    fn from_relative(path: &str) -> Option<Self> {
+        match path.trim_matches('/') {
+            "" => Some(Self::Root),
+            "null" => Some(Self::Null),
+            "zero" => Some(Self::Zero),
+            "random" => Some(Self::Random),
+            "urandom" => Some(Self::Urandom),
+            _ => None,
+        }
+    }
+
+    fn file_type(self) -> FileType {
+        match self {
+            Self::Root => FileType::Directory,
+            Self::Null | Self::Zero | Self::Random | Self::Urandom => FileType::Device,
+        }
+    }
+}
+
+struct OpenDevHandle {
+    kind: DevNodeKind,
+    flags: OpenFlags,
+}
+
+/// Virtual character device filesystem providing POSIX standard `/dev` nodes.
+pub struct DevFs {
+    handles: BTreeMap<FileHandle, OpenDevHandle>,
+    next_handle: FileHandle,
+}
+
+impl DevFs {
+    pub fn new() -> Self {
+        Self {
+            handles: BTreeMap::new(),
+            next_handle: 1,
+        }
+    }
+
+    fn alloc_handle(&mut self, kind: DevNodeKind, flags: OpenFlags) -> Result<FileHandle> {
+        let handle = self.next_handle;
+        self.next_handle = self.next_handle.checked_add(1).ok_or(VfsError::IoError)?;
+        self.handles.insert(handle, OpenDevHandle { kind, flags });
+        Ok(handle)
+    }
+
+    fn open_device_node(&mut self, path: &str, flags: OpenFlags) -> Result<FileHandle> {
+        let kind = DevNodeKind::from_relative(path).ok_or(VfsError::NotFound)?;
+        if kind == DevNodeKind::Root {
+            return Err(VfsError::IsADirectory);
+        }
+        if flags.is_exclusive() && flags.create() {
+            return Err(VfsError::AlreadyExists);
+        }
+        self.alloc_handle(kind, flags)
+    }
+
+    fn list_entries() -> [DirEntry; 4] {
+        [
+            DirEntry::new("null", FileType::Device),
+            DirEntry::new("zero", FileType::Device),
+            DirEntry::new("random", FileType::Device),
+            DirEntry::new("urandom", FileType::Device),
+        ]
+    }
+}
+
+impl FileSystem for DevFs {
+    fn cap_open(&mut self, path: &str, flags: OpenFlags) -> Result<FileHandle> {
+        let kind = DevNodeKind::from_relative(path).ok_or(VfsError::NotFound)?;
+        if kind == DevNodeKind::Root {
+            if flags.can_write() || flags.create() || flags.trunc() || flags.append() {
+                return Err(VfsError::IsADirectory);
+            }
+            return self.alloc_handle(kind, flags);
+        }
+        self.open_device_node(path, flags)
+    }
+
+    fn cap_child(&mut self, parent: FileHandle, path: &str, flags: OpenFlags) -> Result<FileHandle> {
+        if !super::file_cap::relative(path) {
+            return Err(VfsError::InvalidPath);
+        }
+        let parent_kind = self
+            .handles
+            .get(&parent)
+            .ok_or(VfsError::InvalidDescriptor)?
+            .kind;
+        if parent_kind != DevNodeKind::Root {
+            return Err(VfsError::NotADirectory);
+        }
+        self.open_device_node(path, flags)
+    }
+
+    fn cap_readdir(&mut self, handle: FileHandle) -> Result<Vec<DirEntry>> {
+        let kind = self
+            .handles
+            .get(&handle)
+            .ok_or(VfsError::InvalidDescriptor)?
+            .kind;
+        if kind != DevNodeKind::Root {
+            return Err(VfsError::NotADirectory);
+        }
+        Ok(Self::list_entries().to_vec())
+    }
+
+    fn open(&mut self, path: &str, flags: OpenFlags) -> Result<FileHandle> {
+        self.open_device_node(path, flags)
+    }
+
+    fn read(&mut self, handle: FileHandle, buf: &mut [u8]) -> Result<usize> {
+        let entry = self.handles.get(&handle).ok_or(VfsError::InvalidDescriptor)?;
+        if !entry.flags.can_read() {
+            return Err(VfsError::PermissionDenied);
+        }
+        match entry.kind {
+            DevNodeKind::Root => Err(VfsError::IsADirectory),
+            DevNodeKind::Null => Ok(0),
+            DevNodeKind::Zero => {
+                buf.fill(0);
+                Ok(buf.len())
+            }
+            DevNodeKind::Random | DevNodeKind::Urandom => {
+                crate::entropy::fill_bytes(buf);
+                Ok(buf.len())
+            }
+        }
+    }
+
+    fn write(&mut self, handle: FileHandle, buf: &[u8]) -> Result<usize> {
+        let entry = self.handles.get(&handle).ok_or(VfsError::InvalidDescriptor)?;
+        if !entry.flags.can_write() {
+            return Err(VfsError::PermissionDenied);
+        }
+        match entry.kind {
+            DevNodeKind::Root => Err(VfsError::IsADirectory),
+            DevNodeKind::Null | DevNodeKind::Zero => Ok(buf.len()),
+            DevNodeKind::Random | DevNodeKind::Urandom => {
+                let sample = buf.len().min(64);
+                if sample > 0 {
+                    crate::entropy::mix_hardware_bytes(&buf[..sample]);
+                }
+                Ok(buf.len())
+            }
+        }
+    }
+
+    fn close(&mut self, handle: FileHandle) -> Result<()> {
+        self.handles
+            .remove(&handle)
+            .map(|_| ())
+            .ok_or(VfsError::InvalidDescriptor)
+    }
+
+    fn readdir(&mut self, path: &str) -> Result<Vec<DirEntry>> {
+        match DevNodeKind::from_relative(path) {
+            Some(DevNodeKind::Root) => Ok(Self::list_entries().to_vec()),
+            Some(_) => Err(VfsError::NotADirectory),
+            None => Err(VfsError::NotFound),
+        }
+    }
+
+    fn readdir_into(&mut self, path: &str, entries: &mut [DirEntry]) -> Result<usize> {
+        match DevNodeKind::from_relative(path) {
+            Some(DevNodeKind::Root) => {
+                let list = Self::list_entries();
+                let count = list.len().min(entries.len());
+                entries[..count].copy_from_slice(&list[..count]);
+                Ok(count)
+            }
+            Some(_) => Err(VfsError::NotADirectory),
+            None => Err(VfsError::NotFound),
+        }
+    }
+
+    fn create(&mut self, path: &str) -> Result<()> {
+        if DevNodeKind::from_relative(path).is_some() {
+            Err(VfsError::AlreadyExists)
+        } else {
+            Err(VfsError::PermissionDenied)
+        }
+    }
+
+    fn mkdir(&mut self, _path: &str) -> Result<()> {
+        Err(VfsError::PermissionDenied)
+    }
+
+    fn remove(&mut self, _path: &str) -> Result<()> {
+        Err(VfsError::PermissionDenied)
+    }
+
+    fn truncate(&mut self, path: &str) -> Result<()> {
+        match DevNodeKind::from_relative(path) {
+            Some(DevNodeKind::Root) => Err(VfsError::IsADirectory),
+            Some(_) => Ok(()),
+            None => Err(VfsError::NotFound),
+        }
+    }
+
+    fn stat(&mut self, path: &str) -> Result<FileStat> {
+        let kind = DevNodeKind::from_relative(path).ok_or(VfsError::NotFound)?;
+        Ok(FileStat {
+            file_type: kind.file_type(),
+            size: 0,
+        })
+    }
+
+    fn seek(&mut self, handle: FileHandle, _offset: i64, _whence: u32) -> Result<u64> {
+        let entry = self.handles.get(&handle).ok_or(VfsError::InvalidDescriptor)?;
+        if entry.kind == DevNodeKind::Root {
+            return Err(VfsError::IsADirectory);
+        }
+        Ok(0)
+    }
+
+    fn stat_handle(&mut self, handle: FileHandle) -> Result<FileStat> {
+        let entry = self.handles.get(&handle).ok_or(VfsError::InvalidDescriptor)?;
+        Ok(FileStat {
+            file_type: entry.kind.file_type(),
+            size: 0,
+        })
+    }
+}

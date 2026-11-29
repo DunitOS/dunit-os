@@ -22,12 +22,24 @@ pub(super) fn group_cancel_code(table: &[ProcessRecord], pid: ProcessId) -> Opti
     table[owner_index].execution.pending_cancel()
 }
 
-pub(super) fn arm_group_cancel(table: &mut [ProcessRecord], pid: ProcessId, code: i32) -> u64 {
+pub(super) struct CancelTarget {
+    pub(super) cpu_mask: u64,
+    pub(super) pids: [Option<ProcessId>; 32],
+    pub(super) count: usize,
+    pub(super) overflow: bool,
+}
+
+pub(super) fn arm_group_cancel(table: &mut [ProcessRecord], pid: ProcessId, code: i32) -> CancelTarget {
+    let mut target = CancelTarget {
+        cpu_mask: 0,
+        pids: [None; 32],
+        count: 0,
+        overflow: false,
+    };
     let Some(index) = process_record_index(table, pid) else {
-        return 0;
+        return target;
     };
     let is_owner = table[index].owner.is_none();
-    let mut cpu_mask = 0u64;
     for record in table.iter_mut() {
         let matches = if is_owner {
             record.pid == pid || record.owner == Some(pid)
@@ -36,14 +48,20 @@ pub(super) fn arm_group_cancel(table: &mut [ProcessRecord], pid: ProcessId, code
         };
         if matches && !record.execution.finalizing() {
             record.execution.request_cancel(code);
+            if target.count < target.pids.len() {
+                target.pids[target.count] = Some(record.pid);
+                target.count += 1;
+            } else {
+                target.overflow = true;
+            }
             if let Some(cpu) = record.execution.active_cpu() {
                 if cpu < 64 {
-                    cpu_mask |= 1u64 << cpu;
+                    target.cpu_mask |= 1u64 << cpu;
                 }
             }
         }
     }
-    cpu_mask
+    target
 }
 
 /// The Arc pins object identity, the ticket grants a single CPU admission.
