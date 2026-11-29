@@ -533,7 +533,7 @@ pub fn reap_process(pid: ProcessId) -> Result<(), ProcessError> {
         (from, retired)
     };
     crate::process::scheduler::remove(pid);
-    if let Some(mut ipc) = crate::ipc::get_ipc_manager() { ipc.clear_messages(pid); }
+    crate::ipc::clear_messages_for_process(pid);
     drop(retired);
     log_process_transition(pid, from, ProcessState::Reaped, "reap");
     Ok(())
@@ -592,8 +592,8 @@ pub fn kill_process(pid: ProcessId, code: i32) -> Result<bool, ProcessError> {
     let (fds, vm) = with_process_mut(pid, |process| {
         Ok((process.take_fd_resources(), process.take_vm_resources()))
     })?;
-    if let Some(mut ipc) = crate::ipc::get_ipc_manager() { ipc.clear_messages(pid); }
     fds.release();
+    crate::ipc::clear_messages_for_process(pid);
     cleanup_owned_threads(pid)?;
     drop(vm);
     finalization::publish(exit)?;
@@ -691,7 +691,7 @@ pub fn wait_for_child(requested_pid: ProcessId) -> Result<WaitRecord, ProcessErr
     let pid = record.pid;
     log_process_transition(pid, record.state, ProcessState::Reaped, "wait");
     crate::process::scheduler::remove(pid);
-    if let Some(mut ipc) = crate::ipc::get_ipc_manager() { ipc.clear_messages(pid); }
+    crate::ipc::clear_messages_for_process(pid);
     if let Some(task) = record.process.take() {
         let fds = { task.lock().take_fd_resources() };
         let closed = fds.release();
@@ -725,7 +725,7 @@ pub fn cleanup_prepared_children(parent_pid: ProcessId) -> usize {
     for record in retired {
         log_process_transition(record.pid, record.state, ProcessState::Reaped, "parent-exit");
         crate::process::scheduler::remove(record.pid);
-        if let Some(mut ipc) = crate::ipc::get_ipc_manager() { ipc.clear_messages(record.pid); }
+        crate::ipc::clear_messages_for_process(record.pid);
         drop(record);
     }
     removed
@@ -742,7 +742,7 @@ pub fn autoreap_process(pid: ProcessId, reason: &str) -> Result<(), ProcessError
     };
     log_process_transition(pid, record.state, ProcessState::Reaped, reason);
     crate::process::scheduler::remove(pid);
-    if let Some(mut ipc) = crate::ipc::get_ipc_manager() { ipc.clear_messages(pid); }
+    crate::ipc::clear_messages_for_process(pid);
     drop(record);
     Ok(())
 }

@@ -117,3 +117,5 @@
 107	SigAltStack
 108	SigPending
 109	SigSuspend
+110	IpcSendFd
+111	IpcReceiveFd

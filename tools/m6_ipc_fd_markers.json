@@ -1,0 +1,17 @@
+{
+  "name": "m6-ipc-fd",
+  "description": "Verify cross-process FD transfer (VFS, Pipe, FD_CLOEXEC, rollback/refcount, legacy refusal) over Dunit IPC",
+  "commands": [
+    {
+      "cmd": "exec /app/ipc_fd_pass",
+      "expect": [
+        "[IPC-FD] Multi-process FD passing over IPC PASS",
+        "[EXEC] /app/ipc_fd_pass returned code=0"
+      ],
+      "forbid": [
+        "FAIL ",
+        "Kernel panic"
+      ]
+    }
+  ]
+}

@@ -135,6 +135,8 @@ pub enum Syscall {
     SigAltStack = 107,
     SigPending = 108,
     SigSuspend = 109,
+    IpcSendFd = 110,
+    IpcReceiveFd = 111,
 }
 
 impl Syscall {
@@ -250,6 +252,8 @@ impl Syscall {
             107 => Some(Syscall::SigAltStack),
             108 => Some(Syscall::SigPending),
             109 => Some(Syscall::SigSuspend),
+            110 => Some(Syscall::IpcSendFd),
+            111 => Some(Syscall::IpcReceiveFd),
             _ => None,
         }
     }
@@ -600,6 +604,8 @@ pub extern "C" fn syscall_handler(
         Syscall::SigAltStack => signal::sys_sig_altstack(arg0 as *const u8, arg1 as *mut u8),
         Syscall::SigPending => signal::sys_sig_pending(arg0 as *mut u8, arg1 as usize),
         Syscall::SigSuspend => signal::sys_sig_suspend(arg0 as *const u8, arg1 as usize),
+        Syscall::IpcSendFd => attached_ipc::send_fds(arg0, arg1, arg2, arg3, arg4, arg5),
+        Syscall::IpcReceiveFd => attached_ipc::receive_fds(arg0, arg1, arg2, arg3, arg4, arg5),
         Syscall::NetQueueOpen => packet::open(arg0, arg1 as *const u8, arg2 as usize),
         Syscall::HandleRead => sys_handle_read(arg0 as u32, arg1 as *mut u8, arg2 as usize),
         Syscall::HandleWrite => sys_handle_write(arg0 as u32, arg1 as *const u8, arg2 as usize),

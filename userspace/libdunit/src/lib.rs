@@ -1236,6 +1236,46 @@ pub fn ipc_recv_handle_blocking(buf:&mut[u8],sender:&mut u32,attachment:&mut u32
     }
 }
 
+pub const IPC_FD_CLOEXEC: usize = 1;
+
+/// Atomically transfer up to 8 open descriptors (`Vfs`, `Pipe`, console/PTY stdio)
+/// alongside a bounded IPC message. Rejects owner-bound descriptors with EOPNOTSUPP.
+pub fn ipc_send_fd(pid: u32, fds: &[u32], data: &[u8], flags: usize) -> isize {
+    syscall6(
+        SYSCALL_IPC_SEND_FD,
+        pid as usize,
+        fds.as_ptr() as usize,
+        fds.len(),
+        data.as_ptr() as usize,
+        data.len(),
+        flags,
+    )
+}
+
+/// Nonblocking receive for IPC messages carrying optional transferred FDs.
+pub fn ipc_recv_fd(
+    data: &mut [u8],
+    sender: &mut u32,
+    fds_out: &mut [u32],
+    fd_count_out: &mut usize,
+    flags: usize,
+) -> isize {
+    let mut cap_and_count = fds_out.len() as u32;
+    let r = syscall6(
+        SYSCALL_IPC_RECEIVE_FD,
+        data.as_mut_ptr() as usize,
+        data.len(),
+        sender as *mut _ as usize,
+        fds_out.as_mut_ptr() as usize,
+        &mut cap_and_count as *mut u32 as usize,
+        flags,
+    );
+    if r >= 0 {
+        *fd_count_out = cap_and_count as usize;
+    }
+    r
+}
+
 pub fn ipc_send(pid: u32, data: &[u8]) -> isize {
     syscall3(
         SYSCALL_SEND_MESSAGE,

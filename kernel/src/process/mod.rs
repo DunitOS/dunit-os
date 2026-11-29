@@ -1357,6 +1357,21 @@ impl FdEntry {
     pub fn pipe(id: u64, write: bool) -> Self { Self::new(FdTarget::Pipe { id, write }, if write { 2 } else { 1 }) }
     pub fn status(&self) -> u32 { self.status.load(Ordering::SeqCst) }
     pub fn set_status(&self, status: u32) { self.status.store(status, Ordering::SeqCst); }
+    pub(crate) fn status_arc(&self) -> Arc<AtomicU32> { self.status.clone() }
+    pub(crate) fn from_transferred(
+        target: FdTarget,
+        status: Arc<AtomicU32>,
+        terminal: Option<Arc<crate::pty::Endpoint>>,
+        cloexec: bool,
+    ) -> Self {
+        Self {
+            target,
+            identity: NEXT_FD_IDENTITY.fetch_add(1, Ordering::Relaxed),
+            cloexec,
+            terminal,
+            status,
+        }
+    }
 }
 
 pub fn allocate_fd(entry: FdEntry) -> Result<ProcessFd, ProcessError> {

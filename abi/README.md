@@ -256,6 +256,14 @@ it; invalid output buffers and insufficient capacity also preserve the message.
 The kernel has no clipboard owner, MIME negotiation or desktop application list.
 See [M7.7 lifetime and scope](../docs/sdk/desktop-transfers.md#clipboard-and-dragdrop).
 
+## Cross-process file descriptor passing (`IpcSendFd` / `IpcReceiveFd`)
+
+Syscalls 110–111 transfer open descriptors (`Vfs`, `Pipe`, console/PTY stdio)
+atomically across processes alongside an IPC message (Dunit equivalent of
+`SCM_RIGHTS`). Owner-bound descriptors (`Packet`, `NetSocket`, `NetService`) are
+explicitly rejected with `EOPNOTSUPP`. Messages carrying attached descriptors
+cannot be drained or stripped by legacy `ReceiveMessage` or `IpcReceiveHandle`.
+
 ## Native Ethernet packet queue
 
 `NetDeviceGrant` (95) inserts a nontransferable device handle into a selected

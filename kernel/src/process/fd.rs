@@ -195,4 +195,45 @@ impl Process {
         self.fd_table.get(&fd)
     }
 
+    /// Install an already-retained transferred descriptor (`IpcReceiveFd`).
+    /// Returns the newly allocated slot plus an optional duplicate VFS fd to
+    /// drop once outside task/process locks if this process already held a ref.
+    pub(crate) fn install_transferred_fd(
+        &mut self,
+        entry: FdEntry,
+    ) -> Result<(ProcessFd, Option<crate::fs::vfs::FileDescriptor>), ProcessError> {
+        let target = entry.target;
+        let fd = self.allocate_fd(entry)?;
+        let extra_vfs_close = match target {
+            FdTarget::Vfs(vfs_fd) => {
+                let refs = self.vfs_fd_refs.entry(vfs_fd).or_insert(0);
+                *refs += 1;
+                if *refs > 1 {
+                    Some(vfs_fd)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        self.fd_wakeup_pending = true;
+        Ok((fd, extra_vfs_close))
+    }
+
+    /// Roll back descriptors allocated by `install_transferred_fd` before
+    /// the IPC message was popped from the queue.
+    pub(crate) fn rollback_transferred_fd(&mut self, fd: ProcessFd) {
+        if let Some(mut entry) = self.fd_table.remove(&fd) {
+            if let FdTarget::Vfs(vfs_fd) = entry.target {
+                if let Some(count) = self.vfs_fd_refs.get_mut(&vfs_fd) {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        self.vfs_fd_refs.remove(&vfs_fd);
+                    }
+                }
+            }
+            let _ = entry.terminal.take();
+        }
+    }
+
 }

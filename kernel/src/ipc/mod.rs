@@ -47,11 +47,38 @@ pub enum MessageType {
     WindowClose { window_id: u32 },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
+pub struct TransferredFd {
+    pub target: crate::process::FdTarget,
+    pub status: alloc::sync::Arc<core::sync::atomic::AtomicU32>,
+    pub terminal: Option<alloc::sync::Arc<crate::pty::Endpoint>>,
+}
+
+pub fn release_transferred_fds(fds: Vec<TransferredFd>) {
+    for item in fds {
+        match item.target {
+            crate::process::FdTarget::Vfs(vfs_fd) => {
+                if let Some(mut vfs) = crate::fs::vfs::get_vfs() {
+                    let _ = vfs.close(vfs_fd);
+                }
+            }
+            crate::process::FdTarget::Pipe { id, write } => {
+                if crate::pipe::release(id, write) {
+                    crate::process::wake_pipe_waiters(id);
+                }
+            }
+            _ => {}
+        }
+        drop(item.terminal);
+    }
+}
+
+#[derive(Clone)]
 pub struct Message {
     sequence: u64,
     pub sender: ProcessId,
     pub attachment: u32,
+    pub fd_attachments: Vec<TransferredFd>,
     pub msg_type: MessageType,
     pub len: usize,
     pub data: [u8; MAX_MESSAGE_SIZE],
@@ -63,6 +90,7 @@ impl Message {
             sequence: 0,
             sender,
             attachment: 0,
+            fd_attachments: Vec::new(),
             msg_type,
             len: 0,
             data: [0; MAX_MESSAGE_SIZE],
@@ -199,8 +227,8 @@ impl IpcManager {
             .unwrap_or(false)
     }
 
-    pub fn clear_messages(&mut self, pid: ProcessId) {
-        self.message_queues.remove(&pid);
+    pub fn clear_messages(&mut self, pid: ProcessId) -> Option<VecDeque<Message>> {
+        self.message_queues.remove(&pid)
     }
 
     pub fn stats(&self) -> IpcStats {
@@ -303,7 +331,7 @@ pub fn recv_bytes_with_sender(
     if queue.is_empty() {
         return Err(IpcError::NoMessage);
     }
-    if queue[0].attachment != 0 {
+    if queue[0].attachment != 0 || !queue[0].fd_attachments.is_empty() {
         return Err(IpcError::AttachmentRequired);
     }
     let len = queue[0].len;
@@ -344,6 +372,52 @@ pub fn send_attached(
         .send_message(target.pid, message)?;
     Ok(()) // caller notifies only after releasing the target task transaction
 }
+pub fn send_fd_attached(
+    sender: ProcessId,
+    target: &mut crate::process::Process,
+    data: &[u8],
+    fd_attachments: Vec<TransferredFd>,
+) -> Result<(), (IpcError, Vec<TransferredFd>)> {
+    if data.is_empty() || data.len() > MAX_MESSAGE_SIZE {
+        return Err((IpcError::MessageTooLarge, fd_attachments));
+    }
+    if matches!(
+        target.state,
+        crate::process::ProcessState::Dead | crate::process::ProcessState::Reaped
+    ) {
+        return Err((IpcError::InvalidTarget, fd_attachments));
+    }
+    let mut manager = match get_ipc_manager() {
+        Some(manager) => manager,
+        None => return Err((IpcError::Unavailable, fd_attachments)),
+    };
+    if !crate::process::process_exists(target.pid) {
+        return Err((IpcError::InvalidTarget, fd_attachments));
+    }
+    if manager
+        .message_queues
+        .get(&target.pid)
+        .is_some_and(|q| q.len() >= MAX_QUEUE_MESSAGES)
+    {
+        return Err((IpcError::QueueFull, fd_attachments));
+    }
+    let mut message = Message::with_data(sender, MessageType::WindowClose { window_id: 0 }, data);
+    message.fd_attachments = fd_attachments;
+    let _ = manager.send_message(target.pid, message);
+    Ok(())
+}
+
+pub fn clear_messages_for_process(pid: ProcessId) {
+    let drained = get_ipc_manager().and_then(|mut ipc| ipc.clear_messages(pid));
+    if let Some(queue) = drained {
+        for msg in queue {
+            if !msg.fd_attachments.is_empty() {
+                release_transferred_fds(msg.fd_attachments);
+            }
+        }
+    }
+}
+
 pub fn peek_attached(pid: ProcessId) -> Result<Message, IpcError> {
     get_ipc_manager()
         .ok_or(IpcError::Unavailable)?

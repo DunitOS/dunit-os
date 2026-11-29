@@ -111,3 +111,5 @@ pub const SYSCALL_SIG_THREAD_KILL: usize = 106;
 pub const SYSCALL_SIG_ALT_STACK: usize = 107;
 pub const SYSCALL_SIG_PENDING: usize = 108;
 pub const SYSCALL_SIG_SUSPEND: usize = 109;
+pub const SYSCALL_IPC_SEND_FD: usize = 110;
+pub const SYSCALL_IPC_RECEIVE_FD: usize = 111;
