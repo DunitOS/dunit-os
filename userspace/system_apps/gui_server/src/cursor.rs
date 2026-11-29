@@ -123,6 +123,29 @@ pub fn draw_cursor(
         }
     }
 }
+
+/// Convert the bounded cursor bitmap to top-left ARGB8888 pixels (`<= 64x64`)
+/// for hardware cursor upload (`VirtIO-GPU cursorq`).
+pub fn to_argb_bounded(cursor: &Cursor, colors: [u32; 2]) -> (Vec<u32>, u32, u32) {
+    let w = cursor.width.min(64);
+    let h = if cursor.width == 0 {
+        0
+    } else {
+        (cursor.pixels.len() / cursor.width).min(64)
+    };
+    let mut out = alloc::vec![0u32; w * h];
+    for ry in 0..h {
+        for rx in 0..w {
+            let px = cursor.pixels[ry * cursor.width + rx];
+            out[ry * w + rx] = match px {
+                1 => colors[0] | 0xFF00_0000,
+                2 => colors[1] | 0xFF00_0000,
+                _ => 0,
+            };
+        }
+    }
+    (out, w as u32, h as u32)
+}
 #[cfg(test)]
 #[path = "damage_plan.rs"]
 mod damage_plan;

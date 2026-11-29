@@ -1134,6 +1134,18 @@ impl Process {
         }
     }
 
+    pub(crate) fn pin_shared_frames(&self, handle: Handle) -> Result<(u64, Vec<usize>), HandleError> {
+        let entry = self.handle_table.require(handle, RIGHT_READ)?;
+        let HandleObject::SharedFrames { id } = entry.object else {
+            return Err(HandleError::WrongType);
+        };
+        let mut objects = SHARED_VM_OBJECTS.lock();
+        let object = objects.get_mut(&id).ok_or(HandleError::BadHandle)?;
+        object.refs = object.refs.checked_add(1).ok_or(HandleError::TooLarge)?;
+        let pages = object.frames.iter().map(|frame| frame.as_usize()).collect();
+        Ok((id, pages))
+    }
+
     /// Validate authority and copy the target; delivery happens after this borrow.
     fn signal_target(&self, handle: Handle) -> Result<ProcessId, HandleError> {
         let entry = self.handle_table.require(handle, RIGHT_SIGNAL)?;
@@ -1311,6 +1323,8 @@ pub enum FdTarget {
     NetService { token: u64 },
     /// Owner-bound persistent wait-set descriptor (`WaitSetCreate`/`epoll`).
     WaitSet { id: u64 },
+    /// Pollable/WaitSet-ready display present completion fence.
+    DisplayFence { seq: u64 },
 }
 
 impl FdTarget {
@@ -1321,6 +1335,7 @@ impl FdTarget {
                 | Self::NetSocket { .. }
                 | Self::NetService { .. }
                 | Self::WaitSet { .. }
+                | Self::DisplayFence { .. }
         )
     }
 }
@@ -1385,6 +1400,12 @@ impl FdEntry {
 
 pub fn allocate_fd(entry: FdEntry) -> Result<ProcessFd, ProcessError> {
     with_current_process_mut(|process| process.allocate_fd(entry)).ok_or(ProcessError::NoCurrentProcess)?
+}
+
+pub(crate) fn unpin_shared_frames(ids: &[u64]) {
+    for &id in ids {
+        shared_vm_release(id, 1);
+    }
 }
 
 pub fn open_vfs_fd(vfs_fd: crate::fs::vfs::FileDescriptor) -> Result<ProcessFd, ProcessError> {

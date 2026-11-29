@@ -608,9 +608,11 @@ pub(super) fn handle_client_payload(
 
 pub(super) fn refresh_client(server:&Server,c:&mut ClientState) {
     let old=c.buffers.frame.map(|f|f.commit);
-    if !c.buffers.sync(server,c.conn,c.surface) {
-        libdunit::println("gui_server: FAIL committed image binding");
-        c.buf_ptr=core::ptr::null();c.buf_size=0;return;
+    if let Err(reason) = c.buffers.sync(server, c.conn, c.surface) {
+        libdunit::println(&alloc::format!("gui_server: FAIL committed image binding ({})", reason));
+        c.buf_ptr = core::ptr::null();
+        c.buf_size = 0;
+        return;
     }
     (c.buf_ptr,c.buf_size)=c.buffers.image();
     if let Some(frame)=c.buffers.frame {

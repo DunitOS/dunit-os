@@ -272,6 +272,21 @@ level-triggered, edge-triggered (`1<<31`), and one-shot (`1<<30`) registrations
 plus atomic signal mask swap during wait (`epoll_create1`, `epoll_ctl`,
 `epoll_wait`, `epoll_pwait`).
 
+## Hardware Cursor & Zero-Copy Shared Scanout
+
+Syscalls 115–117 are `DISPLAY_MASTER`-gated operations on the active display lease:
+- `DisplaySetCursor(argb_ptr, width, height, hot_x, hot_y)` uploads an ARGB
+  hardware cursor image (up to 64x64) via `VirtIO-GPU cursorq` (`EOPNOTSUPP` on
+  `bochs-vbe`/Limine). Passing null/`0x0` hides the hardware cursor.
+- `DisplayMoveCursor(x, y, visible)` updates hardware cursor position
+  and visibility via `cursorq` with zero compositor repaint (`EOPNOTSUPP` on
+  software scanout backends).
+- `DisplayPresentShared(shared_handle, width, height, rects_ptr, rect_count, fence_fd_out)`
+  pins the caller's `SharedFrames` backing directly for zero-copy
+  `RESOURCE_ATTACH_BACKING` + page-flip `SET_SCANOUT` + dirty
+  `TRANSFER_TO_HOST_2D`/`RESOURCE_FLUSH`, optionally returning a poll/WaitSet-ready
+  completion fence FD (`EOPNOTSUPP` when the active backend lacks GPU DMA).
+
 ## Native Ethernet packet queue
 
 `NetDeviceGrant` (95) inserts a nontransferable device handle into a selected

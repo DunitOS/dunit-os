@@ -69,7 +69,9 @@ impl Process {
                     FdCleanup::CloseWaitSet(id)
                 }
             }
-            FdTarget::Stdin | FdTarget::Stdout | FdTarget::Stderr => FdCleanup::None,
+            FdTarget::Stdin | FdTarget::Stdout | FdTarget::Stderr | FdTarget::DisplayFence { .. } => {
+                FdCleanup::None
+            }
         }
     }
 
@@ -79,8 +81,14 @@ impl Process {
                 *self.vfs_fd_refs.entry(vfs_fd).or_insert(0) += 1;
             }
             FdTarget::Pipe { id, write } => crate::pipe::retain(id, write),
-            FdTarget::Stdin | FdTarget::Stdout | FdTarget::Stderr | FdTarget::Packet { .. }
-            | FdTarget::NetSocket { .. } | FdTarget::NetService { .. } | FdTarget::WaitSet { .. } => {}
+            FdTarget::Stdin
+            | FdTarget::Stdout
+            | FdTarget::Stderr
+            | FdTarget::Packet { .. }
+            | FdTarget::NetSocket { .. }
+            | FdTarget::NetService { .. }
+            | FdTarget::WaitSet { .. }
+            | FdTarget::DisplayFence { .. } => {}
         }
     }
 

@@ -29,6 +29,7 @@ mod damage_plan;
 mod damage_runtime;
 use protocol_runtime::*;
 mod cursor;
+mod gpu_scanout;
 mod drawing;
 use drawing::*;
 mod composite;
@@ -227,8 +228,11 @@ fn run_desktop_session(
         ));
     }
 
+    let mut scanout = gpu_scanout::Scanout::new(bw, bh, theme.desktop);
     let mut back: Vec<u32> = Vec::new();
-    back.resize(bw * bh, theme.desktop);
+    if scanout.shared_back_handle().is_none() {
+        back.resize(bw * bh, theme.desktop);
+    }
 
     // Desktop wallpaper: loaded + pre-scaled once (XRGB8888, framebuffer-sized).
     // Path comes from `[desktop] wallpaper`; absent/invalid → gradient fallback.
@@ -1435,88 +1439,112 @@ fn run_desktop_session(
             ||(menu_closed_at!=0&&animation_now.saturating_sub(menu_closed_at)<damage_duration as u64)
             ||animation::progress(animation_now,ws_switch_tick,damage_duration,lua_ease_out)<255
             ||desktop_tracks.animating(animation_now)||desktop_motion::changed(&workspace_damage_view,bw,bh);
+        scanout.sync_cursor(&shell.cursor, skin.cursor_colors());
+        let cursor_wanted = !pointer_modes.hidden();
+        scanout.move_cursor(mx, my, cursor_wanted);
+        let sw_cursor = cursor_wanted && !scanout.hw_cursor_active();
+        let overlay_open = menu_open || menu_was_open || qs_open || switcher.active || !notifs.is_empty() || transfers.active().is_some();
         let perf_compose = performance.begin_compose();
-        let composition=damage_cache.compose(damage_runtime::Context{
-            wins:&wins,z:&z,focused,workspace:current_ws,mouse:(mx,my),logical_mouse:(wx,wy),cursor_visible:!pointer_modes.hidden(),now:animation_now,
-            duration:damage_duration,epoch:scene_epoch,theme:&theme,layout:&ly,skin:&skin,effects:&fx,
-            shell:&shell,window_effects:&effects,blocked:damage_blocked,
-            trace: damage_trace,
-            widgets:(wg.enabled,widget_seconds,desktop_widget_stats.memory_used_percent(),desktop_widget_stats.live_processes()),
-            notif_sig,
-            notif_blockers:&notif_blockers,
-        },clients,&mut back,bw,bh,&mut performance);
-        let full = matches!(composition, damage_runtime::Composition::Full);
-        performance.composition(!full,damage_blocked);
-        if full {
-            desktop_painter::paint(desktop_painter::Context {
-                back: &mut back,
-                bw,
-                bh,
-                fb: &fb,
-                wallpaper: wallpaper.as_deref(),
-                theme: &theme,
-                ly: &ly,
-                skin: &skin,
-                fx: &fx,
-                font: font.as_ref(),
-                apps: &apps,
-                app_icons: &app_icons,
-                logo: logo.as_ref(),
-                wins: &wins,
-                z: &z,
-                focused,
-                current_ws,
-                ins: &ins,
-                effects: &mut effects,
-                shell: &mut shell,
-                blur_a: &mut blur_a,
-                blur_b: &mut blur_b,
-                blur_cache: &mut blur_cache,
-                scene_epoch,
-                win_backing: &mut win_backing,
-                argb_blit_logged,
-                animation_now,
-                clock_valid: animation_clock.is_some(),
-                anim_duration_ms,
-                lua_ease_out,
-                ws_switch_tick,
-                desktop_tracks: &desktop_tracks,
-                workspace_layer: &mut workspace_layer,
-                widgets_enabled: wg.enabled,
-                desk_widgets: &desk_widgets,
-                desktop_widget_stats,
-                desktop_widget_stats_valid,
-                mx,
-                my,
-                wx,
-                wy,
-                cursor_visible: !pointer_modes.hidden(),
-                menu_open,
-                menu_was_open: &mut menu_was_open,
-                menu_anim_tick: &mut menu_anim_tick,
-                menu_closed_at: &mut menu_closed_at,
-                menu_sel,
-                menu_entries: &menu_entries,
-                menu_ly,
-                menu_org,
-                menu_view,
-                switcher: &switcher,
-                quicksettings_enabled: quicksettings.enabled,
-                qs_open,
-                qs_edge,
-                qs_applet,
-                notifs: &mut notifs,
-                notifications: &notifications,
-                notify_st_done,
-                notify_expired_logged: &mut notify_expired_logged,
-                transfers,
-                performance: &mut performance,
-                desktop_ready_announced: &mut desktop_ready_announced,
-                cursor_rect: &mut damage_cache.cursor_rect,
-                cursor_under: &mut damage_cache.cursor_under,
-            });
-            damage_cache.mark_cursor(mx, my, !pointer_modes.hidden());
-        }
+        let direct = scanout.try_direct_scanout(
+            bw, bh, damage_blocked, overlay_open,
+            &wins, &z, current_ws, clients, &effects,
+            animation_now, &theme, &fx, damage_duration,
+            &mut damage_cache,
+        );
+        let shared_back_handle = scanout.shared_back_handle();
+        let composition = if direct {
+            if !desktop_ready_announced {
+                libdunit::println("gui_server: desktop ready");
+                desktop_ready_announced = true;
+            }
+            damage_runtime::Composition::Idle
+        } else {
+            let back_slice = scanout.back_mut(&mut back);
+            let comp = damage_cache.compose(damage_runtime::Context{
+                wins:&wins,z:&z,focused,workspace:current_ws,mouse:(mx,my),logical_mouse:(wx,wy),cursor_visible:sw_cursor,now:animation_now,
+                duration:damage_duration,epoch:scene_epoch,theme:&theme,layout:&ly,skin:&skin,effects:&fx,
+                shell:&shell,window_effects:&effects,blocked:damage_blocked,
+                trace: damage_trace,
+                widgets:(wg.enabled,widget_seconds,desktop_widget_stats.memory_used_percent(),desktop_widget_stats.live_processes()),
+                notif_sig,
+                notif_blockers:&notif_blockers,
+                shared_back_handle,
+            },clients,back_slice,bw,bh,&mut performance);
+            let full = matches!(comp, damage_runtime::Composition::Full);
+            performance.composition(!full,damage_blocked);
+            if full {
+                desktop_painter::paint(desktop_painter::Context {
+                    back: back_slice,
+                    shared_back_handle,
+                    bw,
+                    bh,
+                    fb: &fb,
+                    wallpaper: wallpaper.as_deref(),
+                    theme: &theme,
+                    ly: &ly,
+                    skin: &skin,
+                    fx: &fx,
+                    font: font.as_ref(),
+                    apps: &apps,
+                    app_icons: &app_icons,
+                    logo: logo.as_ref(),
+                    wins: &wins,
+                    z: &z,
+                    focused,
+                    current_ws,
+                    ins: &ins,
+                    effects: &mut effects,
+                    shell: &mut shell,
+                    blur_a: &mut blur_a,
+                    blur_b: &mut blur_b,
+                    blur_cache: &mut blur_cache,
+                    scene_epoch,
+                    win_backing: &mut win_backing,
+                    argb_blit_logged,
+                    animation_now,
+                    clock_valid: animation_clock.is_some(),
+                    anim_duration_ms,
+                    lua_ease_out,
+                    ws_switch_tick,
+                    desktop_tracks: &desktop_tracks,
+                    workspace_layer: &mut workspace_layer,
+                    widgets_enabled: wg.enabled,
+                    desk_widgets: &desk_widgets,
+                    desktop_widget_stats,
+                    desktop_widget_stats_valid,
+                    mx,
+                    my,
+                    wx,
+                    wy,
+                    cursor_visible: sw_cursor,
+                    menu_open,
+                    menu_was_open: &mut menu_was_open,
+                    menu_anim_tick: &mut menu_anim_tick,
+                    menu_closed_at: &mut menu_closed_at,
+                    menu_sel,
+                    menu_entries: &menu_entries,
+                    menu_ly,
+                    menu_org,
+                    menu_view,
+                    switcher: &switcher,
+                    quicksettings_enabled: quicksettings.enabled,
+                    qs_open,
+                    qs_edge,
+                    qs_applet,
+                    notifs: &mut notifs,
+                    notifications: &notifications,
+                    notify_st_done,
+                    notify_expired_logged: &mut notify_expired_logged,
+                    transfers,
+                    performance: &mut performance,
+                    desktop_ready_announced: &mut desktop_ready_announced,
+                    cursor_rect: &mut damage_cache.cursor_rect,
+                    cursor_under: &mut damage_cache.cursor_under,
+                });
+                damage_cache.mark_cursor(mx, my, sw_cursor);
+            }
+            comp
+        };
         performance.finish_compose(perf_compose);
         for c in clients.iter_mut(){c.dirty=None;c.buffers.copied=0;}
         let perf_done = performance.stamp();

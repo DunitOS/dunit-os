@@ -45,6 +45,35 @@ trait DisplayBackend {
     fn query_modes(&self, framebuffer: Option<Framebuffer>, out: &mut [Mode]) -> usize;
     fn set_mode(&mut self, width: u32, height: u32) -> Result<Framebuffer, DisplayError>;
     fn present(&mut self, rect: Option<(u32, u32, u32, u32)>) -> Result<(), DisplayError>;
+    fn set_cursor(
+        &mut self,
+        _pixels: &[u32],
+        _width: u32,
+        _height: u32,
+        _hot_x: i32,
+        _hot_y: i32,
+    ) -> Result<(), DisplayError> {
+        Err(DisplayError::Unsupported)
+    }
+    fn move_cursor(&mut self, _x: i32, _y: i32, _visible: bool) -> Result<(), DisplayError> {
+        Err(DisplayError::Unsupported)
+    }
+    fn present_shared(
+        &mut self,
+        _shared_id: u64,
+        _pages: &[usize],
+        _width: u32,
+        _height: u32,
+        _rects: &[(u32, u32, u32, u32)],
+    ) -> Result<(u64, bool, alloc::vec::Vec<u64>), DisplayError> {
+        Err(DisplayError::Unsupported)
+    }
+    fn release_shared_slots(&mut self) -> alloc::vec::Vec<u64> {
+        alloc::vec::Vec::new()
+    }
+    fn fence_completed(&self, _seq: u64) -> bool {
+        true
+    }
 }
 
 enum Backend {
@@ -91,6 +120,57 @@ impl DisplayBackend for Backend {
             Backend::Limine => Ok(()),
             Backend::Bochs(device) => device.present(rect),
             Backend::VirtioGpu(device) => device.present(rect),
+        }
+    }
+
+    fn set_cursor(
+        &mut self,
+        pixels: &[u32],
+        width: u32,
+        height: u32,
+        hot_x: i32,
+        hot_y: i32,
+    ) -> Result<(), DisplayError> {
+        match self {
+            Backend::VirtioGpu(device) => device.set_cursor(pixels, width, height, hot_x, hot_y),
+            _ => Err(DisplayError::Unsupported),
+        }
+    }
+
+    fn move_cursor(&mut self, x: i32, y: i32, visible: bool) -> Result<(), DisplayError> {
+        match self {
+            Backend::VirtioGpu(device) => device.move_cursor(x, y, visible),
+            _ => Err(DisplayError::Unsupported),
+        }
+    }
+
+    fn present_shared(
+        &mut self,
+        shared_id: u64,
+        pages: &[usize],
+        width: u32,
+        height: u32,
+        rects: &[(u32, u32, u32, u32)],
+    ) -> Result<(u64, bool, alloc::vec::Vec<u64>), DisplayError> {
+        match self {
+            Backend::VirtioGpu(device) => {
+                device.present_shared(shared_id, pages, width, height, rects)
+            }
+            _ => Err(DisplayError::Unsupported),
+        }
+    }
+
+    fn release_shared_slots(&mut self) -> alloc::vec::Vec<u64> {
+        match self {
+            Backend::VirtioGpu(device) => device.release_shared_slots(),
+            _ => alloc::vec::Vec::new(),
+        }
+    }
+
+    fn fence_completed(&self, seq: u64) -> bool {
+        match self {
+            Backend::VirtioGpu(device) => device.fence_completed(seq),
+            _ => true,
         }
     }
 }
@@ -208,13 +288,23 @@ pub fn try_acquire(pid: u64) -> bool {
 }
 
 pub fn release(pid: u64) {
-    let _access = ACCESS.lock();
-    let mut state = STATE.lock();
-    if pid != 0 && state.owner == pid {
-        state.leases -= 1;
-        if state.leases == 0 {
-            state.owner = 0;
+    let retired = {
+        let _access = ACCESS.lock();
+        let mut state = STATE.lock();
+        if pid != 0 && state.owner == pid {
+            state.leases -= 1;
+            if state.leases == 0 {
+                state.owner = 0;
+                state.backend.release_shared_slots()
+            } else {
+                alloc::vec::Vec::new()
+            }
+        } else {
+            alloc::vec::Vec::new()
         }
+    };
+    if !retired.is_empty() {
+        crate::process::unpin_shared_frames(&retired);
     }
 }
 
@@ -290,13 +380,14 @@ pub fn query_modes(out: &mut [Mode]) -> usize {
 pub fn set_mode(pid: u64, width: u32, height: u32) -> Result<(), DisplayError> {
     // Mask PS/2 only for programming/publication. The callback cannot wait on
     // an IRQ, task or VM owner. No serial output runs inside this scope.
-    let backend_name = {
+    let (backend_name, retired) = {
         let _access = ACCESS.lock();
         let mut state = STATE.lock();
         let _irq = InterruptGuard::new();
         if pid == 0 || state.owner != pid {
             return Err(DisplayError::AccessDenied);
         }
+        let retired = state.backend.release_shared_slots();
         let result = state.backend.set_mode(width, height);
         match result {
             Ok(framebuffer) => {
@@ -308,16 +399,34 @@ pub fn set_mode(pid: u64, width: u32, height: u32) -> Result<(), DisplayError> {
                 // device mapping, refuse all pixel access until a valid modeset.
                 state.framebuffer = None;
                 crate::input::set_mouse_bounds(0, 0);
+                drop(state);
+                drop(_access);
+                if !retired.is_empty() {
+                    crate::process::unpin_shared_frames(&retired);
+                }
                 return Err(DisplayError::DeviceLost);
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                drop(state);
+                drop(_access);
+                if !retired.is_empty() {
+                    crate::process::unpin_shared_frames(&retired);
+                }
+                return Err(error);
+            }
         }
-        match &state.backend {
-            Backend::Limine => "limine",
-            Backend::Bochs(_) => "bochs",
-            Backend::VirtioGpu(_) => "virtio-gpu",
-        }
+        (
+            match &state.backend {
+                Backend::Limine => "limine",
+                Backend::Bochs(_) => "bochs",
+                Backend::VirtioGpu(_) => "virtio-gpu",
+            },
+            retired,
+        )
     };
+    if !retired.is_empty() {
+        crate::process::unpin_shared_frames(&retired);
+    }
     let mut line = crate::FmtBuf::new();
     line.push_str("[DISPLAY] ");
     line.push_str(backend_name);
@@ -351,6 +460,53 @@ pub(crate) fn present<R>(
     let mut state = STATE.lock();
     state.backend.present(clipped)?;
     Ok(result)
+}
+
+pub(crate) fn set_cursor(
+    pid: u64,
+    pixels: &[u32],
+    width: u32,
+    height: u32,
+    hot_x: i32,
+    hot_y: i32,
+) -> Result<(), DisplayError> {
+    let _access = ACCESS.lock();
+    let mut state = STATE.lock();
+    if pid == 0 || state.owner != pid {
+        return Err(DisplayError::AccessDenied);
+    }
+    state.backend.set_cursor(pixels, width, height, hot_x, hot_y)
+}
+
+pub(crate) fn move_cursor(pid: u64, x: i32, y: i32, visible: bool) -> Result<(), DisplayError> {
+    let _access = ACCESS.lock();
+    let mut state = STATE.lock();
+    if pid == 0 || state.owner != pid {
+        return Err(DisplayError::AccessDenied);
+    }
+    state.backend.move_cursor(x, y, visible)
+}
+
+pub(crate) fn present_shared(
+    pid: u64,
+    shared_id: u64,
+    pages: &[usize],
+    width: u32,
+    height: u32,
+    rects: &[(u32, u32, u32, u32)],
+) -> Result<(u64, bool, alloc::vec::Vec<u64>), DisplayError> {
+    let _access = ACCESS.lock();
+    let mut state = STATE.lock();
+    if pid == 0 || state.owner != pid {
+        return Err(DisplayError::AccessDenied);
+    }
+    state
+        .backend
+        .present_shared(shared_id, pages, width, height, rects)
+}
+
+pub(crate) fn fence_completed(seq: u64) -> bool {
+    STATE.lock().backend.fence_completed(seq)
 }
 
 fn clip_rect(

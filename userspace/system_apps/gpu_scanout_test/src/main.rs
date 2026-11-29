@@ -1,0 +1,160 @@
+#![no_std]
+#![no_main]
+
+use core::panic::PanicInfo;
+use libdunit::wait_set::{self, Event, Interest, INFINITE, READ};
+
+#[panic_handler]
+fn panic(_: &PanicInfo) -> ! {
+    fail("panic")
+}
+
+fn fail(reason: &str) -> ! {
+    libdunit::print("[GPU-SCANOUT] FAIL ");
+    libdunit::println(reason);
+    libdunit::exit(1)
+}
+
+fn require(ok: bool, reason: &str) {
+    if !ok {
+        fail(reason);
+    }
+}
+
+fn create_and_map_shared(bytes: usize) -> (u32, usize) {
+    let h = libdunit::handle_create_shared(bytes);
+    require(h > 0, "handle_create_shared");
+    let handle = h as u32;
+    let addr = libdunit::handle_map(handle, 0, bytes);
+    require(addr > 0, "handle_map");
+    (handle, addr as usize)
+}
+
+fn wait_fence(fence_fd: u32, token: u64) {
+    let interests = [Interest::descriptor(fence_fd, READ, token)];
+    let mut events = [Event::default(); 1];
+    match wait_set::wait(&interests, &mut events, INFINITE) {
+        Ok(1) => {
+            require(
+                events[0].token == token && (events[0].events & READ) != 0,
+                "fence wait event",
+            );
+        }
+        _ => fail("wait_set fence wait"),
+    }
+    require(libdunit::close(fence_fd as usize) == 0, "close fence_fd");
+}
+
+#[no_mangle]
+pub extern "C" fn _start(argc: usize, argv: *const *const u8, envp: *const *const u8) -> ! {
+    libdunit::init_runtime(argc, argv, envp);
+
+    let disp = libdunit::handle_display_acquire();
+    require(disp > 0, "handle_display_acquire");
+    let disp_handle = disp as u32;
+
+    let mut fb = libdunit::FbInfo {
+        addr: 0,
+        width: 0,
+        height: 0,
+        pitch: 0,
+    };
+    require(libdunit::get_framebuffer(&mut fb), "get_framebuffer");
+    require(fb.width >= 64 && fb.height >= 64, "framebuffer dimensions");
+
+    // Validation checks on both GPU and fallback backends.
+    let bad_cursor = [0u32; 4];
+    let rc_oversize = libdunit::display_set_cursor(&bad_cursor, 65, 65, 0, 0);
+    require(
+        rc_oversize == libdunit::EINVAL || rc_oversize == libdunit::EOPNOTSUPP,
+        "oversized cursor rejection",
+    );
+    let rc_bad_handle = libdunit::display_present_shared(999_999, fb.width, fb.height, &[], None);
+    require(
+        rc_bad_handle == libdunit::EBADF || rc_bad_handle == libdunit::EINVAL,
+        "invalid shared handle rejection",
+    );
+    libdunit::println("[GPU-SCANOUT] validation OK");
+
+    // Probe cursorq hardware cursor (16x16 ARGB).
+    let mut cursor_pixels = [0u32; 16 * 16];
+    for y in 0..16 {
+        for x in 0..16 {
+            cursor_pixels[y * 16 + x] = if x == 0 || y == 0 { 0xffff_ffff } else { 0xff11_2233 };
+        }
+    }
+    let cursor_rc = libdunit::display_set_cursor(&cursor_pixels, 16, 16, 1, 1);
+    let gpu_expected = match cursor_rc {
+        0 => {
+            require(libdunit::display_move_cursor(96, 80, true) == 0, "move_cursor show");
+            require(libdunit::display_move_cursor(120, 100, false) == 0, "move_cursor hide");
+            libdunit::println("[GPU-SCANOUT] hw_cursor OK");
+            true
+        }
+        e if e == libdunit::EOPNOTSUPP => {
+            require(
+                libdunit::display_move_cursor(10, 10, true) == libdunit::EOPNOTSUPP,
+                "move_cursor fallback",
+            );
+            libdunit::println("[GPU-SCANOUT] hw_cursor fallback EOPNOTSUPP OK");
+            false
+        }
+        _ => fail("display_set_cursor"),
+    };
+
+    // Double-buffered SharedFrames zero-copy page flip + dirty rect + WaitSet fence.
+    let pixels = (fb.width as usize).saturating_mul(fb.height as usize);
+    let bytes = pixels.saturating_mul(4);
+    let (h_a, addr_a) = create_and_map_shared(bytes);
+    let (h_b, addr_b) = create_and_map_shared(bytes);
+
+    unsafe {
+        let slice_a = core::slice::from_raw_parts_mut(addr_a as *mut u32, pixels);
+        slice_a.fill(0xff10_2030);
+        let slice_b = core::slice::from_raw_parts_mut(addr_b as *mut u32, pixels);
+        slice_b.fill(0xff20_4060);
+    }
+
+    let mut fence_a = 0u32;
+    let present_a = libdunit::display_present_shared(
+        h_a,
+        fb.width,
+        fb.height,
+        &[[0, 0, fb.width, fb.height]],
+        Some(&mut fence_a),
+    );
+    if gpu_expected {
+        require(present_a == 0, "present_shared A");
+        require(fence_a > 0, "fence A fd");
+        wait_fence(fence_a, 0xA1);
+
+        let mut fence_b = 0u32;
+        let present_b = libdunit::display_present_shared(
+            h_b,
+            fb.width,
+            fb.height,
+            &[[16, 16, 48, 48]],
+            Some(&mut fence_b),
+        );
+        require(present_b == 0, "present_shared B flip");
+        require(fence_b > 0, "fence B fd");
+        wait_fence(fence_b, 0xB2);
+
+        require(
+            libdunit::display_present_shared(h_a, fb.width, fb.height, &[[0, 0, 32, 32]], None)
+                == 0,
+            "present_shared A flip back",
+        );
+        libdunit::println("[GPU-SCANOUT] shared_flip OK");
+    } else {
+        require(present_a == libdunit::EOPNOTSUPP, "present_shared fallback");
+        libdunit::println("[GPU-SCANOUT] shared_flip fallback EOPNOTSUPP OK");
+    }
+
+    require(libdunit::shared_buffer::release(h_a, addr_a, bytes) == 0, "release A");
+    require(libdunit::shared_buffer::release(h_b, addr_b, bytes) == 0, "release B");
+    require(libdunit::handle_close(disp_handle) == 0, "close display lease");
+
+    libdunit::println("[GPU-SCANOUT] OK");
+    libdunit::exit(0)
+}

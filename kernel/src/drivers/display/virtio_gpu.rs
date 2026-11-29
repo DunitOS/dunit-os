@@ -59,10 +59,17 @@ const VIRTIO_GPU_CMD_SET_SCANOUT: u32 = 0x0103;
 const VIRTIO_GPU_CMD_RESOURCE_FLUSH: u32 = 0x0104;
 const VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D: u32 = 0x0105;
 const VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING: u32 = 0x0106;
+const VIRTIO_GPU_CMD_UPDATE_CURSOR: u32 = 0x0300;
+const VIRTIO_GPU_CMD_MOVE_CURSOR: u32 = 0x0301;
 const VIRTIO_GPU_RESP_OK_NODATA: u32 = 0x1100;
 const VIRTIO_GPU_RESP_OK_DISPLAY_INFO: u32 = 0x1101;
 
+const VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM: u32 = 1;
 const VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM: u32 = 2;
+const CURSOR_DIM: u32 = 64;
+const MAX_SHARED_SLOTS: usize = 3;
+const BACKING_DMA_PAGES: usize = 24;
+const CURSOR_DMA_PAGES: usize = 4;
 const MAX_SCANOUTS: usize = 16;
 const DEFAULT_MAX_W: u32 = 1920;
 const DEFAULT_MAX_H: u32 = 1080;
@@ -183,6 +190,50 @@ struct CmdResourceAttachBacking {
     addr: u64,
     length: u32,
     padding: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CmdAttachHdr {
+    hdr: CtrlHdr,
+    resource_id: u32,
+    nr_entries: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MemEntry {
+    addr: u64,
+    length: u32,
+    padding: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CursorPos {
+    scanout_id: u32,
+    x: u32,
+    y: u32,
+    padding: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CmdUpdateCursor {
+    hdr: CtrlHdr,
+    pos: CursorPos,
+    resource_id: u32,
+    hot_x: u32,
+    hot_y: u32,
+    padding: u32,
+}
+
+#[derive(Clone, Copy)]
+struct SharedSlot {
+    resource_id: u32,
+    shared_id: u64,
+    width: u32,
+    height: u32,
 }
 
 struct MmioSlice {
@@ -354,13 +405,22 @@ pub struct VirtioGpu {
     queues: [Virtq; 2],
     cmd_dma: DmaRegion,
     fb_dma: DmaRegion,
+    cursor_dma: DmaRegion,
+    backing_dma: DmaRegion,
     budget_px: u32,
     cur_w: u32,
     cur_h: u32,
     max_w: u32,
     max_h: u32,
+    kernel_resource_id: u32,
     active_resource_id: u32,
     next_resource_id: u32,
+    cursor_resource_id: u32,
+    cursor_hot_x: u32,
+    cursor_hot_y: u32,
+    shared_slots: alloc::vec::Vec<SharedSlot>,
+    fence_seq: u64,
+    completed_fence: u64,
     failed: bool,
 }
 
@@ -422,6 +482,8 @@ impl VirtioGpu {
         let controlq = setup_queue(&common, &notify, caps.notify.notify_off_multiplier, 0)?;
         let cursorq = setup_queue(&common, &notify, caps.notify.notify_off_multiplier, 1)?;
         let cmd_dma = DmaRegion::allocate(1)?;
+        let cursor_dma = DmaRegion::allocate(CURSOR_DMA_PAGES)?;
+        let backing_dma = DmaRegion::allocate(BACKING_DMA_PAGES)?;
 
         // Target up to 1920x1080 (or boot dimensions if larger) for modesets.
         let target_px = (boot.width as u64 * boot.height as u64)
@@ -455,19 +517,30 @@ impl VirtioGpu {
             queues: [controlq, cursorq],
             cmd_dma,
             fb_dma,
+            cursor_dma,
+            backing_dma,
             budget_px,
             cur_w: boot.width,
             cur_h: boot.height,
             max_w: boot.width.max(DEFAULT_MAX_W).min(ABS_MAX_W),
             max_h: boot.height.max(DEFAULT_MAX_H).min(ABS_MAX_H),
+            kernel_resource_id: 1,
             active_resource_id: 1,
             next_resource_id: 2,
+            cursor_resource_id: 0,
+            cursor_hot_x: 0,
+            cursor_hot_y: 0,
+            shared_slots: alloc::vec::Vec::new(),
+            fence_seq: 0,
+            completed_fence: 0,
             failed: false,
         };
         gpu.queues[0].publish();
         gpu.queues[1].publish();
         gpu.cmd_dma.publish();
         gpu.fb_dma.publish();
+        gpu.cursor_dma.publish();
+        gpu.backing_dma.publish();
 
         if let Some(info) = gpu.get_display_info() {
             if info.enabled != 0 && info.r.width > 0 && info.r.height > 0 {
@@ -553,12 +626,13 @@ impl VirtioGpu {
 
         let new_id = self.next_resource_id;
         self.next_resource_id = self.next_resource_id.wrapping_add(1).max(1);
-        let old_id = self.active_resource_id;
+        let old_id = self.kernel_resource_id;
 
         if self.activate_scanout(new_id, width, height).is_err() {
             self.quarantine();
             return Err(DisplayError::DeviceLost);
         }
+        self.kernel_resource_id = new_id;
         self.active_resource_id = new_id;
         self.cur_w = width;
         self.cur_h = height;
@@ -573,9 +647,60 @@ impl VirtioGpu {
         Ok(())
     }
 
+    pub fn release_shared_slots(&mut self) -> alloc::vec::Vec<u64> {
+        let mut retired = alloc::vec::Vec::new();
+        if self.active_resource_id != self.kernel_resource_id && !self.failed {
+            let full = GpuRect {
+                x: 0,
+                y: 0,
+                width: self.cur_w,
+                height: self.cur_h,
+            };
+            let scanout = CmdSetScanout {
+                hdr: CtrlHdr::new(VIRTIO_GPU_CMD_SET_SCANOUT),
+                r: full,
+                scanout_id: 0,
+                resource_id: self.kernel_resource_id,
+            };
+            let _ = self.submit_nodata(&scanout);
+            self.active_resource_id = self.kernel_resource_id;
+        }
+        for slot in core::mem::take(&mut self.shared_slots) {
+            if !self.failed {
+                let unref = CmdResourceUnref {
+                    hdr: CtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_UNREF),
+                    resource_id: slot.resource_id,
+                    padding: 0,
+                };
+                let _ = self.submit_nodata(&unref);
+            }
+            retired.push(slot.shared_id);
+        }
+        retired
+    }
+
     pub fn present(&mut self, rect: Option<(u32, u32, u32, u32)>) -> Result<(), DisplayError> {
         if self.failed {
             return Err(DisplayError::DeviceLost);
+        }
+        if self.active_resource_id != self.kernel_resource_id {
+            let full = GpuRect {
+                x: 0,
+                y: 0,
+                width: self.cur_w,
+                height: self.cur_h,
+            };
+            let scanout = CmdSetScanout {
+                hdr: CtrlHdr::new(VIRTIO_GPU_CMD_SET_SCANOUT),
+                r: full,
+                scanout_id: 0,
+                resource_id: self.kernel_resource_id,
+            };
+            if self.submit_nodata(&scanout).is_err() {
+                self.quarantine();
+                return Err(DisplayError::DeviceLost);
+            }
+            self.active_resource_id = self.kernel_resource_id;
         }
         let (x, y, w, h) = match rect {
             Some((rx, ry, rw, rh)) => {
@@ -601,7 +726,7 @@ impl VirtioGpu {
             hdr: CtrlHdr::new(VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D),
             r,
             offset,
-            resource_id: self.active_resource_id,
+            resource_id: self.kernel_resource_id,
             padding: 0,
         };
         if self.submit_nodata(&transfer).is_err() {
@@ -611,7 +736,7 @@ impl VirtioGpu {
         let flush = CmdResourceFlush {
             hdr: CtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_FLUSH),
             r,
-            resource_id: self.active_resource_id,
+            resource_id: self.kernel_resource_id,
             padding: 0,
         };
         if self.submit_nodata(&flush).is_err() {
@@ -619,6 +744,442 @@ impl VirtioGpu {
             return Err(DisplayError::DeviceLost);
         }
         Ok(())
+    }
+
+    pub fn set_cursor(
+        &mut self,
+        pixels: &[u32],
+        width: u32,
+        height: u32,
+        hot_x: i32,
+        hot_y: i32,
+    ) -> Result<(), DisplayError> {
+        if self.failed {
+            return Err(DisplayError::DeviceLost);
+        }
+        if width == 0 || height == 0 || pixels.is_empty() {
+            self.cursor_hot_x = 0;
+            self.cursor_hot_y = 0;
+            if self.cursor_resource_id != 0 {
+                let cmd = CmdUpdateCursor {
+                    hdr: CtrlHdr::new(VIRTIO_GPU_CMD_UPDATE_CURSOR),
+                    pos: CursorPos::default(),
+                    resource_id: 0,
+                    hot_x: 0,
+                    hot_y: 0,
+                    padding: 0,
+                };
+                self.submit_cursor_cmd(&cmd)?;
+            }
+            return Ok(());
+        }
+        if width > CURSOR_DIM || height > CURSOR_DIM || pixels.len() < (width as usize) * (height as usize) {
+            return Err(DisplayError::InvalidMode);
+        }
+        if self.cursor_resource_id == 0 {
+            let rid = self.next_resource_id;
+            self.next_resource_id = self.next_resource_id.wrapping_add(1).max(1);
+            let create = CmdResourceCreate2d {
+                hdr: CtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_CREATE_2D),
+                resource_id: rid,
+                format: VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM,
+                width: CURSOR_DIM,
+                height: CURSOR_DIM,
+            };
+            self.submit_nodata(&create)?;
+            let attach = CmdResourceAttachBacking {
+                hdr: CtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING),
+                resource_id: rid,
+                nr_entries: 1,
+                addr: self.cursor_dma.phys as u64,
+                length: CURSOR_DIM * CURSOR_DIM * 4,
+                padding: 0,
+            };
+            self.submit_nodata(&attach)?;
+            self.cursor_resource_id = rid;
+        }
+        unsafe {
+            core::ptr::write_bytes(self.cursor_dma.virt as *mut u8, 0, (CURSOR_DIM * CURSOR_DIM * 4) as usize);
+            let dst = self.cursor_dma.virt as *mut u32;
+            for row in 0..height as usize {
+                let src_off = row * width as usize;
+                let dst_off = row * CURSOR_DIM as usize;
+                for col in 0..width as usize {
+                    core::ptr::write_volatile(dst.add(dst_off + col), pixels[src_off + col]);
+                }
+            }
+        }
+        let full = GpuRect {
+            x: 0,
+            y: 0,
+            width: CURSOR_DIM,
+            height: CURSOR_DIM,
+        };
+        let transfer = CmdTransferToHost2d {
+            hdr: CtrlHdr::new(VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D),
+            r: full,
+            offset: 0,
+            resource_id: self.cursor_resource_id,
+            padding: 0,
+        };
+        self.submit_nodata(&transfer)?;
+        self.cursor_hot_x = hot_x.clamp(0, CURSOR_DIM as i32 - 1) as u32;
+        self.cursor_hot_y = hot_y.clamp(0, CURSOR_DIM as i32 - 1) as u32;
+        let cmd = CmdUpdateCursor {
+            hdr: CtrlHdr::new(VIRTIO_GPU_CMD_UPDATE_CURSOR),
+            pos: CursorPos::default(),
+            resource_id: self.cursor_resource_id,
+            hot_x: self.cursor_hot_x,
+            hot_y: self.cursor_hot_y,
+            padding: 0,
+        };
+        self.submit_cursor_cmd(&cmd)
+    }
+
+    pub fn move_cursor(&mut self, x: i32, y: i32, visible: bool) -> Result<(), DisplayError> {
+        if self.failed {
+            return Err(DisplayError::DeviceLost);
+        }
+        let resource_id = if visible { self.cursor_resource_id } else { 0 };
+        let cmd = CmdUpdateCursor {
+            hdr: CtrlHdr::new(VIRTIO_GPU_CMD_MOVE_CURSOR),
+            pos: CursorPos {
+                scanout_id: 0,
+                x: x.clamp(0, self.cur_w as i32) as u32,
+                y: y.clamp(0, self.cur_h as i32) as u32,
+                padding: 0,
+            },
+            resource_id,
+            hot_x: self.cursor_hot_x,
+            hot_y: self.cursor_hot_y,
+            padding: 0,
+        };
+        self.submit_cursor_cmd(&cmd)
+    }
+
+    /// Zero-copy present from a pinned `SharedFrames` backing.
+    /// Returns `(fence_seq, keep_pin, evicted_shared_ids)`.
+    pub fn present_shared(
+        &mut self,
+        shared_id: u64,
+        pages: &[usize],
+        width: u32,
+        height: u32,
+        rects: &[(u32, u32, u32, u32)],
+    ) -> Result<(u64, bool, alloc::vec::Vec<u64>), DisplayError> {
+        if self.failed {
+            return Err(DisplayError::DeviceLost);
+        }
+        if width != self.cur_w || height != self.cur_h {
+            return Err(DisplayError::InvalidMode);
+        }
+        let needed_bytes = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|px| px.checked_mul(4))
+            .ok_or(DisplayError::InvalidMode)?;
+        if pages.len() * 4096 < needed_bytes {
+            return Err(DisplayError::InvalidMode);
+        }
+
+        let mut evicted = alloc::vec::Vec::new();
+        let (res_id, keep_pin) = if let Some(pos) = self
+            .shared_slots
+            .iter()
+            .position(|s| s.shared_id == shared_id && s.width == width && s.height == height)
+        {
+            let slot = self.shared_slots.remove(pos);
+            self.shared_slots.push(slot);
+            (slot.resource_id, false)
+        } else {
+            if self.shared_slots.len() >= MAX_SHARED_SLOTS {
+                let old = self.shared_slots.remove(0);
+                if self.active_resource_id == old.resource_id {
+                    let full = GpuRect {
+                        x: 0,
+                        y: 0,
+                        width: self.cur_w,
+                        height: self.cur_h,
+                    };
+                    let scanout = CmdSetScanout {
+                        hdr: CtrlHdr::new(VIRTIO_GPU_CMD_SET_SCANOUT),
+                        r: full,
+                        scanout_id: 0,
+                        resource_id: self.kernel_resource_id,
+                    };
+                    let _ = self.submit_nodata(&scanout);
+                    self.active_resource_id = self.kernel_resource_id;
+                }
+                let unref = CmdResourceUnref {
+                    hdr: CtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_UNREF),
+                    resource_id: old.resource_id,
+                    padding: 0,
+                };
+                let _ = self.submit_nodata(&unref);
+                evicted.push(old.shared_id);
+            }
+            let rid = self.next_resource_id;
+            self.next_resource_id = self.next_resource_id.wrapping_add(1).max(1);
+            let create = CmdResourceCreate2d {
+                hdr: CtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_CREATE_2D),
+                resource_id: rid,
+                format: VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM,
+                width,
+                height,
+            };
+            if self.submit_nodata(&create).is_err() {
+                self.quarantine();
+                return Err(DisplayError::DeviceLost);
+            }
+            if self
+                .submit_attach_backing_pages(rid, pages, needed_bytes)
+                .is_err()
+            {
+                let unref = CmdResourceUnref {
+                    hdr: CtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_UNREF),
+                    resource_id: rid,
+                    padding: 0,
+                };
+                let _ = self.submit_nodata(&unref);
+                return Err(DisplayError::Io);
+            }
+            self.shared_slots.push(SharedSlot {
+                resource_id: rid,
+                shared_id,
+                width,
+                height,
+            });
+            (rid, true)
+        };
+
+        if self.active_resource_id != res_id {
+            let full = GpuRect {
+                x: 0,
+                y: 0,
+                width: self.cur_w,
+                height: self.cur_h,
+            };
+            let scanout = CmdSetScanout {
+                hdr: CtrlHdr::new(VIRTIO_GPU_CMD_SET_SCANOUT),
+                r: full,
+                scanout_id: 0,
+                resource_id: res_id,
+            };
+            if self.submit_nodata(&scanout).is_err() {
+                self.quarantine();
+                return Err(DisplayError::DeviceLost);
+            }
+            self.active_resource_id = res_id;
+        }
+
+        let default_full = [(0u32, 0u32, self.cur_w, self.cur_h)];
+        let slice = if rects.is_empty() { &default_full[..] } else { rects };
+        for &(rx, ry, rw, rh) in slice {
+            let cx = rx.min(self.cur_w);
+            let cy = ry.min(self.cur_h);
+            let cw = rw.min(self.cur_w.saturating_sub(cx));
+            let ch = rh.min(self.cur_h.saturating_sub(cy));
+            if cw == 0 || ch == 0 {
+                continue;
+            }
+            let r = GpuRect {
+                x: cx,
+                y: cy,
+                width: cw,
+                height: ch,
+            };
+            let offset = ((cy as u64) * (self.cur_w as u64) + (cx as u64)) * 4;
+            let transfer = CmdTransferToHost2d {
+                hdr: CtrlHdr::new(VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D),
+                r,
+                offset,
+                resource_id: res_id,
+                padding: 0,
+            };
+            if self.submit_nodata(&transfer).is_err() {
+                self.quarantine();
+                return Err(DisplayError::DeviceLost);
+            }
+            let flush = CmdResourceFlush {
+                hdr: CtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_FLUSH),
+                r,
+                resource_id: res_id,
+                padding: 0,
+            };
+            if self.submit_nodata(&flush).is_err() {
+                self.quarantine();
+                return Err(DisplayError::DeviceLost);
+            }
+        }
+
+        self.fence_seq = self.fence_seq.saturating_add(1);
+        self.completed_fence = self.fence_seq;
+        Ok((self.fence_seq, keep_pin, evicted))
+    }
+
+    pub fn fence_completed(&self, seq: u64) -> bool {
+        !self.failed && self.completed_fence >= seq
+    }
+
+    fn submit_attach_backing_pages(
+        &mut self,
+        resource_id: u32,
+        pages: &[usize],
+        mut remaining: usize,
+    ) -> Result<(), DisplayError> {
+        let mut entries: usize = 0;
+        let max_entries = (BACKING_DMA_PAGES * 4096) / core::mem::size_of::<MemEntry>();
+        let dst = self.backing_dma.virt as *mut MemEntry;
+        let mut run_addr: Option<u64> = None;
+        let mut run_len: u32 = 0;
+
+        for &phys in pages {
+            if remaining == 0 {
+                break;
+            }
+            let chunk = remaining.min(4096) as u32;
+            remaining -= chunk as usize;
+            let addr = phys as u64;
+            match run_addr {
+                Some(base) if base + run_len as u64 == addr && run_len.checked_add(chunk).is_some() => {
+                    run_len += chunk;
+                }
+                Some(base) => {
+                    if entries >= max_entries {
+                        return Err(DisplayError::InvalidMode);
+                    }
+                    unsafe {
+                        core::ptr::write_volatile(
+                            dst.add(entries),
+                            MemEntry {
+                                addr: base,
+                                length: run_len,
+                                padding: 0,
+                            },
+                        );
+                    }
+                    entries += 1;
+                    run_addr = Some(addr);
+                    run_len = chunk;
+                }
+                None => {
+                    run_addr = Some(addr);
+                    run_len = chunk;
+                }
+            }
+        }
+        if let Some(base) = run_addr {
+            if entries >= max_entries {
+                return Err(DisplayError::InvalidMode);
+            }
+            unsafe {
+                core::ptr::write_volatile(
+                    dst.add(entries),
+                    MemEntry {
+                        addr: base,
+                        length: run_len,
+                        padding: 0,
+                    },
+                );
+            }
+            entries += 1;
+        }
+        if entries == 0 {
+            return Err(DisplayError::InvalidMode);
+        }
+
+        let req = CmdAttachHdr {
+            hdr: CtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING),
+            resource_id,
+            nr_entries: entries as u32,
+        };
+        let req_size = core::mem::size_of::<CmdAttachHdr>();
+        let entries_bytes = entries * core::mem::size_of::<MemEntry>();
+        let resp_offset = 64usize;
+        let resp_size = core::mem::size_of::<CtrlHdr>();
+
+        unsafe {
+            core::ptr::write_volatile(self.cmd_dma.virt as *mut CmdAttachHdr, req);
+            core::ptr::write_bytes((self.cmd_dma.virt + resp_offset) as *mut u8, 0, resp_size);
+
+            let q = &mut self.queues[0];
+            write_desc(q.desc_virt(), 0, self.cmd_dma.phys as u64, req_size as u32, VRING_DESC_F_NEXT, 1);
+            write_desc(q.desc_virt(), 1, self.backing_dma.phys as u64, entries_bytes as u32, VRING_DESC_F_NEXT, 2);
+            write_desc(
+                q.desc_virt(),
+                2,
+                (self.cmd_dma.phys + resp_offset) as u64,
+                resp_size as u32,
+                VRING_DESC_F_WRITE,
+                0,
+            );
+
+            let avail = q.avail_virt();
+            let ring_slot = (q.avail_idx as usize) % q.size;
+            core::ptr::write_volatile((avail + 4 + ring_slot * 2) as *mut u16, 0);
+            q.avail_idx = q.avail_idx.wrapping_add(1);
+            fence(Ordering::Release);
+            core::ptr::write_volatile((avail + 2) as *mut u16, q.avail_idx);
+            fence(Ordering::SeqCst);
+            self.notify.write_u16(q.notify_offset, q.index);
+
+            let used = q.used_virt();
+            let mut spins = 0usize;
+            while core::ptr::read_volatile((used + 2) as *const u16) == q.used_idx
+                && spins < TIMEOUT_SPINS
+            {
+                core::hint::spin_loop();
+                spins += 1;
+            }
+            if core::ptr::read_volatile((used + 2) as *const u16) == q.used_idx {
+                return Err(DisplayError::DeviceLost);
+            }
+            fence(Ordering::Acquire);
+            q.used_idx = q.used_idx.wrapping_add(1);
+            let resp = core::ptr::read_volatile((self.cmd_dma.virt + resp_offset) as *const CtrlHdr);
+            if resp.cmd_type == VIRTIO_GPU_RESP_OK_NODATA {
+                Ok(())
+            } else {
+                Err(DisplayError::Io)
+            }
+        }
+    }
+
+    fn submit_cursor_cmd(&mut self, req: &CmdUpdateCursor) -> Result<(), DisplayError> {
+        if self.failed {
+            return Err(DisplayError::DeviceLost);
+        }
+        let req_size = core::mem::size_of::<CmdUpdateCursor>();
+        let offset = 256usize;
+        let virt = self.cmd_dma.virt + offset;
+        let phys = (self.cmd_dma.phys + offset) as u64;
+        unsafe {
+            core::ptr::write_volatile(virt as *mut CmdUpdateCursor, *req);
+            let q = &mut self.queues[1];
+            write_desc(q.desc_virt(), 0, phys, req_size as u32, 0, 0);
+            let avail = q.avail_virt();
+            let ring_slot = (q.avail_idx as usize) % q.size;
+            core::ptr::write_volatile((avail + 4 + ring_slot * 2) as *mut u16, 0);
+            q.avail_idx = q.avail_idx.wrapping_add(1);
+            fence(Ordering::Release);
+            core::ptr::write_volatile((avail + 2) as *mut u16, q.avail_idx);
+            fence(Ordering::SeqCst);
+            self.notify.write_u16(q.notify_offset, q.index);
+
+            let used = q.used_virt();
+            let mut spins = 0usize;
+            while core::ptr::read_volatile((used + 2) as *const u16) == q.used_idx
+                && spins < TIMEOUT_SPINS
+            {
+                core::hint::spin_loop();
+                spins += 1;
+            }
+            if core::ptr::read_volatile((used + 2) as *const u16) == q.used_idx {
+                return Err(DisplayError::DeviceLost);
+            }
+            fence(Ordering::Acquire);
+            q.used_idx = q.used_idx.wrapping_add(1);
+            Ok(())
+        }
     }
 
     fn copy_boot_pixels(&self, boot: Framebuffer) {

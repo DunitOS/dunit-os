@@ -122,3 +122,6 @@
 112	WaitSetCreate
 113	WaitSetCtl
 114	WaitSetPoll
+115	DisplaySetCursor
+116	DisplayMoveCursor
+117	DisplayPresentShared

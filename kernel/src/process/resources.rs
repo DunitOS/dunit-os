@@ -49,7 +49,11 @@ impl FdResources {
                 FdTarget::WaitSet { id } => {
                     crate::wait_set::destroy(id);
                 }
-                FdTarget::Vfs(_) | FdTarget::Stdin | FdTarget::Stdout | FdTarget::Stderr => {}
+                FdTarget::Vfs(_)
+                | FdTarget::Stdin
+                | FdTarget::Stdout
+                | FdTarget::Stderr
+                | FdTarget::DisplayFence { .. } => {}
             }
         }
         // One VFS reference per distinct description, irrespective of dup count.

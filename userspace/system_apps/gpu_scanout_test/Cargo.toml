@@ -1,0 +1,11 @@
+[package]
+name = "gpu_scanout_test"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+libdunit = { path = "../../libdunit" }
+
+[[bin]]
+name = "gpu_scanout_test"
+path = "src/main.rs"

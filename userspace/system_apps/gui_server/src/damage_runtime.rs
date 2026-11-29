@@ -75,6 +75,7 @@ pub struct Context<'a> {
     pub widgets: (bool, u64, u32, u64),
     pub notif_sig: u64,
     pub notif_blockers: &'a [Rect],
+    pub shared_back_handle: Option<u32>,
 }
 
 fn to_rect(r: (i32, i32, usize, usize)) -> Rect {
@@ -94,14 +95,25 @@ fn rect_contains(outer: Rect, inner: Rect) -> bool {
 }
 
 fn present_rect(
+    shared_back_handle: Option<u32>,
     back: &[u32],
     bw: usize,
+    bh: usize,
     r: Rect,
     scratch: &mut Vec<u32>,
     performance: &mut crate::performance::Profiler,
 ) -> bool {
     if r.w == 0 || r.h == 0 || r.x < 0 || r.y < 0 {
         return true;
+    }
+    if let Some(handle) = shared_back_handle {
+        let perf_present = performance.stamp();
+        let rect = [[r.x as u32, r.y as u32, r.w, r.h]];
+        let res = libdunit::display_present_shared(handle, bw as u32, bh as u32, &rect, None);
+        performance.present(perf_present, (r.w as u64) * (r.h as u64));
+        if res == 0 {
+            return true;
+        }
     }
     scratch.clear();
     for y in r.y as usize..r.y as usize + r.h as usize {
@@ -119,6 +131,10 @@ fn present_rect(
 }
 
 impl Cache {
+    pub fn invalidate(&mut self) {
+        self.previous = None;
+        self.cursor_ready = false;
+    }
     pub fn new() -> Self {
         Self {
             previous: None,
@@ -312,14 +328,14 @@ impl Cache {
                         h: (y1 - y0) as u32,
                     };
                     if union.w * union.h <= (a.w * a.h + b.w * b.h) * 2 {
-                        present_rect(back, bw, union, &mut self.present, performance)
+                        present_rect(c.shared_back_handle, back, bw, bh, union, &mut self.present, performance)
                     } else {
-                        present_rect(back, bw, a, &mut self.present, performance)
-                            && present_rect(back, bw, b, &mut self.present, performance)
+                        present_rect(c.shared_back_handle, back, bw, bh, a, &mut self.present, performance)
+                            && present_rect(c.shared_back_handle, back, bw, bh, b, &mut self.present, performance)
                     }
                 }
                 (Some(r), None) | (None, Some(r)) => {
-                    present_rect(back, bw, r, &mut self.present, performance)
+                    present_rect(c.shared_back_handle, back, bw, bh, r, &mut self.present, performance)
                 }
                 (None, None) => true,
             };
@@ -392,7 +408,7 @@ impl Cache {
             self.cursor_under.clear();
         }
         for copy in &p.copies {
-            if !present_rect(back, bw, copy.destination, &mut self.present, performance) {
+            if !present_rect(c.shared_back_handle, back, bw, bh, copy.destination, &mut self.present, performance) {
                 self.cursor_ready = false;
                 return Composition::Full;
             }
@@ -403,7 +419,7 @@ impl Cache {
                 .flatten()
             {
                 if !p.copies.iter().any(|cp| rect_contains(cp.destination, r))
-                    && !present_rect(back, bw, r, &mut self.present, performance)
+                    && !present_rect(c.shared_back_handle, back, bw, bh, r, &mut self.present, performance)
                 {
                     self.cursor_ready = false;
                     return Composition::Full;

@@ -116,3 +116,6 @@ pub const SYSCALL_IPC_RECEIVE_FD: usize = 111;
 pub const SYSCALL_WAIT_SET_CREATE: usize = 112;
 pub const SYSCALL_WAIT_SET_CTL: usize = 113;
 pub const SYSCALL_WAIT_SET_POLL: usize = 114;
+pub const SYSCALL_DISPLAY_SET_CURSOR: usize = 115;
+pub const SYSCALL_DISPLAY_MOVE_CURSOR: usize = 116;
+pub const SYSCALL_DISPLAY_PRESENT_SHARED: usize = 117;

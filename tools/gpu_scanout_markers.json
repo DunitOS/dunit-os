@@ -1,0 +1,48 @@
+{
+  "description": "VirtIO-GPU cursorq hardware cursor, zero-copy SharedFrames page-flip scanout, dirty rects, and WaitSet completion fence verification under QEMU virtio-vga.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "vga": "virtio-vga",
+    "cmd": [
+      "exec /app/gpu_scanout_test"
+    ]
+  },
+  "required": [
+    {
+      "marker": "[DISPLAY] backend: virtio-gpu",
+      "claim": "VirtIO-GPU backend initialized under QEMU virtio-vga",
+      "source": "kernel/src/drivers/display/mod.rs"
+    },
+    {
+      "marker": "[GPU-SCANOUT] validation OK",
+      "claim": "oversized cursor and invalid shared handle rejected properly",
+      "source": "userspace/system_apps/gpu_scanout_test/src/main.rs"
+    },
+    {
+      "marker": "[GPU-SCANOUT] hw_cursor OK",
+      "claim": "VirtIO-GPU cursorq UPDATE_CURSOR and MOVE_CURSOR succeeded",
+      "source": "kernel/src/drivers/display/virtio_gpu.rs"
+    },
+    {
+      "marker": "[GPU-SCANOUT] shared_flip OK",
+      "claim": "zero-copy SharedFrames page-flip with WaitSet fence completion and unpin cleanup succeeded",
+      "source": "kernel/src/drivers/display/virtio_gpu.rs"
+    },
+    {
+      "marker": "[GPU-SCANOUT] OK",
+      "claim": "all GPU scanout assertions completed",
+      "source": "userspace/system_apps/gpu_scanout_test/src/main.rs"
+    },
+    {
+      "marker": "[EXEC] /app/gpu_scanout_test returned code=0",
+      "claim": "gpu_scanout_test exited cleanly with status 0",
+      "source": "userspace/system_apps/gpu_scanout_test/src/main.rs"
+    }
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[VIRTIO-GPU] device offline",
+    "[DISPLAY] backend: bochs-vbe",
+    "[GPU-SCANOUT] FAIL"
+  ]
+}

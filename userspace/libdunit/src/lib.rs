@@ -1086,6 +1086,63 @@ pub fn fb_present(src: &[u8], width: u32, height: u32, x: u32, y: u32) -> isize 
     )
 }
 
+pub fn display_set_cursor(
+    argb: &[u32],
+    width: u32,
+    height: u32,
+    hot_x: i32,
+    hot_y: i32,
+) -> isize {
+    syscall5(
+        SYSCALL_DISPLAY_SET_CURSOR,
+        if argb.is_empty() {
+            0
+        } else {
+            argb.as_ptr() as usize
+        },
+        width as usize,
+        height as usize,
+        hot_x as isize as usize,
+        hot_y as isize as usize,
+    )
+}
+
+pub fn display_move_cursor(x: i32, y: i32, visible: bool) -> isize {
+    syscall3(
+        SYSCALL_DISPLAY_MOVE_CURSOR,
+        x as isize as usize,
+        y as isize as usize,
+        usize::from(visible),
+    )
+}
+
+/// Zero-copy present from a `Handle::SharedFrames` buffer (`[x, y, w, h]` rects).
+/// Returns 0 on success or `EOPNOTSUPP` when the backend lacks GPU DMA scanout.
+pub fn display_present_shared(
+    shared_handle: u32,
+    width: u32,
+    height: u32,
+    rects: &[[u32; 4]],
+    fence_fd_out: Option<&mut u32>,
+) -> isize {
+    syscall6(
+        SYSCALL_DISPLAY_PRESENT_SHARED,
+        shared_handle as usize,
+        width as usize,
+        height as usize,
+        if rects.is_empty() {
+            0
+        } else {
+            rects.as_ptr() as usize
+        },
+        rects.len(),
+        match fence_fd_out {
+            Some(out) => out as *mut u32 as usize,
+            None => 0,
+        },
+    )
+}
+
 /// Просит ядро переключить разрешение scanout на `w`×`h`. Только владелец
 /// дисплея (compositor). Возвращает 0 при успехе; EOPNOTSUPP (-95), когда
 /// активный бэкенд не умеет менять режим (фиксированный фреймбуфер Limine/GOP);

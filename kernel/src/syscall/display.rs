@@ -283,3 +283,130 @@ pub(super) fn sys_set_video_mode(width: u32, height: u32) -> i64 {
         .map(|()| 0)
         .unwrap_or_else(display_errno)
 }
+
+pub(super) fn sys_display_set_cursor(
+    argb_ptr: *const u32,
+    width: u32,
+    height: u32,
+    hot_x: i32,
+    hot_y: i32,
+) -> i64 {
+    let pid = match caller_pid() {
+        Ok(pid) => pid,
+        Err(error) => return error,
+    };
+    if argb_ptr.is_null() || width == 0 || height == 0 {
+        return driver::set_cursor(pid, &[], 0, 0, 0, 0)
+            .map(|()| 0)
+            .unwrap_or_else(display_errno);
+    }
+    if width > 64 || height > 64 {
+        return EINVAL;
+    }
+    let byte_len = (width as usize) * (height as usize) * 4;
+    let raw = match copy_buffer_from_user(argb_ptr as *const u8, byte_len) {
+        Ok(b) => b,
+        Err(e) => return e,
+    };
+    let mut pixels = alloc::vec::Vec::with_capacity((width as usize) * (height as usize));
+    for chunk in raw.chunks_exact(4) {
+        pixels.push(u32::from_le_bytes(chunk.try_into().unwrap()));
+    }
+    driver::set_cursor(pid, &pixels, width, height, hot_x, hot_y)
+        .map(|()| 0)
+        .unwrap_or_else(display_errno)
+}
+
+pub(super) fn sys_display_move_cursor(x: i32, y: i32, visible: u32) -> i64 {
+    if visible > 1 {
+        return EINVAL;
+    }
+    let pid = match caller_pid() {
+        Ok(pid) => pid,
+        Err(error) => return error,
+    };
+    driver::move_cursor(pid, x, y, visible != 0)
+        .map(|()| 0)
+        .unwrap_or_else(display_errno)
+}
+
+pub(super) fn sys_display_present_shared(
+    shared_handle: u32,
+    width: u32,
+    height: u32,
+    rects_ptr: *const u32,
+    rect_count: u32,
+    fence_fd_out: *mut u32,
+) -> i64 {
+    if rect_count > 16 {
+        return EINVAL;
+    }
+    let pid = match caller_pid() {
+        Ok(pid) => pid,
+        Err(error) => return error,
+    };
+    if pid == 0 || driver::owner() != pid {
+        return EACCES;
+    }
+    if !fence_fd_out.is_null() {
+        if let Err(e) = validate_user_mapping(fence_fd_out as u64, 4, true) {
+            return e;
+        }
+    }
+    let mut rects = alloc::vec::Vec::new();
+    if rect_count > 0 {
+        let raw = match copy_buffer_from_user(rects_ptr as *const u8, (rect_count as usize) * 16) {
+            Ok(b) => b,
+            Err(e) => return e,
+        };
+        for chunk in raw.chunks_exact(16) {
+            rects.push((
+                u32::from_le_bytes(chunk[0..4].try_into().unwrap()),
+                u32::from_le_bytes(chunk[4..8].try_into().unwrap()),
+                u32::from_le_bytes(chunk[8..12].try_into().unwrap()),
+                u32::from_le_bytes(chunk[12..16].try_into().unwrap()),
+            ));
+        }
+    }
+    let (shared_id, pages) = match crate::process::with_current_process(|process| {
+        process.pin_shared_frames(shared_handle)
+    }) {
+        Some(Ok(res)) => res,
+        Some(Err(error)) => return handle_error_to_errno(error),
+        None => return EINVAL,
+    };
+
+    let present_res = driver::present_shared(pid, shared_id, &pages, width, height, &rects);
+    let (seq, keep_pin, evicted) = match present_res {
+        Ok(res) => res,
+        Err(error) => {
+            crate::process::unpin_shared_frames(&[shared_id]);
+            return display_errno(error);
+        }
+    };
+    if !keep_pin {
+        crate::process::unpin_shared_frames(&[shared_id]);
+    }
+    if !evicted.is_empty() {
+        crate::process::unpin_shared_frames(&evicted);
+    }
+    if !fence_fd_out.is_null() {
+        let mut entry = crate::process::FdEntry::new(
+            crate::process::FdTarget::DisplayFence { seq },
+            1,
+        );
+        entry.cloexec = true;
+        match crate::process::allocate_fd(entry) {
+            Ok(fd) => {
+                if let Err(e) = copy_buffer_to_user(fence_fd_out as *mut u8, &fd.to_le_bytes()) {
+                    if let Ok(cleanup) = crate::process::drop_fd(fd) {
+                        apply_fd_cleanup(cleanup);
+                    }
+                    return e;
+                }
+            }
+            Err(error) => return process_error_to_errno(error),
+        }
+    }
+    0
+}

@@ -2,7 +2,8 @@
 use super::*;
 
 pub(super) struct Context<'a> {
-    pub back: &'a mut Vec<u32>,
+    pub back: &'a mut [u32],
+    pub shared_back_handle: Option<u32>,
     pub bw: usize,
     pub bh: usize,
     pub fb: &'a libdunit::FbInfo,
@@ -188,6 +189,7 @@ pub(super) fn notif_blockers_and_sig(
 pub(super) fn paint(c: Context<'_>) {
     let Context {
         mut back,
+        shared_back_handle,
         bw,
         bh,
         fb,
@@ -1354,9 +1356,13 @@ pub(super) fn paint(c: Context<'_>) {
         cursor_under.clear();
     }
 
-    let bytes = unsafe { core::slice::from_raw_parts(back.as_ptr() as *const u8, back.len() * 4) };
     let perf_present = performance.stamp();
-    let present_result = libdunit::fb_present(bytes, fb.width, fb.height, 0, 0);
+    let present_result = if let Some(handle) = shared_back_handle {
+        libdunit::display_present_shared(handle, fb.width, fb.height, &[], None)
+    } else {
+        let bytes = unsafe { core::slice::from_raw_parts(back.as_ptr() as *const u8, back.len() * 4) };
+        libdunit::fb_present(bytes, fb.width, fb.height, 0, 0)
+    };
     performance.present(perf_present, (fb.width as u64) * (fb.height as u64));
     if present_result != 0 {
         libdunit::println("gui_server: FAIL framebuffer present");

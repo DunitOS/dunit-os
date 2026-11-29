@@ -95,18 +95,18 @@ Even fast software blits hit MMIO/CPU memory-bandwidth limits on high-DPI full-s
 
 ### G0 — Display Backend Trait & Multi-Buffer Scanout
 - [x] Separate hardware display mechanism cleanly behind a kernel `DisplayBackend` scanout trait (`bochs-vbe` / Limine GOP) and propagate clipped dirty rectangles (`sys_fb_present` -> `driver::present`), preserving existing single-owner display leases (`gui_server`).
-- [ ] Support double/triple-buffered scanout page flips and vsync/present completion events (`wait_set` integration) instead of synchronous CPU MMIO stalls.
+- [x] Support double/triple-buffered scanout page flips and vsync/present completion events (`wait_set` integration) instead of synchronous CPU MMIO stalls (`DisplayPresentShared` multi-slot page flip + `FdTarget::DisplayFence` / `SourceKey::DisplayFence` tested live in `gpu_scanout_test`).
 
 ### G1 — `VirtIO-GPU` 2D Driver & Zero-Copy DMA Scanout
 - [x] PCI probe (`0x1AF4:0x1050`) and VirtIO-GPU `controlq` / `cursorq` setup using the quarantined DMA model from [OP3](DUNIT_OS_PERFORMANCE_ROADMAP.md#op3--memory-ownership-and-synchronization) (`kernel/src/drivers/display/virtio_gpu.rs`, verified live on QEMU `virtio-vga`).
 - [x] Core 2D commands over kernel RAM scanout backing (`GET_DISPLAY_INFO`, `RESOURCE_CREATE_2D`, `RESOURCE_ATTACH_BACKING`, `SET_SCANOUT`, `TRANSFER_TO_HOST_2D` for dirty sub-rectangles, `RESOURCE_FLUSH`, `RESOURCE_UNREF`) behind `DisplayBackend` (`bochs-vbe` fallback preserved).
-- [ ] Pin userspace/compositor backing pages directly for `RESOURCE_ATTACH_BACKING` zero-copy DMA (eliminating the `sys_fb_present` staging copy to kernel RAM scanout).
-- [ ] Implement **`cursorq` hardware cursor** (`UPDATE_CURSOR` / `MOVE_CURSOR`): pointer motion updates scanout directly in hardware with zero compositor frame repaint or pixel readback.
+- [x] Pin userspace/compositor backing pages directly for `RESOURCE_ATTACH_BACKING` zero-copy DMA (eliminating the `sys_fb_present` staging copy to kernel RAM scanout; scatter-gather `MemEntry` table + slot pin cache in `kernel/src/drivers/display/virtio_gpu.rs`, verified live via `[GUI] virtio-gpu shared_scanout enabled (zero-copy)`).
+- [x] Implement **`cursorq` hardware cursor** (`UPDATE_CURSOR` / `MOVE_CURSOR`): pointer motion updates scanout directly in hardware with zero compositor frame repaint or pixel readback (`DisplaySetCursor` / `DisplayMoveCursor`, verified live via `[GUI] hw_cursor enabled (cursorq)` and `gpu_scanout_test`).
 
 ### G2 — Compositor & `gui-v1` Direct-Scanout / Damage Fast Path
-- [ ] Extend `gui-v1` / `gui_server` client commit semantics (within [protocol rules](.github/contributors/CLAUDE.md)) for explicit client dirty rectangles (`window.present_damage`), bounded multi-buffer swapchains, and async release fences ([OP6](DUNIT_OS_PERFORMANCE_ROADMAP.md#op6--input-ipc-and-sdk-latency)).
-- [ ] Enable **direct scanout promotion** when a top opaque fullscreen window matches the display geometry/format (zero intermediate compositor copy).
-- [ ] Keep software `dunit-render` + SIMD (`SSE2`/optional `AVX` per [OP7](DUNIT_OS_PERFORMANCE_ROADMAP.md#op7--software-rendering-and-parallel-sdk-work)) as the automatic fallback when overlays/blur/translucency or non-GPU drivers are active.
+- [x] Extend `gui-v1` / `gui_server` client commit semantics (within [protocol rules](.github/contributors/CLAUDE.md)) for explicit client dirty rectangles (`window.present_damage`), bounded multi-buffer swapchains, and async release fences ([OP6](DUNIT_OS_PERFORMANCE_ROADMAP.md#op6--input-ipc-and-sdk-latency)).
+- [x] Enable **direct scanout promotion** when a top opaque fullscreen window matches the display geometry/format (zero intermediate compositor copy, `userspace/system_apps/gui_server/src/gpu_scanout.rs::try_direct_scanout`).
+- [x] Keep software `dunit-render` + SIMD (`SSE2`/optional `AVX` per [OP7](DUNIT_OS_PERFORMANCE_ROADMAP.md#op7--software-rendering-and-parallel-sdk-work)) as the automatic fallback when overlays/blur/translucency or non-GPU drivers are active (verified on QEMU `--vga std` `bochs-vbe`).
 
 ### G3 — 3D / GPU Command Submission Boundary *(Post-G2 / Optional)*
 - [ ] Evaluate VirGL / Venus (`VirtIO-GPU` 3D capsets) or discrete Intel/AMD/Mesa interface only after `G0–G2`, `P0`, and `P1` are stable.

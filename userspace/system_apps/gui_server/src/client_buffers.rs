@@ -75,19 +75,19 @@ impl Buffers {
         self.frame = None;
         self.pixels.clear();
     }
-    pub fn sync(&mut self, server: &Server, conn: u32, surface: u64) -> bool {
+    pub fn sync(&mut self, server: &Server, conn: u32, surface: u64) -> Result<(), &'static str> {
         let Some(frame) = server.frame(conn, surface) else {
             self.frame = None;
-            return true;
+            return Ok(());
         };
         let changed = self.frame.map_or(true, |old| {
             old.commit != frame.commit || old.buffer != frame.buffer
         });
         if !changed && !frame.damage.continuous {
-            return true;
+            return Ok(());
         }
         let Some(mapping) = self.imports.iter().find(|m| m.object == frame.buffer) else {
-            return false;
+            return Err("missing mapping");
         };
         let count = frame.width as usize * frame.height as usize;
         let full = self.frame.map_or(true, |old| {
@@ -99,18 +99,18 @@ impl Buffers {
                 .try_reserve(count.saturating_sub(self.pixels.len()))
                 .is_err()
             {
-                return false;
+                return Err("pixels reserve failed");
             }
             self.pixels.resize(count, 0);
         }
         let source =
             unsafe { core::slice::from_raw_parts(mapping.address as *const u8, mapping.bytes) };
         let Some(copied) = frame.copy_into(source, &mut self.pixels, full) else {
-            return false;
+            return Err("frame copy_into invalid");
         };
         self.copied = self.copied.saturating_add(copied);
         self.frame = Some(frame);
-        true
+        Ok(())
     }
     pub fn image(&self) -> (*const u8, usize) {
         if self.frame.is_none() {
@@ -118,5 +118,11 @@ impl Buffers {
         } else {
             (self.pixels.as_ptr() as *const u8, self.pixels.len() * 4)
         }
+    }
+
+    pub fn active_shared(&self) -> Option<(u32, Frame)> {
+        let frame = self.frame?;
+        let mapping = self.imports.iter().find(|m| m.object == frame.buffer)?;
+        Some((mapping.handle, frame))
     }
 }

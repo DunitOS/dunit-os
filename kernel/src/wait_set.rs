@@ -22,6 +22,7 @@ pub enum SourceKey {
     Ipc(ProcessId),
     Process(ProcessId),
     WaitSet(u64),
+    DisplayFence(u64),
     AlwaysReady,
 }
 
@@ -29,7 +30,11 @@ impl SourceKey {
     fn is_poll_multiplexed(self) -> bool {
         matches!(
             self,
-            Self::Socket(_) | Self::Packet(_) | Self::Terminal | Self::WaitSet(_)
+            Self::Socket(_)
+                | Self::Packet(_)
+                | Self::Terminal
+                | Self::WaitSet(_)
+                | Self::DisplayFence(_)
         )
     }
 }
@@ -238,6 +243,7 @@ fn source_for_descriptor(fd: u32) -> Result<(SourceKey, u64), i64> {
         FdTarget::Packet { generation, .. } => SourceKey::Packet(generation),
         FdTarget::Stdin | FdTarget::Stdout | FdTarget::Stderr => SourceKey::Terminal,
         FdTarget::WaitSet { id } => SourceKey::WaitSet(id),
+        FdTarget::DisplayFence { seq } => SourceKey::DisplayFence(seq),
     };
     Ok((src, entry.identity))
 }

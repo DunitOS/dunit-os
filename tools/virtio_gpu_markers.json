@@ -21,6 +21,16 @@
       "source": "kernel/src/drivers/display/mod.rs"
     },
     {
+      "marker": "[GUI] virtio-gpu shared_scanout enabled (zero-copy)",
+      "claim": "compositor bound SharedFrames zero-copy DMA scanout over VirtIO-GPU",
+      "source": "userspace/system_apps/gui_server/src/gpu_scanout.rs"
+    },
+    {
+      "marker": "[GUI] hw_cursor enabled (cursorq)",
+      "claim": "compositor uploaded and moved hardware cursor via VirtIO-GPU cursorq",
+      "source": "userspace/system_apps/gui_server/src/gpu_scanout.rs"
+    },
+    {
       "marker": "gui_server: desktop ready",
       "claim": "compositor presented its desktop over VirtIO-GPU 2D backing",
       "source": "userspace/system_apps/gui_server/src/desktop_painter.rs"

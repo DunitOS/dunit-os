@@ -142,6 +142,11 @@ pub(crate) fn readiness(fd: i32, events: u16) -> u16 {
                 result |= events & POLL_READ;
             }
         }
+        FdTarget::DisplayFence { seq } => {
+            if crate::drivers::display::fence_completed(seq) {
+                result |= events & POLL_READ;
+            }
+        }
     }
     result
 }
