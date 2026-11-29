@@ -11,6 +11,7 @@ mod attached_ipc;
 pub(crate) mod wait_set;
 mod terminal_ioctl;
 mod spawn_actions;
+mod signal;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
@@ -126,6 +127,14 @@ pub enum Syscall {
     NetSocketOpen = 99,
     NetSocketOp = 100,
     GetRandom = 101,
+    SigAction = 102,
+    SigProcMask = 103,
+    SigReturn = 104,
+    SigKill = 105,
+    SigThreadKill = 106,
+    SigAltStack = 107,
+    SigPending = 108,
+    SigSuspend = 109,
 }
 
 impl Syscall {
@@ -233,6 +242,14 @@ impl Syscall {
             99 => Some(Syscall::NetSocketOpen),
             100 => Some(Syscall::NetSocketOp),
             101 => Some(Syscall::GetRandom),
+            102 => Some(Syscall::SigAction),
+            103 => Some(Syscall::SigProcMask),
+            104 => Some(Syscall::SigReturn),
+            105 => Some(Syscall::SigKill),
+            106 => Some(Syscall::SigThreadKill),
+            107 => Some(Syscall::SigAltStack),
+            108 => Some(Syscall::SigPending),
+            109 => Some(Syscall::SigSuspend),
             _ => None,
         }
     }
@@ -241,6 +258,7 @@ impl Syscall {
 pub const EFAULT: i64 = -14;
 pub const EINVAL: i64 = -22;
 pub const EBADF: i64 = -9;
+pub const ESRCH: i64 = -3;
 pub const ENOSYS: i64 = -38;
 pub const ENOTEMPTY: i64 = -39;
 pub const EFBIG: i64 = -27;
@@ -349,7 +367,7 @@ const USER_SPACE_START: u64 = 0x0000_0000_0000_0000;
 // occupy. Checks use `end <= USER_SPACE_END`. This is numerically equivalent to
 // the exclusive bound `process::USER_ADDRESS_END` (0x0000_8000_0000_0000): a
 // byte at `base` is rejected iff `base > USER_SPACE_END` iff `base >= 0x8000_...`.
-const USER_SPACE_END: u64 = 0x0000_7FFF_FFFF_FFFF;
+pub(crate) const USER_SPACE_END: u64 = 0x0000_7FFF_FFFF_FFFF;
 const MAX_FD: u32 = 1024;
 const MAX_USER_COPY: usize = 64 * 1024;
 const MAX_USER_PATH: usize = 256;
@@ -570,6 +588,18 @@ pub extern "C" fn syscall_handler(
             arg0, arg1, arg2 as *const u8, arg3 as usize, arg4 as *mut u8, arg5 as usize,
         ),
         Syscall::GetRandom => sys_get_random(arg0 as *mut u8, arg1 as usize, arg2 as u64),
+        Syscall::SigAction => {
+            signal::sys_sig_action(arg0 as i32, arg1 as *const u8, arg2 as *mut u8, arg3 as usize)
+        }
+        Syscall::SigProcMask => {
+            signal::sys_sig_procmask(arg0 as i32, arg1 as *const u8, arg2 as *mut u8, arg3 as usize)
+        }
+        Syscall::SigReturn => signal::sys_sig_return(),
+        Syscall::SigKill => signal::sys_sig_kill(arg0 as i64, arg1 as i32),
+        Syscall::SigThreadKill => signal::sys_sig_thread_kill(arg0, arg1 as i32),
+        Syscall::SigAltStack => signal::sys_sig_altstack(arg0 as *const u8, arg1 as *mut u8),
+        Syscall::SigPending => signal::sys_sig_pending(arg0 as *mut u8, arg1 as usize),
+        Syscall::SigSuspend => signal::sys_sig_suspend(arg0 as *const u8, arg1 as usize),
         Syscall::NetQueueOpen => packet::open(arg0, arg1 as *const u8, arg2 as usize),
         Syscall::HandleRead => sys_handle_read(arg0 as u32, arg1 as *mut u8, arg2 as usize),
         Syscall::HandleWrite => sys_handle_write(arg0 as u32, arg1 as *const u8, arg2 as usize),
@@ -1841,6 +1871,8 @@ fn process_error_to_errno(error: crate::process::ProcessError) -> i64 {
         crate::process::ProcessError::OutOfMemory => ENOMEM,
         crate::process::ProcessError::InvalidFd => EBADF,
         crate::process::ProcessError::FdTableFull => ENFILE,
+        crate::process::ProcessError::Busy => EBUSY,
+        crate::process::ProcessError::Interrupted => EINTR,
         crate::process::ProcessError::NoAddressSpace
         | crate::process::ProcessError::AddressSpaceCreateFailed
         | crate::process::ProcessError::NoKernelStack

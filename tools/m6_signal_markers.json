@@ -1,0 +1,17 @@
+{
+  "name": "m6-signal",
+  "description": "Verify POSIX signal delivery, sigaltstack, pthread_kill, EINTR/SA_RESTART, fault handling, and child kill()",
+  "commands": [
+    {
+      "cmd": "exec /app/musl_signal",
+      "expect": [
+        "[SIGNAL] POSIX signals PASS",
+        "[EXEC] /app/musl_signal returned code=0"
+      ],
+      "forbid": [
+        "FAIL ",
+        "Kernel panic"
+      ]
+    }
+  ]
+}

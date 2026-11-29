@@ -20,8 +20,40 @@ fn try_arm_pending_cancel(pid: ProcessId, generation: u64) -> bool {
 
 #[no_mangle]
 pub extern "C" fn syscall_return_boundary(result: i64) -> i64 {
-    let Some(generation) = crate::cpu::reschedule::pending() else { return result; };
-    if unsafe { crate::hal::syscall_get_escape_active() } == 0 { return result; }
+    let pending_reschedule = crate::cpu::reschedule::pending();
+    if unsafe { crate::hal::syscall_get_escape_active() } == 0 {
+        return result;
+    }
+    if result != RETURN_TO_HAL
+        && !crate::cpu::runtime().exit_requested.load(Ordering::Acquire)
+        && !crate::cpu::runtime().yield_requested.load(Ordering::Acquire)
+        && signal::current_has_deliverable()
+    {
+        if let Some(pid) = current_entity_id() {
+            if with_task_record(pid, |process, record| {
+                if record.state != ProcessState::Running || process.is_kernel {
+                    return Err(ProcessError::NotRunnable);
+                }
+                unsafe {
+                    crate::hal::syscall_capture_user_context(&mut process.context, result as u64);
+                }
+                record.state = ProcessState::Ready;
+                process.state = ProcessState::Ready;
+                Ok(())
+            })
+            .is_ok()
+            {
+                let _ = scheduler::enqueue_ready(pid);
+                crate::cpu::runtime().yield_requested.store(true, Ordering::Release);
+                crate::cpu::runtime().schedule_hint.store(pid.0, Ordering::Release);
+                if let Some(generation) = pending_reschedule {
+                    crate::cpu::reschedule::capture(generation);
+                }
+                return RETURN_TO_HAL;
+            }
+        }
+    }
+    let Some(generation) = pending_reschedule else { return result; };
     // Exit/fault/block/yield already captured their own context. Never replace
     // a syscall restart or exit status with the ordinary return result.
     if result == RETURN_TO_HAL || crate::cpu::runtime().exit_requested.load(Ordering::Acquire)

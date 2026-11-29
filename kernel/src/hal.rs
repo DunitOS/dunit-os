@@ -31,6 +31,7 @@ extern "C" {
     pub fn syscall_reset_kernel_stack();
     pub fn syscall_get_escape_kernel_rsp() -> u64;
     pub fn syscall_get_escape_active() -> u64;
+    pub fn syscall_get_user_rsp() -> u64;
     pub fn syscall_restore_escape_state(kernel_rsp: u64, active: u64);
     pub fn syscall_capture_user_context(context: *mut crate::process::CpuContext, return_rax: u64);
     pub fn syscall_restart_user_context(context: *mut crate::process::CpuContext);

@@ -4,6 +4,7 @@
 
 pub const EPERM: isize = -1;
 pub const ENOENT: isize = -2;
+pub const ESRCH: isize = -3;
 pub const EINTR: isize = -4;
 pub const EIO: isize = -5;
 pub const EBADF: isize = -9;
@@ -33,6 +34,7 @@ pub fn error_name(code: isize) -> &'static str {
     match code {
         -1 => "EPERM",
         -2 => "ENOENT",
+        -3 => "ESRCH",
         -4 => "EINTR",
         -5 => "EIO",
         -9 => "EBADF",

@@ -91,6 +91,10 @@ impl Lease {
             _cpu_bound: PhantomData,
         })
     }
+    pub(super) fn pid(&self) -> ProcessId {
+        self.pid
+    }
+
     pub(super) fn start(&mut self) -> Result<(), ProcessError> {
         let _irq = InterruptGuard::new();
         let mut process = self.task.lock();

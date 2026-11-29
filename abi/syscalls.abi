@@ -109,3 +109,11 @@
 99	NetSocketOpen
 100	NetSocketOp
 101	GetRandom
+102	SigAction
+103	SigProcMask
+104	SigReturn
+105	SigKill
+106	SigThreadKill
+107	SigAltStack
+108	SigPending
+109	SigSuspend

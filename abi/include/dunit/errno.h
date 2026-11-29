@@ -7,6 +7,7 @@
 
 #define DUNIT_EPERM 1
 #define DUNIT_ENOENT 2
+#define DUNIT_ESRCH 3
 #define DUNIT_EINTR 4
 #define DUNIT_EIO 5
 #define DUNIT_EBADF 9

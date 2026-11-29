@@ -308,7 +308,16 @@ pub fn create_user_thread(entry: u64, stack_top: u64, arg: u64) -> Result<Thread
     let tid = ThreadId(allocate_pid().0);
     let (tls_base, tls_length, thread_pointer) = with_current_process_mut(|process| process.allocate_tls_instance())
         .ok_or(ProcessError::NoCurrentProcess)??;
+    let (parent_signals, inherited_signal_state) = with_current_thread(|caller| {
+        (
+            caller.shared_signals.clone(),
+            caller.signal_state.inherit_for_thread(),
+        )
+    })
+    .ok_or(ProcessError::NoCurrentProcess)?;
     let mut thread = Process::new_user_thread(tid, entry, stack_top, arg);
+    thread.shared_signals = parent_signals;
+    thread.signal_state = inherited_signal_state;
     thread.fs_base = thread_pointer as u64;
     if tls_length != 0 {
         thread.tls_allocation = Some((tls_base, tls_length));

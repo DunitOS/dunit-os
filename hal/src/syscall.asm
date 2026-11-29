@@ -201,6 +201,11 @@ syscall_get_escape_active:
     mov rax, [gs:CPU_SYSCALL_SMOKE_ACTIVE]
     ret
 
+global syscall_get_user_rsp
+syscall_get_user_rsp:
+    mov rax, [gs:CPU_SYSCALL_USER_RSP]
+    ret
+
 global syscall_restore_escape_state
 syscall_restore_escape_state:
     mov [gs:CPU_SYSCALL_SMOKE_KERNEL_RSP], rdi

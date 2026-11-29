@@ -92,6 +92,14 @@ pub fn handle_divide_by_zero(frame: &InterruptFrame) {
     let is_user_mode = (frame.cs & 0x3) == 3;
 
     if is_user_mode {
+        if crate::process::signal::try_deliver_fault(
+            frame,
+            crate::process::signal::SIGFPE,
+            crate::process::signal::FPE_INTDIV,
+            0,
+        ) {
+            return;
+        }
         terminate_current_process(
             "divide-by-zero",
             frame,
@@ -115,6 +123,14 @@ pub fn handle_invalid_opcode(frame: &InterruptFrame) {
     let is_user_mode = (frame.cs & 0x3) == 3;
 
     if is_user_mode {
+        if crate::process::signal::try_deliver_fault(
+            frame,
+            crate::process::signal::SIGILL,
+            crate::process::signal::ILL_ILLOPC,
+            frame.rip,
+        ) {
+            return;
+        }
         terminate_current_process(
             "invalid-opcode",
             frame,
@@ -191,6 +207,14 @@ pub fn handle_general_protection_fault(frame: &InterruptFrame) {
     let is_user_mode = (frame.cs & 0x3) == 3;
 
     if is_user_mode {
+        if crate::process::signal::try_deliver_fault(
+            frame,
+            crate::process::signal::SIGSEGV,
+            crate::process::signal::SI_KERNEL,
+            0,
+        ) {
+            return;
+        }
         terminate_current_process(
             "general-protection",
             frame,
@@ -214,6 +238,19 @@ pub fn handle_page_fault(frame: &InterruptFrame) {
     let is_user_mode = (frame.cs & 0x3) == 3;
 
     if is_user_mode {
+        let si_code = if (frame.err_code & 1) != 0 {
+            crate::process::signal::SEGV_ACCERR
+        } else {
+            crate::process::signal::SEGV_MAPERR
+        };
+        if crate::process::signal::try_deliver_fault(
+            frame,
+            crate::process::signal::SIGSEGV,
+            si_code,
+            cr2,
+        ) {
+            return;
+        }
         terminate_current_process(
             "page-fault",
             frame,
@@ -232,6 +269,14 @@ pub fn handle_x87_floating_point(_frame: &InterruptFrame) {}
 
 pub fn handle_alignment_check(frame: &InterruptFrame) {
     if (frame.cs & 0x3) == 3 {
+        if crate::process::signal::try_deliver_fault(
+            frame,
+            crate::process::signal::SIGBUS,
+            crate::process::signal::BUS_ADRALN,
+            0,
+        ) {
+            return;
+        }
         terminate_current_process(
             "alignment-check",
             frame,

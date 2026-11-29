@@ -64,6 +64,9 @@ pub fn futex_wait(
     let record = &mut table[index];
     registry::verify(record, &task)?;
     let word = UserWord::new(&address_space, addr).ok_or(ProcessError::InvalidMemoryRange)?;
+    if signal::has_deliverable_locked(&process) {
+        return Err(ProcessError::Interrupted);
+    }
     // Lock order: task -> AddressSpace -> registry -> wait registrations. The mapping
     // guard protects translation/backing through the final compare and enqueue.
     let mut queue = WAIT_QUEUE.lock();
@@ -79,6 +82,7 @@ pub fn futex_wait(
     unsafe {
         crate::hal::syscall_capture_user_context(&mut process.context, 0);
     }
+    process.signal_state.interrupted_wait = Some(signal::BlockedWaitKind::Futex);
     record.state = ProcessState::Blocked;
     process.state = ProcessState::Blocked;
     record.wait_generation = Some(queue.push(WaitEntry {

@@ -61,7 +61,7 @@ pub(super) fn take_process_exit_request() -> Option<(i32, ProcessExitStatus)> {
         let kind = crate::cpu::runtime().exit_kind.swap(0, Ordering::SeqCst);
         let status = match kind {
             0 => ProcessExitStatus::Exited(code),
-            value => ProcessExitStatus::Fault(fault_kind_from_i32(value)),
+            value => ProcessExitStatus::Fault(fault_kind_from_i32(value, code)),
         };
         Some((code, status))
     } else {
@@ -230,12 +230,13 @@ pub fn enter_user_process(pid: ProcessId) -> Result<ProcessExit, ProcessError> {
 
 
 
-const fn fault_kind_from_i32(value: i32) -> ProcessFault {
+const fn fault_kind_from_i32(value: i32, code: i32) -> ProcessFault {
     match value {
         1 => ProcessFault::PageFault,
         2 => ProcessFault::GeneralProtection,
         3 => ProcessFault::InvalidOpcode,
         4 => ProcessFault::DivideByZero,
+        6 => ProcessFault::Signal(-code),
         _ => ProcessFault::Unknown,
     }
 }

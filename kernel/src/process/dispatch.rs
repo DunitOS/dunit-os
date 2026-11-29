@@ -124,6 +124,16 @@ impl DispatchFrame {
         );
         self.lease.as_mut().ok_or(ProcessError::NotRunnable)?.start()?;
         scope.enter(&self.address_space);
+        let running_pid = self.lease.as_ref().expect("dispatch lease").pid();
+        match signal::deliver_before_run(running_pid, &mut self.context, &self.fpu) {
+            signal::PreRunSignal::Continue | signal::PreRunSignal::Delivered => {}
+            signal::PreRunSignal::Terminate(sig) => {
+                signal::arm_signal_termination(running_pid, sig);
+                self.lease.as_mut().expect("dispatch lease").returned();
+                crate::cpu::reschedule::returned();
+                return Ok(());
+            }
+        }
         crate::hal::syscall_set_kernel_stack_top(self.stack.top() as u64);
         crate::hal::set_user_fpu_state(self.fpu.0.get().cast::<u8>());
         crate::hal::set_fs_base(self.fs_base);
