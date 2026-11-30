@@ -1482,6 +1482,7 @@ pub fn run_process_address_space_smoke() -> bool {
     }
 
     lazy_vma::verify_anon_protection(&mut process);
+    lazy_vma::verify_file_frame_transfer(&mut process);
     crate::memory::serial_write("[PROCESS-ADDRSPACE-TEST] OK\r\n");
     true
 }

@@ -135,12 +135,12 @@ pub(crate) fn shrink_frames(target: usize) -> usize {
 }
 
 /// Look up a cached 4 KiB page or populate it using `fill` outside any cache lock.
-/// Increments `map_refs` for the returned `PhysicalAddress`; the caller owns that
-/// reference until calling [`release_frame`].
+/// The returned pin owns one reference until it is dropped or transferred to
+/// an installed mapping.
 pub(crate) fn get_or_populate(
     key: CacheKey,
     fill: impl FnOnce(&mut [u8; PAGE_SIZE]) -> Result<(), i64>,
-) -> Result<PhysicalAddress, i64> {
+) -> Result<FramePin, i64> {
     {
         let mut cache = PAGE_CACHE.lock();
         if let Some(&frame) = cache.active.get(&key) {
@@ -149,7 +149,7 @@ pub(crate) fn get_or_populate(
                 entry.map_refs += 1;
                 entry.stamp = stamp;
                 cache.hits += 1;
-                return Ok(frame);
+                return Ok(FramePin(frame));
             }
         }
     }
@@ -223,7 +223,7 @@ pub(crate) fn get_or_populate(
             }
         }
     }
-    Ok(result)
+    Ok(FramePin(result))
 }
 
 pub(crate) struct FramePin(PhysicalAddress);
@@ -231,6 +231,13 @@ pub(crate) struct FramePin(PhysicalAddress);
 impl FramePin {
     pub(crate) fn address(&self) -> PhysicalAddress {
         self.0
+    }
+
+    /// The mapping owner must call `release_frame` after detaching the page.
+    pub(crate) fn into_mapping(self) -> PhysicalAddress {
+        let frame = self.0;
+        core::mem::forget(self);
+        frame
     }
 }
 

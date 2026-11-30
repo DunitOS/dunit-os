@@ -343,7 +343,7 @@ fn fault_file_page(
         file_id,
         page_index: file_offset / USER_PAGE_SIZE as u64,
     };
-    let frame = match page_cache::get_or_populate(key, |buf| {
+    let mut pending = match page_cache::get_or_populate(key, |buf| {
         if file_offset < file_size {
             let avail = (file_size - file_offset).min(USER_PAGE_SIZE as u64) as usize;
             let mut done = 0usize;
@@ -360,7 +360,7 @@ fn fault_file_page(
         }
         Ok(())
     }) {
-        Ok(frame) => frame,
+        Ok(pin) => Some(pin),
         Err(err) => {
             if err == -12 {
                 log_oom_fault(pid, page);
@@ -369,57 +369,67 @@ fn fault_file_page(
         }
     };
 
-    let installed = with_current_process_mut(|process| {
+    with_current_process_mut(|process| {
         let Some(vma) = covers_page(&process.lazy_vmas, page) else {
-            return Ok(false);
+            return false;
         };
         if !matches!(vma.backing, LazyBacking::File(_))
             || (enforce_vma_present && !vma.present)
             || (want_write && !vma.writable)
             || (want_exec && !vma.executable)
         {
-            return Ok(false);
+            return false;
         }
-        let vma_exec = vma.executable;
-        let Some(mut space) = process.address_space_mut() else {
-            return Ok(false);
-        };
-        if space
-            .translate_user_page(VirtualAddress(page))
-            .ok()
-            .flatten()
-            .is_some()
-        {
-            return Ok(true);
-        }
-        let flags = if vma_exec {
+        let flags = if vma.executable {
             PageFlags::empty()
         } else {
             PageFlags::NO_EXECUTE
         };
-        if space.map_user_frame(VirtualAddress(page), frame, flags).is_err() {
-            return Err(());
-        }
-        drop(space);
-        process.cached_pages.insert(page, frame);
-        Ok(true)
-    });
+        install_file_frame(process, page, flags, &mut pending)
+    }).unwrap_or(false)
+}
 
-    match installed {
-        Some(Ok(true)) => {
-            let owns_this_frame = with_current_process(|p| p.cached_pages.get(&page).copied())
-                .flatten()
-                == Some(frame);
-            if !owns_this_frame {
-                page_cache::release_frame(frame);
-            }
-            true
-        }
-        _ => {
-            page_cache::release_frame(frame);
-            false
-        }
+fn install_file_frame(
+    process: &mut Process,
+    page: usize,
+    flags: PageFlags,
+    pending: &mut Option<page_cache::FramePin>,
+) -> bool {
+    let Some(mut space) = process.address_space_mut() else {
+        return false;
+    };
+    let virt = VirtualAddress(page);
+    if space.translate_user_page(virt).ok().flatten().is_some() {
+        return true;
     }
+    let frame = pending.as_ref().unwrap().address();
+    if space.map_user_frame(virt, frame, flags).is_err() {
+        return false;
+    }
+    drop(space);
+    process.cached_pages.insert(page, pending.take().unwrap().into_mapping());
+    true
+}
+
+#[cfg(feature = "boot-smoke-tests")]
+pub(super) fn verify_file_frame_transfer(process: &mut Process) {
+    let key = CacheKey { backend_ptr: 0, file_id: 0, page_index: 0 };
+    let refs = page_cache::stats().shared_refs;
+    let mut first = Some(page_cache::get_or_populate(key, |_| Ok(())).unwrap());
+    let mut second = page_cache::pin_frame(first.as_ref().unwrap().address());
+    assert!(second.is_some());
+    let page = USER_MMAP_BASE;
+    assert!(install_file_frame(process, page, PageFlags::NO_EXECUTE, &mut first));
+    assert!(first.is_none());
+    assert!(install_file_frame(process, page, PageFlags::NO_EXECUTE, &mut second));
+    assert!(second.is_some());
+
+    drop(second);
+    assert_eq!(page_cache::stats().shared_refs, refs + 1);
+    process.unmap_range(page, USER_PAGE_SIZE).unwrap();
+    drop(process.take_retired_lazy());
+    assert_eq!(page_cache::stats().shared_refs, refs);
+    page_cache::invalidate_file(key.backend_ptr, key.file_id);
 }
 
 fn fault_anon_page(

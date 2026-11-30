@@ -313,6 +313,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Update anonymous lazy VMA permissions in place, reserving capacity only
   for newly split boundaries. The address-space probe checks that unchanged
   permissions leave one interval and a changed middle keeps both neighbors.
+- [x] Transfer a fault's page-cache reference only when it installs the PTE.
+  A competing fault drops its own reference after releasing the task lock.
+  The address-space probe checks duplicate installation and final unmap.
 
 Remaining gates, in order:
 
