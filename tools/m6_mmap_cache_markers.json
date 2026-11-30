@@ -11,6 +11,7 @@
     "[MMAP-CACHE] demand/split/shared-ro OK",
     "[MMAP-CACHE] cross-process sharing OK",
     "[MMAP-CACHE] cow mprotect isolation OK",
+    "[MMAP-CACHE] cow ENOMEM preserves data and allows retry OK",
     "[MMAP-CACHE] write invalidation OK",
     "[MMAP-CACHE] sigsegv protection OK",
     "[MMAP-CACHE] DONE",

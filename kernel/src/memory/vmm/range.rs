@@ -147,6 +147,47 @@ impl Changed {
 }
 
 impl AddressSpace {
+    /// Copy a borrowed frame into private backing while preserving protection.
+    /// The caller owns a live reference to the original frame.
+    pub(crate) fn privatize_borrowed_page(
+        &mut self,
+        virt: VirtualAddress,
+        expected: PhysicalAddress,
+    ) -> Result<(), AddressSpaceError> {
+        let page = virt.as_usize();
+        if page == 0 || page >= USER_SPACE_END || virt.offset() != 0 {
+            return Err(AddressSpaceError::InvalidUserAddress);
+        }
+        let Walk::Leaf(leaf) = self.walk_leaf(page)? else {
+            return Err(AddressSpaceError::InvalidUserAddress);
+        };
+        let pte = leaf.table.get_entry(virt.p1_index());
+        let old = pte.load();
+        if old == 0 || old & PTE_OWNED != 0 || old & PTE_ADDR_MASK != expected.as_usize() as u64 {
+            return Err(AddressSpaceError::InvalidUserAddress);
+        }
+
+        let frame = get_pmm()
+            .ok_or(AddressSpaceError::NoPhysicalMemoryManager)?
+            .alloc_frame_reclaim()
+            .ok_or(AddressSpaceError::OutOfMemory)?;
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                phys_to_virt(expected.as_usize()) as *const u8,
+                phys_to_virt(frame.as_usize()) as *mut u8,
+                PAGE_SIZE,
+            );
+        }
+        pte.set_raw(frame, (old & !PTE_ADDR_MASK) | PTE_OWNED);
+        self.owned_user_frames += 1;
+        let root = self.root_frame.as_usize();
+        unsafe {
+            invalidate_if_active(root, page);
+        }
+        tlb::invalidate(root, page);
+        Ok(())
+    }
+
     fn walk_leaf(&self, page: usize) -> Result<Walk, AddressSpaceError> {
         let v = VirtualAddress(page);
         let root = unsafe { page_table_from_phys(self.root_frame) };

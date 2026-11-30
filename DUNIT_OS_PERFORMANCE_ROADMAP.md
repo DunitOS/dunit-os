@@ -292,6 +292,10 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   acknowledgement, so retirement needs no heap allocation. The AP probe
   checks delayed table reclaim and the VM suite checks a dense 4 MiB unmap.
   Replacement mappings retain immediate reclaim so the same call can use it.
+- [x] Prepare copy-on-write frames before replacing borrowed PTEs during
+  `mprotect`. Copy directly into the final frame and retain the old PTE on
+  allocation failure. The file-mapping suite exercises real PMM exhaustion
+  and retries the protection change after returning memory.
 
 Remaining gates, in order:
 

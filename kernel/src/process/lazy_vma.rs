@@ -2,7 +2,7 @@
 use super::*;
 use crate::fs::page_cache::{self, CacheKey};
 use crate::memory::pmm::get_pmm;
-use crate::memory::vmm::{AddressSpace, PageFlags, VirtualAddress};
+use crate::memory::vmm::{AddressSpace, AddressSpaceError, PageFlags, VirtualAddress};
 
 pub(crate) const ANON_LAZY_THRESHOLD: usize = 256 * 1024;
 
@@ -609,47 +609,17 @@ pub(crate) fn protect_current_range(
             // CoW-break any page-cache-backed pages before marking WRITABLE so
             // writes never mutate shared cache frames.
             for page in file_pages() {
-                if let Some(shared_frame) = process.cached_pages.remove(&page) {
-                    let mut buf = [0u8; USER_PAGE_SIZE];
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            crate::memory::vmm::phys_to_virt(shared_frame.as_usize()) as *const u8,
-                            buf.as_mut_ptr(),
-                            USER_PAGE_SIZE,
-                        );
-                    }
-                    let map_res = {
-                        let mut space = process
-                            .address_space
-                            .as_ref()
-                            .ok_or(ProcessError::NoAddressSpace)?
-                            .lock();
-                        let _ = space.unmap_user_page(VirtualAddress(page));
-                        if space
-                            .map_user_page(VirtualAddress(page), PageFlags::NO_EXECUTE)
-                            .is_err()
-                        {
-                            Err(ProcessError::OutOfMemory)
-                        } else {
-                            if let Ok(Some(priv_frame)) =
-                                space.translate_user_page(VirtualAddress(page))
-                            {
-                                unsafe {
-                                    core::ptr::copy_nonoverlapping(
-                                        buf.as_ptr(),
-                                        crate::memory::vmm::phys_to_virt(priv_frame.as_usize())
-                                            as *mut u8,
-                                        USER_PAGE_SIZE,
-                                    );
-                                }
-                            }
-                            Ok(())
-                        }
-                    };
-                    if let Err(err) = map_res {
-                        process.cached_pages.insert(page, shared_frame);
-                        return Err(err);
-                    }
+                if let Some(&shared_frame) = process.cached_pages.get(&page) {
+                    retired.frames.try_reserve(1).map_err(|_| ProcessError::OutOfMemory)?;
+                    process
+                        .address_space_mut()
+                        .ok_or(ProcessError::NoAddressSpace)?
+                        .privatize_borrowed_page(VirtualAddress(page), shared_frame)
+                        .map_err(|error| match error {
+                            AddressSpaceError::OutOfMemory => ProcessError::OutOfMemory,
+                            _ => ProcessError::InvalidMemoryRange,
+                        })?;
+                    process.cached_pages.remove(&page);
                     retired.frames.push(shared_frame);
                 }
             }

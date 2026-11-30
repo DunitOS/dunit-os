@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include <dunit/syscall.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -18,6 +19,43 @@
     } while (0)
 
 static const char *TEST_PATH = "/tmp/mc_test_file";
+
+static int test_cow_out_of_memory(void) {
+    int fd = open(TEST_PATH, O_RDONLY);
+    CHECK(fd >= 0);
+    volatile unsigned char *pr = mmap(NULL, 12288, PROT_READ, MAP_PRIVATE, fd, 0);
+    CHECK(pr != MAP_FAILED);
+    CHECK(close(fd) == 0);
+    CHECK(pr[0] == 0x11 && pr[4096] == 0x22 && pr[8192] == 0x33);
+
+    /* Hold PMM frames through SharedVmCreate, which can report ENOMEM
+       without faulting the process. Leave the three file pages mapped. */
+    const size_t sizes[] = {64u << 20, 4u << 20, 256u << 10, 16u << 10, 4096};
+    long held[256];
+    size_t count = 0;
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        for (;;) {
+            long id = syscall(SYS_SHARED_VM_CREATE, sizes[i]);
+            if (id < 0) {
+                CHECK(errno == ENOMEM);
+                break;
+            }
+            CHECK(count < sizeof(held) / sizeof(held[0]));
+            held[count++] = id;
+        }
+    }
+    CHECK(mprotect((void *)(pr + 4096), 4096, PROT_READ | PROT_WRITE) == -1 && errno == ENOMEM);
+    CHECK(pr[0] == 0x11 && pr[4096] == 0x22 && pr[8192] == 0x33);
+    while (count > 0) {
+        CHECK(syscall(SYS_SHARED_VM_CLOSE, held[--count]) == 0);
+    }
+    CHECK(mprotect((void *)(pr + 4096), 4096, PROT_READ | PROT_WRITE) == 0);
+    pr[4096] = 0xBB;
+    CHECK(pr[0] == 0x11 && pr[4096] == 0xBB && pr[8192] == 0x33);
+    CHECK(munmap((void *)pr, 12288) == 0);
+    puts("[MMAP-CACHE] cow ENOMEM preserves data and allows retry OK");
+    return 0;
+}
 
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "child")) {
@@ -114,6 +152,7 @@ int main(int argc, char **argv) {
     CHECK(close(fd) == 0);
     CHECK(munmap(pr, 4096) == 0 && munmap(sh2, 4096) == 0);
     puts("[MMAP-CACHE] cow mprotect isolation OK");
+    CHECK(test_cow_out_of_memory() == 0);
 
     /* 4. Write invalidation ensures fresh mappings never observe stale cached pages. */
     fd = open(TEST_PATH, O_RDWR);
