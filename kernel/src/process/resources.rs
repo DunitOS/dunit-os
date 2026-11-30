@@ -213,6 +213,7 @@ pub fn run_resource_cleanup_smoke() -> bool {
             .open_at("/", "/tmp/resource-cleanup", flags)
             .map_err(|_| ProcessError::InvalidFd)?;
         let pfd = owner.open_vfs_fd(fd)?;
+        super::lazy_vma::verify_file_fault_snapshot("/tmp/resource-cleanup");
         owner.dup_fd(pfd, None)?;
         // A failed partial inheritance must roll back its sole global retain,
         // without closing the original owner's description (including its dup).

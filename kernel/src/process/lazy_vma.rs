@@ -26,6 +26,24 @@ pub(crate) struct LazyFileSpec {
     pub shared: bool,
 }
 
+impl LazyFileSpec {
+    fn offset_at(&self, delta: usize) -> u64 {
+        self.file_offset.saturating_add(delta as u64)
+    }
+
+    fn snapshot_at(&self, delta: usize) -> Self {
+        let mut snapshot = self.clone();
+        snapshot.file_offset = self.offset_at(delta);
+        snapshot
+    }
+
+    fn matches_page(&self, vma: &LazyVma, page: usize) -> bool {
+        matches!(&vma.backing, LazyBacking::File(current)
+            if Arc::ptr_eq(&current.vfs_fd, &self.vfs_fd)
+                && current.offset_at(page - vma.start) == self.file_offset)
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum LazyBacking {
     File(LazyFileSpec),
@@ -49,8 +67,7 @@ impl LazyVma {
 
     fn retarget_start(&mut self, new_start: usize) {
         if let LazyBacking::File(spec) = &mut self.backing {
-            let delta = new_start.saturating_sub(self.start) as u64;
-            spec.file_offset = spec.file_offset.saturating_add(delta);
+            spec.file_offset = spec.offset_at(new_start.saturating_sub(self.start));
         }
         self.start = new_start;
     }
@@ -245,13 +262,7 @@ pub(super) fn verify_anon_protection(process: &mut Process) {
 }
 
 enum FaultAction {
-    File {
-        vfs_fd: u32,
-        file_offset: u64,
-        file_size: u64,
-        backend_ptr: usize,
-        file_id: u64,
-    },
+    File(LazyFileSpec),
     Anon,
 }
 
@@ -283,13 +294,7 @@ fn fault_page_into_current_inner(
             return None;
         }
         let action = match &vma.backing {
-            LazyBacking::File(spec) => FaultAction::File {
-                vfs_fd: spec.vfs_fd.0,
-                file_offset: spec.file_offset.saturating_add((page - vma.start) as u64),
-                file_size: spec.file_size,
-                backend_ptr: spec.backend_ptr,
-                file_id: spec.file_id,
-            },
+            LazyBacking::File(spec) => FaultAction::File(spec.snapshot_at(page - vma.start)),
             LazyBacking::Anon => FaultAction::Anon,
         };
         Some((process.pid.0, action))
@@ -301,56 +306,37 @@ fn fault_page_into_current_inner(
     };
 
     match action {
-        FaultAction::File {
-            vfs_fd,
-            file_offset,
-            file_size,
-            backend_ptr,
-            file_id,
-        } => fault_file_page(
-            pid,
-            page,
-            enforce_vma_present,
-            want_write,
-            want_exec,
-            vfs_fd,
-            file_offset,
-            file_size,
-            backend_ptr,
-            file_id,
-        ),
+        FaultAction::File(file) => {
+            fault_file_page(pid, page, enforce_vma_present, want_write, want_exec, file)
+        }
         FaultAction::Anon => {
             fault_anon_page(pid, page, enforce_vma_present, want_write, want_exec)
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn fault_file_page(
     pid: u64,
     page: usize,
     enforce_vma_present: bool,
     want_write: bool,
     want_exec: bool,
-    vfs_fd: u32,
-    file_offset: u64,
-    file_size: u64,
-    backend_ptr: usize,
-    file_id: u64,
+    file: LazyFileSpec,
 ) -> bool {
+    let file_offset = file.file_offset;
     let key = CacheKey {
-        backend_ptr,
-        file_id,
+        backend_ptr: file.backend_ptr,
+        file_id: file.file_id,
         page_index: file_offset / USER_PAGE_SIZE as u64,
     };
     let mut pending = match page_cache::get_or_populate(key, |buf| {
-        if file_offset < file_size {
-            let avail = (file_size - file_offset).min(USER_PAGE_SIZE as u64) as usize;
+        if file_offset < file.file_size {
+            let avail = (file.file_size - file_offset).min(USER_PAGE_SIZE as u64) as usize;
             let mut done = 0usize;
             while done < avail {
                 let mut vfs = crate::fs::vfs::get_vfs().ok_or(-5i64)?;
                 let n = vfs
-                    .read_at(vfs_fd, file_offset + done as u64, &mut buf[done..avail])
+                    .read_at(file.vfs_fd.0, file_offset + done as u64, &mut buf[done..avail])
                     .map_err(|_| -5i64)?;
                 if n == 0 {
                     break;
@@ -373,7 +359,7 @@ fn fault_file_page(
         let Some(vma) = covers_page(&process.lazy_vmas, page) else {
             return false;
         };
-        if !matches!(vma.backing, LazyBacking::File(_))
+        if !file.matches_page(vma, page)
             || (enforce_vma_present && !vma.present)
             || (want_write && !vma.writable)
             || (want_exec && !vma.executable)
@@ -430,6 +416,45 @@ pub(super) fn verify_file_frame_transfer(process: &mut Process) {
     drop(process.take_retired_lazy());
     assert_eq!(page_cache::stats().shared_refs, refs);
     page_cache::invalidate_file(key.backend_ptr, key.file_id);
+}
+
+#[cfg(feature = "boot-smoke-tests")]
+pub(super) fn verify_file_fault_snapshot(path: &str) {
+    use crate::fs::vfs::{get_vfs, OpenFlags};
+
+    let (fd, replacement) = {
+        let mut vfs = get_vfs().unwrap();
+        (vfs.open(path, OpenFlags::READ).unwrap(), vfs.open(path, OpenFlags::READ).unwrap())
+    };
+    let file = LazyFileSpec {
+        vfs_fd: Arc::new(LazyVfsFd(fd)),
+        file_offset: 0,
+        file_size: 0,
+        backend_ptr: 0,
+        file_id: 0,
+        shared: false,
+    };
+    let page = USER_MMAP_BASE + USER_PAGE_SIZE;
+    let pending = file.snapshot_at(USER_PAGE_SIZE);
+    let mut vma = LazyVma {
+        start: USER_MMAP_BASE,
+        end: page + USER_PAGE_SIZE,
+        writable: false,
+        executable: false,
+        present: true,
+        backing: LazyBacking::File(file),
+    };
+    assert!(!pending.matches_page(&vma, vma.start));
+    vma.retarget_start(page);
+    assert!(pending.matches_page(&vma, page));
+    vma.backing = LazyBacking::File(LazyFileSpec {
+        vfs_fd: Arc::new(LazyVfsFd(replacement)),
+        ..pending.clone()
+    });
+    assert!(!pending.matches_page(&vma, page));
+    assert!(get_vfs().unwrap().fstat(fd).is_ok());
+    drop(pending);
+    assert!(get_vfs().unwrap().fstat(fd).is_err());
 }
 
 fn fault_anon_page(

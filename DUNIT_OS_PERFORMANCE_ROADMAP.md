@@ -316,6 +316,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Transfer a fault's page-cache reference only when it installs the PTE.
   A competing fault drops its own reference after releasing the task lock.
   The address-space probe checks duplicate installation and final unmap.
+- [x] Hold the file descriptor across lazy fault I/O and revalidate the mapping
+  and file offset before publishing a PTE. The resource probe checks descriptor
+  lifetime, a valid split, and rejection of a replacement at the same address.
 
 Remaining gates, in order:
 
