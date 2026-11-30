@@ -280,6 +280,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Detach the last shared backing during close, unmap, and mapping rollback.
   Reclaim it after the task guard restores the caller's interrupt state.
   Host probes cover cleanup after errors, reentry, and nested IRQ guards.
+- [x] Build the lazy-file protection plan from intersecting VMAs. Sparse
+  anonymous ranges need no per-page planning under the task lock.
+  The scale test protects and unmaps a sparse 1 TiB reservation.
 
 Remaining gates, in order:
 

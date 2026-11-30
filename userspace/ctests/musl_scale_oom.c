@@ -177,6 +177,22 @@ int main(int argc, char **argv) {
     CHECK(st3.pmm_free_bytes + 65536 >= st1.pmm_free_bytes);
     printf("[SCALE-OOM] sparse-256m & table-reclaim OK\n");
 
+    /* A full-range protection change must scale with VMAs and populated tables. */
+    const size_t sparse_sz = UINT64_C(1) << 40;
+    unsigned char *sparse = mmap(NULL, sparse_sz, PROT_NONE,
+                                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(sparse != MAP_FAILED);
+    CHECK(mprotect(sparse, sparse_sz, PROT_READ | PROT_WRITE) == 0);
+    sparse[0] = 0x43;
+    sparse[sparse_sz - 1] = 0x74;
+    CHECK(mprotect(sparse, sparse_sz, PROT_READ) == 0);
+    CHECK(sparse[0] == 0x43 && sparse[sparse_sz - 1] == 0x74);
+    CHECK(sparse[sparse_sz / 2] == 0);
+    CHECK(munmap(sparse, sparse_sz) == 0);
+    CHECK(dunit_get_stats(&st2) == 0);
+    CHECK(st2.pmm_free_bytes + 65536 >= st3.pmm_free_bytes);
+    printf("[SCALE-OOM] sparse-1t protect & reclaim OK\n");
+
     /* 2. Lazy anonymous split munmap + PROT_NONE fault enforcement. */
     unsigned char *anon = mmap(NULL, 1u << 20, PROT_READ | PROT_WRITE,
                                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);

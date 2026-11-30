@@ -13,6 +13,11 @@
       "source": "userspace/ctests/musl_scale_oom.c"
     },
     {
+      "marker": "[SCALE-OOM] sparse-1t protect & reclaim OK",
+      "claim": "full-range mprotect preserves resident data and lazy zero fill across a 1 TiB reservation, and munmap reclaims the backing",
+      "source": "userspace/ctests/musl_scale_oom.c"
+    },
+    {
       "marker": "[SCALE-OOM] anon-lazy split & prot OK",
       "claim": "large lazy anon VMAs support split munmap and PROT_NONE fault isolation",
       "source": "userspace/ctests/musl_scale_oom.c"

@@ -567,32 +567,34 @@ pub(crate) fn protect_current_range(
 ) -> Result<(), ProcessError> {
     let end = vm_range_bounds(start, length, USER_PAGE_SIZE)?;
     // Materialize only overlapping file-backed lazy VMAs outside Process locks.
-    let plan: Vec<(usize, bool)> = with_current_process(|process| {
+    let mut plan = with_current_process(|process| {
         let mut out = Vec::new();
-        for page in (start..end).step_by(USER_PAGE_SIZE) {
-            if let Some(vma) = covers_page(&process.lazy_vmas, page) {
-                if vma.is_shared_file() && writable {
-                    return Err(ProcessError::InvalidMemoryRange);
-                }
-                if matches!(vma.backing, LazyBacking::File(_)) {
-                    out.try_reserve(1).map_err(|_| ProcessError::OutOfMemory)?;
-                    out.push((page, vma.executable));
-                }
+        for vma in &process.lazy_vmas {
+            let overlap = start.max(vma.start)..end.min(vma.end);
+            if overlap.is_empty() || !matches!(vma.backing, LazyBacking::File(_)) {
+                continue;
             }
+            if vma.is_shared_file() && writable {
+                return Err(ProcessError::InvalidMemoryRange);
+            }
+            out.try_reserve(1).map_err(|_| ProcessError::OutOfMemory)?;
+            out.push(overlap);
         }
         Ok(out)
     })
     .ok_or(ProcessError::NoCurrentProcess)??;
+    plan.sort_unstable_by_key(|range| range.start);
+    let file_pages = || plan.iter().flat_map(|range| range.clone().step_by(USER_PAGE_SIZE));
 
-    for (page, _) in &plan {
+    for page in file_pages() {
         let mapped = with_current_process(|process| {
             process
                 .address_space()
-                .and_then(|s| s.translate_user_page(VirtualAddress(*page)).ok().flatten())
+                .and_then(|s| s.translate_user_page(VirtualAddress(page)).ok().flatten())
                 .is_some()
         })
         .unwrap_or(false);
-        if !mapped && !fault_page_into_current_inner(*page, false, false, false) {
+        if !mapped && !fault_page_into_current_inner(page, false, false, false) {
             return Err(ProcessError::InvalidMemoryRange);
         }
     }
@@ -600,15 +602,13 @@ pub(crate) fn protect_current_range(
     let mut retired = RetiredLazy::default();
     let res = with_current_process_mut(|process| {
         if writable {
-            for (page, _) in &plan {
-                if covers_page(&process.lazy_vmas, *page).is_some_and(LazyVma::is_shared_file) {
-                    return Err(ProcessError::InvalidMemoryRange);
-                }
+            if process.lazy_vmas.iter().any(|vma| vma.is_shared_file() && vma.start < end && start < vma.end) {
+                return Err(ProcessError::InvalidMemoryRange);
             }
             // CoW-break any page-cache-backed pages before marking WRITABLE so
             // writes never mutate shared cache frames.
-            for (page, _) in &plan {
-                if let Some(shared_frame) = process.cached_pages.remove(page) {
+            for page in file_pages() {
+                if let Some(shared_frame) = process.cached_pages.remove(&page) {
                     let mut buf = [0u8; USER_PAGE_SIZE];
                     unsafe {
                         core::ptr::copy_nonoverlapping(
@@ -623,15 +623,15 @@ pub(crate) fn protect_current_range(
                             .as_ref()
                             .ok_or(ProcessError::NoAddressSpace)?
                             .lock();
-                        let _ = space.unmap_user_page(VirtualAddress(*page));
+                        let _ = space.unmap_user_page(VirtualAddress(page));
                         if space
-                            .map_user_page(VirtualAddress(*page), PageFlags::NO_EXECUTE)
+                            .map_user_page(VirtualAddress(page), PageFlags::NO_EXECUTE)
                             .is_err()
                         {
                             Err(ProcessError::OutOfMemory)
                         } else {
                             if let Ok(Some(priv_frame)) =
-                                space.translate_user_page(VirtualAddress(*page))
+                                space.translate_user_page(VirtualAddress(page))
                             {
                                 unsafe {
                                     core::ptr::copy_nonoverlapping(
@@ -646,7 +646,7 @@ pub(crate) fn protect_current_range(
                         }
                     };
                     if let Err(err) = map_res {
-                        process.cached_pages.insert(*page, shared_frame);
+                        process.cached_pages.insert(page, shared_frame);
                         return Err(err);
                     }
                     retired.frames.push(shared_frame);
