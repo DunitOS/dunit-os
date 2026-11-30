@@ -10,6 +10,9 @@ use crate::fs::vfs::{
     VirtualFileSystem,
 };
 
+#[path = "dunitfs_io.rs"]
+mod io;
+
 // ====================================================================
 // DunitFS v2 on-disk format
 //
@@ -214,18 +217,6 @@ impl Node {
             .map(|(_, len)| *len)
             .sum()
     }
-
-    /// Переводит логический блок файла в физический (относительно раздела).
-    fn physical_block(&self, logical: u64) -> Option<u64> {
-        let mut acc = 0u64;
-        for (start, len) in &self.extents[..self.extent_count] {
-            if logical < acc + len {
-                return Some(start + (logical - acc));
-            }
-            acc += len;
-        }
-        None
-    }
 }
 
 struct OpenHandle {
@@ -249,6 +240,7 @@ pub struct DunitFs {
     /// часть узлов отброшена как битые. Любая мутация запрещена — ФС read-only.
     read_only: bool,
     cache_ids: [u64; MAX_NODES],
+    readahead: io::ReadAheadCache,
 }
 
 static NEXT_DUNITFS_CACHE_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
@@ -268,10 +260,7 @@ pub fn format(
     validate_geometry(device, partition_start, partition_blocks, &geom)?;
 
     // Нулевой образ метаданных: обнуляем суперблоки и оба слота на диске.
-    let zero = [0u8; BLOCK_SIZE];
-    for relative in 0..geom.data_start {
-        write_partition_block(device, partition_start, partition_blocks, relative, &zero)?;
-    }
+    io::zero_partition_blocks(device, partition_start, partition_blocks, 0, geom.data_start)?;
 
     // Пустой slot 0: bitmap со служебным регионом, нулевая таблица узлов.
     let mut slot = vec![0u8; geom.slot_bytes()];
@@ -462,6 +451,7 @@ impl DunitFs {
             dirty: false,
             read_only: false,
             cache_ids: [0; MAX_NODES],
+            readahead: io::ReadAheadCache::new(),
         };
         fs.verify_consistency()?;
         Ok(fs)
@@ -530,6 +520,7 @@ impl DunitFs {
             dirty: false,
             read_only: true,
             cache_ids: [0; MAX_NODES],
+            readahead: io::ReadAheadCache::new(),
         };
         (fs, dropped)
     }
@@ -620,7 +611,8 @@ impl DunitFs {
         slot
     }
 
-    fn write_raw(&self, relative: u64, data: &[u8; BLOCK_SIZE]) -> Result<()> {
+    fn write_raw(&mut self, relative: u64, data: &[u8; BLOCK_SIZE]) -> Result<()> {
+        self.readahead.invalidate();
         write_partition_block(
             self.device,
             self.partition_start,
@@ -674,6 +666,7 @@ impl DunitFs {
 
     /// Освобождает все блоки узла в bitmap и обнуляет его экстенты.
     fn free_extents(&mut self, index: usize) {
+        self.readahead.invalidate();
         let Some(node) = self.nodes[index].as_mut() else {
             return;
         };
@@ -721,56 +714,86 @@ impl DunitFs {
         Ok(())
     }
 
-    fn read_node(&self, index: usize, offset: usize, output: &mut [u8]) -> Result<usize> {
-        let node = self
-            .nodes
-            .get(index)
-            .and_then(Option::as_ref)
-            .ok_or(VfsError::NotFound)?;
-        if offset >= node.size as usize {
+    fn read_node(&mut self, index: usize, offset: usize, output: &mut [u8]) -> Result<usize> {
+        let (size, extents, extent_count) = {
+            let node = self
+                .nodes
+                .get(index)
+                .and_then(Option::as_ref)
+                .ok_or(VfsError::NotFound)?;
+            (node.size, node.extents, node.extent_count)
+        };
+        if offset >= size as usize {
             return Ok(0);
         }
-        let length = output.len().min(node.size as usize - offset);
+        let length = output.len().min(size as usize - offset);
         let mut done = 0usize;
-        let mut sector = [0u8; BLOCK_SIZE];
         while done < length {
             let position = offset + done;
             let logical = (position / BLOCK_SIZE) as u64;
             let within = position % BLOCK_SIZE;
-            let physical = node.physical_block(logical).ok_or(VfsError::IoError)?;
-            self.read_data_block(physical, &mut sector)?;
-            let count = (length - done).min(BLOCK_SIZE - within);
-            output[done..done + count].copy_from_slice(&sector[within..within + count]);
+            let (physical, run_blocks) =
+                extent_run(&extents[..extent_count], logical).ok_or(VfsError::IoError)?;
+            let count = self
+                .readahead
+                .read_from_run(
+                    self.device,
+                    self.partition_start,
+                    self.geom.total_blocks,
+                    physical,
+                    run_blocks,
+                    within,
+                    &mut output[done..length],
+                )
+                .map_err(|_| VfsError::IoError)?;
+            if count == 0 {
+                return Err(VfsError::IoError);
+            }
             done += count;
         }
         Ok(length)
     }
 
-    /// Пишет данные в файл. Сами блоки данных пишутся сразу; метаданные
-    /// (размер/экстенты/bitmap/mtime) помечаются `dirty` и фиксируются при
-    /// `fsync`/`close`.
+    /// Пишет данные в файл. Непрерывные полные блоки объединяются в один
+    /// пакетный трансфер; метаданные (размер/экстенты/bitmap/mtime) помечаются
+    /// `dirty` и фиксируются при `fsync`/`close`.
     fn write_node(&mut self, index: usize, offset: usize, input: &[u8]) -> Result<usize> {
         self.ensure_writable()?;
+        self.readahead.invalidate();
         let end = offset.checked_add(input.len()).ok_or(VfsError::IoError)?;
         let needed = (end as u64).div_ceil(BLOCK_SIZE as u64);
         self.ensure_blocks(index, needed)?;
+        let (extents, extent_count) = {
+            let node = self.nodes[index].as_ref().unwrap();
+            (node.extents, node.extent_count)
+        };
         let mut done = 0usize;
         let mut sector = [0u8; BLOCK_SIZE];
         while done < input.len() {
             let position = offset + done;
             let logical = (position / BLOCK_SIZE) as u64;
             let within = position % BLOCK_SIZE;
-            let count = (input.len() - done).min(BLOCK_SIZE - within);
-            let physical = self.nodes[index]
-                .as_ref()
-                .unwrap()
-                .physical_block(logical)
-                .ok_or(VfsError::IoError)?;
-            if within != 0 || count != BLOCK_SIZE {
-                self.read_data_block(physical, &mut sector)?;
-            } else {
-                sector.fill(0);
+            let remaining = input.len() - done;
+            let (physical, run_blocks) =
+                extent_run(&extents[..extent_count], logical).ok_or(VfsError::IoError)?;
+            if within == 0 && remaining >= BLOCK_SIZE {
+                let batch_blocks = (remaining / BLOCK_SIZE)
+                    .min(run_blocks as usize)
+                    .min(io::MAX_IO_BATCH_BLOCKS);
+                let batch_bytes = batch_blocks * BLOCK_SIZE;
+                io::write_partition_blocks(
+                    self.device,
+                    self.partition_start,
+                    self.geom.total_blocks,
+                    physical,
+                    &input[done..done + batch_bytes],
+                )
+                .map_err(|_| VfsError::IoError)?;
+                done += batch_bytes;
+                continue;
             }
+            let count = remaining.min(BLOCK_SIZE - within);
+            self.read_data_block(physical, &mut sector)?;
             sector[within..within + count].copy_from_slice(&input[done..done + count]);
             self.write_raw(physical, &sector)?;
             done += count;
@@ -1101,9 +1124,9 @@ impl FileSystem for DunitFs {
             // blocks, preserves the existing data and advances the size.
             let mut remaining = target - cur;
             let mut offset = cur;
-            let zeros = [0u8; BLOCK_SIZE];
+            let zeros = [0u8; 4096];
             while remaining > 0 {
-                let chunk = remaining.min(BLOCK_SIZE);
+                let chunk = remaining.min(zeros.len());
                 self.write_node(node, offset, &zeros[..chunk])?;
                 offset += chunk;
                 remaining -= chunk;
@@ -1351,6 +1374,18 @@ fn alloc_run(bitmap: &[u8], geom: &Geometry, max: u64) -> Option<(u64, u64)> {
     None
 }
 
+fn extent_run(extents: &[(u64, u64)], logical: u64) -> Option<(u64, u64)> {
+    let mut acc = 0u64;
+    for (start, len) in extents {
+        if logical < acc + len {
+            let offset = logical - acc;
+            return Some((start + offset, len - offset));
+        }
+        acc += len;
+    }
+    None
+}
+
 fn write_slot(
     device: BlockDeviceInfo,
     start: u64,
@@ -1360,13 +1395,7 @@ fn write_slot(
     data: &[u8],
 ) -> core::result::Result<(), DunitFsError> {
     let base = geom.slot_start(slot);
-    let mut block = [0u8; BLOCK_SIZE];
-    for i in 0..geom.slot_blocks {
-        let offset = (i * BLOCK_SIZE as u64) as usize;
-        block.copy_from_slice(&data[offset..offset + BLOCK_SIZE]);
-        write_partition_block(device, start, blocks, base + i, &block)?;
-    }
-    Ok(())
+    io::write_partition_blocks(device, start, blocks, base, &data[..geom.slot_bytes()])
 }
 
 fn read_slot(
@@ -1378,12 +1407,7 @@ fn read_slot(
 ) -> core::result::Result<Vec<u8>, DunitFsError> {
     let base = geom.slot_start(slot);
     let mut data = vec![0u8; geom.slot_bytes()];
-    let mut block = [0u8; BLOCK_SIZE];
-    for i in 0..geom.slot_blocks {
-        read_partition_block(device, start, blocks, base + i, &mut block)?;
-        let offset = (i * BLOCK_SIZE as u64) as usize;
-        data[offset..offset + BLOCK_SIZE].copy_from_slice(&block);
-    }
+    io::read_partition_blocks(device, start, blocks, base, &mut data)?;
     Ok(data)
 }
 
@@ -1414,15 +1438,7 @@ fn read_partition_block(
     relative: u64,
     data: &mut [u8; BLOCK_SIZE],
 ) -> core::result::Result<(), DunitFsError> {
-    if relative >= blocks {
-        return Err(DunitFsError::Io);
-    }
-    let read =
-        block::read_block(device.name, start + relative, data).map_err(|_| DunitFsError::Io)?;
-    if read != BLOCK_SIZE {
-        return Err(DunitFsError::Io);
-    }
-    Ok(())
+    io::read_partition_blocks(device, start, blocks, relative, data)
 }
 
 fn write_partition_block(
@@ -1432,15 +1448,7 @@ fn write_partition_block(
     relative: u64,
     data: &[u8; BLOCK_SIZE],
 ) -> core::result::Result<(), DunitFsError> {
-    if relative >= blocks {
-        return Err(DunitFsError::Io);
-    }
-    let written =
-        block::write_block(device.name, start + relative, data).map_err(|_| DunitFsError::Io)?;
-    if written != BLOCK_SIZE {
-        return Err(DunitFsError::Io);
-    }
-    Ok(())
+    io::write_partition_blocks(device, start, blocks, relative, data)
 }
 
 fn extents_overlap(left: &Node, right: &Node) -> bool {

@@ -1,6 +1,9 @@
 use core::sync::atomic::{fence, AtomicBool, AtomicUsize, Ordering};
 
-use crate::drivers::block::{self, BlockDeviceInfo, BlockError};
+use crate::drivers::block::{
+    self, copy_from_dma_pages, copy_to_dma_pages, BlockDeviceInfo, BlockError, DmaPage,
+    BLOCK_DMA_BUFFER_BYTES, BLOCK_DMA_PAGES,
+};
 use crate::drivers::pci::{self, PciBar, PciDevice};
 use crate::memory::pmm::{get_pmm, PhysicalAddress};
 use crate::memory::vmm;
@@ -16,8 +19,8 @@ const AHCI_MMIO_SIZE: usize = 0x2000;
 const MAX_CONTROLLERS: usize = 4;
 const MAX_DISKS: usize = 4;
 const PAGE_SIZE: usize = 4096;
-const DATA_PAGES: usize = 16;
-const DATA_BUFFER_SIZE: usize = PAGE_SIZE * DATA_PAGES;
+const DATA_PAGES: usize = BLOCK_DMA_PAGES;
+const DATA_BUFFER_SIZE: usize = BLOCK_DMA_BUFFER_BYTES;
 const SECTOR_SIZE: usize = 512;
 const TIMEOUT_SPINS: usize = if cfg!(test) { 64 } else { 10_000_000 };
 
@@ -155,12 +158,6 @@ pub struct AhciStatus {
     pub controllers_initialized: usize,
     pub disks: usize,
     pub last_error: Option<AhciError>,
-}
-
-#[derive(Clone, Copy)]
-struct DmaPage {
-    phys: u64,
-    virt: usize,
 }
 
 struct AhciDisk {
@@ -494,7 +491,7 @@ unsafe fn transfer(
                 let bytes = (length - done).min(DATA_BUFFER_SIZE);
                 let count = (bytes / SECTOR_SIZE) as u16;
                 if write {
-                    copy_to_dma(&disk.data, buffer.add(done), bytes);
+                    copy_to_dma_pages(&disk.data, buffer.add(done), bytes);
                 }
                 if issue_data(
                     disk,
@@ -513,7 +510,7 @@ unsafe fn transfer(
                     break;
                 }
                 if !write {
-                    copy_from_dma(&disk.data, buffer.add(done), bytes);
+                    copy_from_dma_pages(&disk.data, buffer.add(done), bytes);
                 }
                 done += bytes;
             }
@@ -690,7 +687,12 @@ disk_io!(sdd_read, sdd_write, 3);
 
 fn alloc_dma_page(supports_64bit: bool) -> Result<DmaPage, AhciError> {
     let pmm = get_pmm().ok_or(AhciError::DmaAlloc)?;
-    let PhysicalAddress(phys) = pmm.alloc_frame().ok_or(AhciError::DmaAlloc)?;
+    let PhysicalAddress(phys) = if supports_64bit {
+        pmm.alloc_frame()
+    } else {
+        pmm.alloc_frame_below(u32::MAX as usize + 1)
+    }
+    .ok_or(AhciError::DmaAlloc)?;
     if !supports_64bit && phys > u32::MAX as usize {
         pmm.free_frame(PhysicalAddress(phys));
         return Err(AhciError::DmaAddress);
@@ -722,30 +724,6 @@ fn alloc_dma_pages(supports_64bit: bool) -> Result<[DmaPage; DATA_PAGES], AhciEr
 fn free_dma_pages(pages: [DmaPage; DATA_PAGES]) {
     for page in pages {
         free_dma_page(page);
-    }
-}
-
-unsafe fn copy_to_dma(pages: &[DmaPage; DATA_PAGES], source: *const u8, length: usize) {
-    let mut done = 0usize;
-    for page in pages {
-        if done >= length {
-            break;
-        }
-        let bytes = (length - done).min(PAGE_SIZE);
-        unsafe { core::ptr::copy_nonoverlapping(source.add(done), page.virt as *mut u8, bytes) };
-        done += bytes;
-    }
-}
-
-unsafe fn copy_from_dma(pages: &[DmaPage; DATA_PAGES], target: *mut u8, length: usize) {
-    let mut done = 0usize;
-    for page in pages {
-        if done >= length {
-            break;
-        }
-        let bytes = (length - done).min(PAGE_SIZE);
-        unsafe { core::ptr::copy_nonoverlapping(page.virt as *const u8, target.add(done), bytes) };
-        done += bytes;
     }
 }
 

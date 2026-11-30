@@ -1,4 +1,7 @@
-use crate::drivers::block::{self, BlockDeviceInfo, BlockError};
+use crate::drivers::block::{
+    self, copy_from_dma_pages, copy_to_dma_pages, BlockDeviceInfo, BlockError, DmaPage,
+    BLOCK_DMA_PAGES,
+};
 use crate::drivers::pci::{self, PciBar};
 use crate::hal;
 use crate::memory::pmm::{get_pmm, PhysicalAddress};
@@ -9,6 +12,7 @@ use core::sync::atomic::{fence, AtomicBool, Ordering};
 const VIRTIO_VENDOR_ID: u16 = 0x1AF4;
 const VIRTIO_BLK_LEGACY_DEVICE_ID: u16 = 0x1001;
 const VD0_NAME: &str = "vd0";
+const PAGE_SIZE: usize = 4096;
 const SECTOR_SIZE: usize = 512;
 const MAX_QUEUE_PAGES: usize = 16;
 const VRING_DESC_SIZE: usize = 16;
@@ -47,8 +51,10 @@ struct VirtioBlkDevice {
     readonly: bool,
     queue_virt: usize,
     queue_size: usize,
-    io_phys: usize,
-    io_virt: usize,
+    meta_phys: usize,
+    meta_virt: usize,
+    data_pages: [DmaPage; BLOCK_DMA_PAGES],
+    data_page_count: usize,
     avail_idx: u16,
     used_idx: u16,
     failed: bool,
@@ -153,7 +159,7 @@ fn init_device(dev: pci::PciDevice) -> Option<VirtioBlkDevice> {
     unsafe {
         core::ptr::write_bytes(queue_virt as *mut u8, 0, queue_bytes);
     }
-    let (io_phys, io_virt) = match alloc_frame_pair() {
+    let (meta_phys, meta_virt) = match alloc_frame_pair() {
         Some(frame) => frame,
         None => {
             free_queue(queue_phys, (queue_bytes + 4095) / 4096);
@@ -162,7 +168,24 @@ fn init_device(dev: pci::PciDevice) -> Option<VirtioBlkDevice> {
         }
     };
     unsafe {
-        core::ptr::write_bytes(io_virt as *mut u8, 0, 4096);
+        core::ptr::write_bytes(meta_virt as *mut u8, 0, PAGE_SIZE);
+    }
+    let data_page_count = queue_size.saturating_sub(2).clamp(1, BLOCK_DMA_PAGES);
+    let mut data_pages = [DmaPage::ZERO; BLOCK_DMA_PAGES];
+    for index in 0..data_page_count {
+        let Some((phys, virt)) = alloc_frame_pair() else {
+            for prev in 0..index {
+                free_dma_page(data_pages[prev]);
+            }
+            free_queue(meta_phys, 1);
+            free_queue(queue_phys, (queue_bytes + 4095) / 4096);
+            fail_device(io_base);
+            return None;
+        };
+        unsafe {
+            core::ptr::write_bytes(virt as *mut u8, 0, PAGE_SIZE);
+        }
+        data_pages[index] = DmaPage { phys: phys as u64, virt };
     }
     outl(io_base + REG_QUEUE_PFN, (queue_phys / 4096) as u32);
 
@@ -177,8 +200,10 @@ fn init_device(dev: pci::PciDevice) -> Option<VirtioBlkDevice> {
         readonly,
         queue_virt,
         queue_size,
-        io_phys,
-        io_virt,
+        meta_phys,
+        meta_virt,
+        data_pages,
+        data_page_count,
         avail_idx: 0,
         used_idx: 0,
         failed: false,
@@ -186,142 +211,148 @@ fn init_device(dev: pci::PciDevice) -> Option<VirtioBlkDevice> {
 }
 
 fn vd0_read(lba: u64, buf: &mut [u8]) -> Result<usize, BlockError> {
-    if buf.is_empty() || buf.len() % SECTOR_SIZE != 0 {
-        return Err(BlockError::BufferTooSmall);
-    }
-    let sectors = buf.len() / SECTOR_SIZE;
-    validate_range(lba, sectors)?;
-    for i in 0..sectors {
-        let mut tmp = [0u8; SECTOR_SIZE];
-        transfer(lba + i as u64, &mut tmp, false)?;
-        buf[i * SECTOR_SIZE..(i + 1) * SECTOR_SIZE].copy_from_slice(&tmp);
-    }
-    Ok(buf.len())
+    unsafe { transfer_range(lba, buf.as_mut_ptr(), buf.len(), false) }
 }
 
 fn vd0_write(lba: u64, buf: &[u8]) -> Result<usize, BlockError> {
-    if buf.is_empty() || buf.len() % SECTOR_SIZE != 0 {
-        return Err(BlockError::BufferTooSmall);
-    }
-    let sectors = buf.len() / SECTOR_SIZE;
-    validate_range(lba, sectors)?;
-    for i in 0..sectors {
-        let mut tmp = [0u8; SECTOR_SIZE];
-        tmp.copy_from_slice(&buf[i * SECTOR_SIZE..(i + 1) * SECTOR_SIZE]);
-        transfer(lba + i as u64, &mut tmp, true)?;
-    }
-    Ok(buf.len())
+    unsafe { transfer_range(lba, buf.as_ptr() as *mut u8, buf.len(), true) }
 }
 
-fn validate_range(lba: u64, sectors: usize) -> Result<(), BlockError> {
-    let guard = VD0.lock();
-    let dev = guard.as_ref().ok_or(BlockError::NotFound)?;
-    if dev.failed { return Err(BlockError::Io); }
-    let end = lba.checked_add(sectors as u64).ok_or(BlockError::OutOfRange)?;
-    if end > dev.capacity_sectors { return Err(BlockError::OutOfRange); }
-    Ok(())
-}
-
-fn transfer(lba: u64, buf: &mut [u8], write: bool) -> Result<usize, BlockError> {
-    if buf.len() < SECTOR_SIZE {
+unsafe fn transfer_range(
+    lba: u64,
+    buffer: *mut u8,
+    length: usize,
+    write: bool,
+) -> Result<usize, BlockError> {
+    if length < SECTOR_SIZE || length % SECTOR_SIZE != 0 {
         return Err(BlockError::BufferTooSmall);
     }
+    let total_sectors = (length / SECTOR_SIZE) as u64;
 
     let mut guard = VD0.lock();
     let dev = guard.as_mut().ok_or(BlockError::NotFound)?;
-    if dev.failed { return Err(BlockError::Io); }
-    if write && dev.readonly { return Err(BlockError::Io); }
-    if lba >= dev.capacity_sectors {
+    if dev.failed {
+        return Err(BlockError::Io);
+    }
+    if write && dev.readonly {
+        return Err(BlockError::Io);
+    }
+    let end = lba.checked_add(total_sectors).ok_or(BlockError::OutOfRange)?;
+    if end > dev.capacity_sectors {
         return Err(BlockError::OutOfRange);
     }
 
-    unsafe {
-        let header_ptr = dev.io_virt as *mut VirtioBlkReq;
-        (*header_ptr).request_type = if write {
-            VIRTIO_BLK_T_OUT
-        } else {
-            VIRTIO_BLK_T_IN
-        };
-        (*header_ptr).reserved = 0;
-        (*header_ptr).sector = lba;
+    let max_chunk_bytes = dev.data_page_count * PAGE_SIZE;
+    let mut done = 0usize;
+    while done < length {
+        let chunk = (length - done).min(max_chunk_bytes);
+        let sector = lba + (done / SECTOR_SIZE) as u64;
+        transfer_chunk(dev, sector, buffer.add(done), chunk, write)?;
+        done += chunk;
+    }
+    Ok(length)
+}
 
-        let data_virt = dev.io_virt + 64;
-        let status_virt = dev.io_virt + 64 + SECTOR_SIZE;
-        let status_ptr = status_virt as *mut u8;
-        core::ptr::write_volatile(status_ptr, 0xFF);
-        if write {
-            core::ptr::copy_nonoverlapping(buf.as_ptr(), data_virt as *mut u8, SECTOR_SIZE);
-        } else {
-            core::ptr::write_bytes(data_virt as *mut u8, 0, SECTOR_SIZE);
-        }
+unsafe fn transfer_chunk(
+    dev: &mut VirtioBlkDevice,
+    sector: u64,
+    buffer: *mut u8,
+    chunk: usize,
+    write: bool,
+) -> Result<(), BlockError> {
+    let header_ptr = dev.meta_virt as *mut VirtioBlkReq;
+    (*header_ptr).request_type = if write {
+        VIRTIO_BLK_T_OUT
+    } else {
+        VIRTIO_BLK_T_IN
+    };
+    (*header_ptr).reserved = 0;
+    (*header_ptr).sector = sector;
 
-        write_desc(
-            dev.queue_virt,
-            0,
-            dev.io_phys as u64,
-            core::mem::size_of::<VirtioBlkReq>() as u32,
-            VRING_DESC_F_NEXT,
-            1,
-        );
-        write_desc(
-            dev.queue_virt,
-            1,
-            (dev.io_phys + 64) as u64,
-            SECTOR_SIZE as u32,
-            if write {
-                VRING_DESC_F_NEXT
-            } else {
-                VRING_DESC_F_NEXT | VRING_DESC_F_WRITE
-            },
-            2,
-        );
-        write_desc(
-            dev.queue_virt,
-            2,
-            (dev.io_phys + 64 + SECTOR_SIZE) as u64,
-            1,
-            VRING_DESC_F_WRITE,
-            0,
-        );
+    let status_virt = dev.meta_virt + 64;
+    let status_phys = dev.meta_phys + 64;
+    let status_ptr = status_virt as *mut u8;
+    core::ptr::write_volatile(status_ptr, 0xFF);
 
-        let avail = avail_offset(dev.queue_virt, dev.queue_size);
-        let ring_slot = dev.avail_idx as usize % dev.queue_size;
-        write_u16(avail + 4 + ring_slot * 2, 0);
-        dev.avail_idx = dev.avail_idx.wrapping_add(1);
-        fence(Ordering::Release);
-        write_u16(avail + 2, dev.avail_idx);
-
-        fence(Ordering::SeqCst);
-        outw(dev.io_base + REG_QUEUE_NOTIFY, 0);
-
-        let used = used_offset(dev.queue_virt, dev.queue_size);
-        let mut spins = 0usize;
-        while read_u16(used + 2) == dev.used_idx && spins < TIMEOUT_SPINS {
-            core::hint::spin_loop();
-            spins += 1;
-        }
-        if read_u16(used + 2) == dev.used_idx {
-            offline(dev);
-            return Err(BlockError::Io);
-        }
-        fence(Ordering::Acquire);
-        let used_id = core::ptr::read_volatile(
-            (used + 4 + (dev.used_idx as usize % dev.queue_size) * 8) as *const u32);
-        if read_u16(used + 2) != dev.used_idx.wrapping_add(1) || used_id != 0 {
-            offline(dev);
-            return Err(BlockError::Io);
-        }
-        dev.used_idx = dev.used_idx.wrapping_add(1);
-
-        if core::ptr::read_volatile(status_ptr) != 0 {
-            return Err(BlockError::Io);
-        }
-        if !write {
-            core::ptr::copy_nonoverlapping(data_virt as *const u8, buf.as_mut_ptr(), SECTOR_SIZE);
+    let used_pages = chunk.div_ceil(PAGE_SIZE);
+    if write {
+        copy_to_dma_pages(&dev.data_pages[..used_pages], buffer, chunk);
+    } else {
+        for page in &dev.data_pages[..used_pages] {
+            core::ptr::write_bytes(page.virt as *mut u8, 0, PAGE_SIZE);
         }
     }
 
-    Ok(SECTOR_SIZE)
+    write_desc(
+        dev.queue_virt,
+        0,
+        dev.meta_phys as u64,
+        core::mem::size_of::<VirtioBlkReq>() as u32,
+        VRING_DESC_F_NEXT,
+        1,
+    );
+    let data_flags = if write {
+        VRING_DESC_F_NEXT
+    } else {
+        VRING_DESC_F_NEXT | VRING_DESC_F_WRITE
+    };
+    for page_idx in 0..used_pages {
+        let page_len = (chunk - page_idx * PAGE_SIZE).min(PAGE_SIZE) as u32;
+        write_desc(
+            dev.queue_virt,
+            1 + page_idx as usize,
+            dev.data_pages[page_idx].phys,
+            page_len,
+            data_flags,
+            (2 + page_idx) as u16,
+        );
+    }
+    write_desc(
+        dev.queue_virt,
+        1 + used_pages,
+        status_phys as u64,
+        1,
+        VRING_DESC_F_WRITE,
+        0,
+    );
+
+    let avail = avail_offset(dev.queue_virt, dev.queue_size);
+    let ring_slot = dev.avail_idx as usize % dev.queue_size;
+    write_u16(avail + 4 + ring_slot * 2, 0);
+    dev.avail_idx = dev.avail_idx.wrapping_add(1);
+    fence(Ordering::Release);
+    write_u16(avail + 2, dev.avail_idx);
+
+    fence(Ordering::SeqCst);
+    outw(dev.io_base + REG_QUEUE_NOTIFY, 0);
+
+    let used = used_offset(dev.queue_virt, dev.queue_size);
+    let mut spins = 0usize;
+    while read_u16(used + 2) == dev.used_idx && spins < TIMEOUT_SPINS {
+        core::hint::spin_loop();
+        spins += 1;
+    }
+    if read_u16(used + 2) == dev.used_idx {
+        offline(dev);
+        return Err(BlockError::Io);
+    }
+    fence(Ordering::Acquire);
+    let used_id = core::ptr::read_volatile(
+        (used + 4 + (dev.used_idx as usize % dev.queue_size) * 8) as *const u32,
+    );
+    if read_u16(used + 2) != dev.used_idx.wrapping_add(1) || used_id != 0 {
+        offline(dev);
+        return Err(BlockError::Io);
+    }
+    dev.used_idx = dev.used_idx.wrapping_add(1);
+
+    if core::ptr::read_volatile(status_ptr) != 0 {
+        return Err(BlockError::Io);
+    }
+    if !write {
+        copy_from_dma_pages(&dev.data_pages[..used_pages], buffer, chunk);
+    }
+    Ok(())
 }
 
 fn write_desc(base: usize, index: usize, addr: u64, len: u32, flags: u16, next: u16) {
@@ -354,15 +385,16 @@ fn alloc_contiguous_queue(bytes: usize) -> Option<(usize, usize)> {
         return None;
     }
 
-    let mut phys = pmm.alloc_contiguous(pages)?.as_usize();
+    let limit_32bit = (u32::MAX as usize).saturating_sub(PAGE_SIZE - 1);
+    let mut phys = pmm.alloc_contiguous_below(pages, limit_32bit)?.as_usize();
     if phys == 0 {
         // PFN 0 disables the queue. Keep the first run owned while asking for
         // another, then return it; no allocator retry or frame-zero leak.
-        let next = pmm.alloc_contiguous(pages);
+        let next = pmm.alloc_contiguous_below(pages, limit_32bit);
         free_queue(phys, pages);
         phys = next?.as_usize();
     }
-    if phys / 4096 > u32::MAX as usize {
+    if phys / PAGE_SIZE > u32::MAX as usize {
         free_queue(phys, pages);
         return None;
     }
@@ -373,6 +405,12 @@ fn alloc_frame_pair() -> Option<(usize, usize)> {
     let pmm = get_pmm()?;
     let phys = pmm.alloc_frame()?.as_usize();
     Some((phys, vmm::phys_to_virt(phys)))
+}
+
+fn free_dma_page(page: DmaPage) {
+    if let Some(pmm) = get_pmm() {
+        pmm.free_frame(PhysicalAddress::from_usize(page.phys as usize));
+    }
 }
 
 fn free_queue(phys: usize, pages: usize) {

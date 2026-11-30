@@ -1,5 +1,52 @@
 use crate::sync::SpinLock;
 
+const PAGE_SIZE: usize = 4096;
+pub const BLOCK_DMA_PAGES: usize = 16;
+pub const BLOCK_DMA_BUFFER_BYTES: usize = PAGE_SIZE * BLOCK_DMA_PAGES;
+
+/// Pre-allocated device-owned physical DMA frame paired with its HHDM virtual address.
+#[derive(Clone, Copy)]
+pub struct DmaPage {
+    pub phys: u64,
+    pub virt: usize,
+}
+
+impl DmaPage {
+    pub const ZERO: Self = Self { phys: 0, virt: 0 };
+}
+
+/// Copies `length` bytes from `source` into pre-allocated DMA `pages`.
+/// # Safety
+/// Caller must ensure `source` is valid for reads of `length` bytes and
+/// `pages.len() * PAGE_SIZE >= length`.
+pub unsafe fn copy_to_dma_pages(pages: &[DmaPage], source: *const u8, length: usize) {
+    let mut done = 0usize;
+    for page in pages {
+        if done >= length {
+            break;
+        }
+        let bytes = (length - done).min(PAGE_SIZE);
+        unsafe { core::ptr::copy_nonoverlapping(source.add(done), page.virt as *mut u8, bytes) };
+        done += bytes;
+    }
+}
+
+/// Copies `length` bytes from pre-allocated DMA `pages` into `target`.
+/// # Safety
+/// Caller must ensure `target` is valid for writes of `length` bytes and
+/// `pages.len() * PAGE_SIZE >= length`.
+pub unsafe fn copy_from_dma_pages(pages: &[DmaPage], target: *mut u8, length: usize) {
+    let mut done = 0usize;
+    for page in pages {
+        if done >= length {
+            break;
+        }
+        let bytes = (length - done).min(PAGE_SIZE);
+        unsafe { core::ptr::copy_nonoverlapping(page.virt as *const u8, target.add(done), bytes) };
+        done += bytes;
+    }
+}
+
 const MAX_BLOCK_DEVICES: usize = 8;
 pub const RAMBLK0_NAME: &str = "ramblk0";
 const RAMBLK0_BLOCK_SIZE: usize = 512;

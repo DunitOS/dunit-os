@@ -1,0 +1,200 @@
+//! Coalesced multi-block I/O and bounded read-ahead for DunitFS.
+
+use alloc::vec::Vec;
+
+use super::{DunitFsError, BLOCK_SIZE};
+use crate::drivers::block::{self, BlockDeviceInfo, BLOCK_DMA_BUFFER_BYTES};
+
+pub(super) const MAX_IO_BATCH_BLOCKS: usize = BLOCK_DMA_BUFFER_BYTES / BLOCK_SIZE;
+pub(super) const READAHEAD_BLOCKS: usize = 64; // 32 KiB bounded read-ahead window
+
+/// Bounded contiguous block read-ahead buffer tied to a single mounted `DunitFs`.
+pub(super) struct ReadAheadCache {
+    start_block: u64,
+    valid_blocks: u64,
+    buf: Vec<u8>,
+}
+
+impl ReadAheadCache {
+    pub(super) const fn new() -> Self {
+        Self {
+            start_block: 0,
+            valid_blocks: 0,
+            buf: Vec::new(),
+        }
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.valid_blocks = 0;
+    }
+
+    /// Reads bytes at `(physical_block, within)` for a file extent run of
+    /// `run_blocks` contiguous blocks starting at `physical_block`.
+    pub(super) fn read_from_run(
+        &mut self,
+        device: BlockDeviceInfo,
+        part_start: u64,
+        part_blocks: u64,
+        physical_block: u64,
+        run_blocks: u64,
+        within: usize,
+        dst: &mut [u8],
+    ) -> core::result::Result<usize, DunitFsError> {
+        let max_run_bytes = (run_blocks as usize).saturating_mul(BLOCK_SIZE).saturating_sub(within);
+        let want = dst.len().min(max_run_bytes);
+        if want == 0 {
+            return Ok(0);
+        }
+
+        if let Some(hit) = self.copy_hit(physical_block, within, &mut dst[..want]) {
+            return Ok(hit);
+        }
+
+        // Large aligned transfers bypass the read-ahead copy and DMA directly into `dst`.
+        if within == 0 && want >= BLOCK_SIZE * 2 && run_blocks >= 2 {
+            let full_blocks = (want / BLOCK_SIZE).min(run_blocks as usize).min(MAX_IO_BATCH_BLOCKS);
+            if full_blocks >= 2 {
+                let bytes = full_blocks * BLOCK_SIZE;
+                read_partition_blocks(
+                    device,
+                    part_start,
+                    part_blocks,
+                    physical_block,
+                    &mut dst[..bytes],
+                )?;
+                return Ok(bytes);
+            }
+        }
+
+        // Otherwise populate the bounded read-ahead window for this contiguous run.
+        let fetch_blocks = run_blocks.min(READAHEAD_BLOCKS as u64).max(1);
+        let fetch_bytes = fetch_blocks as usize * BLOCK_SIZE;
+        if self.buf.len() < fetch_bytes {
+            if self.buf.try_reserve(fetch_bytes - self.buf.len()).is_err() {
+                // Fall back to uncached single-block read on tight kernel heap.
+                let mut single = [0u8; BLOCK_SIZE];
+                read_partition_blocks(device, part_start, part_blocks, physical_block, &mut single)?;
+                let count = want.min(BLOCK_SIZE - within);
+                dst[..count].copy_from_slice(&single[within..within + count]);
+                return Ok(count);
+            }
+            self.buf.resize(fetch_bytes, 0);
+        }
+        self.valid_blocks = 0;
+        read_partition_blocks(
+            device,
+            part_start,
+            part_blocks,
+            physical_block,
+            &mut self.buf[..fetch_bytes],
+        )?;
+        self.start_block = physical_block;
+        self.valid_blocks = fetch_blocks;
+        Ok(self.copy_hit(physical_block, within, &mut dst[..want]).unwrap_or(0))
+    }
+
+    fn copy_hit(&self, physical_block: u64, within: usize, dst: &mut [u8]) -> Option<usize> {
+        let end_block = self.start_block.checked_add(self.valid_blocks)?;
+        if physical_block < self.start_block || physical_block >= end_block {
+            return None;
+        }
+        let rel_blocks = (physical_block - self.start_block) as usize;
+        let buf_off = rel_blocks * BLOCK_SIZE + within;
+        let avail = (self.valid_blocks as usize * BLOCK_SIZE).saturating_sub(buf_off);
+        let count = dst.len().min(avail);
+        if count == 0 {
+            return None;
+        }
+        dst[..count].copy_from_slice(&self.buf[buf_off..buf_off + count]);
+        Some(count)
+    }
+}
+
+/// Reads contiguous `BLOCK_SIZE`-aligned bytes starting at `relative`, coalesced into DMA batches.
+pub(super) fn read_partition_blocks(
+    device: BlockDeviceInfo,
+    start: u64,
+    blocks: u64,
+    relative: u64,
+    data: &mut [u8],
+) -> core::result::Result<(), DunitFsError> {
+    if data.is_empty() || data.len() % BLOCK_SIZE != 0 {
+        return Err(DunitFsError::Io);
+    }
+    let count = (data.len() / BLOCK_SIZE) as u64;
+    if relative.checked_add(count).map(|end| end > blocks).unwrap_or(true) {
+        return Err(DunitFsError::Io);
+    }
+    let max_bytes = MAX_IO_BATCH_BLOCKS * BLOCK_SIZE;
+    let mut done = 0usize;
+    while done < data.len() {
+        let chunk = (data.len() - done).min(max_bytes);
+        let lba = start + relative + (done / BLOCK_SIZE) as u64;
+        let read = block::read_block(device.name, lba, &mut data[done..done + chunk])
+            .map_err(|_| DunitFsError::Io)?;
+        if read != chunk {
+            return Err(DunitFsError::Io);
+        }
+        done += chunk;
+    }
+    Ok(())
+}
+
+/// Writes contiguous `BLOCK_SIZE`-aligned bytes starting at `relative`, coalesced into DMA batches.
+pub(super) fn write_partition_blocks(
+    device: BlockDeviceInfo,
+    start: u64,
+    blocks: u64,
+    relative: u64,
+    data: &[u8],
+) -> core::result::Result<(), DunitFsError> {
+    if data.is_empty() || data.len() % BLOCK_SIZE != 0 {
+        return Err(DunitFsError::Io);
+    }
+    let count = (data.len() / BLOCK_SIZE) as u64;
+    if relative.checked_add(count).map(|end| end > blocks).unwrap_or(true) {
+        return Err(DunitFsError::Io);
+    }
+    let max_bytes = MAX_IO_BATCH_BLOCKS * BLOCK_SIZE;
+    let mut done = 0usize;
+    while done < data.len() {
+        let chunk = (data.len() - done).min(max_bytes);
+        let lba = start + relative + (done / BLOCK_SIZE) as u64;
+        let written = block::write_block(device.name, lba, &data[done..done + chunk])
+            .map_err(|_| DunitFsError::Io)?;
+        if written != chunk {
+            return Err(DunitFsError::Io);
+        }
+        done += chunk;
+    }
+    Ok(())
+}
+
+/// Zeroes `count` contiguous blocks starting at `relative` in coalesced batches.
+pub(super) fn zero_partition_blocks(
+    device: BlockDeviceInfo,
+    start: u64,
+    blocks: u64,
+    relative: u64,
+    count: u64,
+) -> core::result::Result<(), DunitFsError> {
+    if count == 0 {
+        return Ok(());
+    }
+    let batch_bytes = (count as usize * BLOCK_SIZE).min(MAX_IO_BATCH_BLOCKS * BLOCK_SIZE);
+    let zeros = alloc::vec![0u8; batch_bytes];
+    let mut done_blocks = 0u64;
+    while done_blocks < count {
+        let chunk_blocks = (count - done_blocks).min(MAX_IO_BATCH_BLOCKS as u64);
+        let chunk_bytes = chunk_blocks as usize * BLOCK_SIZE;
+        write_partition_blocks(
+            device,
+            start,
+            blocks,
+            relative + done_blocks,
+            &zeros[..chunk_bytes],
+        )?;
+        done_blocks += chunk_blocks;
+    }
+    Ok(())
+}
