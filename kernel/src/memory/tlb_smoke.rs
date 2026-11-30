@@ -6,6 +6,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 const ROUNDS: usize = 32;
 const VIRT: usize = 0x40000000;
+const ADJACENT: usize = VIRT + 4096;
 const A: u64 = 0x13579bdf2468ace0;
 const B: u64 = 0xfedcba9876543210;
 static SPACE: AtomicUsize = AtomicUsize::new(0);
@@ -22,6 +23,7 @@ struct Slot {
     step: AtomicUsize,
     left: AtomicUsize,
     value: AtomicU64,
+    adjacent_value: AtomicU64,
     kernel_value: AtomicU64,
 }
 impl Slot {
@@ -31,6 +33,7 @@ impl Slot {
             step: AtomicUsize::new(0),
             left: AtomicUsize::new(0),
             value: AtomicU64::new(0),
+            adjacent_value: AtomicU64::new(0),
             kernel_value: AtomicU64::new(0),
         }
     }
@@ -79,6 +82,10 @@ pub extern "C" fn kernel_vm_probe_worker(cpu: u64) {
             unsafe { core::ptr::read_volatile(VIRT as *const u64) },
             Ordering::Relaxed,
         );
+        SLOTS[cpu].adjacent_value.store(
+            unsafe { core::ptr::read_volatile(ADJACENT as *const u64) },
+            Ordering::Relaxed,
+        );
         SLOTS[cpu].kernel_value.store(
             unsafe { core::ptr::read_volatile(KERNEL_ALIAS.load(Ordering::Relaxed) as *const u64) },
             Ordering::Relaxed,
@@ -105,6 +112,10 @@ pub extern "C" fn kernel_vm_probe_worker(cpu: u64) {
             }
             let value = unsafe { core::ptr::read_volatile(VIRT as *const u64) };
             SLOTS[cpu].value.store(value, Ordering::Relaxed);
+            SLOTS[cpu].adjacent_value.store(
+                unsafe { core::ptr::read_volatile(ADJACENT as *const u64) },
+                Ordering::Relaxed,
+            );
             SLOTS[cpu].kernel_value.store(
                 unsafe {
                     core::ptr::read_volatile(KERNEL_ALIAS.load(Ordering::Relaxed) as *const u64)
@@ -127,6 +138,7 @@ pub extern "C" fn kernel_vm_probe_worker(cpu: u64) {
     }
     if (1..CPUS.load(Ordering::Relaxed)).any(|i| {
         SLOTS[i].value.load(Ordering::Relaxed) != A
+            || SLOTS[i].adjacent_value.load(Ordering::Relaxed) != A
             || SLOTS[i].kernel_value.load(Ordering::Relaxed) != A
     }) {
         FAILED.store(true, Ordering::Release);
@@ -152,22 +164,37 @@ pub extern "C" fn kernel_vm_probe_worker(cpu: u64) {
         let frame = FRAMES[round % 2].load(Ordering::Relaxed);
         let changed = (|| {
             let mut space = space.lock();
-            if !space
-                .protect_user_page(vmm::VirtualAddress(VIRT), vmm::PageFlags::NO_EXECUTE, true)
-                .ok()?
-            {
-                return None;
+            if round % 4 == 1 {
+                let before = tlb::remote_acks();
+                space.protect_mapped_in_range(VIRT, ADJACENT + 4096, vmm::PageFlags::NO_EXECUTE, true).ok()?;
+                space.unmap_mapped_in_range(VIRT, ADJACENT + 4096).ok()?;
+                assert_eq!(
+                    tlb::remote_acks() - before,
+                    ((CPUS.load(Ordering::Relaxed) - 1) * 2) as u64,
+                    "one acknowledgement per AP per leaf edit"
+                );
+            } else {
+                if !space
+                    .protect_user_page(vmm::VirtualAddress(VIRT), vmm::PageFlags::NO_EXECUTE, true)
+                    .ok()?
+                {
+                    return None;
+                }
+                for addr in [VIRT, ADJACENT] {
+                    if !space.unmap_user_page(vmm::VirtualAddress(addr)).ok()? {
+                        return None;
+                    }
+                }
             }
-            if !space.unmap_user_page(vmm::VirtualAddress(VIRT)).ok()? {
-                return None;
+            for addr in [VIRT, ADJACENT] {
+                space
+                    .map_user_frame(
+                        vmm::VirtualAddress(addr),
+                        pmm::PhysicalAddress(frame),
+                        vmm::PageFlags::WRITABLE | vmm::PageFlags::NO_EXECUTE,
+                    )
+                    .ok()?;
             }
-            space
-                .map_user_frame(
-                    vmm::VirtualAddress(VIRT),
-                    pmm::PhysicalAddress(frame),
-                    vmm::PageFlags::WRITABLE | vmm::PageFlags::NO_EXECUTE,
-                )
-                .ok()?;
             Some(())
         })();
         if changed.is_none() {
@@ -195,6 +222,7 @@ pub extern "C" fn kernel_vm_probe_worker(cpu: u64) {
         let expected = if round % 2 == 0 { A } else { B };
         if (1..CPUS.load(Ordering::Relaxed)).any(|i| {
             SLOTS[i].value.load(Ordering::Relaxed) != expected
+                || SLOTS[i].adjacent_value.load(Ordering::Relaxed) != expected
                 || SLOTS[i].kernel_value.load(Ordering::Relaxed) != expected
         }) {
             FAILED.store(true, Ordering::Release);
@@ -221,13 +249,15 @@ pub fn run_tlb_smoke() -> bool {
     FRAMES[0].store(first.0, Ordering::Relaxed);
     FRAMES[1].store(second.0, Ordering::Relaxed);
     let mut space = vmm::AddressSpace::new().expect("TLB probe AS");
-    space
-        .map_user_frame(
-            vmm::VirtualAddress(VIRT),
-            first,
-            vmm::PageFlags::WRITABLE | vmm::PageFlags::NO_EXECUTE,
-        )
-        .expect("TLB probe first map");
+    for addr in [VIRT, ADJACENT] {
+        space
+            .map_user_frame(
+                vmm::VirtualAddress(addr),
+                first,
+                vmm::PageFlags::WRITABLE | vmm::PageFlags::NO_EXECUTE,
+            )
+            .expect("TLB probe first map");
+    }
     let tables = space.page_table_frame_count();
     let space = Arc::new(IrqSafeSpinLock::new(space));
     KERNEL_ALIAS.store(
@@ -261,6 +291,7 @@ pub fn run_tlb_smoke() -> bool {
         line.push_u64(count as u64);
         line.push_str(" rounds=32 AP retarget, IRQ-off NMI acks and final reclaim OK\r\n");
         crate::memory::serial_write(line.as_str());
+        crate::memory::serial_write("[TLB-SMP] adjacent mappings and leaf-batch acknowledgements OK\r\n");
         true
     } else {
         crate::memory::serial_write("[TLB-SMP] FAIL\r\n");

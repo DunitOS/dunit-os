@@ -10,6 +10,7 @@ def manifest(cpus):
     result['required'].append(f'[TLB-SMP] cpus={cpus} rounds=32 AP retarget, IRQ-off NMI acks and final reclaim OK')
     result['forbidden'].append('[TLB-SMP] FAIL')
     result['required'].append('[USER-MAPPING] source pin and task-scope copy survive object drop OK')
+    result['required'].append('[TLB-SMP] adjacent mappings and leaf-batch acknowledgements OK')
     return result
 
 

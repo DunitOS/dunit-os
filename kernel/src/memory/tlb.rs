@@ -52,6 +52,12 @@ pub(super) fn active_mask(root: usize) -> u64 {
 pub(super) fn invalidate(root: usize, page: usize) {
     invalidate_inner(root, page, false);
 }
+pub(super) const USER_ROOT_FLUSH: usize = usize::MAX;
+
+pub(super) fn invalidate_user_root(root: usize) {
+    invalidate_inner(root, USER_ROOT_FLUSH, false);
+}
+
 pub(super) fn invalidate_kernel(page: usize) {
     invalidate_inner(0, page, true);
 }

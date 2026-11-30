@@ -134,12 +134,32 @@ pub extern "C" fn _start() -> ! {
     if libdunit::shared_vm_map(large as u64, usize::MAX & !4095, rw) != libdunit::EINVAL {
         fail("invalid shared map rollback");
     }
+    let dense = libdunit::shared_vm_map(large as u64, 0, rw);
+    if dense <= 0 { fail("dense shared map"); }
+    let dense = dense as usize;
+    let tail = dense + SHARED_BYTES - 4096;
+    unsafe {
+        (dense as *mut u8).write_volatile(31);
+        (tail as *mut u8).write_volatile(47);
+    }
+    if libdunit::vm_protect(dense, SHARED_BYTES, 0) != 0
+        || libdunit::vm_protect(dense, SHARED_BYTES, libdunit::VM_PROT_READ) != 0
+        || libdunit::vm_unmap(dense + 4096, SHARED_BYTES - 8192) != 0
+        || libdunit::vm_protect(dense, SHARED_BYTES, rw) != libdunit::EINVAL {
+        fail("dense range protection or unmap");
+    }
+    if unsafe { (dense as *const u8).read_volatile() != 31 || (tail as *const u8).read_volatile() != 47 }
+        || libdunit::vm_unmap(dense, 4096) != 0
+        || libdunit::vm_unmap(tail, 4096) != 0 {
+        fail("dense range boundary mappings");
+    }
     if libdunit::shared_vm_close(large as u64) != 0
         || libdunit::get_system_stats(&mut after) != 0
         || after.pmm_free_bytes < before.pmm_free_bytes + SHARED_BYTES as u64 {
         fail("large shared allocation reclaim");
     }
     libdunit::println("vm_test: large shared allocation and reclaim OK");
+    libdunit::println("vm_test: dense protect and partial unmap OK");
 
     let fault = libdunit::spawn("vm_guard_fault");
     if fault <= 0 { fail("guard fault spawn"); }

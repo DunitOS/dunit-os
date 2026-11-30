@@ -283,6 +283,10 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Build the lazy-file protection plan from intersecting VMAs. Sparse
   anonymous ranges need no per-page planning under the task lock.
   The scale test protects and unmaps a sparse 1 TiB reservation.
+- [x] Walk range edits one leaf table at a time, pruning empty tables once
+  per batch and reclaiming after acknowledged TLB invalidation. The AP
+  probe checks that adjacent translations refresh with one NMI acknowledgement
+  per active remote CPU for each leaf edit. Range-wide IRQ scopes remain open.
 
 Remaining gates, in order:
 

@@ -2,6 +2,8 @@ use super::pmm::{get_pmm, PhysicalAddress};
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use crate::sync::IrqSafeSpinLock;
 
+mod range;
+
 const PAGE_SIZE: usize = 4096;
 const USER_SPACE_END: usize = 0x0000_8000_0000_0000;
 const PML4_KERNEL_START: usize = 256;
@@ -263,113 +265,6 @@ impl AddressSpace {
         let user_flags = flags | PageFlags::PRESENT | PageFlags::USER;
         self.map_user_frame_raw(virt, frame, user_flags.bits() | PTE_OWNED)?;
         self.owned_user_frames += 1;
-        Ok(())
-    }
-
-    /// Returns the next page `>= page` whose P4/P3/P2 chain exists (never huge),
-    /// skipping absent P4/P3/P2 subtrees in O(1) per subtree.
-    fn next_present_p1_slot(&self, page: usize) -> Result<(usize, bool), AddressSpaceError> {
-        let v = VirtualAddress(page);
-        let root = unsafe { page_table_from_phys(self.root_frame) };
-        let p4 = root.get_entry(v.p4_index());
-        if p4.is_unused() {
-            return Ok((((page >> 39).saturating_add(1)) << 39, false));
-        }
-        if p4.flags().contains(PageFlags::HUGE) {
-            return Err(AddressSpaceError::HugePageInPath);
-        }
-        let p3_table = unsafe { page_table_from_phys(p4.addr()) };
-        let p3 = p3_table.get_entry(v.p3_index());
-        if p3.is_unused() {
-            return Ok((((page >> 30).saturating_add(1)) << 30, false));
-        }
-        if p3.flags().contains(PageFlags::HUGE) {
-            return Err(AddressSpaceError::HugePageInPath);
-        }
-        let p2_table = unsafe { page_table_from_phys(p3.addr()) };
-        let p2 = p2_table.get_entry(v.p2_index());
-        if p2.is_unused() {
-            return Ok((((page >> 21).saturating_add(1)) << 21, false));
-        }
-        if p2.flags().contains(PageFlags::HUGE) {
-            return Err(AddressSpaceError::HugePageInPath);
-        }
-        let p1_table = unsafe { page_table_from_phys(p2.addr()) };
-        Ok((page, !p1_table.get_entry(v.p1_index()).is_unused()))
-    }
-
-    /// Returns the first mapped page address within `[start, end)`, skipping
-    /// absent P4/P3/P2 subtrees in O(1) per tree node.
-    pub(crate) fn first_mapped_in_range(
-        &self,
-        start: usize,
-        end: usize,
-    ) -> Result<Option<usize>, AddressSpaceError> {
-        if start > end || end > USER_SPACE_END {
-            return Err(AddressSpaceError::InvalidUserAddress);
-        }
-        let mut page = start;
-        while page < end {
-            let (next_page, mapped) = self.next_present_p1_slot(page)?;
-            if next_page != page {
-                page = next_page;
-                continue;
-            }
-            if mapped {
-                return Ok(Some(page));
-            }
-            page += PAGE_SIZE;
-        }
-        Ok(None)
-    }
-
-    /// Unmaps every mapped page in `[start, end)`, skipping absent page-table subtrees.
-    pub(crate) fn unmap_mapped_in_range(
-        &mut self,
-        start: usize,
-        end: usize,
-    ) -> Result<(), AddressSpaceError> {
-        if start > end || end > USER_SPACE_END {
-            return Err(AddressSpaceError::InvalidUserAddress);
-        }
-        let mut page = start;
-        while page < end {
-            let (next_page, mapped) = self.next_present_p1_slot(page)?;
-            if next_page != page {
-                page = next_page;
-                continue;
-            }
-            if mapped {
-                self.unmap_user_page(VirtualAddress(page))?;
-            }
-            page += PAGE_SIZE;
-        }
-        Ok(())
-    }
-
-    /// Updates protection on every mapped page in `[start, end)`, skipping absent subtrees.
-    pub(crate) fn protect_mapped_in_range(
-        &mut self,
-        start: usize,
-        end: usize,
-        flags: PageFlags,
-        present: bool,
-    ) -> Result<(), AddressSpaceError> {
-        if start > end || end > USER_SPACE_END {
-            return Err(AddressSpaceError::InvalidUserAddress);
-        }
-        let mut page = start;
-        while page < end {
-            let (next_page, mapped) = self.next_present_p1_slot(page)?;
-            if next_page != page {
-                page = next_page;
-                continue;
-            }
-            if mapped {
-                self.protect_user_page(VirtualAddress(page), flags, present)?;
-            }
-            page += PAGE_SIZE;
-        }
         Ok(())
     }
 
@@ -736,10 +631,19 @@ fn mark_entry_user(entry: &PageTableEntry) -> Result<(), AddressSpaceError> {
 unsafe fn flush_page(virt: usize) {
     core::arch::asm!("invlpg [{}]", in(reg) virt, options(nostack, preserves_flags));
 }
-/// NMI-only leaf: no page-table references, locks or allocation. CR3 changes
-/// flush prior non-global user translations; kernel invalidations use root=0.
-pub(super) unsafe fn invalidate_if_active(root:usize,page:usize) {
-    if root==0 || read_cr3()==root {flush_page(page);}
+/// Lock-free invalidation for local edits and the NMI receiver. Kernel page
+/// invalidations use root=0; whole-root invalidations affect only user entries.
+pub(super) unsafe fn invalidate_if_active(root: usize, page: usize) {
+    if root != 0 && read_cr3() != root {
+        return;
+    }
+    if page == super::tlb::USER_ROOT_FLUSH {
+        // User entries are never global. Reload the current root without
+        // publishing it again, so this remains safe in the NMI receiver.
+        core::arch::asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags));
+    } else {
+        flush_page(page);
+    }
 }
 
 

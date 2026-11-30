@@ -18,8 +18,13 @@ mod memory {
     pub mod vmm {
         use super::*;
         pub static COUNT:[AtomicUsize;64]=[const{AtomicUsize::new(0)};64];
-        pub unsafe fn invalidate_if_active(_:usize,_:usize) {
+        pub static ROOT_COUNT:AtomicUsize=AtomicUsize::new(0);
+        pub unsafe fn invalidate_if_active(root:usize,page:usize) {
             // Real INVLPG/CR3/IST behavior is covered by native AP tests.
+            if page == super::tlb::USER_ROOT_FLUSH {
+                assert_eq!(root,0x1000);
+                ROOT_COUNT.fetch_add(1,Ordering::SeqCst);
+            }
             COUNT[crate::cpu::index()].fetch_add(1,Ordering::SeqCst);
         }
     }
@@ -63,6 +68,9 @@ mod memory {
         assert_eq!(tlb::remote_acks(),56007);
         assert_eq!(vmm::COUNT.iter().map(|n|n.load(Ordering::SeqCst)).sum::<usize>(),56007);
         assert_eq!(super::SENDS.load(Ordering::SeqCst),56007);
+        tlb::invalidate_user_root(0x1000);
+        assert_eq!(vmm::ROOT_COUNT.load(Ordering::SeqCst),7);
+        assert_eq!(tlb::remote_acks(),56014);
         super::DROP_ACK.store(true,Ordering::Release);
         let reclaimed=AtomicBool::new(false);
         let failed=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
