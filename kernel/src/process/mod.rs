@@ -46,6 +46,11 @@ pub use current_access::{with_current_process, with_current_process_mut, with_cu
 pub(crate) use current_access::signal_current_handle;
 use current_access::with_current_thread;
 mod resources;
+mod lazy_vma;
+pub(crate) use lazy_vma::{
+    ensure_current_lazy_pages, map_current_lazy_file, protect_current_range, unmap_current_range,
+};
+pub use lazy_vma::try_handle_page_fault;
 #[cfg(feature = "boot-smoke-tests")]
 mod fd_retirement_smoke;
 mod dispatch;
@@ -350,6 +355,9 @@ pub struct Process {
     shared_owned: Vec<u64>,
     shared_pages: BTreeMap<usize, u64>,
     guard_regions: BTreeMap<usize, usize>,
+    lazy_vmas: Vec<lazy_vma::LazyFileVma>,
+    cached_pages: BTreeMap<usize, PhysicalAddress>,
+    retired_lazy: lazy_vma::RetiredLazy,
     tls_image: Vec<u8>,
     tls_mem_size: usize,
     tls_align: usize,
@@ -423,6 +431,9 @@ impl Process {
             shared_owned: Vec::new(),
             shared_pages: BTreeMap::new(),
             guard_regions: BTreeMap::new(),
+            lazy_vmas: Vec::new(),
+            cached_pages: BTreeMap::new(),
+            retired_lazy: lazy_vma::RetiredLazy::default(),
             tls_image: Vec::new(),
             tls_mem_size: 0,
             tls_align: 1,
@@ -470,6 +481,9 @@ impl Process {
             shared_owned: Vec::new(),
             shared_pages: BTreeMap::new(),
             guard_regions: BTreeMap::new(),
+            lazy_vmas: Vec::new(),
+            cached_pages: BTreeMap::new(),
+            retired_lazy: lazy_vma::RetiredLazy::default(),
             tls_image: Vec::new(),
             tls_mem_size: 0,
             tls_align: 1,
@@ -635,6 +649,9 @@ impl Process {
                         }
                     }
                     if conflict.is_none() {
+                        conflict = lazy_vma::first_conflict_end(&self.lazy_vmas, start, end);
+                    }
+                    if conflict.is_none() {
                         let mut page = start;
                         while page < end {
                             match address_space.translate_user_page(
@@ -661,6 +678,9 @@ impl Process {
                     }
                 }
             } else {
+                if lazy_vma::first_conflict_end(&self.lazy_vmas, start, end).is_some() {
+                    return Err(ProcessError::AddressInUse);
+                }
                 let mut page = start;
                 while page < end {
                     match address_space
@@ -681,6 +701,16 @@ impl Process {
         }
         if !executable {
             page_flags |= crate::memory::vmm::PageFlags::NO_EXECUTE;
+        }
+
+        if fixed {
+            lazy_vma::trim_range(
+                &mut self.lazy_vmas,
+                &mut self.cached_pages,
+                start,
+                end,
+                &mut self.retired_lazy,
+            );
         }
 
         let mut mapped_end = start;
@@ -765,6 +795,10 @@ impl Process {
             return Err(ProcessError::InvalidMemoryRange);
         }
         let end = end.unwrap();
+        if lazy_vma::first_conflict_end(&self.lazy_vmas, start, end).is_some() {
+            shared_vm_release(id, frames.len());
+            return Err(ProcessError::AddressInUse);
+        }
         let Some(mut address_space) = self.address_space_mut() else {
             shared_vm_release(id, frames.len());
             return Err(ProcessError::NoAddressSpace);
@@ -794,7 +828,23 @@ impl Process {
         Ok(start)
     }
 
+    pub(crate) fn take_retired_lazy(&mut self) -> lazy_vma::RetiredLazy {
+        core::mem::take(&mut self.retired_lazy)
+    }
+
     pub fn unmap_range(&mut self, start: usize, length: usize) -> Result<(), ProcessError> {
+        let mut retired = core::mem::take(&mut self.retired_lazy);
+        let res = self.unmap_range_with_retired(start, length, &mut retired);
+        self.retired_lazy = retired;
+        res
+    }
+
+    pub(crate) fn unmap_range_with_retired(
+        &mut self,
+        start: usize,
+        length: usize,
+        retired: &mut lazy_vma::RetiredLazy,
+    ) -> Result<(), ProcessError> {
         let end = vm_range_end(start, length)?;
         let mut guard = None;
         for (&usable, &len) in &self.guard_regions {
@@ -808,13 +858,20 @@ impl Process {
             }
         }
         {
-            let address_space = self.address_space_mut().ok_or(ProcessError::NoAddressSpace)?;
+            let address_space = self
+                .address_space
+                .as_ref()
+                .ok_or(ProcessError::NoAddressSpace)?
+                .lock();
             for page in (start..end).step_by(USER_PAGE_SIZE) {
-                if address_space.translate_user_page(VirtualAddress(page)).ok().flatten().is_none() {
+                if address_space.translate_user_page(VirtualAddress(page)).ok().flatten().is_none()
+                    && lazy_vma::covers_page(&self.lazy_vmas, page).is_none()
+                {
                     return Err(ProcessError::InvalidMemoryRange);
                 }
             }
         }
+        lazy_vma::trim_range(&mut self.lazy_vmas, &mut self.cached_pages, start, end, retired);
         for page in (start..end).step_by(USER_PAGE_SIZE) {
             self.address_space_mut().unwrap().unmap_user_page(VirtualAddress(page))
                 .map_err(|_| ProcessError::InvalidMemoryRange)?;

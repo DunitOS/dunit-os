@@ -1,0 +1,23 @@
+{
+  "description": "Shared page cache and demand-paged read-only mmap (MAP_SHARED, MAP_PRIVATE, split munmap, CoW mprotect, write invalidation, SIGSEGV enforcement).",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": [
+      "exec /app/musl_mmap_cache"
+    ]
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[MMAP-CACHE] demand/split/shared-ro OK",
+    "[MMAP-CACHE] cross-process sharing OK",
+    "[MMAP-CACHE] cow mprotect isolation OK",
+    "[MMAP-CACHE] write invalidation OK",
+    "[MMAP-CACHE] sigsegv protection OK",
+    "[MMAP-CACHE] DONE",
+    "[EXEC] /app/musl_mmap_cache returned code=0"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[MMAP-CACHE] FAIL"
+  ]
+}

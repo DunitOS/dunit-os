@@ -197,8 +197,10 @@ pub(super) fn poll(records: *mut u8, count: usize, deadline_ns: u64) -> i64 {
     }
 }
 
-/// Eager private file snapshot supporting `MAP_PRIVATE` and `MAP_PRIVATE | MAP_FIXED`
-/// segment placement (including DSO virtual reservations whose span exceeds EOF).
+/// File-backed `mmap` (`MAP_SHARED` read-only and `MAP_PRIVATE` with optional `MAP_FIXED`).
+/// Read-only mappings backed by a cacheable VFS file use demand-paged shared
+/// physical frames (`page_cache`); writable `MAP_PRIVATE` falls back to private
+/// snapshot allocation (and `mprotect(PROT_WRITE)` on lazy `MAP_PRIVATE` CoW-breaks).
 pub(super) fn map_file(
     addr: usize,
     length: usize,
@@ -207,10 +209,18 @@ pub(super) fn map_file(
     fd: i64,
     offset: u64,
 ) -> i64 {
+    const MAP_SHARED: u32 = 1;
     const MAP_PRIVATE: u32 = 2;
     const MAP_FIXED: u32 = 16;
-    if flags & !MAP_FIXED != MAP_PRIVATE || offset & 4095 != 0 || offset > i64::MAX as u64 {
+    const PROT_WRITE: u32 = 2;
+    const PROT_EXEC: u32 = 4;
+    let share = flags & !MAP_FIXED;
+    if (share != MAP_PRIVATE && share != MAP_SHARED) || offset & 4095 != 0 || offset > i64::MAX as u64 {
         return EINVAL;
+    }
+    let shared = share == MAP_SHARED;
+    if shared && (prot & PROT_WRITE) != 0 {
+        return EACCES;
     }
     let fixed = flags & MAP_FIXED != 0;
     if fixed && addr == 0 {
@@ -230,11 +240,15 @@ pub(super) fn map_file(
         crate::process::FdTarget::Vfs(fd) => fd,
         _ => return EOPNOTSUPP,
     };
-    let stat = match crate::fs::vfs::get_vfs()
+    let (stat, cache_key) = match crate::fs::vfs::get_vfs()
         .ok_or(EIO)
-        .and_then(|mut vfs| vfs.fstat(vfs_fd).map_err(vfs_error_to_errno))
+        .and_then(|mut vfs| {
+            let st = vfs.fstat(vfs_fd).map_err(vfs_error_to_errno)?;
+            let ck = vfs.cache_key(vfs_fd);
+            Ok((st, ck))
+        })
     {
-        Ok(stat) => stat,
+        Ok(pair) => pair,
         Err(error) => return error,
     };
     if stat.file_type != crate::fs::vfs::FileType::File {
@@ -243,17 +257,52 @@ pub(super) fn map_file(
     if offset > stat.size as u64 {
         return EINVAL;
     }
+
+    if (prot & PROT_WRITE) == 0 {
+        if let Some((backend_ptr, file_id)) = cache_key {
+            let retained = crate::fs::vfs::get_vfs()
+                .ok_or(EIO)
+                .and_then(|mut vfs| vfs.retain(vfs_fd).map_err(vfs_error_to_errno));
+            if let Err(error) = retained {
+                return error;
+            }
+            return crate::process::map_current_lazy_file(
+                addr,
+                length,
+                vfs_fd,
+                offset,
+                stat.size as u64,
+                backend_ptr,
+                file_id,
+                prot & PROT_EXEC != 0,
+                prot != 0,
+                shared,
+                fixed,
+            )
+            .map(|mapped| mapped as i64)
+            .unwrap_or_else(process_error_to_errno);
+        } else if shared {
+            return EOPNOTSUPP;
+        }
+    }
+
     let rounded_length = match length.checked_add(4095) {
         Some(size) => size & !4095,
         None => return EINVAL,
     };
-    let mapped = match crate::process::with_current_process_mut(|process| {
-        process.map_anonymous_with_options(addr, length, true, false, false, true, fixed)
+    let (mapped, retired) = match crate::process::with_current_process_mut(|process| {
+        let m = process.map_anonymous_with_options(addr, length, true, false, false, true, fixed);
+        let r = process.take_retired_lazy();
+        (m, r)
     }) {
-        Some(Ok(mapped)) => mapped,
-        Some(Err(error)) => return process_error_to_errno(error),
+        Some((Ok(mapped), retired)) => (mapped, retired),
+        Some((Err(error), retired)) => {
+            drop(retired);
+            return process_error_to_errno(error);
+        }
         None => return EINVAL,
     };
+    drop(retired);
     let result = (|| -> Result<(), i64> {
         let available = (stat.size as u64 - offset).min(length as u64) as usize;
         let mut done = 0;
@@ -274,8 +323,8 @@ pub(super) fn map_file(
             process.protect_range(
                 mapped,
                 rounded_length,
-                prot & 2 != 0,
-                prot & 4 != 0,
+                prot & PROT_WRITE != 0,
+                prot & PROT_EXEC != 0,
                 prot != 0,
             )
         })
@@ -286,9 +335,7 @@ pub(super) fn map_file(
     match result {
         Ok(()) => mapped as i64,
         Err(error) => {
-            let _ = crate::process::with_current_process_mut(|process| {
-                process.unmap_range(mapped, rounded_length)
-            });
+            let _ = crate::process::unmap_current_range(mapped, rounded_length);
             error
         }
     }

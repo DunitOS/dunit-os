@@ -18,6 +18,7 @@ const MAX_MEMFS_FILE_SIZE: usize = 16 * 1024 * 1024;
 
 struct MemNode {
     id: usize,
+    version: u64,
     linked: bool,
     path: String,
     file_type: FileType,
@@ -145,6 +146,7 @@ impl MemFs {
         let _ = self.create(name);
         if let Some(idx) = self.node_index(name) {
             self.nodes[idx].data = MemData::Owned(data);
+            self.nodes[idx].version = self.nodes[idx].version.wrapping_add(1);
         }
     }
 
@@ -152,6 +154,7 @@ impl MemFs {
         let _ = self.create(name);
         if let Some(idx) = self.node_index(name) {
             self.nodes[idx].data = MemData::Static(data);
+            self.nodes[idx].version = self.nodes[idx].version.wrapping_add(1);
         }
     }
 
@@ -169,6 +172,7 @@ impl MemFs {
 
         self.nodes.push(MemNode {
             id: self.next_handle.fetch_add(1, Ordering::SeqCst),
+            version: 1,
             linked: true,
             path: String::from(clean),
             file_type: FileType::Device,
@@ -365,6 +369,7 @@ impl FileSystem for MemFs {
                         return Err(VfsError::PermissionDenied);
                     }
                     self.nodes[nidx].data.clear()?;
+                    self.nodes[nidx].version = self.nodes[nidx].version.wrapping_add(1);
                 }
 
                 let handle = self.next_handle.fetch_add(1, Ordering::SeqCst);
@@ -455,6 +460,7 @@ impl FileSystem for MemFs {
             self.nodes[nidx].data.resize(end)?;
         }
         self.nodes[nidx].data.write_at(offset, buf)?;
+        self.nodes[nidx].version = self.nodes[nidx].version.wrapping_add(1);
         self.open_handles[hidx].1.offset = end;
         Ok(buf.len())
     }
@@ -543,7 +549,19 @@ impl FileSystem for MemFs {
         }
         // ftruncate changes only the size (grow with zeros / shrink); the
         // handle's offset is intentionally left where it is (POSIX).
-        self.nodes[nidx].data.resize(len)
+        self.nodes[nidx].data.resize(len)?;
+        self.nodes[nidx].version = self.nodes[nidx].version.wrapping_add(1);
+        Ok(())
+    }
+
+    fn cache_identity(&mut self, handle: FileHandle) -> Option<u64> {
+        let hidx = self.handle_index(handle)?;
+        let node_id = self.open_handles[hidx].1.node_id;
+        let node = self.nodes.iter().find(|n| n.id == node_id)?;
+        if node.file_type != FileType::File {
+            return None;
+        }
+        Some(((node.id as u64) & 0xFFFF_FFFF) | (node.version << 32))
     }
 
     fn readdir(&mut self, path: &str) -> Result<Vec<DirEntry>> {
@@ -631,6 +649,7 @@ impl FileSystem for MemFs {
 
         self.nodes.push(MemNode {
             id: self.next_handle.fetch_add(1, Ordering::SeqCst),
+            version: 1,
             linked: true,
             path: String::from(clean),
             file_type: FileType::File,
@@ -654,6 +673,7 @@ impl FileSystem for MemFs {
 
         self.nodes.push(MemNode {
             id: self.next_handle.fetch_add(1, Ordering::SeqCst),
+            version: 1,
             linked: true,
             path: String::from(clean),
             file_type: FileType::Directory,
@@ -780,6 +800,7 @@ impl FileSystem for MemFs {
             return Err(VfsError::IsADirectory);
         }
         self.nodes[idx].data.clear()?;
+        self.nodes[idx].version = self.nodes[idx].version.wrapping_add(1);
         Ok(())
     }
 

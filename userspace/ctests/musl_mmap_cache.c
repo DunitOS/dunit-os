@@ -1,0 +1,139 @@
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define CHECK(x)                                                                 \
+    do {                                                                         \
+        if (!(x)) {                                                              \
+            printf("[MMAP-CACHE] FAIL line=%d errno=%d\n", __LINE__, errno);     \
+            return 1;                                                            \
+        }                                                                        \
+    } while (0)
+
+static const char *TEST_PATH = "/tmp/mc_test_file";
+
+int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "child")) {
+        int fd = open(TEST_PATH, O_RDONLY);
+        CHECK(fd >= 0);
+        unsigned char *sh = mmap(NULL, 12288, PROT_READ, MAP_SHARED, fd, 0);
+        unsigned char *pr = mmap(NULL, 12288, PROT_READ, MAP_PRIVATE, fd, 0);
+        CHECK(sh != MAP_FAILED && pr != MAP_FAILED);
+        CHECK(close(fd) == 0);
+        CHECK(sh[0] == 0x11 && sh[4096] == 0x22 && sh[8192] == 0x33);
+        CHECK(pr[0] == 0x11 && pr[4096] == 0x22 && pr[8192] == 0x33);
+        CHECK(munmap(sh, 12288) == 0 && munmap(pr, 12288) == 0);
+        return 17;
+    }
+    if (argc > 1 && !strcmp(argv[1], "sigsegv")) {
+        int fd = open(TEST_PATH, O_RDONLY);
+        CHECK(fd >= 0);
+        volatile unsigned char *sh = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 0);
+        CHECK(sh != MAP_FAILED);
+        close(fd);
+        (void)sh[0];
+        sh[0] = 0x99; /* must trap SIGSEGV */
+        return 99;
+    }
+
+    int fd = open(TEST_PATH, O_CREAT | O_TRUNC | O_RDWR, 0600);
+    CHECK(fd >= 0);
+    static unsigned char buf[12288];
+    memset(buf, 0x11, 4096);
+    memset(buf + 4096, 0x22, 4096);
+    memset(buf + 8192, 0x33, 4096);
+    size_t wdone = 0;
+    while (wdone < sizeof(buf)) {
+        ssize_t w = write(fd, buf + wdone, sizeof(buf) - wdone);
+        if (w <= 0) {
+            printf("[MMAP-CACHE] write ret=%zd errno=%d wdone=%zu\n", w, errno, wdone);
+            return 1;
+        }
+        wdone += (size_t)w;
+    }
+    CHECK(close(fd) == 0);
+
+    /* 1. Demand-paged MAP_SHARED persists across close(fd), syscall access & split munmap. */
+    fd = open(TEST_PATH, O_RDONLY);
+    CHECK(fd >= 0);
+    unsigned char *sh = mmap(NULL, sizeof(buf), PROT_READ, MAP_SHARED, fd, 0);
+    CHECK(sh != MAP_FAILED);
+    CHECK(close(fd) == 0);
+
+    /* Fault page 0 & 2, leave page 1 unfaulted, then feed page 1 into pipe write(). */
+    CHECK(sh[0] == 0x11 && sh[8192] == 0x33);
+    int p[2];
+    CHECK(pipe(p) == 0);
+    CHECK(write(p[1], sh + 4096, 16) == 16);
+    unsigned char pbuf[16] = {0};
+    CHECK(read(p[0], pbuf, 16) == 16 && pbuf[0] == 0x22 && pbuf[15] == 0x22);
+    CHECK(close(p[0]) == 0 && close(p[1]) == 0);
+
+    /* Split middle page out of lazy VMA cleanly; ends stay mapped & valid. */
+    CHECK(munmap(sh + 4096, 4096) == 0);
+    CHECK(sh[0] == 0x11 && sh[8192] == 0x33);
+
+    /* Read-only MAP_SHARED rejects mprotect(PROT_WRITE), writable MAP_SHARED, and ANONYMOUS. */
+    CHECK(mprotect(sh, 4096, PROT_READ | PROT_WRITE) == -1);
+    CHECK(mmap(NULL, 4096, PROT_READ, MAP_SHARED | MAP_ANONYMOUS, -1, 0) == MAP_FAILED);
+    fd = open(TEST_PATH, O_RDWR);
+    CHECK(fd >= 0);
+    CHECK(mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) == MAP_FAILED);
+    CHECK(close(fd) == 0);
+    CHECK(munmap(sh, 4096) == 0 && munmap(sh + 8192, 4096) == 0);
+    puts("[MMAP-CACHE] demand/split/shared-ro OK");
+
+    /* 2. Cross-process cache sharing via posix_spawn. */
+    char *cargs[] = {"musl_mmap_cache", "child", NULL};
+    pid_t pids[2];
+    for (int i = 0; i < 2; i++) {
+        CHECK(posix_spawn(&pids[i], "/app/musl_mmap_cache", NULL, NULL, cargs, NULL) == 0);
+    }
+    for (int i = 0; i < 2; i++) {
+        int st = 0;
+        CHECK(waitpid(pids[i], &st, 0) == pids[i] && WIFEXITED(st) && WEXITSTATUS(st) == 17);
+    }
+    puts("[MMAP-CACHE] cross-process sharing OK");
+
+    /* 3. CoW break on MAP_PRIVATE + mprotect(PROT_WRITE) never dirties MAP_SHARED cache. */
+    fd = open(TEST_PATH, O_RDONLY);
+    CHECK(fd >= 0);
+    unsigned char *pr = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 0);
+    CHECK(pr != MAP_FAILED && pr[0] == 0x11);
+    CHECK(mprotect(pr, 4096, PROT_READ | PROT_WRITE) == 0);
+    pr[0] = 0xAA;
+    unsigned char *sh2 = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 0);
+    CHECK(sh2 != MAP_FAILED && sh2[0] == 0x11 && pr[0] == 0xAA);
+    CHECK(close(fd) == 0);
+    CHECK(munmap(pr, 4096) == 0 && munmap(sh2, 4096) == 0);
+    puts("[MMAP-CACHE] cow mprotect isolation OK");
+
+    /* 4. Write invalidation ensures fresh mappings never observe stale cached pages. */
+    fd = open(TEST_PATH, O_RDWR);
+    CHECK(fd >= 0);
+    unsigned char wbyte = 0x77;
+    CHECK(write(fd, &wbyte, 1) == 1);
+    unsigned char *sh3 = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 0);
+    CHECK(sh3 != MAP_FAILED && sh3[0] == 0x77 && sh3[1] == 0x11);
+    CHECK(close(fd) == 0 && munmap(sh3, 4096) == 0);
+    puts("[MMAP-CACHE] write invalidation OK");
+
+    /* 5. SIGSEGV on write fault to read-only MAP_SHARED page. */
+    char *sargs[] = {"musl_mmap_cache", "sigsegv", NULL};
+    pid_t spid = 0;
+    CHECK(posix_spawn(&spid, "/app/musl_mmap_cache", NULL, NULL, sargs, NULL) == 0);
+    int sst = 0;
+    CHECK(waitpid(spid, &sst, 0) == spid && WIFSIGNALED(sst) && WTERMSIG(sst) == SIGSEGV);
+    puts("[MMAP-CACHE] sigsegv protection OK");
+
+    CHECK(unlink(TEST_PATH) == 0);
+    puts("[MMAP-CACHE] DONE");
+    return 0;
+}

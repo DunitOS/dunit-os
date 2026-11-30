@@ -248,7 +248,10 @@ pub struct DunitFs {
     /// Деградированный монтаж (fsck/recovery, M5 item 5): слот физически цел, но
     /// часть узлов отброшена как битые. Любая мутация запрещена — ФС read-only.
     read_only: bool,
+    cache_ids: [u64; MAX_NODES],
 }
+
+static NEXT_DUNITFS_CACHE_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
 /// Форматирует раздел под пустую DunitFS v2: обнулённая область метаданных,
 /// bitmap с занятым служебным регионом `[0..data_start)`, пустая таблица узлов,
 /// суперблоки gen=1/active_slot=0. Строго зеркалит `format_dunitfs` в
@@ -458,6 +461,7 @@ impl DunitFs {
             next_handle: 1,
             dirty: false,
             read_only: false,
+            cache_ids: [0; MAX_NODES],
         };
         fs.verify_consistency()?;
         Ok(fs)
@@ -525,6 +529,7 @@ impl DunitFs {
             next_handle: 1,
             dirty: false,
             read_only: true,
+            cache_ids: [0; MAX_NODES],
         };
         (fs, dropped)
     }
@@ -773,6 +778,7 @@ impl DunitFs {
         let node = self.nodes[index].as_mut().unwrap();
         node.size = node.size.max(end as u64);
         node.mtime_ns = clock::monotonic_ns();
+        self.cache_ids[index] = NEXT_DUNITFS_CACHE_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         self.dirty = true;
         Ok(input.len())
     }
@@ -803,6 +809,7 @@ impl DunitFs {
             extents: [(0, 0); MAX_EXTENTS],
             extent_count: 0,
         });
+        self.cache_ids[index] = NEXT_DUNITFS_CACHE_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         self.dirty = true;
         self.commit()
     }
@@ -1082,9 +1089,13 @@ impl FileSystem for DunitFs {
             if target > 0 {
                 self.write_node(node, 0, &keep)?;
             }
-            let node = self.nodes[node].as_mut().unwrap();
-            node.size = target as u64;
-            node.mtime_ns = clock::monotonic_ns();
+            {
+                let node = self.nodes[node].as_mut().unwrap();
+                node.size = target as u64;
+                node.mtime_ns = clock::monotonic_ns();
+            }
+            self.cache_ids[self.handles[hidx].1.node] =
+                NEXT_DUNITFS_CACHE_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         } else {
             // Grow: zero-extend from cur to target. write_node allocates the new
             // blocks, preserves the existing data and advances the size.
@@ -1100,6 +1111,23 @@ impl FileSystem for DunitFs {
         }
         self.dirty = true;
         self.commit()
+    }
+
+    fn cache_identity(&mut self, handle: FileHandle) -> Option<u64> {
+        let hidx = self.handle_index(handle)?;
+        let node = self.handles[hidx].1.node;
+        if node >= MAX_NODES {
+            return None;
+        }
+        let meta = self.nodes[node].as_ref()?;
+        if meta.file_type != FileType::File {
+            return None;
+        }
+        if self.cache_ids[node] == 0 {
+            self.cache_ids[node] =
+                NEXT_DUNITFS_CACHE_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        }
+        Some(self.cache_ids[node])
     }
 
     fn readdir(&mut self, path: &str) -> Result<Vec<DirEntry>> {
@@ -1176,6 +1204,7 @@ impl FileSystem for DunitFs {
         let node = self.nodes[index].as_mut().unwrap();
         node.size = 0;
         node.mtime_ns = clock::monotonic_ns();
+        self.cache_ids[index] = NEXT_DUNITFS_CACHE_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         self.dirty = true;
         self.commit()
     }

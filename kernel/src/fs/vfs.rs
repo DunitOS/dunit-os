@@ -238,6 +238,11 @@ pub trait FileSystem: Send {
     fn ftruncate_handle(&mut self, _handle: FileHandle, _len: u64) -> Result<()> {
         Err(VfsError::Unsupported)
     }
+
+    /// Stable `(inode_or_node, mutation_version)` identity for shared page cache lookup.
+    fn cache_identity(&mut self, _handle: FileHandle) -> Option<u64> {
+        None
+    }
 }
 
 pub struct OpenFile {
@@ -257,9 +262,22 @@ impl OpenFile {
     }
 
     pub fn write(&mut self, buf: &[u8]) -> Result<usize> {
-        let mut fs = self.fs.lock();
-        if self.flags.append() { fs.seek(self.handle, 0, 2)?; }
-        fs.write(self.handle, buf)
+        let old_key = self.cache_key();
+        let written = {
+            let mut fs = self.fs.lock();
+            if self.flags.append() { fs.seek(self.handle, 0, 2)?; }
+            fs.write(self.handle, buf)?
+        };
+        if let Some((b, id)) = old_key {
+            super::page_cache::invalidate_file(b, id);
+        }
+        Ok(written)
+    }
+
+    pub fn cache_key(&self) -> Option<(usize, u64)> {
+        let backend_ptr = Arc::as_ptr(&self.fs) as *const () as usize;
+        let file_id = self.fs.lock().cache_identity(self.handle)?;
+        Some((backend_ptr, file_id))
     }
 
     pub fn seek(&mut self, offset: i64, whence: u32) -> Result<u64> {
@@ -275,7 +293,12 @@ impl OpenFile {
     }
 
     pub fn ftruncate(&mut self, len: u64) -> Result<()> {
-        self.fs.lock().ftruncate_handle(self.handle, len)
+        let old_key = self.cache_key();
+        self.fs.lock().ftruncate_handle(self.handle, len)?;
+        if let Some((b, id)) = old_key {
+            super::page_cache::invalidate_file(b, id);
+        }
+        Ok(())
     }
 }
 
@@ -458,6 +481,10 @@ impl VirtualFileSystem {
             .get_mut(&fd)
             .ok_or(VfsError::InvalidDescriptor)?;
         open_file.ftruncate(len)
+    }
+
+    pub fn cache_key(&self, fd: FileDescriptor) -> Option<(usize, u64)> {
+        self.open_files.get(&fd).and_then(|open_file| open_file.cache_key())
     }
 
     pub fn open_file_count(&self) -> usize {

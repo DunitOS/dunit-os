@@ -203,8 +203,23 @@ pub(super) fn with_mapping<R>(
             backing: Backing::User(&guard),
             _cpu_bound: PhantomData,
         };
-        view.validate()?;
-        op(view)
+        if view.validate().is_ok() {
+            return op(view);
+        }
+        drop(guard);
+        if crate::process::ensure_current_lazy_pages(ptr, len, writable) {
+            let guard = space.lock();
+            let retry_view = UserMapping {
+                ptr,
+                len,
+                writable,
+                backing: Backing::User(&guard),
+                _cpu_bound: PhantomData,
+            };
+            retry_view.validate()?;
+            return op(retry_view);
+        }
+        Err(EFAULT)
     } else {
         // Only the early ring-3 bootstrap tests use user pages in the permanent
         // kernel root without a dispatched Process. No production fallback.

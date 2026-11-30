@@ -116,12 +116,20 @@ pub(super) struct VmResources {
     pages: BTreeMap<usize, u64>,
     owned: Vec<u64>,
     handles: Vec<HandleObject>,
+    cached_pages: BTreeMap<usize, PhysicalAddress>,
+    lazy_vmas: Vec<lazy_vma::LazyFileVma>,
+    retired_lazy: lazy_vma::RetiredLazy,
 }
 impl Drop for VmResources {
     fn drop(&mut self) {
         // Callers must switch away from the old address space before extraction.
         drop(self.address_space.take());
         crate::pty::on_process_exit(self.pid);
+        for (_, frame) in core::mem::take(&mut self.cached_pages) {
+            crate::fs::page_cache::release_frame(frame);
+        }
+        drop(core::mem::take(&mut self.lazy_vmas));
+        drop(core::mem::take(&mut self.retired_lazy));
         for (_, id) in core::mem::take(&mut self.pages) {
             shared_vm_release(id, 1);
         }
@@ -180,6 +188,9 @@ impl Process {
             pages: core::mem::take(&mut self.shared_pages),
             owned: core::mem::take(&mut self.shared_owned),
             handles: self.handle_table.drain_objects(),
+            cached_pages: core::mem::take(&mut self.cached_pages),
+            lazy_vmas: core::mem::take(&mut self.lazy_vmas),
+            retired_lazy: core::mem::take(&mut self.retired_lazy),
         }
     }
 }

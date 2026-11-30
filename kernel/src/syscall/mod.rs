@@ -1753,14 +1753,17 @@ fn write_terminal_foreground(data: &[u8]) {
 }
 
 fn sys_mmap(addr: usize, length: usize, prot: u32, flags: u32, fd: i64, offset: u64) -> i64 {
+    const MAP_SHARED: u32 = 1;
     const MAP_PRIVATE: u32 = 2;
     const MAP_FIXED: u32 = 16;
     const MAP_ANONYMOUS: u32 = 32;
     const MAP_GUARD: u32 = 64;
+    let share_bits = flags & (MAP_SHARED | MAP_PRIVATE);
     if length == 0 || prot & !7 != 0 || prot & 6 == 6
-        || flags & !(MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS | MAP_GUARD) != 0
-        || flags & MAP_PRIVATE == 0
+        || flags & !(MAP_SHARED | MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS | MAP_GUARD) != 0
+        || share_bits.count_ones() != 1
         || (flags & MAP_FIXED != 0 && (addr == 0 || flags & MAP_GUARD != 0))
+        || (flags & MAP_SHARED != 0 && (flags & (MAP_ANONYMOUS | MAP_GUARD)) != 0)
         || addr & 4095 != 0
     {
         return EINVAL;
@@ -1770,8 +1773,8 @@ fn sys_mmap(addr: usize, length: usize, prot: u32, flags: u32, fd: i64, offset: 
     }
     // Anonymous legacy callers use only four arguments; fd/offset registers
     // are deliberately ignored rather than interpreting uninitialized values.
-    crate::process::with_current_process_mut(|process| {
-        process
+    let (res, retired) = crate::process::with_current_process_mut(|process| {
+        let res = process
             .map_anonymous_with_options(
                 addr,
                 length,
@@ -1782,14 +1785,19 @@ fn sys_mmap(addr: usize, length: usize, prot: u32, flags: u32, fd: i64, offset: 
                 flags & MAP_FIXED != 0,
             )
             .map(|mapped| mapped as i64)
-            .unwrap_or_else(process_error_to_errno)
+            .unwrap_or_else(process_error_to_errno);
+        let retired = process.take_retired_lazy();
+        (res, retired)
     })
-    .unwrap_or(EINVAL)
+    .unwrap_or((EINVAL, Default::default()));
+    drop(retired);
+    res
 }
 
 fn sys_munmap(addr: usize, length: usize) -> i64 {
-    crate::process::with_current_process_mut(|process| process.unmap_range(addr, length)
-            .map(|_| 0).unwrap_or_else(process_error_to_errno)).unwrap_or(EINVAL)
+    crate::process::unmap_current_range(addr, length)
+        .map(|_| 0)
+        .unwrap_or_else(process_error_to_errno)
 }
 
 fn sys_mprotect(addr: usize, length: usize, prot: u32) -> i64 {
@@ -1801,9 +1809,15 @@ fn sys_mprotect(addr: usize, length: usize, prot: u32) -> i64 {
     {
         return EINVAL;
     }
-    crate::process::with_current_process_mut(|process| process.protect_range(
-            addr, length, prot & PROT_WRITE != 0, prot & PROT_EXEC != 0, prot != 0,
-        ).map(|_| 0).unwrap_or_else(process_error_to_errno)).unwrap_or(EINVAL)
+    crate::process::protect_current_range(
+        addr,
+        length,
+        prot & PROT_WRITE != 0,
+        prot & PROT_EXEC != 0,
+        prot != 0,
+    )
+    .map(|_| 0)
+    .unwrap_or_else(process_error_to_errno)
 }
 
 fn sys_shared_vm_create(length: usize) -> i64 {

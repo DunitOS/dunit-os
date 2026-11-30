@@ -48,12 +48,21 @@ impl FileCapability {
     }
     pub fn write_at(&self, offset: u64, bytes: &[u8]) -> Result<usize> {
         let offset = i64::try_from(offset).map_err(|_| VfsError::InvalidPath)?;
-        let mut fs = self.fs.lock();
-        if fs.stat_handle(self.handle)?.file_type != super::vfs::FileType::File {
-            return Err(VfsError::IsADirectory);
+        let backend_ptr = Arc::as_ptr(&self.fs) as *const () as usize;
+        let (old_id, written) = {
+            let mut fs = self.fs.lock();
+            if fs.stat_handle(self.handle)?.file_type != super::vfs::FileType::File {
+                return Err(VfsError::IsADirectory);
+            }
+            let old_id = fs.cache_identity(self.handle);
+            fs.seek(self.handle, offset, 0)?;
+            let w = fs.write(self.handle, bytes)?;
+            (old_id, w)
+        };
+        if let Some(id) = old_id {
+            super::page_cache::invalidate_file(backend_ptr, id);
         }
-        fs.seek(self.handle, offset, 0)?;
-        fs.write(self.handle, bytes)
+        Ok(written)
     }
     pub fn create_child(
         &self,

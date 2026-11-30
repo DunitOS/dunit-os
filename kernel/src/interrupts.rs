@@ -239,6 +239,9 @@ pub fn handle_page_fault(frame: &InterruptFrame) {
     let is_user_mode = (frame.cs & 0x3) == 3;
 
     if is_user_mode {
+        if crate::process::try_handle_page_fault(cr2, frame.err_code) {
+            return;
+        }
         let si_code = if (frame.err_code & 1) != 0 {
             crate::process::signal::SEGV_ACCERR
         } else {
