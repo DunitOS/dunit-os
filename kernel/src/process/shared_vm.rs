@@ -65,19 +65,18 @@ pub(super) fn retain_handle(id: u64) {
     }
 }
 
+pub(super) fn detach(id: u64, count: usize) -> Option<Arc<SharedBacking>> {
+    let mut objects = OBJECTS.lock();
+    let object = objects.get_mut(&id)?;
+    object.refs -= count;
+    if object.refs != 0 {
+        return None;
+    }
+    objects.remove(&id).map(|object| object.backing)
+}
+
 pub(super) fn release(id: u64, count: usize) {
-    let retired = {
-        let mut objects = OBJECTS.lock();
-        let Some(object) = objects.get_mut(&id) else {
-            return;
-        };
-        object.refs -= count;
-        if object.refs != 0 {
-            return;
-        }
-        objects.remove(&id)
-    };
-    drop(retired);
+    drop(detach(id, count));
 }
 
 fn prepare(length: usize) -> Result<Arc<SharedBacking>, ProcessError> {

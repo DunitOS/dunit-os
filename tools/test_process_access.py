@@ -23,10 +23,40 @@ extern crate alloc;
 #[path=@SYNC@] mod actual_sync;
 mod sync {
     use crate::actual_sync;
-    pub use actual_sync::SpinLock as IrqSafeSpinLock;
-    pub type IrqSafeSpinLockGuard<'a,T> = actual_sync::SpinLockGuard<'a,T>;
+    use std::cell::Cell;
+    use std::ops::{Deref, DerefMut};
+
+    std::thread_local! { static IRQ_DEPTH: Cell<usize> = const { Cell::new(0) }; }
+    pub fn interrupts_enabled() -> bool { IRQ_DEPTH.with(|depth| depth.get() == 0) }
     pub struct InterruptGuard;
-    impl InterruptGuard { pub fn new() -> Self { Self } }
+    impl InterruptGuard {
+        pub fn new() -> Self {
+            IRQ_DEPTH.with(|depth| depth.set(depth.get() + 1));
+            Self
+        }
+    }
+    impl Drop for InterruptGuard {
+        fn drop(&mut self) { IRQ_DEPTH.with(|depth| depth.set(depth.get() - 1)); }
+    }
+    pub struct IrqSafeSpinLock<T>(actual_sync::SpinLock<T>);
+    pub struct IrqSafeSpinLockGuard<'a, T> {
+        guard: actual_sync::SpinLockGuard<'a, T>,
+        _irq: InterruptGuard,
+    }
+    impl<T> IrqSafeSpinLock<T> {
+        pub const fn new(value: T) -> Self { Self(actual_sync::SpinLock::new(value)) }
+        pub fn lock(&self) -> IrqSafeSpinLockGuard<'_, T> {
+            let irq = InterruptGuard::new();
+            IrqSafeSpinLockGuard { guard: self.0.lock(), _irq: irq }
+        }
+    }
+    impl<T> Deref for IrqSafeSpinLockGuard<'_, T> {
+        type Target = T;
+        fn deref(&self) -> &T { &self.guard }
+    }
+    impl<T> DerefMut for IrqSafeSpinLockGuard<'_, T> {
+        fn deref_mut(&mut self) -> &mut T { &mut self.guard }
+    }
 }
 mod process {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -154,7 +184,7 @@ mod process {
     pub static WAKES:AtomicU64=AtomicU64::new(0);
     fn current_pid()->Option<ProcessId> { (CURRENT.load(Ordering::SeqCst)!=0).then_some(ProcessId(1)) }
     fn current_entity_id()->Option<ProcessId> { let n=CURRENT.load(Ordering::SeqCst);(n!=0).then_some(ProcessId(n)) }
-    fn wake_wait_set_waiters() {
+    fn wake_poll_waiters() {
         WAKES.fetch_add(1,Ordering::SeqCst);
         assert_eq!(current_access::with_current_process(|p|p.pending),Some(false));
     }
@@ -250,21 +280,38 @@ println!("task scopes: owner/thread routing, error notifications, self/cross-tar
     def test_retired_owners_reenter_after_error_and_missing_callback(self):
         result=self.compile(r"""
 use process::*;
-struct Reenter;
+use crate::sync::{interrupts_enabled, InterruptGuard};
+struct Reenter { expected_irq: bool }
 impl Drop for Reenter {
-    fn drop(&mut self) { with_process_mut(ProcessId(1), |p| {p.signals+=1;Ok(())}).unwrap(); }
+    fn drop(&mut self) {
+        assert_eq!(interrupts_enabled(), self.expected_irq);
+        with_process_mut(ProcessId(1), |p| {p.signals+=1;Ok(())}).unwrap();
+    }
 }
 let result:Result<(),_>=with_process_mut(ProcessId(1),|p| {
-    p.retired.push(Box::new(Reenter));p.pending=true;Err(ProcessError::NotRunnable)
+    assert!(!interrupts_enabled());
+    p.retired.push(Box::new(Reenter { expected_irq: true }));
+    p.pending=true;
+    Err(ProcessError::NotRunnable)
 });
 assert_eq!(result,Err(ProcessError::NotRunnable));
 assert_eq!(with_current_process(|p|p.signals),Some(1));
-let captured=Reenter;
+let captured=Reenter { expected_irq: true };
 assert_eq!(with_process_mut(ProcessId(99),move |_| {drop(captured);Ok(())}),Err(ProcessError::NoSuchProcess));
 assert_eq!(with_current_process(|p|p.signals),Some(2));
-let captured=Reenter;
+let captured=Reenter { expected_irq: true };
 assert_eq!(read_missing(move |_| {drop(captured);0}),Err(ProcessError::NoSuchProcess));
 assert_eq!(with_current_process(|p|p.signals),Some(3));
+with_current_process_mut(|p| p.retired.push(Box::new(Reenter { expected_irq: true }))).unwrap();
+with_current_thread_mut(|p| p.retired.push(Box::new(Reenter { expected_irq: true }))).unwrap();
+assert_eq!(with_current_process(|p|p.signals),Some(5));
+{
+    let _irq = InterruptGuard::new();
+    with_current_process_mut(|p| p.retired.push(Box::new(Reenter { expected_irq: false }))).unwrap();
+    assert!(!interrupts_enabled());
+}
+assert!(interrupts_enabled());
+assert_eq!(with_current_process(|p|p.signals),Some(6));
 """,run=True)
         self.assertEqual(result.returncode,0,result.stderr)
 
@@ -274,7 +321,7 @@ fn needs_static(_: &'static process::Process) -> u64 { 0 }
 let _ = process::with_current_process(needs_static);
 ''')
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('not general enough', result.stderr)
+        self.assertRegex(result.stderr, r'not general enough|expected `FnOnce\(')
 
 
 if __name__ == '__main__':

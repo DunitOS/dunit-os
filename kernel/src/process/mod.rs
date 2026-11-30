@@ -771,7 +771,7 @@ impl Process {
         let index = self.shared_owned.iter().position(|owned| *owned == id)
             .ok_or(ProcessError::InvalidMemoryRange)?;
         self.shared_owned.swap_remove(index);
-        shared_vm_release(id, 1);
+        self.retire_shared_vm(id, 1);
         Ok(())
     }
 
@@ -787,16 +787,16 @@ impl Process {
         let valid = start >= USER_MMAP_BASE && start & (USER_PAGE_SIZE - 1) == 0
             && end.as_ref().map(|end| *end <= USER_MMAP_END).unwrap_or(false);
         if !valid {
-            shared_vm_release(id, frames.len());
+            self.retire_shared_vm(id, frames.len());
             return Err(ProcessError::InvalidMemoryRange);
         }
         let end = end.unwrap();
         if lazy_vma::first_conflict_end(&self.lazy_vmas, start, end).is_some() {
-            shared_vm_release(id, frames.len());
+            self.retire_shared_vm(id, frames.len());
             return Err(ProcessError::AddressInUse);
         }
         let Some(mut address_space) = self.address_space_mut() else {
-            shared_vm_release(id, frames.len());
+            self.retire_shared_vm(id, frames.len());
             return Err(ProcessError::NoAddressSpace);
         };
         let mut mapped = 0;
@@ -812,7 +812,7 @@ impl Process {
                     let _ = address_space.unmap_user_page(VirtualAddress(start + rollback * USER_PAGE_SIZE));
                 }
                 drop(address_space);
-                shared_vm_release(id, frames.len());
+                self.retire_shared_vm(id, frames.len());
                 return Err(ProcessError::AddressInUse);
             }
             mapped += 1;
@@ -877,7 +877,7 @@ impl Process {
                 .collect();
             for page in shared_keys {
                 if let Some(id) = self.shared_pages.remove(&page) {
-                    shared_vm_release(id, 1);
+                    self.retire_shared_vm(id, 1);
                 }
             }
         }
@@ -1085,7 +1085,7 @@ impl Process {
             crate::handle::release_input(self.pid);
         }
         if let HandleObject::SharedFrames { id } = entry.object {
-            shared_vm_release(id, 1);
+            self.retire_shared_vm(id, 1);
         } else if let HandleObject::File(file) = entry.object {
             self.retired_resources.files.push(file);
         } else if let HandleObject::NetDevice(device) = entry.object {

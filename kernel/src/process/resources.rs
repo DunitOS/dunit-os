@@ -6,9 +6,16 @@ pub(super) struct RetiredResources {
     pub(super) endpoints: Vec<Arc<crate::pty::Endpoint>>,
     pub(super) net_devices: Vec<Arc<crate::handle::NetDevice>>,
     pub(super) files: Vec<Arc<crate::fs::file_cap::FileCapability>>,
+    shared_backings: Vec<Arc<SharedBacking>>,
 }
 
 impl Process {
+    pub(super) fn retire_shared_vm(&mut self, id: u64, count: usize) {
+        if let Some(backing) = shared_vm::detach(id, count) {
+            self.retired_resources.shared_backings.push(backing);
+        }
+    }
+
     pub(super) fn retire_fd(&mut self, mut entry: FdEntry) {
         if let Some(endpoint) = entry.terminal.take() {
             self.retired_resources.endpoints.push(endpoint);
@@ -167,7 +174,7 @@ impl Process {
                 .unmap_user_page(VirtualAddress(page))
                 .map_err(|_| ProcessError::InvalidMemoryRange)?;
             if let Some(id) = self.shared_pages.remove(&page) {
-                shared_vm_release(id, 1);
+                self.retire_shared_vm(id, 1);
             }
         }
         Ok(())

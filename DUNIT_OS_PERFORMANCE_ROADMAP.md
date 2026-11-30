@@ -277,6 +277,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   its ID and caller ownership together after revalidation. The smoke kernel
   checks interrupt state and the native VM suite checks size limits and 8 MiB
   allocation and reclamation.
+- [x] Detach the last shared backing during close, unmap, and mapping rollback.
+  Reclaim it after the task guard restores the caller's interrupt state.
+  Host probes cover cleanup after errors, reentry, and nested IRQ guards.
 
 Remaining gates, in order:
 

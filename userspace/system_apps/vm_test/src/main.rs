@@ -131,6 +131,9 @@ pub extern "C" fn _start() -> ! {
     if large <= 0 || libdunit::get_system_stats(&mut before) != 0 {
         fail("large shared allocation");
     }
+    if libdunit::shared_vm_map(large as u64, usize::MAX & !4095, rw) != libdunit::EINVAL {
+        fail("invalid shared map rollback");
+    }
     if libdunit::shared_vm_close(large as u64) != 0
         || libdunit::get_system_stats(&mut after) != 0
         || after.pmm_free_bytes < before.pmm_free_bytes + SHARED_BYTES as u64 {
