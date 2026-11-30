@@ -36,6 +36,7 @@ pub fn handle_timer(frame: &InterruptFrame) {
     }
 
     crate::clock::on_tick();
+    crate::drivers::usb::xhci::poll();
     crate::process::wake_expired_waiters();
 
     // Only preempt user mode while the run_user_context escape frame is active.

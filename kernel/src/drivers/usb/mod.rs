@@ -6,5 +6,5 @@ pub mod xhci;
 pub fn init() {
     serial_write("[USB] initializing xHCI host controllers\r\n");
     xhci::init();
-    serial_write("[USB] HID mouse report parser ready; device enumeration is next\r\n");
+    serial_write("[USB] xHCI HID boot mouse driver ready\r\n");
 }

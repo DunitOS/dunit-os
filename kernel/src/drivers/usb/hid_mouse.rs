@@ -5,7 +5,7 @@ pub fn handle_boot_mouse_packet(packet: &[u8]) {
 
     let buttons = packet[0] & 0x07;
     let dx = packet[1] as i8 as i32;
-    let dy = -(packet[2] as i8 as i32);
+    let dy = packet[2] as i8 as i32;
     let wheel = if packet.len() >= 4 {
         packet[3] as i8 as i32
     } else {

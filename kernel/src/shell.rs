@@ -299,7 +299,7 @@ fn cmd_usb(out: &mut dyn ShellSink) {
         out.write_str(" last_error=none");
     }
     out.write_str("\n");
-    out.write_str("USB HID mouse parser: boot-protocol reports supported; enumeration/polling not implemented\n");
+    out.write_str("USB HID mouse: boot-protocol enumeration and interrupt polling active\n");
 }
 
 fn cmd_ahci(out: &mut dyn ShellSink) {
