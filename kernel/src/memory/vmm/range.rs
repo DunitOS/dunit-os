@@ -147,12 +147,13 @@ impl Changed {
 }
 
 impl AddressSpace {
-    /// Copy a borrowed frame into private backing while preserving protection.
-    /// The caller owns a live reference to the original frame.
-    pub(crate) fn privatize_borrowed_page(
+    /// Swap in a prepared private frame while preserving the current protection.
+    /// On success the address space takes ownership of the replacement.
+    pub(crate) fn replace_borrowed_page(
         &mut self,
         virt: VirtualAddress,
         expected: PhysicalAddress,
+        replacement: PhysicalAddress,
     ) -> Result<(), AddressSpaceError> {
         let page = virt.as_usize();
         if page == 0 || page >= USER_SPACE_END || virt.offset() != 0 {
@@ -167,18 +168,7 @@ impl AddressSpace {
             return Err(AddressSpaceError::InvalidUserAddress);
         }
 
-        let frame = get_pmm()
-            .ok_or(AddressSpaceError::NoPhysicalMemoryManager)?
-            .alloc_frame_reclaim()
-            .ok_or(AddressSpaceError::OutOfMemory)?;
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                phys_to_virt(expected.as_usize()) as *const u8,
-                phys_to_virt(frame.as_usize()) as *mut u8,
-                PAGE_SIZE,
-            );
-        }
-        pte.set_raw(frame, (old & !PTE_ADDR_MASK) | PTE_OWNED);
+        pte.set_raw(replacement, (old & !PTE_ADDR_MASK) | PTE_OWNED);
         self.owned_user_frames += 1;
         let root = self.root_frame.as_usize();
         unsafe {

@@ -20,6 +20,22 @@
 
 static const char *TEST_PATH = "/tmp/mc_test_file";
 
+static int test_cow_protection_across_hole(void) {
+    int fd = open(TEST_PATH, O_RDONLY);
+    CHECK(fd >= 0);
+    unsigned char *pr = mmap(NULL, 12288, PROT_READ, MAP_PRIVATE, fd, 0);
+    CHECK(pr != MAP_FAILED && close(fd) == 0);
+    CHECK(munmap(pr + 4096, 4096) == 0);
+    CHECK(mprotect(pr, 12288, PROT_READ | PROT_WRITE) == -1 && errno == EINVAL);
+    CHECK(pr[0] == 0x11 && pr[8192] == 0x33);
+    CHECK(mprotect(pr + 8192, 4096, PROT_READ | PROT_WRITE) == 0);
+    pr[8192] = 0xCC;
+    CHECK(pr[0] == 0x11 && pr[8192] == 0xCC);
+    CHECK(munmap(pr, 4096) == 0 && munmap(pr + 8192, 4096) == 0);
+    puts("[MMAP-CACHE] cow hole rejection preserves surrounding mappings OK");
+    return 0;
+}
+
 static int test_cow_out_of_memory(void) {
     int fd = open(TEST_PATH, O_RDONLY);
     CHECK(fd >= 0);
@@ -153,6 +169,7 @@ int main(int argc, char **argv) {
     CHECK(munmap(pr, 4096) == 0 && munmap(sh2, 4096) == 0);
     puts("[MMAP-CACHE] cow mprotect isolation OK");
     CHECK(test_cow_out_of_memory() == 0);
+    CHECK(test_cow_protection_across_hole() == 0);
 
     /* 4. Write invalidation ensures fresh mappings never observe stale cached pages. */
     fd = open(TEST_PATH, O_RDWR);

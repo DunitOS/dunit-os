@@ -226,6 +226,28 @@ pub(crate) fn get_or_populate(
     Ok(result)
 }
 
+pub(crate) struct FramePin(PhysicalAddress);
+
+impl FramePin {
+    pub(crate) fn address(&self) -> PhysicalAddress {
+        self.0
+    }
+}
+
+impl Drop for FramePin {
+    fn drop(&mut self) {
+        release_frame(self.0);
+    }
+}
+
+/// Pin an existing cache frame while the caller still holds a reference to it.
+pub(crate) fn pin_frame(frame: PhysicalAddress) -> Option<FramePin> {
+    let mut cache = PAGE_CACHE.lock();
+    let entry = cache.frames.get_mut(&frame.as_usize())?;
+    entry.map_refs = entry.map_refs.checked_add(1)?;
+    Some(FramePin(frame))
+}
+
 pub(crate) fn release_frame(frame: PhysicalAddress) {
     let freed = {
         let mut cache = PAGE_CACHE.lock();

@@ -296,6 +296,10 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   `mprotect`. Copy directly into the final frame and retain the old PTE on
   allocation failure. The file-mapping suite exercises real PMM exhaustion
   and retries the protection change after returning memory.
+- [x] Pin each CoW source across an IRQ-enabled allocation and copy. Recheck
+  the cache reference and PTE under the task and address-space locks before
+  installing the private frame. Retire file VMA metadata only after the range
+  protection succeeds. Native checks cover pressure and hole rejection.
 
 Remaining gates, in order:
 

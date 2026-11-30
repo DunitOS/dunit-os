@@ -860,7 +860,7 @@ impl Process {
                 .as_ref()
                 .ok_or(ProcessError::NoAddressSpace)?
                 .lock();
-            if !lazy_vma::range_is_covered(&self.lazy_vmas, &address_space, start, end)? {
+            if !lazy_vma::range_is_covered(&self.lazy_vmas, &address_space, start, end, true)? {
                 return Err(ProcessError::InvalidMemoryRange);
             }
         }
@@ -909,7 +909,7 @@ impl Process {
                 .as_ref()
                 .ok_or(ProcessError::NoAddressSpace)?
                 .lock();
-            if !lazy_vma::range_is_covered(&self.lazy_vmas, &address_space, start, end)? {
+            if !lazy_vma::range_is_covered(&self.lazy_vmas, &address_space, start, end, !writable)? {
                 return Err(ProcessError::InvalidMemoryRange);
             }
             address_space

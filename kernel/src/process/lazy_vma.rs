@@ -2,7 +2,7 @@
 use super::*;
 use crate::fs::page_cache::{self, CacheKey};
 use crate::memory::pmm::get_pmm;
-use crate::memory::vmm::{AddressSpace, AddressSpaceError, PageFlags, VirtualAddress};
+use crate::memory::vmm::{phys_to_virt, AddressSpace, PageFlags, VirtualAddress};
 
 pub(crate) const ANON_LAZY_THRESHOLD: usize = 256 * 1024;
 
@@ -95,10 +95,13 @@ pub(super) fn range_is_covered(
     space: &AddressSpace,
     start: usize,
     end: usize,
+    allow_lazy_files: bool,
 ) -> Result<bool, ProcessError> {
     let mut page = start;
     while page < end {
-        if let Some(vma) = covers_page(vmas, page) {
+        if let Some(vma) = covers_page(vmas, page).filter(|vma| {
+            allow_lazy_files || matches!(vma.backing, LazyBacking::Anon)
+        }) {
             page = vma.end.min(end);
             continue;
         }
@@ -559,6 +562,50 @@ pub(crate) fn unmap_current_range(start: usize, length: usize) -> Result<(), Pro
     res.ok_or(ProcessError::NoCurrentProcess)?
 }
 
+fn privatize_cached_page(page: usize) -> Result<(), ProcessError> {
+    let source = with_current_process(|process| {
+        process.cached_pages.get(&page).copied().map(|frame| {
+            page_cache::pin_frame(frame).ok_or(ProcessError::InvalidMemoryRange)
+        }).transpose()
+    }).ok_or(ProcessError::NoCurrentProcess)??;
+    let Some(source) = source else { return Ok(()); };
+
+    #[cfg(feature = "boot-smoke-tests")]
+    assert!(crate::sync::interrupts_enabled(), "file CoW preparation masks IRQs");
+    let old = source.address();
+    let pmm = get_pmm().ok_or(ProcessError::OutOfMemory)?;
+    let frame = pmm.alloc_frame_reclaim().ok_or(ProcessError::OutOfMemory)?;
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            phys_to_virt(old.as_usize()) as *const u8,
+            phys_to_virt(frame.as_usize()) as *mut u8,
+            USER_PAGE_SIZE,
+        );
+    }
+
+    let result = with_current_process_mut(|process| {
+        let private_file = covers_page(&process.lazy_vmas, page).is_some_and(|vma| {
+            matches!(&vma.backing, LazyBacking::File(file) if !file.shared)
+        });
+        if !private_file || process.cached_pages.get(&page) != Some(&old) {
+            return Err(ProcessError::InvalidMemoryRange);
+        }
+        process
+            .address_space_mut()
+            .ok_or(ProcessError::NoAddressSpace)?
+            .replace_borrowed_page(VirtualAddress(page), old, frame)
+            .map_err(|_| ProcessError::InvalidMemoryRange)?;
+        process.cached_pages.remove(&page);
+        Ok(())
+    }).unwrap_or(Err(ProcessError::NoCurrentProcess));
+    if result.is_ok() {
+        page_cache::release_frame(old); // release the removed mapping's reference
+    } else {
+        pmm.free_frame(frame);
+    }
+    result
+}
+
 pub(crate) fn protect_current_range(
     start: usize,
     length: usize,
@@ -598,31 +645,20 @@ pub(crate) fn protect_current_range(
         if !mapped && !fault_page_into_current_inner(page, false, false, false) {
             return Err(ProcessError::InvalidMemoryRange);
         }
+        if writable {
+            privatize_cached_page(page)?;
+        }
     }
 
     let mut retired = RetiredLazy::default();
     let res = with_current_process_mut(|process| {
+        if writable && (process.cached_pages.range(start..end).next().is_some()
+            || process.lazy_vmas.iter().any(|vma| vma.is_shared_file() && vma.start < end && start < vma.end))
+        {
+            return Err(ProcessError::InvalidMemoryRange);
+        }
+        process.protect_range(start, length, writable, executable, present)?;
         if writable {
-            if process.lazy_vmas.iter().any(|vma| vma.is_shared_file() && vma.start < end && start < vma.end) {
-                return Err(ProcessError::InvalidMemoryRange);
-            }
-            // CoW-break any page-cache-backed pages before marking WRITABLE so
-            // writes never mutate shared cache frames.
-            for page in file_pages() {
-                if let Some(&shared_frame) = process.cached_pages.get(&page) {
-                    retired.frames.try_reserve(1).map_err(|_| ProcessError::OutOfMemory)?;
-                    process
-                        .address_space_mut()
-                        .ok_or(ProcessError::NoAddressSpace)?
-                        .privatize_borrowed_page(VirtualAddress(page), shared_frame)
-                        .map_err(|error| match error {
-                            AddressSpaceError::OutOfMemory => ProcessError::OutOfMemory,
-                            _ => ProcessError::InvalidMemoryRange,
-                        })?;
-                    process.cached_pages.remove(&page);
-                    retired.frames.push(shared_frame);
-                }
-            }
             // Retire only materialized file VMAs on writable transition; leave Anon VMAs intact.
             let mut file_ranges = core::mem::take(&mut process.lazy_vmas);
             let old = core::mem::take(&mut file_ranges);
@@ -648,7 +684,7 @@ pub(crate) fn protect_current_range(
             }
             process.lazy_vmas = file_ranges;
         }
-        process.protect_range(start, length, writable, executable, present)
+        Ok(())
     });
     drop(retired);
     res.ok_or(ProcessError::NoCurrentProcess)?
