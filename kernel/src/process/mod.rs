@@ -78,7 +78,7 @@ use crate::handle::{
     Handle, HandleError, HandleObject, RIGHT_DISPLAY_MASTER, RIGHT_INPUT_MASTER, RIGHT_MAP,
     RIGHT_READ, RIGHT_SIGNAL, RIGHT_TRANSFER, RIGHT_WRITE,
 };
-use crate::memory::pmm::{get_pmm, PhysicalAddress};
+use crate::memory::pmm::PhysicalAddress;
 use crate::memory::vmm::{AddressSpace, PageFlags, VirtualAddress};
 #[cfg(feature = "boot-smoke-tests")]
 use crate::memory::vmm::ActiveAddressSpace;
@@ -98,61 +98,12 @@ pub const DEFAULT_KERNEL_STACK_SIZE: usize = 0x40000;
 
 static NEXT_FD_IDENTITY: AtomicU64 = AtomicU64::new(1);
 static NEXT_PID: AtomicU64 = AtomicU64::new(1);
-static NEXT_SHARED_VM_ID: AtomicU64 = AtomicU64::new(1);
-static SHARED_VM_OBJECTS: IrqSafeSpinLock<BTreeMap<u64, SharedVmObject>> =
-    IrqSafeSpinLock::new(BTreeMap::new());
+mod shared_vm;
+pub(crate) use shared_vm::SharedBacking;
+#[cfg(feature = "boot-smoke-tests")]
+pub(crate) use shared_vm::run_lifetime_smoke as run_shared_vm_lifetime_smoke;
+use shared_vm::{allocate as alloc_shared_vm_object, release as shared_vm_release};
 
-struct SharedVmObject {
-    frames: Vec<PhysicalAddress>,
-    refs: usize,
-}
-
-fn shared_vm_release(id: u64, count: usize) {
-    let mut objects = SHARED_VM_OBJECTS.lock();
-    let Some(object) = objects.get_mut(&id) else { return; };
-    object.refs -= count;
-    if object.refs == 0 {
-        let object = objects.remove(&id).unwrap();
-        if let Some(pmm) = get_pmm() {
-            for frame in object.frames { pmm.free_frame(frame); }
-        }
-    }
-}
-
-/// Аллоцирует набор обнулённых физических фреймов под разделяемый объект и
-/// регистрирует его в глобальном реестре с `refs = 1`. Возвращает id объекта.
-/// В отличие от [`Process::create_shared_vm`] НЕ добавляет id в `shared_owned` —
-/// эту единственную ссылку держит вызывающий (например, capability-хэндл).
-fn alloc_shared_vm_object(length: usize) -> Result<u64, ProcessError> {
-    let length = length.checked_add(USER_PAGE_SIZE - 1)
-        .map(|value| value & !(USER_PAGE_SIZE - 1))
-        .ok_or(ProcessError::InvalidMemoryRange)?;
-    if length == 0 || length > 64 * 1024 * 1024 {
-        return Err(ProcessError::InvalidMemoryRange);
-    }
-    let pmm = get_pmm().ok_or(ProcessError::OutOfMemory)?;
-    let pages = length / USER_PAGE_SIZE;
-    let mut frames = Vec::new();
-    if frames.try_reserve_exact(pages).is_err() {
-        return Err(ProcessError::OutOfMemory);
-    }
-    for _ in 0..pages {
-        let Some(frame) = pmm.alloc_frame_reclaim() else {
-            for frame in frames { pmm.free_frame(frame); }
-            return Err(ProcessError::OutOfMemory);
-        };
-        unsafe {
-            core::ptr::write_bytes(
-                crate::memory::vmm::phys_to_virt(frame.as_usize()) as *mut u8,
-                0, USER_PAGE_SIZE,
-            );
-        }
-        frames.push(frame);
-    }
-    let id = NEXT_SHARED_VM_ID.fetch_add(1, Ordering::SeqCst);
-    SHARED_VM_OBJECTS.lock().insert(id, SharedVmObject { frames, refs: 1 });
-    Ok(id)
-}
 mod registry;
 #[cfg(feature = "boot-smoke-tests")]
 mod registry_smoke;
@@ -835,12 +786,8 @@ impl Process {
         &mut self, id: u64, requested_addr: usize, writable: bool,
     ) -> Result<usize, ProcessError> {
         if self.is_kernel { return Err(ProcessError::InvalidUserContext); }
-        let frames = {
-            let mut objects = SHARED_VM_OBJECTS.lock();
-            let object = objects.get_mut(&id).ok_or(ProcessError::InvalidMemoryRange)?;
-            object.refs += object.frames.len();
-            object.frames.clone()
-        };
+        let backing = shared_vm::pin(id, shared_vm::Pin::Mapping)?;
+        let frames = backing.frames();
         let length = frames.len() * USER_PAGE_SIZE;
         let start = if requested_addr == 0 { self.next_mmap_addr } else { requested_addr };
         let end = start.checked_add(length).ok_or(ProcessError::InvalidMemoryRange);
@@ -871,6 +818,7 @@ impl Process {
                 for rollback in 0..mapped {
                     let _ = address_space.unmap_user_page(VirtualAddress(start + rollback * USER_PAGE_SIZE));
                 }
+                drop(address_space);
                 shared_vm_release(id, frames.len());
                 return Err(ProcessError::AddressInUse);
             }
@@ -1127,9 +1075,7 @@ impl Process {
         // учитываем её, чтобы буфер не освободился раньше времени.
         if let Ok(entry) = self.handle_table.get(new) {
             if let HandleObject::SharedFrames { id } = entry.object {
-                if let Some(object) = SHARED_VM_OBJECTS.lock().get_mut(&id) {
-                    object.refs += 1;
-                }
+                shared_vm::retain_handle(id);
             }
         }
         Ok(new)
@@ -1261,25 +1207,23 @@ impl Process {
     pub fn handle_shared_len(&self, handle: Handle) -> Result<usize, HandleError> {
         let entry = self.handle_table.get(handle)?;
         match &entry.object {
-            HandleObject::SharedFrames { id } => {
-                let objects = SHARED_VM_OBJECTS.lock();
-                let object = objects.get(id).ok_or(HandleError::BadHandle)?;
-                Ok(object.frames.len() * USER_PAGE_SIZE)
-            }
+            HandleObject::SharedFrames { id } => shared_vm::frame_count(*id)
+                .map(|frames| frames * USER_PAGE_SIZE)
+                .ok_or(HandleError::BadHandle),
             _ => Err(HandleError::WrongType),
         }
     }
 
-    pub(crate) fn pin_shared_frames(&self, handle: Handle) -> Result<(u64, Vec<usize>), HandleError> {
+    pub(crate) fn pin_shared_frames(&self, handle: Handle) -> Result<(u64, Arc<SharedBacking>), HandleError> {
         let entry = self.handle_table.require(handle, RIGHT_READ)?;
         let HandleObject::SharedFrames { id } = entry.object else {
             return Err(HandleError::WrongType);
         };
-        let mut objects = SHARED_VM_OBJECTS.lock();
-        let object = objects.get_mut(&id).ok_or(HandleError::BadHandle)?;
-        object.refs = object.refs.checked_add(1).ok_or(HandleError::TooLarge)?;
-        let pages = object.frames.iter().map(|frame| frame.as_usize()).collect();
-        Ok((id, pages))
+        let backing = shared_vm::pin(id, shared_vm::Pin::Device).map_err(|error| match error {
+            ProcessError::InvalidMemoryRange => HandleError::BadHandle,
+            _ => HandleError::TooLarge,
+        })?;
+        Ok((id, backing))
     }
 
     /// Validate authority and copy the target; delivery happens after this borrow.

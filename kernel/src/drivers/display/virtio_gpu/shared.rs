@@ -54,7 +54,7 @@ impl VirtioGpu {
     pub(in super::super) fn present_shared(
         &mut self,
         shared_id: u64,
-        pages: &[usize],
+        pages: &[PhysicalAddress],
         width: u32,
         height: u32,
         rects: &[(u32, u32, u32, u32)],
@@ -161,7 +161,7 @@ impl VirtioGpu {
     fn submit_attach_backing_pages(
         &mut self,
         resource_id: u32,
-        pages: &[usize],
+        pages: &[PhysicalAddress],
         mut remaining: usize,
     ) -> Result<(), DisplayError> {
         let mut entries: usize = 0;
@@ -176,7 +176,7 @@ impl VirtioGpu {
             }
             let chunk = remaining.min(4096) as u32;
             remaining -= chunk as usize;
-            let addr = phys as u64;
+            let addr = phys.as_usize() as u64;
             match run_addr {
                 Some(base) if base + run_len as u64 == addr && run_len.checked_add(chunk).is_some() => {
                     run_len += chunk;

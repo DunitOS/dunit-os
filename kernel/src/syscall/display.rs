@@ -385,7 +385,7 @@ pub(super) fn sys_display_present_shared(
             ));
         }
     }
-    let (shared_id, pages) = match crate::process::with_current_process(|process| {
+    let (shared_id, backing) = match crate::process::with_current_process(|process| {
         process.pin_shared_frames(shared_handle)
     }) {
         Some(Ok(res)) => res,
@@ -393,7 +393,7 @@ pub(super) fn sys_display_present_shared(
         None => return EINVAL,
     };
 
-    let seq = match driver::present_shared(pid, shared_id, &pages, width, height, &rects) {
+    let seq = match driver::present_shared(pid, shared_id, backing.frames(), width, height, &rects) {
         Ok(seq) => seq,
         Err(error) => return display_errno(error),
     };

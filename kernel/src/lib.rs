@@ -1,4 +1,5 @@
 #![no_std]
+#![feature(allocator_ext)]
 #![cfg_attr(test, feature(custom_test_frameworks))]
 
 extern crate alloc;
@@ -816,6 +817,7 @@ pub extern "C" fn kernel_main(
 
     #[cfg(feature = "boot-smoke-tests")]
     {
+        process::run_shared_vm_lifetime_smoke();
         screen_log("[ .. ] Running process kernel stack smoke test", false);
         if process::run_process_kernel_stack_smoke() {
             screen_log("[ OK ] Process kernel stack smoke passed", false);

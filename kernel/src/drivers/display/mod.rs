@@ -4,6 +4,7 @@
 //! No callback may retain a framebuffer pointer.
 
 use crate::sync::SpinLock;
+use crate::memory::pmm::PhysicalAddress;
 
 pub mod bochs;
 pub mod virtio_gpu;
@@ -67,7 +68,7 @@ trait DisplayBackend {
     fn present_shared(
         &mut self,
         _shared_id: u64,
-        _pages: &[usize],
+        _pages: &[PhysicalAddress],
         _width: u32,
         _height: u32,
         _rects: &[(u32, u32, u32, u32)],
@@ -154,7 +155,7 @@ impl DisplayBackend for Backend {
     fn present_shared(
         &mut self,
         shared_id: u64,
-        pages: &[usize],
+        pages: &[PhysicalAddress],
         width: u32,
         height: u32,
         rects: &[(u32, u32, u32, u32)],
@@ -498,7 +499,7 @@ pub(crate) fn move_cursor(pid: u64, x: i32, y: i32, visible: bool) -> Result<(),
 pub(crate) fn present_shared(
     pid: u64,
     shared_id: u64,
-    pages: &[usize],
+    pages: &[PhysicalAddress],
     width: u32,
     height: u32,
     rects: &[(u32, u32, u32, u32)],

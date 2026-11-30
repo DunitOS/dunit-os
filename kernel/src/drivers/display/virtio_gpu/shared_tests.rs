@@ -65,7 +65,10 @@ fn unconfirmed_reset_keeps_all_resident_pins() {
     assert!(gpu.release_shared_slots().is_empty());
     assert_eq!(gpu.shared_slots.len(), 2);
     let mut pins = SharedPins::default();
-    assert_eq!(gpu.present_shared(99, &[0x1000], 1, 1, &[], &mut pins), Err(DisplayError::DeviceLost));
+    assert_eq!(
+        gpu.present_shared(99, &[PhysicalAddress::from_usize(0x1000)], 1, 1, &[], &mut pins),
+        Err(DisplayError::DeviceLost)
+    );
     assert!(!pins.retained);
     assert!(pins.retired.is_empty());
     assert_eq!(gpu.queues[0].avail_idx, 0);
@@ -90,7 +93,7 @@ fn attach_rejects_completions_with_wrong_descriptor_identity() {
     device.ring[512] = (7 << 32) | (1 << 16);
     let mut gpu = device.driver();
     assert_eq!(
-        gpu.submit_attach_backing_pages(4, &[0x1000], 4),
+        gpu.submit_attach_backing_pages(4, &[PhysicalAddress::from_usize(0x1000)], 4),
         Err(DisplayError::DeviceLost)
     );
     assert_eq!(gpu.queues[0].used_idx, 0);

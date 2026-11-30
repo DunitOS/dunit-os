@@ -109,6 +109,7 @@ mod drivers {
 }
 mod memory {
     pub mod pmm {
+        #[derive(Clone, Copy)]
         pub struct PhysicalAddress(usize);
         impl PhysicalAddress {
             pub fn as_usize(self) -> usize { self.0 }
@@ -469,6 +470,12 @@ mod process {
     }
     #[derive(Clone, Copy)]
     pub struct Pid(pub u64);
+    pub struct SharedBacking;
+    impl SharedBacking {
+        pub fn frames(&self) -> &[crate::memory::pmm::PhysicalAddress] {
+            unreachable!("this fixture tests the CPU framebuffer syscalls")
+        }
+    }
     pub enum FdTarget {
         DisplayFence { seq: u64 },
     }
@@ -483,7 +490,7 @@ mod process {
         }
     }
     impl Process {
-        pub fn pin_shared_frames(&self, _: u32) -> Result<(u64, Vec<usize>), crate::handle::HandleError> {
+        pub fn pin_shared_frames(&self, _: u32) -> Result<(u64, SharedBacking), crate::handle::HandleError> {
             unreachable!("this fixture tests the CPU framebuffer syscalls")
         }
         pub fn insert_display_handle(&mut self, owner: Pid) -> Option<u32> {

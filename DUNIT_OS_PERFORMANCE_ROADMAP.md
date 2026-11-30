@@ -269,6 +269,10 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Acquire and release display leases outside the task lock. Roll back the
   lease if handle publication fails and avoid reversing the display-access to
   user-mapping lock order during concurrent presentation and handle changes.
+- [x] Pin immutable shared frame lists in constant time for mappings and DMA.
+  Detach the final object under the registry lock and release frames afterward.
+  The boot probe checks that snapshot readers outlive the shared ID and delay
+  PMM reclamation until the final snapshot is dropped.
 
 Remaining gates, in order:
 
