@@ -322,27 +322,36 @@ pub fn create_user_thread(entry: u64, stack_top: u64, arg: u64) -> Result<Thread
     if tls_length != 0 {
         thread.tls_allocation = Some((tls_base, tls_length));
     }
-    {
-        let _irq = InterruptGuard::new();
+    let inserted = {
         let mut table = process_table();
-        let owner_index = process_record_index(&table, owner).ok_or(ProcessError::NoSuchProcess)?;
-        if matches!(table[owner_index].state, ProcessState::Dead | ProcessState::Reaped) {
-            return Err(ProcessError::NotRunnable);
+        let owner_alive = process_record_index(&table, owner)
+            .map(|idx| !matches!(table[idx].state, ProcessState::Dead | ProcessState::Reaped))
+            .unwrap_or(false);
+        if owner_alive {
+            table.push(ProcessRecord {
+                pid: ProcessId(tid.0),
+                owner: Some(owner),
+                thread_auto_reap: false,
+                parent: None,
+                state: ProcessState::Ready,
+                status: None,
+                has_run: false,
+                waitable: false,
+                path: String::from("[thread]"),
+                process: Some(Arc::new(IrqSafeSpinLock::new(thread))),
+                execution: execution::State::default(),
+                wait_generation: None,
+            });
+            true
+        } else {
+            false
         }
-        table.push(ProcessRecord {
-            pid: ProcessId(tid.0),
-            owner: Some(owner),
-            thread_auto_reap: false,
-            parent: None,
-            state: ProcessState::Ready,
-            status: None,
-            has_run: false,
-            waitable: false,
-            path: String::from("[thread]"),
-            process: Some(Arc::new(IrqSafeSpinLock::new(thread))),
-            execution: execution::State::default(),
-            wait_generation: None,
-        });
+    };
+    if !inserted {
+        if tls_length != 0 {
+            let _ = with_current_process_mut(|owner_proc| owner_proc.release_tls_allocation(tls_base, tls_length));
+        }
+        return Err(ProcessError::NotRunnable);
     }
     if let Err(error) = crate::process::scheduler::enqueue_ready(ProcessId(tid.0)) {
         let retired = {
@@ -375,10 +384,12 @@ pub fn request_thread_auto_reap() -> Result<(), ProcessError> {
     Ok(())
 }
 
-/// HAL has returned and the syscall stack is reset: the dead thread's stack
-/// can now be freed. Keep only the join status unless exit explicitly detached.
-pub(super) fn release_finished_thread(entity: ProcessId) -> Result<(), ProcessError> {
-    let _irq = InterruptGuard::new();
+/// HAL has returned (or cancelled prior to entry): the dead thread's stack
+/// and TLS backing can now be freed with interrupts enabled.
+pub(super) fn release_finished_thread(
+    entity: ProcessId,
+    returned: bool,
+) -> Result<(), ProcessError> {
     let owner = {
         let table = process_table();
         let index = process_record_index(&table, entity).ok_or(ProcessError::NoSuchProcess)?;
@@ -387,12 +398,21 @@ pub(super) fn release_finished_thread(entity: ProcessId) -> Result<(), ProcessEr
     let tls = with_process_mut(entity, |thread| Ok(thread.tls_allocation))?;
     if let Some((base, length)) = tls {
         with_process_mut(owner, |process| process.release_tls_allocation(base, length))?;
-        with_process_mut(entity, |thread| { thread.tls_allocation = None; Ok(()) })?;
+        with_process_mut(entity, |thread| {
+            thread.tls_allocation = None;
+            Ok(())
+        })?;
     }
     let finished = {
         let mut table = process_table();
         let index = process_record_index(&table, entity).ok_or(ProcessError::NoSuchProcess)?;
-        if !table[index].execution.finalizing() || !table[index].execution.retire_returned(crate::cpu::index()) {
+        let retired = if returned {
+            table[index].execution.finalizing()
+                && table[index].execution.retire_returned(crate::cpu::index())
+        } else {
+            table[index].execution.retire_cancelled()
+        };
+        if !retired {
             return Err(ProcessError::NotRunnable);
         }
         table[index].process.take()
@@ -402,23 +422,37 @@ pub(super) fn release_finished_thread(entity: ProcessId) -> Result<(), ProcessEr
 }
 
 pub fn wait_thread(tid: ThreadId) -> Result<ProcessExitStatus, ProcessError> {
-    let _irq = InterruptGuard::new();
     let owner = current_pid().ok_or(ProcessError::NoCurrentProcess)?;
-    if current_tid() == Some(tid) { return Err(ProcessError::NotChild); }
-    let (retired, status) = {
+    if current_tid() == Some(tid) {
+        return Err(ProcessError::NotChild);
+    }
+    let (mut retired, status) = {
         let mut table = process_table();
-        let index = process_record_index(&table, ProcessId(tid.0)).ok_or(ProcessError::NoSuchProcess)?;
+        let index = process_record_index(&table, ProcessId(tid.0))
+            .ok_or(ProcessError::NoSuchProcess)?;
         let record = &table[index];
-        if record.owner != Some(owner) { return Err(ProcessError::NotChild); }
-        if record.state != ProcessState::Dead || record.execution.busy() { return Err(ProcessError::NotRunnable); }
+        if record.owner != Some(owner) {
+            return Err(ProcessError::NotChild);
+        }
+        if record.state != ProcessState::Dead || record.execution.busy() {
+            return Err(ProcessError::NotRunnable);
+        }
         let status = record.status.ok_or(ProcessError::ProcessNotPrepared)?;
         (table.remove(index), status)
     };
-    let tls = retired.process.as_ref().and_then(|task| task.lock().tls_allocation);
+    let tls = retired
+        .process
+        .as_ref()
+        .and_then(|task| task.lock().tls_allocation);
+    let _ = retired.process.take();
     scheduler::remove(ProcessId(tid.0));
     drop(retired);
     if let Some((base, length)) = tls {
-        if let Some(result) = with_current_process_mut(|owner| owner.release_tls_allocation(base, length)) { result?; }
+        if let Some(result) =
+            with_current_process_mut(|owner| owner.release_tls_allocation(base, length))
+        {
+            result?;
+        }
     }
     Ok(status)
 }
@@ -449,20 +483,17 @@ pub(super) fn cleanup_owned_threads(owner: ProcessId) -> Result<(), ProcessError
 pub fn wake_ipc_waiters(pid: ProcessId) {
     crate::wait_set::notify_source(crate::wait_set::SourceKey::Ipc(pid));
     wake_wait_set_waiters();
-    let _irq = InterruptGuard::new();
     wake_matching(&WAIT_QUEUE, |entry| entry.key == WaitKey::Ipc(pid), 0, wake_entry);
 }
 
 pub fn wake_poll_waiters() {
     crate::wait_set::notify_poll_sources();
-    let _irq = InterruptGuard::new();
     wake_matching(&WAIT_QUEUE, |entry| matches!(entry.key, WaitKey::Poll | WaitKey::WaitSet), 0, wake_entry);
 }
 /// Event-driven rescan of call-scoped sets. Unrelated producers may cause a
 /// spurious rescan; the original snapshot/deadline is preserved across restart.
 pub(crate) fn wake_wait_set_waiters() {
     crate::wait_set::notify_process_exits();
-    let _irq = InterruptGuard::new();
     wake_matching(&WAIT_QUEUE, |entry| entry.key == WaitKey::WaitSet, 0, wake_entry);
 }
 pub fn terminal_input_ready() -> bool {
@@ -474,21 +505,18 @@ pub fn terminal_input_ready() -> bool {
 pub fn wake_pipe_waiters(id: u64) {
     crate::wait_set::notify_pipe(id, 1 | 2);
     wake_poll_waiters();
-    let _irq = InterruptGuard::new();
     wake_matching(&WAIT_QUEUE, |entry| entry.key == WaitKey::Pipe(id), 0, wake_entry);
 }
 
 pub fn wake_pipe_read_waiters(id: u64) {
     crate::wait_set::notify_pipe(id, 1);
     wake_poll_waiters();
-    let _irq = InterruptGuard::new();
     wake_matching(&WAIT_QUEUE, |entry| entry.key == WaitKey::Pipe(id), 0, wake_entry);
 }
 
 pub fn wake_pipe_write_waiters(id: u64) {
     crate::wait_set::notify_pipe(id, 2);
     wake_poll_waiters();
-    let _irq = InterruptGuard::new();
     wake_matching(&WAIT_QUEUE, |entry| entry.key == WaitKey::Pipe(id), 0, wake_entry);
 }
 
@@ -522,16 +550,22 @@ pub(crate) fn is_pid_waiting_for_dispatch(pid: ProcessId) -> bool {
 }
 
 pub(super) fn remove_waiter(entity: ProcessId) {
-    let _irq = InterruptGuard::new();
-    let pending = with_task_record(entity, |process, record| {
-        WAIT_QUEUE.lock().remove_entity(entity);
-        record.wait_generation = None;
-        Ok(process.wait_set.take())
-    }).ok().flatten();
+    let pending = {
+        let _irq = InterruptGuard::new();
+        with_task_record(entity, |process, record| {
+            WAIT_QUEUE.lock().remove_entity(entity);
+            record.wait_generation = None;
+            Ok(process.wait_set.take())
+        })
+        .ok()
+        .flatten()
+    };
     // Detached records can leave registrations, but no live replacement shares
     // an allocated PID. The normal path above serializes cancel with admission.
-    if registry::task(entity).is_err() { WAIT_QUEUE.lock().remove_entity(entity); }
-    drop(pending); // readiness/file leases may reenter after the task lock ends
+    if registry::task(entity).is_err() {
+        WAIT_QUEUE.lock().remove_entity(entity);
+    }
+    drop(pending); // readiness/file leases may reenter with IRQs enabled after locks end
 }
 
 pub fn reap_process(pid: ProcessId) -> Result<(), ProcessError> {
@@ -593,17 +627,7 @@ pub fn kill_process(pid: ProcessId, code: i32) -> Result<bool, ProcessError> {
     let exit = ProcessExit { pid, status: ProcessExitStatus::Exited(code) };
     if let Err(err) = finalization::begin(exit, false) {
         if err == ProcessError::NotRunnable {
-            let target = {
-                let _irq = InterruptGuard::new();
-                let mut table = process_table();
-                execution::arm_group_cancel(&mut table, pid, code)
-            };
-            let _ = parking::cancel_waiters(&target.pids[..target.count], target.overflow);
-            for cpu in 0..64 {
-                if (target.cpu_mask & (1u64 << cpu)) != 0 {
-                    let _ = crate::cpu::reschedule::request(cpu);
-                }
-            }
+            execution::cancel_group_and_notify(pid, code);
         }
         return Err(err);
     }
@@ -620,7 +644,6 @@ pub fn kill_process(pid: ProcessId, code: i32) -> Result<bool, ProcessError> {
 
 /// An owned observation; execution ownership is a separate scheduler gate.
 pub fn is_pid_runnable(pid: ProcessId) -> bool {
-    let _irq = InterruptGuard::new();
     let (task, owner) = {
         let table = process_table();
         let Some(index) = process_record_index(&table, pid) else { return false; };

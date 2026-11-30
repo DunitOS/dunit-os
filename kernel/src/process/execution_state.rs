@@ -60,6 +60,11 @@ impl State {
         self.held = None;
         true
     }
+    /// Thread cancelled prior to HAL return: `begin_finalization(None)` already
+    /// cleared any Reserved admission, so require finalizing with no entered CPU.
+    pub(crate) fn retire_cancelled(&mut self) -> bool {
+        self.finalizing && !self.entered()
+    }
     pub(crate) fn release(&mut self, ticket: Ticket) -> bool {
         if self.held.map(|held| held.0) != Some(ticket)
             || self.held == Some((ticket, Phase::Active))

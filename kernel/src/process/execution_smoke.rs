@@ -80,7 +80,8 @@ pub fn run_execution_ownership_smoke() -> bool {
         Ok(())
     }
     let result = check().map_err(|error| ("admission", error))
-        .and_then(|_| finalization_smoke::check().map_err(|error| ("finalization", error)));
+        .and_then(|_| finalization_smoke::check().map_err(|error| ("finalization", error)))
+        .and_then(|_| check_group_cancel().map_err(|error| ("group_cancel", error)));
     if result.is_ok() {
         crate::memory::serial_write(
             "[TASK-EXECUTION] exclusive admission, return handoff and retirement gates OK\r\n",
@@ -93,4 +94,118 @@ pub fn run_execution_ownership_smoke() -> bool {
         ));
         false
     }
+}
+
+fn check_group_cancel() -> Result<(), ProcessError> {
+    let owner = create_user_process_record(String::from("[group-cancel-owner]"), false, false)?;
+    with_process_mut(owner, |process| {
+        let entry = process.map_anonymous(0, USER_PAGE_SIZE, false, true, false, true)?;
+        let stack = process.map_anonymous(0, USER_PAGE_SIZE, true, false, false, true)?;
+        process.context.rip = entry as u64;
+        process.context.rsp = (stack + USER_PAGE_SIZE) as u64;
+        Ok(())
+    })?;
+    mark_process_prepared_as_ready(owner)?;
+
+    let tid_ready = ProcessId(allocate_pid().0);
+    let tid_blocked = ProcessId(allocate_pid().0);
+    let unrelated = allocate_pid();
+    for (tid, blocked) in [(tid_ready, false), (tid_blocked, true)] {
+        let mut thread = Process::new_user_thread(ThreadId(tid.0), 0x200000, 0x7fffffffe000, 0);
+        thread.state = if blocked { ProcessState::Blocked } else { ProcessState::Ready };
+        let wait_gen = blocked.then(|| {
+            WAIT_QUEUE.lock().push(WaitEntry {
+                entity: tid,
+                key: WaitKey::Timer,
+                deadline: None,
+            })
+        });
+        process_table().push(ProcessRecord {
+            pid: tid,
+            owner: Some(owner),
+            thread_auto_reap: false,
+            parent: None,
+            state: thread.state,
+            status: None,
+            has_run: false,
+            waitable: false,
+            path: String::from("[thread-cancel-smoke]"),
+            process: Some(Arc::new(IrqSafeSpinLock::new(thread))),
+            execution: execution::State::default(),
+            wait_generation: wait_gen,
+        });
+    }
+
+    let mut unrelated_proc = Process::new_user(unrelated)?;
+    unrelated_proc.state = ProcessState::Blocked;
+    let unrelated_gen = WAIT_QUEUE.lock().push(WaitEntry {
+        entity: unrelated,
+        key: WaitKey::Timer,
+        deadline: None,
+    });
+    insert_process_record(
+        unrelated,
+        None,
+        String::from("[unrelated-blocked]"),
+        ProcessState::Blocked,
+        false,
+        false,
+        Some(unrelated_proc),
+    );
+    with_task_record(unrelated, |_, record| {
+        record.wait_generation = Some(unrelated_gen);
+        Ok(())
+    })?;
+
+    let mut owner_lease = with_task_record(owner, |_, record| Lease::reserve(owner, record))?;
+    owner_lease.start()?;
+    if kill_process(owner, -9) != Err(ProcessError::NotRunnable) {
+        return Err(ProcessError::InvalidUserContext);
+    }
+
+    // Blocked sibling must be woken cleanly while unrelated stays parked.
+    let blocked_woke = with_task_record(tid_blocked, |_, record| {
+        Ok(record.state == ProcessState::Ready && record.wait_generation.is_none())
+    })?;
+    let unrelated_still_blocked = with_task_record(unrelated, |_, record| {
+        Ok(record.state == ProcessState::Blocked && record.wait_generation.is_some())
+    })?;
+    if !blocked_woke || !unrelated_still_blocked {
+        return Err(ProcessError::InvalidUserContext);
+    }
+
+    // Cancelled sibling reserved before HAL return must finalize without re-enqueue.
+    let mut thread_lease = with_task_record(tid_ready, |_, record| Lease::reserve(tid_ready, record))?;
+    if thread_lease.start() != Err(ProcessError::NotRunnable) {
+        return Err(ProcessError::InvalidUserContext);
+    }
+    let thread_exit = ProcessExit {
+        pid: tid_ready,
+        status: ProcessExitStatus::Exited(-9),
+    };
+    finalization::begin_dispatched(thread_exit, false)?;
+    release_finished_thread(tid_ready, false)?;
+    drop(thread_lease);
+    if is_pid_runnable(tid_ready) {
+        return Err(ProcessError::InvalidUserContext);
+    }
+    finalization::publish(thread_exit)?;
+
+    owner_lease.returned();
+    let owner_exit = ProcessExit {
+        pid: owner,
+        status: ProcessExitStatus::Exited(-9),
+    };
+    finalization::begin_dispatched(owner_exit, true)?;
+    let (fds, vm) = with_process_mut(owner, |process| {
+        Ok((process.take_fd_resources(), process.take_vm_resources()))
+    })?;
+    fds.release();
+    cleanup_owned_threads(owner)?;
+    drop(vm);
+    drop(owner_lease);
+    finalization::publish(owner_exit)?;
+    autoreap_process(owner, "group-cancel-owner-done")?;
+    autoreap_process(unrelated, "group-cancel-unrelated-done")?;
+    Ok(())
 }

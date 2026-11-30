@@ -23,6 +23,7 @@ pub(super) fn group_cancel_code(table: &[ProcessRecord], pid: ProcessId) -> Opti
 }
 
 pub(super) struct CancelTarget {
+    pub(super) owner: ProcessId,
     pub(super) cpu_mask: u64,
     pub(super) pids: [Option<ProcessId>; 32],
     pub(super) count: usize,
@@ -31,6 +32,7 @@ pub(super) struct CancelTarget {
 
 pub(super) fn arm_group_cancel(table: &mut [ProcessRecord], pid: ProcessId, code: i32) -> CancelTarget {
     let mut target = CancelTarget {
+        owner: pid,
         cpu_mask: 0,
         pids: [None; 32],
         count: 0,
@@ -40,6 +42,7 @@ pub(super) fn arm_group_cancel(table: &mut [ProcessRecord], pid: ProcessId, code
         return target;
     };
     let is_owner = table[index].owner.is_none();
+    target.owner = table[index].owner.unwrap_or(pid);
     for record in table.iter_mut() {
         let matches = if is_owner {
             record.pid == pid || record.owner == Some(pid)
@@ -59,6 +62,23 @@ pub(super) fn arm_group_cancel(table: &mut [ProcessRecord], pid: ProcessId, code
                     target.cpu_mask |= 1u64 << cpu;
                 }
             }
+        }
+    }
+    target
+}
+
+/// Arms cancellation across a process group, wakes parked waiters belonging to
+/// that group, and requests a reschedule IPI on any other CPU running a member.
+pub(super) fn cancel_group_and_notify(pid: ProcessId, code: i32) -> CancelTarget {
+    let target = {
+        let mut table = process_table();
+        arm_group_cancel(&mut table, pid, code)
+    };
+    let _ = parking::cancel_waiters(target.owner, &target.pids[..target.count], target.overflow);
+    let self_cpu = crate::cpu::index();
+    for cpu in 0..64 {
+        if cpu != self_cpu && (target.cpu_mask & (1u64 << cpu)) != 0 {
+            let _ = crate::cpu::reschedule::request(cpu);
         }
     }
     target
@@ -148,10 +168,12 @@ impl Drop for Lease {
             let mut table = process_table();
             process_record_index(&table, self.pid)
                 .map(|index| {
+                    let cancelled = group_cancel_code(&table, self.pid).is_some();
                     let record = &mut table[index];
                     registry::verify(record, &self.task).is_ok()
                         && record.execution.release(self.ticket)
                         && record.state == ProcessState::Ready
+                        && !cancelled
                 })
                 .unwrap_or(false)
         };

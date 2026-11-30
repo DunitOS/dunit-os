@@ -89,8 +89,11 @@ fn finalize_dispatched_task(
     scope: &mut dispatch::DispatchScope,
     frame: dispatch::DispatchFrame,
 ) -> Result<(), ProcessError> {
-    finalization::begin(exit, from_hal_return)?;
     let is_thread = owner_of(next_pid) != Some(next_pid);
+    if !is_thread {
+        execution::cancel_group_and_notify(next_pid, exit.status.exit_code());
+    }
+    finalization::begin_dispatched(exit, from_hal_return)?;
     let detached_fds = if is_thread {
         None
     } else {
@@ -105,7 +108,7 @@ fn finalize_dispatched_task(
         crate::memory::serial_write("\r\n");
     }
     if is_thread {
-        release_finished_thread(next_pid)?;
+        release_finished_thread(next_pid, from_hal_return)?;
     } else {
         cleanup_owned_threads(next_pid)?;
         scope.restore_root();

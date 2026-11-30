@@ -102,7 +102,6 @@ pub fn futex_wait(
 /// Wake up to `max` waiters parked on the futex word at `addr` in the current
 /// address space. `max == 0` means wake all waiters. Returns the count woken.
 pub fn futex_wake(addr: u64, max: usize) -> usize {
-    let _irq = InterruptGuard::new();
     let Some(owner) = current_pid() else {
         return 0;
     };

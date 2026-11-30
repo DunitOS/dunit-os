@@ -3,7 +3,7 @@
 //! modesets. STATE protects metadata; never take a task/VM lock under STATE.
 //! No callback may retain a framebuffer pointer.
 
-use crate::sync::{InterruptGuard, SpinLock};
+use crate::sync::SpinLock;
 
 pub mod bochs;
 pub mod virtio_gpu;
@@ -378,12 +378,11 @@ pub fn query_modes(out: &mut [Mode]) -> usize {
 }
 
 pub fn set_mode(pid: u64, width: u32, height: u32) -> Result<(), DisplayError> {
-    // Mask PS/2 only for programming/publication. The callback cannot wait on
-    // an IRQ, task or VM owner. No serial output runs inside this scope.
+    // ACCESS and STATE serialize modeset and publication while keeping IRQs
+    // enabled across hardware/virtio-gpu polling; mouse bounds uses a leaf lock.
     let (backend_name, retired) = {
         let _access = ACCESS.lock();
         let mut state = STATE.lock();
-        let _irq = InterruptGuard::new();
         if pid == 0 || state.owner != pid {
             return Err(DisplayError::AccessDenied);
         }

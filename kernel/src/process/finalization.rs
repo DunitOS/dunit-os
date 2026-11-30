@@ -2,8 +2,23 @@
 use super::*;
 
 /// `returned` is valid only for the local dispatcher after HAL/FPU/TLS return.
-/// External kill may retire unused reservations, but never an entered CPU.
+/// External kill may retire unused reservations on an owner process, never an
+/// entered CPU or an individual secondary thread.
 pub(super) fn begin(exit: ProcessExit, returned: bool) -> Result<(), ProcessError> {
+    begin_inner(exit, returned, false)
+}
+
+/// Dispatcher finalization allows cancelling a dispatched secondary thread
+/// cleanly even before it has entered HAL (`returned == false`).
+pub(super) fn begin_dispatched(exit: ProcessExit, returned: bool) -> Result<(), ProcessError> {
+    begin_inner(exit, returned, true)
+}
+
+fn begin_inner(
+    exit: ProcessExit,
+    returned: bool,
+    allow_thread_cancel: bool,
+) -> Result<(), ProcessError> {
     let from = if returned {
         let task = registry::task(exit.pid)?;
         let _irq = InterruptGuard::new();
@@ -27,10 +42,10 @@ pub(super) fn begin(exit: ProcessExit, returned: bool) -> Result<(), ProcessErro
             // A task Arc is not permission to destroy an active sibling's VM.
             return Err(ProcessError::NotRunnable);
         }
-        close_admission(&mut process, &mut records[index], exit, true)?
+        close_admission(&mut process, &mut records[index], exit, true, allow_thread_cancel)?
     } else {
         registry::with_quiescent_group(exit.pid, |process, record| {
-            close_admission(process, record, exit, false)
+            close_admission(process, record, exit, false, allow_thread_cancel)
         })?
     };
     // Dead prevents new dispatch and stale wakes. The execution cleanup fence
@@ -46,6 +61,7 @@ fn close_admission(
     record: &mut ProcessRecord,
     exit: ProcessExit,
     returned: bool,
+    allow_thread_cancel: bool,
 ) -> Result<ProcessState, ProcessError> {
     if process.is_kernel {
         return Err(ProcessError::InvalidUserContext);
@@ -53,7 +69,7 @@ fn close_admission(
     if matches!(record.state, ProcessState::Dead | ProcessState::Reaped) {
         return Err(ProcessError::NotRunnable);
     }
-    if !returned && record.owner.is_some() {
+    if !returned && !allow_thread_cancel && record.owner.is_some() {
         return Err(ProcessError::NoSuchProcess);
     }
     if !record

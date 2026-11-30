@@ -159,14 +159,62 @@ pub(super) fn wake_signal_entry(entry: WaitEntry, generation: u64) {
     wake_entry_inner(entry, generation, false);
 }
 
-pub(super) fn cancel_waiters(pids: &[Option<ProcessId>], overflow: bool) -> usize {
+pub(super) fn cancel_waiters(
+    owner: ProcessId,
+    pids: &[Option<ProcessId>],
+    overflow: bool,
+) -> usize {
     if pids.is_empty() && !overflow {
         return 0;
     }
-    wait_queue::wake_matching(
+    let mut woken = wait_queue::wake_matching(
         &WAIT_QUEUE,
-        |entry| overflow || pids.iter().flatten().any(|pid| *pid == entry.entity),
+        |entry| pids.iter().flatten().any(|pid| *pid == entry.entity),
         0,
         wake_entry,
-    )
+    );
+    if !overflow {
+        return woken;
+    }
+    // > 32 group members: collect any remaining blocked cancelled members in
+    // batches under RECORDS so unrelated processes are never spuriously woken.
+    let mut extra = [None; 32];
+    loop {
+        let extra_count = {
+            let table = process_table();
+            let mut n = 0usize;
+            for record in table.iter() {
+                if (record.pid == owner || record.owner == Some(owner))
+                    && record.state == ProcessState::Blocked
+                    && record.execution.pending_cancel().is_some()
+                {
+                    extra[n] = Some(record.pid);
+                    n += 1;
+                    if n == extra.len() {
+                        break;
+                    }
+                }
+            }
+            n
+        };
+        if extra_count == 0 {
+            break;
+        }
+        let step = wait_queue::wake_matching(
+            &WAIT_QUEUE,
+            |entry| {
+                extra[..extra_count]
+                    .iter()
+                    .flatten()
+                    .any(|pid| *pid == entry.entity)
+            },
+            0,
+            wake_entry,
+        );
+        if step == 0 {
+            break;
+        }
+        woken += step;
+    }
+    woken
 }

@@ -57,7 +57,7 @@ pub fn run_parking_smoke() -> bool {
             return Err(ProcessError::InvalidUserContext);
         }
         install()?;
-        if parking::cancel_waiters(&[Some(pid)], false) != 1 || is_pid_blocked(pid) || !is_pid_runnable(pid) {
+        if parking::cancel_waiters(pid, &[Some(pid)], false) != 1 || is_pid_blocked(pid) || !is_pid_runnable(pid) {
             return Err(ProcessError::NotRunnable);
         }
         autoreap_process(pid, "parking-proof-done")?;

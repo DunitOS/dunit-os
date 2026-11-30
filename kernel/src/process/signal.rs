@@ -422,11 +422,7 @@ pub fn send_signal_to_process(target_pid: ProcessId, sig: i32, caller_pid: i32) 
         }
     }
     if sig == SIGKILL && Some(target_pid) != current_pid() {
-        let cancel = {
-            let mut table = process_table();
-            execution::arm_group_cancel(&mut table, target_pid, -SIGKILL)
-        };
-        let _ = parking::cancel_waiters(&cancel.pids[..cancel.count], cancel.overflow);
+        execution::cancel_group_and_notify(target_pid, -SIGKILL);
     } else if let Some(tid) = wake_target {
         wake_signal_waiter(tid);
     }
@@ -437,7 +433,6 @@ pub fn send_signal_to_thread(target_tid: ProcessId, sig: i32, caller_pid: i32) -
     if !(0..=MAX_SIGNAL as i32).contains(&sig) {
         return Err(ProcessError::InvalidUserContext);
     }
-    let _irq = InterruptGuard::new();
     let task = {
         let table = process_table();
         let Some(index) = process_record_index(&table, target_tid) else {
@@ -1030,13 +1025,8 @@ pub fn sigreturn(user_rsp: u64) -> Result<(), ProcessError> {
 }
 
 pub fn arm_signal_termination(entity: ProcessId, sig: i32) {
-    let _irq = InterruptGuard::new();
     let owner = owner_of(entity).unwrap_or(entity);
-    {
-        let mut table = process_table();
-        let cancel = execution::arm_group_cancel(&mut table, owner, -sig);
-        let _ = cancel;
-    }
+    execution::cancel_group_and_notify(owner, -sig);
     crate::cpu::runtime().exit_code.store(-sig, Ordering::SeqCst);
     crate::cpu::runtime().exit_kind.store(6, Ordering::SeqCst);
     crate::cpu::runtime().exit_requested.store(true, Ordering::SeqCst);

@@ -253,6 +253,15 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   before publishing new backing. PMM search and growth coordination still
   need IRQ-off latency measurements.
   [Heap and DSO verification](docs/verification/op3-heap-dso-2026-11-22.json)
+- [x] Remove coarse `InterruptGuard` spans across display `set_mode`, thread/TLS
+  teardown (`release_finished_thread`, `wait_thread`), `remove_waiter` pending
+  drop, and wake/futex/signal notification loops so hardware polling, TLB
+  invalidations, wake callbacks and drops run with IRQs enabled.
+- [x] Unify group cancellation (`cancel_group_and_notify`), fix `>32`-member
+  wait-queue overflow without spurious unrelated wakes (`parking::cancel_waiters`),
+  enable pre-HAL cancelled thread finalization (`begin_dispatched` /
+  `retire_cancelled`), close the `create_user_thread` TLS leak on dead owner,
+  and prevent cancelled `Lease::drop` re-enqueue (`execution_smoke.rs`).
 
 Remaining gates, in order:
 
