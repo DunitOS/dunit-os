@@ -266,6 +266,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   outside the display guards after fenced retirement or confirmed device reset.
   Reject malformed completions and keep backing pinned if reset is unconfirmed.
   Host and QEMU checks cover this path; physical-device DMA recovery is still open.
+- [x] Acquire and release display leases outside the task lock. Roll back the
+  lease if handle publication fails and avoid reversing the display-access to
+  user-mapping lock order during concurrent presentation and handle changes.
 
 Remaining gates, in order:
 

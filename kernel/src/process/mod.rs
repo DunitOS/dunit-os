@@ -1152,11 +1152,12 @@ impl Process {
         ))
     }
 
-    /// Закрывает хэндл; если это было мастер-право на дисплей — возвращает его.
-    pub fn handle_close(&mut self, handle: Handle) -> Result<(), HandleError> {
+    /// Remove a handle. Return display ownership for release outside the task
+    /// lock: scanout can acquire a user-mapping scope while holding ACCESS.
+    pub(crate) fn handle_close(&mut self, handle: Handle) -> Result<Option<ProcessId>, HandleError> {
         let entry = self.handle_table.remove(handle)?;
         if matches!(entry.object, HandleObject::Display) {
-            crate::handle::release_display(self.pid);
+            return Ok(Some(self.pid));
         }
         if matches!(entry.object, HandleObject::Input) {
             crate::handle::release_input(self.pid);
@@ -1168,7 +1169,7 @@ impl Process {
         } else if let HandleObject::NetDevice(device) = entry.object {
             self.retired_resources.net_devices.push(device);
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Читает из объекта памяти (нужно право READ). Возвращает число байт.
@@ -1299,14 +1300,12 @@ impl Process {
         self.pending_signals = self.pending_signals.saturating_add(value);
     }
 
-    /// Захватывает мастер-право на дисплей (эксклюзивно). Возвращает хэндл с
-    /// правом DISPLAY_MASTER (без TRANSFER: singleton не переносится и не
-    /// дублируется — см. handle_dup/handle_take_for_transfer).
-    pub fn handle_display_acquire(&mut self) -> Result<Handle, HandleError> {
-        if !crate::handle::try_acquire_display(self.pid) {
-            return Err(HandleError::DisplayBusy);
+    /// Publish an already acquired device lease in the caller's handle table.
+    pub(crate) fn insert_display_handle(&mut self, owner: ProcessId) -> Option<Handle> {
+        if self.pid != owner || matches!(self.state, ProcessState::Dead | ProcessState::Reaped) {
+            return None;
         }
-        Ok(self
+        Some(self
             .handle_table
             .insert(HandleObject::Display, RIGHT_DISPLAY_MASTER))
     }

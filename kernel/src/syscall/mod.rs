@@ -651,7 +651,7 @@ pub extern "C" fn syscall_handler(
         Syscall::HandleClose => sys_handle_close(arg0 as u32),
         Syscall::HandleSignal => sys_handle_signal(arg0 as u32, arg1),
         Syscall::HandleTakeSignals => sys_handle_take_signals(),
-        Syscall::HandleDisplayAcquire => sys_handle_display_acquire(),
+        Syscall::HandleDisplayAcquire => display::sys_handle_display_acquire(),
         Syscall::HandleTransfer => sys_handle_transfer(arg0 as u32, arg1),
         Syscall::HandleInputAcquire => sys_handle_input_acquire(),
         Syscall::HandleCreateShared => sys_handle_create_shared(arg0 as usize),
@@ -833,10 +833,16 @@ fn sys_handle_close(handle: u32) -> i64 {
         drop(device);
         return 0;
     }
-    crate::process::with_current_process_mut(|process| process
-            .handle_close(handle)
-            .map(|_| 0)
-            .unwrap_or_else(handle_error_to_errno)).unwrap_or(EINVAL)
+    match crate::process::with_current_process_mut(|process| process.handle_close(handle)) {
+        Some(Ok(display_owner)) => {
+            if let Some(pid) = display_owner {
+                crate::handle::release_display(pid);
+            }
+            0
+        }
+        Some(Err(error)) => handle_error_to_errno(error),
+        None => EINVAL,
+    }
 }
 
 fn sys_handle_signal(handle: u32, value: u64) -> i64 {
@@ -847,13 +853,6 @@ fn sys_handle_signal(handle: u32, value: u64) -> i64 {
 
 fn sys_handle_take_signals() -> i64 {
     crate::process::with_current_process_mut(|process| process.handle_take_signals() as i64).unwrap_or(EINVAL)
-}
-
-fn sys_handle_display_acquire() -> i64 {
-    crate::process::with_current_process_mut(|process| process
-            .handle_display_acquire()
-            .map(|h| h as i64)
-            .unwrap_or_else(handle_error_to_errno)).unwrap_or(EINVAL)
 }
 
 fn sys_handle_input_acquire() -> i64 {

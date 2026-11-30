@@ -56,7 +56,8 @@ pub(super) fn send(
                 match process.handle_take_for_transfer(duplicate) {
                     Ok((object, _)) => Ok(object),
                     Err(error) => {
-                        let _ = process.handle_close(duplicate);
+                        let closed = process.handle_close(duplicate);
+                        debug_assert!(!matches!(closed, Ok(Some(_))), "display handles cannot be duplicated");
                         Err(handle_error_to_errno(error))
                     }
                 }
@@ -83,7 +84,8 @@ pub(super) fn send(
             match crate::ipc::send_attached(sender, process, &bytes, received) {
                 Ok(()) => Ok(Ok(len as i64)),
                 Err(error) => {
-                    let _ = process.handle_close(received);
+                    let closed = process.handle_close(received);
+                    debug_assert!(!matches!(closed, Ok(Some(_))), "display handles cannot be transferred");
                     Ok(Err(ipc_error_to_errno(error)))
                 }
             }

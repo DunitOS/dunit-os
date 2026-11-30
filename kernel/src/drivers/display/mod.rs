@@ -193,8 +193,8 @@ struct DisplayState {
 
 // IRQ handlers never acquire this lock, and timer preemption only switches
 // CPL3. Kernel console rendering can therefore leave interrupts enabled.
-// Task/AS -> display is permitted; display -> task/AS is prohibited.
-// Lock order: ACCESS -> user mapping (bounded staging only) -> STATE.
+// ACCESS may enter bounded user mapping scopes with STATE unlocked. Never
+// take ACCESS while holding a task or address-space lock.
 // No IRQ/NMI path renders, changes leases or modesets; CPL0 timer IRQs return
 // without dispatch. Panic/exception diagnostics use serial, never ACCESS.
 static ACCESS: SpinLock<()> = SpinLock::new(());

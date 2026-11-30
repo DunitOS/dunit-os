@@ -247,10 +247,6 @@ impl Default for HandleTable {
 }
 
 /// Display ownership is serialized with active scanout writes and modesets.
-pub fn try_acquire_display(pid: ProcessId) -> bool {
-    crate::drivers::display::try_acquire(pid.0)
-}
-
 pub fn release_display(pid: ProcessId) {
     crate::drivers::display::release(pid.0);
 }

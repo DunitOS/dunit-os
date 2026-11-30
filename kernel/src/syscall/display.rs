@@ -23,6 +23,23 @@ fn caller_pid() -> Result<u64, i64> {
     crate::process::with_current_process(|process| process.pid.0).ok_or(EINVAL)
 }
 
+pub(super) fn sys_handle_display_acquire() -> i64 {
+    let Some(owner) = crate::process::with_current_process(|process| process.pid) else {
+        return EINVAL;
+    };
+    if !driver::try_acquire(owner.0) {
+        return handle_error_to_errno(crate::handle::HandleError::DisplayBusy);
+    }
+    if let Some(Some(handle)) = crate::process::with_current_process_mut(|process| {
+        process.insert_display_handle(owner)
+    }) {
+        handle as i64
+    } else {
+        driver::release(owner.0);
+        EINVAL
+    }
+}
+
 pub(super) fn sys_get_framebuffer(info: *mut FbInfo) -> i64 {
     let pid = match caller_pid() {
         Ok(pid) => pid,

@@ -461,9 +461,13 @@ fn concurrent_modes_and_copies_observe_one_geometry_and_backing() {
 // pin boundaries. Mapping translation/permissions have their own actual-VMM
 // tests; this shim records each requested owned scope and can revoke a page.
 mod process {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    pub static INSTALL_DISPLAY: AtomicBool = AtomicBool::new(true);
     pub struct Process {
         pub pid: Pid,
     }
+    #[derive(Clone, Copy)]
     pub struct Pid(pub u64);
     pub enum FdTarget {
         DisplayFence { seq: u64 },
@@ -479,8 +483,13 @@ mod process {
         }
     }
     impl Process {
-        pub fn pin_shared_frames(&self, _: u32) -> Result<(u64, Vec<usize>), i64> {
+        pub fn pin_shared_frames(&self, _: u32) -> Result<(u64, Vec<usize>), crate::handle::HandleError> {
             unreachable!("this fixture tests the CPU framebuffer syscalls")
+        }
+        pub fn insert_display_handle(&mut self, owner: Pid) -> Option<u32> {
+            assert_eq!(self.pid.0, owner.0);
+            assert_eq!(crate::display::owner(), owner.0);
+            INSTALL_DISPLAY.load(Ordering::SeqCst).then_some(100)
         }
     }
     pub fn unpin_shared_frames(_: &[u64]) {
@@ -494,6 +503,14 @@ mod process {
     }
     pub fn with_current_process<R>(op: impl FnOnce(&Process) -> R) -> Option<R> {
         Some(op(&Process { pid: Pid(7) }))
+    }
+    pub fn with_current_process_mut<R>(op: impl FnOnce(&mut Process) -> R) -> Option<R> {
+        Some(op(&mut Process { pid: Pid(7) }))
+    }
+}
+mod handle {
+    pub enum HandleError {
+        DisplayBusy,
     }
 }
 mod present_syscall {
@@ -518,7 +535,11 @@ mod present_syscall {
     pub fn validate_user_mapping(_: u64, _: usize, _: bool) -> Result<(), i64> {
         unreachable!("this fixture tests the CPU framebuffer syscalls")
     }
-    pub fn handle_error_to_errno(error: i64) -> i64 { error }
+    pub fn handle_error_to_errno(error: crate::handle::HandleError) -> i64 {
+        match error {
+            crate::handle::HandleError::DisplayBusy => -16,
+        }
+    }
     pub fn process_error_to_errno(error: i64) -> i64 { error }
     pub fn apply_fd_cleanup(_: ()) {
         unreachable!("this fixture tests the CPU framebuffer syscalls")
@@ -590,6 +611,23 @@ use present_syscall::{
 #[allow(dead_code)]
 #[path = "../src/syscall/display.rs"]
 mod present_adapter;
+
+#[test]
+fn display_acquisition_rolls_back_failed_handle_publication() {
+    let _test = TEST_LOCK.lock().unwrap();
+    setup();
+    process::INSTALL_DISPLAY.store(false, Ordering::SeqCst);
+    assert_eq!(present_adapter::sys_handle_display_acquire(), EINVAL);
+    assert_eq!(display::owner(), 0);
+    assert!(display::try_acquire(8));
+    assert_eq!(present_adapter::sys_handle_display_acquire(), -16);
+    assert_eq!(display::owner(), 8);
+    display::release(8);
+    process::INSTALL_DISPLAY.store(true, Ordering::SeqCst);
+    assert_eq!(present_adapter::sys_handle_display_acquire(), 100);
+    display::release(7);
+    assert_eq!(display::owner(), 0);
+}
 
 #[test]
 fn framebuffer_present_bounds_source_pins_and_preserves_clipping_and_faults() {
