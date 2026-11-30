@@ -287,6 +287,11 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   per batch and reclaiming after acknowledged TLB invalidation. The AP
   probe checks that adjacent translations refresh with one NMI acknowledgement
   per active remote CPU for each leaf edit. Range-wide IRQ scopes remain open.
+- [x] Defer bulk `munmap` PMM releases until after task and address-space
+  unlock. The detached frames carry their own reclamation lists after TLB
+  acknowledgement, so retirement needs no heap allocation. The AP probe
+  checks delayed table reclaim and the VM suite checks a dense 4 MiB unmap.
+  Replacement mappings retain immediate reclaim so the same call can use it.
 
 Remaining gates, in order:
 

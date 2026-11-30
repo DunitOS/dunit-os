@@ -11,6 +11,7 @@ def manifest(cpus):
     result['forbidden'].append('[TLB-SMP] FAIL')
     result['required'].append('[USER-MAPPING] source pin and task-scope copy survive object drop OK')
     result['required'].append('[TLB-SMP] adjacent mappings and leaf-batch acknowledgements OK')
+    result['required'].append('[TLB-SMP] detached tables reclaimed after address-space unlock OK')
     return result
 
 

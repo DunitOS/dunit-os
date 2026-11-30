@@ -589,7 +589,7 @@ impl Process {
         if fixed {
             lazy_vma::trim_range(&mut self.lazy_vmas, &mut self.cached_pages, start, end, retired);
             address_space
-                .unmap_mapped_in_range(start, end)
+                .unmap_mapped_in_range(start, end, None)
                 .map_err(|_| ProcessError::InvalidMemoryRange)?;
         } else if requested_addr == 0 {
             loop {
@@ -732,7 +732,7 @@ impl Process {
         while mapped_end < end {
             let vaddr = crate::memory::vmm::VirtualAddress::from_usize(mapped_end);
             if address_space.map_user_page(vaddr, page_flags).is_err() {
-                let _ = address_space.unmap_mapped_in_range(start, mapped_end);
+                let _ = address_space.unmap_mapped_in_range(start, mapped_end, None);
                 return Err(ProcessError::OutOfMemory);
             }
             mapped_end += USER_PAGE_SIZE;
@@ -865,9 +865,12 @@ impl Process {
             }
         }
         lazy_vma::trim_range(&mut self.lazy_vmas, &mut self.cached_pages, start, end, retired);
+        let (unmap_start, unmap_end) = guard
+            .map(|(usable, len)| (usable - USER_PAGE_SIZE, usable + len + USER_PAGE_SIZE))
+            .unwrap_or((start, end));
         self.address_space_mut()
             .unwrap()
-            .unmap_mapped_in_range(start, end)
+            .unmap_mapped_in_range(unmap_start, unmap_end, Some(&mut retired.owned))
             .map_err(|_| ProcessError::InvalidMemoryRange)?;
         if !self.shared_pages.is_empty() {
             let shared_keys: Vec<usize> = self
@@ -881,11 +884,7 @@ impl Process {
                 }
             }
         }
-        if let Some((usable, len)) = guard {
-            let mut address_space = self.address_space_mut().unwrap();
-            address_space.unmap_user_page(VirtualAddress(usable - USER_PAGE_SIZE)).unwrap();
-            address_space.unmap_user_page(VirtualAddress(usable + len)).unwrap();
-            drop(address_space);
+        if let Some((usable, _)) = guard {
             self.guard_regions.remove(&usable);
         }
         Ok(())

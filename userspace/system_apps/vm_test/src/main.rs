@@ -161,6 +161,21 @@ pub extern "C" fn _start() -> ! {
     libdunit::println("vm_test: large shared allocation and reclaim OK");
     libdunit::println("vm_test: dense protect and partial unmap OK");
 
+    const PRIVATE_BYTES: usize = 4 * 1024 * 1024;
+    let private = libdunit::vm_map(0, PRIVATE_BYTES, rw, flags);
+    if private <= 0 { fail("dense private map"); }
+    let private = private as usize;
+    for offset in (0..PRIVATE_BYTES).step_by(4096) {
+        unsafe { ((private + offset) as *mut u8).write_volatile(59); }
+    }
+    if libdunit::get_system_stats(&mut before) != 0
+        || libdunit::vm_unmap(private, PRIVATE_BYTES) != 0
+        || libdunit::get_system_stats(&mut after) != 0
+        || after.pmm_free_bytes < before.pmm_free_bytes + PRIVATE_BYTES as u64 {
+        fail("dense private frame reclaim");
+    }
+    libdunit::println("vm_test: dense private frames reclaimed OK");
+
     let fault = libdunit::spawn("vm_guard_fault");
     if fault <= 0 { fail("guard fault spawn"); }
     wait_for(fault as u32, true);

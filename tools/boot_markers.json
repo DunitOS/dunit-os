@@ -81,6 +81,7 @@
     { "marker": "[SHARED-VM] backing pinned through last reader and reclaimed OK", "claim": "mapping and device pins share the backing; physical frames are reclaimed only after the last snapshot", "source": "kernel/src/process/shared_vm.rs" },
     { "marker": "vm_test: large shared allocation and reclaim OK", "claim": "size checks reject invalid requests and an 8 MiB shared object returns all of its frames", "source": "userspace/system_apps/vm_test/src/main.rs" },
     { "marker": "vm_test: dense protect and partial unmap OK", "claim": "bulk protection and partial unmap span leaf tables, maintain boundary mappings, and reject a hole-crossing protection request", "source": "userspace/system_apps/vm_test/src/main.rs" },
+    { "marker": "vm_test: dense private frames reclaimed OK", "claim": "munmap returns all 1024 owned frames of a dense private range before returning to userspace", "source": "userspace/system_apps/vm_test/src/main.rs" },
     { "marker": "[TLS-TEST] OK", "claim": "FS.base thread pointer, PT_TLS initialization and per-thread TLS isolation", "source": "kernel/src/command.rs" },
     { "marker": "[DSH-CALC-TEST] OK", "claim": "GUI-terminal program path: dsh's cooked line discipline runs a classic terminal-mode program (calc) under spawn_external exactly like kernel Terminal Mode — echoes keystrokes, delivers whole lines, child evaluates and exits cleanly", "source": "kernel/src/command.rs" }
   ],

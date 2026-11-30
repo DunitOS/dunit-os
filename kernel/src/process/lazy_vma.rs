@@ -64,6 +64,7 @@ impl LazyVma {
 
 #[derive(Default)]
 pub(crate) struct RetiredLazy {
+    pub(super) owned: crate::memory::vmm::RetiredUserFrames,
     pub frames: Vec<PhysicalAddress>,
     pub vfs_fds: Vec<Arc<LazyVfsFd>>,
 }

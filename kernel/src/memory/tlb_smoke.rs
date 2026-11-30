@@ -162,12 +162,16 @@ pub extern "C" fn kernel_vm_probe_worker(cpu: u64) {
             );
         }
         let frame = FRAMES[round % 2].load(Ordering::Relaxed);
+        let batch_edit = round % 4 == 1;
+        let mut retired = vmm::RetiredUserFrames::default();
         let changed = (|| {
             let mut space = space.lock();
-            if round % 4 == 1 {
+            if batch_edit {
                 let before = tlb::remote_acks();
+                let free_before = pmm::stats_bytes().1;
                 space.protect_mapped_in_range(VIRT, ADJACENT + 4096, vmm::PageFlags::NO_EXECUTE, true).ok()?;
-                space.unmap_mapped_in_range(VIRT, ADJACENT + 4096).ok()?;
+                space.unmap_mapped_in_range(VIRT, ADJACENT + 4096, Some(&mut retired)).ok()?;
+                assert_eq!(pmm::stats_bytes().1, free_before, "detached tables still owned");
                 assert_eq!(
                     tlb::remote_acks() - before,
                     ((CPUS.load(Ordering::Relaxed) - 1) * 2) as u64,
@@ -197,6 +201,11 @@ pub extern "C" fn kernel_vm_probe_worker(cpu: u64) {
             }
             Some(())
         })();
+        let free_before = pmm::stats_bytes().1;
+        drop(retired);
+        if batch_edit && changed.is_some() {
+            assert_eq!(pmm::stats_bytes().1 - free_before, 3 * 4096);
+        }
         if changed.is_none() {
             FAILED.store(true, Ordering::Release);
             STOP.store(true, Ordering::Release);
@@ -292,6 +301,7 @@ pub fn run_tlb_smoke() -> bool {
         line.push_str(" rounds=32 AP retarget, IRQ-off NMI acks and final reclaim OK\r\n");
         crate::memory::serial_write(line.as_str());
         crate::memory::serial_write("[TLB-SMP] adjacent mappings and leaf-batch acknowledgements OK\r\n");
+        crate::memory::serial_write("[TLB-SMP] detached tables reclaimed after address-space unlock OK\r\n");
         true
     } else {
         crate::memory::serial_write("[TLB-SMP] FAIL\r\n");

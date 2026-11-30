@@ -3,6 +3,7 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use crate::sync::IrqSafeSpinLock;
 
 mod range;
+pub(crate) use range::RetiredUserFrames;
 
 const PAGE_SIZE: usize = 4096;
 const USER_SPACE_END: usize = 0x0000_8000_0000_0000;

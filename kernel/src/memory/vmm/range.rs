@@ -5,6 +5,62 @@ use super::*;
 const LEAF_ENTRIES: usize = 512;
 const LEAF_BYTES: usize = LEAF_ENTRIES * PAGE_SIZE;
 
+struct RetiredBatch {
+    next: Option<PhysicalAddress>,
+    entries: usize,
+}
+
+const RETIRED_BATCH_CAPACITY: usize =
+    (PAGE_SIZE - core::mem::size_of::<RetiredBatch>()) / core::mem::size_of::<PhysicalAddress>();
+
+/// Owns detached PMM frames until the caller can release them outside VM locks.
+#[derive(Default)]
+pub(crate) struct RetiredUserFrames {
+    head: Option<PhysicalAddress>,
+}
+
+impl RetiredUserFrames {
+    /// The frames must be uniquely owned, fully unmapped, and past shootdown.
+    unsafe fn append(&mut self, frames: &[PhysicalAddress]) {
+        for batch in frames.chunks(RETIRED_BATCH_CAPACITY + 1) {
+            let (head, entries) = batch.split_first().unwrap();
+            // Store the list in its own retired frames. Unmapping must also
+            // work during OOM recovery, when allocating list storage can fail.
+            let node = phys_to_virt(head.as_usize()) as *mut RetiredBatch;
+            node.write(RetiredBatch {
+                next: self.head,
+                entries: entries.len(),
+            });
+            core::ptr::copy_nonoverlapping(
+                entries.as_ptr(),
+                node.add(1).cast::<PhysicalAddress>(),
+                entries.len(),
+            );
+            self.head = Some(*head);
+        }
+    }
+}
+
+impl Drop for RetiredUserFrames {
+    fn drop(&mut self) {
+        let Some(pmm) = get_pmm() else {
+            return;
+        };
+        while let Some(head) = self.head {
+            let node = phys_to_virt(head.as_usize()) as *const RetiredBatch;
+            let batch = unsafe { node.read() };
+            self.head = batch.next;
+            let entries = unsafe {
+                core::slice::from_raw_parts(node.add(1).cast::<PhysicalAddress>(), batch.entries)
+            };
+            for &frame in entries {
+                pmm.free_frame(frame);
+            }
+            pmm.free_frame(head);
+        }
+    }
+}
+
 struct Leaf {
     p4: &'static PageTableEntry,
     p3_table: &'static PageTable,
@@ -157,6 +213,7 @@ impl AddressSpace {
         &mut self,
         start: usize,
         end: usize,
+        mut deferred: Option<&mut RetiredUserFrames>,
     ) -> Result<(), AddressSpaceError> {
         check_range(start, end)?;
         let pmm = get_pmm();
@@ -190,8 +247,15 @@ impl AddressSpace {
                 changed.invalidate(self.root_frame.as_usize());
                 self.owned_user_frames -= owned;
                 self.page_table_frames -= tables;
-                if let Some(pmm) = pmm {
-                    for &frame in &retired[..owned + tables] {
+                let frames = &retired[..owned + tables];
+                if let Some(deferred) = deferred.as_deref_mut() {
+                    // Changed::invalidate completed before these frames can
+                    // be written through the HHDM or returned to the PMM.
+                    unsafe {
+                        deferred.append(frames);
+                    }
+                } else if let Some(pmm) = pmm {
+                    for &frame in frames {
                         pmm.free_frame(frame);
                     }
                 }
