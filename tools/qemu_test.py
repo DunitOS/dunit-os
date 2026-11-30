@@ -306,6 +306,8 @@ def load_markers(markers_file: str | None,
     run_defaults: dict = {}
     if markers_file:
         data = json.loads(Path(markers_file).read_text(encoding="utf-8"))
+        if "commands" in data:
+            raise ValueError(f"{markers_file}: use run.cmd, required and forbidden instead of commands")
         for entry in data.get("required", []):
             required.append(entry["marker"] if isinstance(entry, dict) else entry)
         for entry in data.get("forbidden", []):

@@ -267,7 +267,7 @@ static int test_fault_signals_and_kill_child(void)
 	CHECK(sigaction(SIGSEGV, &sa, NULL) == 0);
 	CHECK(sigaction(SIGFPE, &sa, NULL) == 0);
 
-	/* 1. Null-deref SIGSEGV caught with SEGV_MAPERR & si_addr */
+	/* 1. Write to a read-only page raises SIGSEGV with SEGV_ACCERR and si_addr. */
 	void *ro = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	CHECK(ro != MAP_FAILED);
 	got_sig = 0;
@@ -284,9 +284,12 @@ static int test_fault_signals_and_kill_child(void)
 	/* 2. Integer divide-by-zero SIGFPE caught with FPE_INTDIV */
 	got_sig = 0;
 	if (sigsetjmp(fault_jmp, 1) == 0) {
-		volatile int zero = 0;
-		volatile int x = 1 / zero;
-		(void)x;
+		int quotient = 1;
+		int remainder = 0;
+		const int divisor = 0;
+		/* C division by zero is undefined. Execute the faulting instruction. */
+		__asm__ volatile ("idivl %2" : "+a"(quotient), "+d"(remainder)
+				  : "r"(divisor) : "cc");
 		CHECK(0);
 	}
 	CHECK(got_sig == SIGFPE);

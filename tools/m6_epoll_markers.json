@@ -1,17 +1,17 @@
 {
-  "name": "m6-epoll",
   "description": "Verify persistent O(ready) WaitSets and musl epoll_create1/ctl/wait/pwait (level, EPOLLET, EPOLLONESHOT, high density)",
-  "commands": [
-    {
-      "cmd": "exec /app/musl_epoll",
-      "expect": [
-        "[EPOLL] Persistent WaitSet & epoll parity PASS",
-        "[EXEC] /app/musl_epoll returned code=0"
-      ],
-      "forbid": [
-        "FAIL ",
-        "Kernel panic"
-      ]
-    }
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": ["exec /app/musl_epoll"]
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[EPOLL] Persistent WaitSet & epoll parity PASS",
+    "[EXEC] /app/musl_epoll returned code=0"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "FAIL ",
+    "Kernel panic"
   ]
 }

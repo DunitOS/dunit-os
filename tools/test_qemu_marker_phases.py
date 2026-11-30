@@ -33,4 +33,11 @@ class MarkerPhases(unittest.TestCase):
             path.write_text(json.dumps({'forbidden': [{'marker': 'FAULT', 'after': ''}]}))
             with self.assertRaises(ValueError): load_markers(str(path), None, None)
 
+    def test_unsupported_commands_schema_cannot_pass_without_running(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'markers.json'
+            path.write_text(json.dumps({'commands': [{'cmd': 'exec /app/musl_signal'}]}))
+            with self.assertRaisesRegex(ValueError, r'use run\.cmd'):
+                load_markers(str(path), None, None)
+
 if __name__ == '__main__': unittest.main()

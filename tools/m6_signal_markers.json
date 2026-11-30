@@ -1,17 +1,17 @@
 {
-  "name": "m6-signal",
   "description": "Verify POSIX signal delivery, sigaltstack, pthread_kill, EINTR/SA_RESTART, fault handling, and child kill()",
-  "commands": [
-    {
-      "cmd": "exec /app/musl_signal",
-      "expect": [
-        "[SIGNAL] POSIX signals PASS",
-        "[EXEC] /app/musl_signal returned code=0"
-      ],
-      "forbid": [
-        "FAIL ",
-        "Kernel panic"
-      ]
-    }
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": ["exec /app/musl_signal"]
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[SIGNAL] POSIX signals PASS",
+    "[EXEC] /app/musl_signal returned code=0"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "FAIL ",
+    "Kernel panic"
   ]
 }
