@@ -68,12 +68,23 @@ fn main() {
     state.request_cancel(-9);
     state.request_cancel(-15); // sticky first kill code
     assert_eq!(state.pending_cancel(),Some(-9));
+    assert!(state.retirement_blocked());
+    assert!(!state.retire_cancelled());
     assert!(!state.begin_finalization(None));
     state.returned(active);
     assert_eq!(state.active_cpu(),None);
     assert!(state.begin_finalization(Some(5)));
+    assert!(state.finalizing());
     assert_eq!(state.pending_cancel(),None);
     assert!(state.release(active));
+    assert!(state.complete_finalization());
+    assert!(!state.retirement_blocked());
+
+    let reserved=state.reserve(0).unwrap();
+    state.request_cancel(-9);
+    assert!(state.begin_finalization(None));
+    assert!(!state.start(reserved,0));
+    assert!(state.retire_cancelled());
     assert!(state.complete_finalization());
 
     let state=Arc::new(Mutex::new(State::default()));

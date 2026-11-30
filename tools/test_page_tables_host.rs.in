@@ -48,6 +48,9 @@ fn main() {
     entry.set(PhysicalAddress(0x1234_5000), PageFlags(0x8000_0000_0000_0007));
     assert_eq!(entry.addr().0, 0x1234_5000);
     assert_eq!(entry.flags().bits(), 0x8000_0000_0000_0007);
+    entry.store(entry.load() | PTE_OWNED);
+    assert_eq!(entry.addr().0, 0x1234_5000);
+    assert_eq!(entry.flags().bits(), 0x8000_0000_0000_0007);
     entry.set_unused();
     assert!(entry.is_unused());
 

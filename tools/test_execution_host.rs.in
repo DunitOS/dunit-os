@@ -11,6 +11,16 @@ mod sync {
 mod cpu {
     std::thread_local! { pub static INDEX:std::cell::Cell<usize>=const {std::cell::Cell::new(0)}; }
     pub fn index()->usize { INDEX.with(|index|index.get()) }
+    pub mod reschedule {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        pub static TARGETS: AtomicU64 = AtomicU64::new(0);
+
+        pub fn request(cpu: usize) -> Option<u64> {
+            TARGETS.fetch_or(1 << cpu, Ordering::SeqCst);
+            Some(1)
+        }
+    }
 }
 mod process {
     use std::sync::{Arc,atomic::{AtomicUsize,Ordering}};
@@ -28,6 +38,23 @@ mod process {
     use registry::table as process_table;
     fn process_record_index(table:&[ProcessRecord],pid:ProcessId)->Option<usize> { table.iter().position(|r|r.pid==pid) }
     fn log_process_transition(_:ProcessId,_:ProcessState,_:ProcessState,_:&str) {}
+    mod parking {
+        use super::*;
+
+        pub static CANCELLED: AtomicUsize = AtomicUsize::new(0);
+
+        pub fn cancel_waiters(owner: ProcessId, pids: &[Option<ProcessId>], overflow: bool) -> usize {
+            let table = registry::table(); // must run outside the registry guard
+            assert!(!overflow);
+            for pid in pids.iter().flatten() {
+                let record = table.iter().find(|record| record.pid == *pid).unwrap();
+                assert!(record.pid == owner || record.owner == Some(owner));
+                assert_eq!(record.execution.pending_cancel(), Some(-9));
+            }
+            CANCELLED.fetch_add(pids.len(), Ordering::SeqCst);
+            pids.len()
+        }
+    }
     mod scheduler {
         use super::*;
         pub static ENQUEUES:AtomicUsize=AtomicUsize::new(0);
@@ -100,10 +127,15 @@ mod process {
         registry::with_record(ProcessId(2),|p,r| {p.state=ProcessState::Ready;r.state=ProcessState::Ready;Ok(())}).unwrap();
         let mut child_lease=registry::with_record(ProcessId(2),|_,r|execution::Lease::reserve(ProcessId(2),r)).unwrap();
         child_lease.start().unwrap();
-        let target = execution::arm_group_cancel(&mut registry::table(), ProcessId(1), -9);
+        let target = std::thread::spawn(|| {
+            crate::cpu::INDEX.with(|index| index.set(1));
+            execution::cancel_group_and_notify(ProcessId(1), -9)
+        }).join().unwrap();
         assert_eq!(target.cpu_mask, 1);
         assert_eq!(target.count, 2);
         assert!(!target.overflow);
+        assert_eq!(parking::CANCELLED.load(Ordering::SeqCst), 2);
+        assert_eq!(crate::cpu::reschedule::TARGETS.load(Ordering::SeqCst), 1);
         assert_eq!(execution::group_cancel_code(&registry::table(), ProcessId(2)), Some(-9));
         child_lease.returned();
         drop(child_lease);

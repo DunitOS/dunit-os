@@ -27,8 +27,8 @@ def between(source, start, end):
 def host_source():
     source = (ROOT / "kernel/src/memory/vmm.rs").read_text()
     constants = []
-    for name in ("PAGE_SIZE", "PML4_KERNEL_START", "UNINITIALIZED_ROOT"):
-        matches = re.findall(rf"^const {name}: usize = [^;]+;", source, re.MULTILINE)
+    for name in ("PAGE_SIZE", "PML4_KERNEL_START", "UNINITIALIZED_ROOT", "PTE_ADDR_MASK", "PTE_OWNED"):
+        matches = re.findall(rf"^const {name}: (?:usize|u64) = [^;]+;", source, re.MULTILINE)
         if len(matches) != 1:
             raise ValueError(f"VMM constant missing or ambiguous: {name}")
         constants.append(matches[0])
