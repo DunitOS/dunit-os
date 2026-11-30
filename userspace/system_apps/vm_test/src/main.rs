@@ -122,6 +122,22 @@ pub extern "C" fn _start() -> ! {
         fail("second shared frame leak");
     }
 
+    const SHARED_BYTES: usize = 8 * 1024 * 1024;
+    if libdunit::shared_vm_create(0) != libdunit::EINVAL
+        || libdunit::handle_create_shared(64 * 1024 * 1024 + 1) != libdunit::EINVAL {
+        fail("shared size bounds");
+    }
+    let large = libdunit::shared_vm_create(SHARED_BYTES);
+    if large <= 0 || libdunit::get_system_stats(&mut before) != 0 {
+        fail("large shared allocation");
+    }
+    if libdunit::shared_vm_close(large as u64) != 0
+        || libdunit::get_system_stats(&mut after) != 0
+        || after.pmm_free_bytes < before.pmm_free_bytes + SHARED_BYTES as u64 {
+        fail("large shared allocation reclaim");
+    }
+    libdunit::println("vm_test: large shared allocation and reclaim OK");
+
     let fault = libdunit::spawn("vm_guard_fault");
     if fault <= 0 { fail("guard fault spawn"); }
     wait_for(fault as u32, true);

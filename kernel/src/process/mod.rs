@@ -99,10 +99,10 @@ pub const DEFAULT_KERNEL_STACK_SIZE: usize = 0x40000;
 static NEXT_FD_IDENTITY: AtomicU64 = AtomicU64::new(1);
 static NEXT_PID: AtomicU64 = AtomicU64::new(1);
 mod shared_vm;
-pub(crate) use shared_vm::SharedBacking;
+pub(crate) use shared_vm::{create_current as create_current_shared, Destination as SharedDestination, SharedBacking};
 #[cfg(feature = "boot-smoke-tests")]
 pub(crate) use shared_vm::run_lifetime_smoke as run_shared_vm_lifetime_smoke;
-use shared_vm::{allocate as alloc_shared_vm_object, release as shared_vm_release};
+use shared_vm::release as shared_vm_release;
 
 mod registry;
 #[cfg(feature = "boot-smoke-tests")]
@@ -767,13 +767,6 @@ impl Process {
         }
     }
 
-    pub fn create_shared_vm(&mut self, length: usize) -> Result<u64, ProcessError> {
-        if self.is_kernel || length == 0 { return Err(ProcessError::InvalidMemoryRange); }
-        let id = alloc_shared_vm_object(length)?;
-        self.shared_owned.push(id);
-        Ok(id)
-    }
-
     pub fn close_shared_vm(&mut self, id: u64) -> Result<(), ProcessError> {
         let index = self.shared_owned.iter().position(|owned| *owned == id)
             .ok_or(ProcessError::InvalidMemoryRange)?;
@@ -1079,23 +1072,6 @@ impl Process {
             }
         }
         Ok(new)
-    }
-
-    /// Создаёт разделяемый буфер (zero-copy физические фреймы) и возвращает
-    /// capability-хэндл с правами READ|WRITE|MAP|TRANSFER. Хэндл держит одну
-    /// ссылку на объект; close/teardown/dup/transfer корректно её учитывают.
-    pub fn handle_create_shared(&mut self, len: usize) -> Result<Handle, HandleError> {
-        if self.is_kernel {
-            return Err(HandleError::WrongType);
-        }
-        let id = alloc_shared_vm_object(len).map_err(|error| match error {
-            ProcessError::OutOfMemory => HandleError::MapFailed,
-            _ => HandleError::TooLarge,
-        })?;
-        Ok(self.handle_table.insert(
-            HandleObject::SharedFrames { id },
-            RIGHT_READ | RIGHT_WRITE | RIGHT_MAP | RIGHT_TRANSFER,
-        ))
     }
 
     /// Remove a handle. Return display ownership for release outside the task

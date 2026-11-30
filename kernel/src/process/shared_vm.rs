@@ -1,7 +1,10 @@
 //! Registry references keep shared IDs live. Immutable backing snapshots
 //! keep the frames alive independently while a mapper or DMA caller uses them.
 
-use super::{ProcessError, USER_PAGE_SIZE};
+use super::{
+    with_current_process, with_current_process_mut, ProcessError, ProcessState, USER_PAGE_SIZE,
+};
+use crate::handle::{HandleObject, RIGHT_MAP, RIGHT_READ, RIGHT_TRANSFER, RIGHT_WRITE};
 use crate::memory::{pmm::{get_pmm, PhysicalAddress}, vmm};
 use crate::sync::IrqSafeSpinLock;
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
@@ -77,8 +80,7 @@ pub(super) fn release(id: u64, count: usize) {
     drop(retired);
 }
 
-/// Register zeroed frames with one reference for the calling owner or handle.
-pub(super) fn allocate(length: usize) -> Result<u64, ProcessError> {
+fn prepare(length: usize) -> Result<Arc<SharedBacking>, ProcessError> {
     let length = length.checked_add(USER_PAGE_SIZE - 1)
         .map(|value| value & !(USER_PAGE_SIZE - 1))
         .ok_or(ProcessError::InvalidMemoryRange)?;
@@ -98,16 +100,58 @@ pub(super) fn allocate(length: usize) -> Result<u64, ProcessError> {
         }
         frames.push(frame);
     }
+    Ok(backing)
+}
+
+/// Register zeroed frames with one reference for the calling owner or handle.
+fn publish(backing: Arc<SharedBacking>) -> u64 {
     let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
     OBJECTS.lock().insert(id, SharedObject { backing, refs: 1 });
-    Ok(id)
+    id
+}
+
+pub(crate) enum Destination {
+    Vm,
+    Handle,
+}
+
+pub(crate) fn create_current(length: usize, destination: Destination) -> Result<u64, ProcessError> {
+    let owner = with_current_process(|process| (!process.is_kernel).then_some(process.pid))
+        .ok_or(ProcessError::NoCurrentProcess)?
+        .ok_or(ProcessError::InvalidMemoryRange)?;
+
+    #[cfg(feature = "boot-smoke-tests")]
+    assert!(crate::sync::interrupts_enabled(), "shared backing preparation masks IRQs");
+    let mut backing = Some(prepare(length)?);
+
+    // Keep failed candidates in the outer scope. Publication and insertion
+    // share the task lock, and failed publication drops the frames afterward.
+    with_current_process_mut(|process| {
+        if process.pid != owner || matches!(process.state, ProcessState::Dead | ProcessState::Reaped) {
+            return Err(ProcessError::NoCurrentProcess);
+        }
+        if matches!(destination, Destination::Vm) {
+            process.shared_owned.try_reserve(1).map_err(|_| ProcessError::OutOfMemory)?;
+        }
+        let id = publish(backing.take().unwrap());
+        Ok(match destination {
+            Destination::Vm => {
+                process.shared_owned.push(id);
+                id
+            }
+            Destination::Handle => process.handle_table.insert(
+                HandleObject::SharedFrames { id },
+                RIGHT_READ | RIGHT_WRITE | RIGHT_MAP | RIGHT_TRANSFER,
+            ) as u64,
+        })
+    }).ok_or(ProcessError::NoCurrentProcess)?
 }
 
 #[cfg(feature = "boot-smoke-tests")]
 pub(crate) fn run_lifetime_smoke() {
     let count = 129;
     let pmm = get_pmm().unwrap();
-    let id = allocate(count * USER_PAGE_SIZE).unwrap();
+    let id = publish(prepare(count * USER_PAGE_SIZE).unwrap());
     let device = pin(id, Pin::Device).unwrap();
     let mapping = pin(id, Pin::Mapping).unwrap();
     assert!(Arc::ptr_eq(&device, &mapping));

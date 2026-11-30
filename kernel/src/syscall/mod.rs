@@ -863,10 +863,9 @@ fn sys_handle_input_acquire() -> i64 {
 }
 
 fn sys_handle_create_shared(len: usize) -> i64 {
-    crate::process::with_current_process_mut(|process| process
-            .handle_create_shared(len)
-            .map(|h| h as i64)
-            .unwrap_or_else(handle_error_to_errno)).unwrap_or(EINVAL)
+    crate::process::create_current_shared(len, crate::process::SharedDestination::Handle)
+        .map(|handle| handle as i64)
+        .unwrap_or_else(process_error_to_errno)
 }
 
 fn sys_handle_transfer(handle: u32, target_pid: u64) -> i64 {
@@ -1820,8 +1819,9 @@ fn sys_mprotect(addr: usize, length: usize, prot: u32) -> i64 {
 }
 
 fn sys_shared_vm_create(length: usize) -> i64 {
-    crate::process::with_current_process_mut(|process| process.create_shared_vm(length)
-            .map(|id| id as i64).unwrap_or_else(process_error_to_errno)).unwrap_or(EINVAL)
+    crate::process::create_current_shared(length, crate::process::SharedDestination::Vm)
+        .map(|id| id as i64)
+        .unwrap_or_else(process_error_to_errno)
 }
 
 fn sys_shared_vm_map(id: u64, addr: usize, prot: u32) -> i64 {

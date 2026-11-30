@@ -273,6 +273,10 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   Detach the final object under the registry lock and release frames afterward.
   The boot probe checks that snapshot readers outlive the shared ID and delay
   PMM reclamation until the final snapshot is dropped.
+- [x] Allocate and zero shared backing before taking the task lock. Publish
+  its ID and caller ownership together after revalidation. The smoke kernel
+  checks interrupt state and the native VM suite checks size limits and 8 MiB
+  allocation and reclamation.
 
 Remaining gates, in order:
 
