@@ -319,6 +319,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Hold the file descriptor across lazy fault I/O and revalidate the mapping
   and file offset before publishing a PTE. The resource probe checks descriptor
   lifetime, a valid split, and rejection of a replacement at the same address.
+- [x] Reuse resident file pages when repeating `PROT_NONE` or restoring access.
+  The file-mapping suite checks shared read access and private CoW after
+  protection is restored, including ranges with initially untouched pages.
 
 Remaining gates, in order:
 

@@ -13,6 +13,7 @@
     "[MMAP-CACHE] cow mprotect isolation OK",
     "[MMAP-CACHE] cow ENOMEM preserves data and allows retry OK",
     "[MMAP-CACHE] cow hole rejection preserves surrounding mappings OK",
+    "[MMAP-CACHE] shared and private protection restored from PROT_NONE OK",
     "[MMAP-CACHE] write invalidation OK",
     "[MMAP-CACHE] sigsegv protection OK",
     "[MMAP-CACHE] DONE",

@@ -20,6 +20,33 @@
 
 static const char *TEST_PATH = "/tmp/mc_test_file";
 
+static int test_restore_file_protection(void) {
+    const size_t page = 4096;
+    int fd = open(TEST_PATH, O_RDONLY);
+    CHECK(fd >= 0);
+    volatile unsigned char *shared = mmap(NULL, 3 * page, PROT_READ, MAP_SHARED, fd, 0);
+    unsigned char *priv = mmap(NULL, 2 * page, PROT_NONE, MAP_PRIVATE, fd, page);
+    CHECK(shared != MAP_FAILED && priv != MAP_FAILED && close(fd) == 0);
+
+    /* Start with one resident shared page and one still untouched. */
+    CHECK(shared[0] == 0x11);
+    CHECK(mprotect((void *)shared, 2 * page, PROT_NONE) == 0);
+    CHECK(mprotect((void *)shared, 2 * page, PROT_NONE) == 0);
+    CHECK(mprotect((void *)shared, 2 * page, PROT_READ) == 0);
+    CHECK(shared[0] == 0x11 && shared[page] == 0x22 && shared[2 * page] == 0x33);
+
+    CHECK(mprotect(priv, 2 * page, PROT_READ) == 0);
+    CHECK(priv[0] == 0x22 && priv[page] == 0x33);
+    CHECK(mprotect(priv, 2 * page, PROT_NONE) == 0);
+    CHECK(mprotect(priv, 2 * page, PROT_READ | PROT_WRITE) == 0);
+    CHECK(priv[0] == 0x22 && priv[page] == 0x33);
+    priv[0] = 0xAA;
+    CHECK(priv[0] == 0xAA && shared[page] == 0x22);
+    CHECK(munmap((void *)shared, 3 * page) == 0 && munmap(priv, 2 * page) == 0);
+    puts("[MMAP-CACHE] shared and private protection restored from PROT_NONE OK");
+    return 0;
+}
+
 static int test_cow_protection_across_hole(void) {
     int fd = open(TEST_PATH, O_RDONLY);
     CHECK(fd >= 0);
@@ -170,6 +197,7 @@ int main(int argc, char **argv) {
     puts("[MMAP-CACHE] cow mprotect isolation OK");
     CHECK(test_cow_out_of_memory() == 0);
     CHECK(test_cow_protection_across_hole() == 0);
+    CHECK(test_restore_file_protection() == 0);
 
     /* 4. Write invalidation ensures fresh mappings never observe stale cached pages. */
     fd = open(TEST_PATH, O_RDWR);

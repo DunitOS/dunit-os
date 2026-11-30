@@ -728,10 +728,11 @@ pub(crate) fn protect_current_range(
     let file_pages = || plan.iter().flat_map(|range| range.clone().step_by(USER_PAGE_SIZE));
 
     for page in file_pages() {
+        // A PROT_NONE PTE still names a resident frame.
         let mapped = with_current_process(|process| {
             process
                 .address_space()
-                .and_then(|s| s.translate_user_page(VirtualAddress(page)).ok().flatten())
+                .and_then(|s| s.user_page_mapping(VirtualAddress(page)).ok().flatten())
                 .is_some()
         })
         .unwrap_or(false);
