@@ -376,20 +376,10 @@ pub(super) fn sys_display_present_shared(
         None => return EINVAL,
     };
 
-    let present_res = driver::present_shared(pid, shared_id, &pages, width, height, &rects);
-    let (seq, keep_pin, evicted) = match present_res {
-        Ok(res) => res,
-        Err(error) => {
-            crate::process::unpin_shared_frames(&[shared_id]);
-            return display_errno(error);
-        }
+    let seq = match driver::present_shared(pid, shared_id, &pages, width, height, &rects) {
+        Ok(seq) => seq,
+        Err(error) => return display_errno(error),
     };
-    if !keep_pin {
-        crate::process::unpin_shared_frames(&[shared_id]);
-    }
-    if !evicted.is_empty() {
-        crate::process::unpin_shared_frames(&evicted);
-    }
     if !fence_fd_out.is_null() {
         let mut entry = crate::process::FdEntry::new(
             crate::process::FdTarget::DisplayFence { seq },

@@ -5,11 +5,14 @@
 //! and exposes a RAM-backed scanout flushed via `TRANSFER_TO_HOST_2D` +
 //! `RESOURCE_FLUSH` for dirty rectangles.
 
-use super::{DisplayError, Framebuffer, Mode};
+use super::{DisplayError, Framebuffer, Mode, SharedPins};
 use crate::drivers::pci::{self, PciBar, PciDevice};
 use crate::memory::pmm::{get_pmm, PhysicalAddress};
 use crate::memory::vmm;
 use core::sync::atomic::{fence, Ordering};
+
+mod shared;
+use shared::SharedSlot;
 
 const VIRTIO_VENDOR_ID: u16 = 0x1AF4;
 const VIRTIO_GPU_DEVICE_ID: u16 = 0x1050;
@@ -63,6 +66,8 @@ const VIRTIO_GPU_CMD_UPDATE_CURSOR: u32 = 0x0300;
 const VIRTIO_GPU_CMD_MOVE_CURSOR: u32 = 0x0301;
 const VIRTIO_GPU_RESP_OK_NODATA: u32 = 0x1100;
 const VIRTIO_GPU_RESP_OK_DISPLAY_INFO: u32 = 0x1101;
+const VIRTIO_GPU_FLAG_FENCE: u32 = 1;
+const CONTROL_FENCE_ID: u64 = 1;
 
 const VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM: u32 = 1;
 const VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM: u32 = 2;
@@ -107,6 +112,16 @@ impl CtrlHdr {
             ctx_id: 0,
             ring_idx: 0,
             padding: [0; 3],
+        }
+    }
+
+    // Only one controlq request is in flight. An uncertain completion takes
+    // the device offline before another request can reuse this fence ID.
+    const fn fenced(cmd_type: u32) -> Self {
+        Self {
+            flags: VIRTIO_GPU_FLAG_FENCE,
+            fence_id: CONTROL_FENCE_ID,
+            ..Self::new(cmd_type)
         }
     }
 }
@@ -226,14 +241,6 @@ struct CmdUpdateCursor {
     hot_x: u32,
     hot_y: u32,
     padding: u32,
-}
-
-#[derive(Clone, Copy)]
-struct SharedSlot {
-    resource_id: u32,
-    shared_id: u64,
-    width: u32,
-    height: u32,
 }
 
 struct MmioSlice {
@@ -420,8 +427,8 @@ pub struct VirtioGpu {
     cursor_hot_y: u32,
     shared_slots: alloc::vec::Vec<SharedSlot>,
     fence_seq: u64,
-    completed_fence: u64,
     failed: bool,
+    reset_confirmed: bool,
 }
 
 impl VirtioGpu {
@@ -532,8 +539,8 @@ impl VirtioGpu {
             cursor_hot_y: 0,
             shared_slots: alloc::vec::Vec::new(),
             fence_seq: 0,
-            completed_fence: 0,
             failed: false,
+            reset_confirmed: false,
         };
         gpu.queues[0].publish();
         gpu.queues[1].publish();
@@ -638,45 +645,7 @@ impl VirtioGpu {
         self.cur_h = height;
 
         // Clean up the retired host resource after the new scanout is live.
-        let unref = CmdResourceUnref {
-            hdr: CtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_UNREF),
-            resource_id: old_id,
-            padding: 0,
-        };
-        let _ = self.submit_nodata(&unref);
-        Ok(())
-    }
-
-    pub fn release_shared_slots(&mut self) -> alloc::vec::Vec<u64> {
-        let mut retired = alloc::vec::Vec::new();
-        if self.active_resource_id != self.kernel_resource_id && !self.failed {
-            let full = GpuRect {
-                x: 0,
-                y: 0,
-                width: self.cur_w,
-                height: self.cur_h,
-            };
-            let scanout = CmdSetScanout {
-                hdr: CtrlHdr::new(VIRTIO_GPU_CMD_SET_SCANOUT),
-                r: full,
-                scanout_id: 0,
-                resource_id: self.kernel_resource_id,
-            };
-            let _ = self.submit_nodata(&scanout);
-            self.active_resource_id = self.kernel_resource_id;
-        }
-        for slot in core::mem::take(&mut self.shared_slots) {
-            if !self.failed {
-                let unref = CmdResourceUnref {
-                    hdr: CtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_UNREF),
-                    resource_id: slot.resource_id,
-                    padding: 0,
-                };
-                let _ = self.submit_nodata(&unref);
-            }
-            retired.push(slot.shared_id);
-        }
-        retired
+        self.unref_resource(old_id)
     }
 
     pub fn present(&mut self, rect: Option<(u32, u32, u32, u32)>) -> Result<(), DisplayError> {
@@ -857,291 +826,8 @@ impl VirtioGpu {
         self.submit_cursor_cmd(&cmd)
     }
 
-    /// Zero-copy present from a pinned `SharedFrames` backing.
-    /// Returns `(fence_seq, keep_pin, evicted_shared_ids)`.
-    pub fn present_shared(
-        &mut self,
-        shared_id: u64,
-        pages: &[usize],
-        width: u32,
-        height: u32,
-        rects: &[(u32, u32, u32, u32)],
-    ) -> Result<(u64, bool, alloc::vec::Vec<u64>), DisplayError> {
-        if self.failed {
-            return Err(DisplayError::DeviceLost);
-        }
-        if width != self.cur_w || height != self.cur_h {
-            return Err(DisplayError::InvalidMode);
-        }
-        let needed_bytes = (width as usize)
-            .checked_mul(height as usize)
-            .and_then(|px| px.checked_mul(4))
-            .ok_or(DisplayError::InvalidMode)?;
-        if pages.len() * 4096 < needed_bytes {
-            return Err(DisplayError::InvalidMode);
-        }
-
-        let mut evicted = alloc::vec::Vec::new();
-        let (res_id, keep_pin) = if let Some(pos) = self
-            .shared_slots
-            .iter()
-            .position(|s| s.shared_id == shared_id && s.width == width && s.height == height)
-        {
-            let slot = self.shared_slots.remove(pos);
-            self.shared_slots.push(slot);
-            (slot.resource_id, false)
-        } else {
-            if self.shared_slots.len() >= MAX_SHARED_SLOTS {
-                let old = self.shared_slots.remove(0);
-                if self.active_resource_id == old.resource_id {
-                    let full = GpuRect {
-                        x: 0,
-                        y: 0,
-                        width: self.cur_w,
-                        height: self.cur_h,
-                    };
-                    let scanout = CmdSetScanout {
-                        hdr: CtrlHdr::new(VIRTIO_GPU_CMD_SET_SCANOUT),
-                        r: full,
-                        scanout_id: 0,
-                        resource_id: self.kernel_resource_id,
-                    };
-                    let _ = self.submit_nodata(&scanout);
-                    self.active_resource_id = self.kernel_resource_id;
-                }
-                let unref = CmdResourceUnref {
-                    hdr: CtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_UNREF),
-                    resource_id: old.resource_id,
-                    padding: 0,
-                };
-                let _ = self.submit_nodata(&unref);
-                evicted.push(old.shared_id);
-            }
-            let rid = self.next_resource_id;
-            self.next_resource_id = self.next_resource_id.wrapping_add(1).max(1);
-            let create = CmdResourceCreate2d {
-                hdr: CtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_CREATE_2D),
-                resource_id: rid,
-                format: VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM,
-                width,
-                height,
-            };
-            if self.submit_nodata(&create).is_err() {
-                self.quarantine();
-                return Err(DisplayError::DeviceLost);
-            }
-            if self
-                .submit_attach_backing_pages(rid, pages, needed_bytes)
-                .is_err()
-            {
-                let unref = CmdResourceUnref {
-                    hdr: CtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_UNREF),
-                    resource_id: rid,
-                    padding: 0,
-                };
-                let _ = self.submit_nodata(&unref);
-                return Err(DisplayError::Io);
-            }
-            self.shared_slots.push(SharedSlot {
-                resource_id: rid,
-                shared_id,
-                width,
-                height,
-            });
-            (rid, true)
-        };
-
-        if self.active_resource_id != res_id {
-            let full = GpuRect {
-                x: 0,
-                y: 0,
-                width: self.cur_w,
-                height: self.cur_h,
-            };
-            let scanout = CmdSetScanout {
-                hdr: CtrlHdr::new(VIRTIO_GPU_CMD_SET_SCANOUT),
-                r: full,
-                scanout_id: 0,
-                resource_id: res_id,
-            };
-            if self.submit_nodata(&scanout).is_err() {
-                self.quarantine();
-                return Err(DisplayError::DeviceLost);
-            }
-            self.active_resource_id = res_id;
-        }
-
-        let default_full = [(0u32, 0u32, self.cur_w, self.cur_h)];
-        let slice = if rects.is_empty() { &default_full[..] } else { rects };
-        for &(rx, ry, rw, rh) in slice {
-            let cx = rx.min(self.cur_w);
-            let cy = ry.min(self.cur_h);
-            let cw = rw.min(self.cur_w.saturating_sub(cx));
-            let ch = rh.min(self.cur_h.saturating_sub(cy));
-            if cw == 0 || ch == 0 {
-                continue;
-            }
-            let r = GpuRect {
-                x: cx,
-                y: cy,
-                width: cw,
-                height: ch,
-            };
-            let offset = ((cy as u64) * (self.cur_w as u64) + (cx as u64)) * 4;
-            let transfer = CmdTransferToHost2d {
-                hdr: CtrlHdr::new(VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D),
-                r,
-                offset,
-                resource_id: res_id,
-                padding: 0,
-            };
-            if self.submit_nodata(&transfer).is_err() {
-                self.quarantine();
-                return Err(DisplayError::DeviceLost);
-            }
-            let flush = CmdResourceFlush {
-                hdr: CtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_FLUSH),
-                r,
-                resource_id: res_id,
-                padding: 0,
-            };
-            if self.submit_nodata(&flush).is_err() {
-                self.quarantine();
-                return Err(DisplayError::DeviceLost);
-            }
-        }
-
-        self.fence_seq = self.fence_seq.saturating_add(1);
-        self.completed_fence = self.fence_seq;
-        Ok((self.fence_seq, keep_pin, evicted))
-    }
-
     pub fn fence_completed(&self, seq: u64) -> bool {
-        !self.failed && self.completed_fence >= seq
-    }
-
-    fn submit_attach_backing_pages(
-        &mut self,
-        resource_id: u32,
-        pages: &[usize],
-        mut remaining: usize,
-    ) -> Result<(), DisplayError> {
-        let mut entries: usize = 0;
-        let max_entries = (BACKING_DMA_PAGES * 4096) / core::mem::size_of::<MemEntry>();
-        let dst = self.backing_dma.virt as *mut MemEntry;
-        let mut run_addr: Option<u64> = None;
-        let mut run_len: u32 = 0;
-
-        for &phys in pages {
-            if remaining == 0 {
-                break;
-            }
-            let chunk = remaining.min(4096) as u32;
-            remaining -= chunk as usize;
-            let addr = phys as u64;
-            match run_addr {
-                Some(base) if base + run_len as u64 == addr && run_len.checked_add(chunk).is_some() => {
-                    run_len += chunk;
-                }
-                Some(base) => {
-                    if entries >= max_entries {
-                        return Err(DisplayError::InvalidMode);
-                    }
-                    unsafe {
-                        core::ptr::write_volatile(
-                            dst.add(entries),
-                            MemEntry {
-                                addr: base,
-                                length: run_len,
-                                padding: 0,
-                            },
-                        );
-                    }
-                    entries += 1;
-                    run_addr = Some(addr);
-                    run_len = chunk;
-                }
-                None => {
-                    run_addr = Some(addr);
-                    run_len = chunk;
-                }
-            }
-        }
-        if let Some(base) = run_addr {
-            if entries >= max_entries {
-                return Err(DisplayError::InvalidMode);
-            }
-            unsafe {
-                core::ptr::write_volatile(
-                    dst.add(entries),
-                    MemEntry {
-                        addr: base,
-                        length: run_len,
-                        padding: 0,
-                    },
-                );
-            }
-            entries += 1;
-        }
-        if entries == 0 {
-            return Err(DisplayError::InvalidMode);
-        }
-
-        let req = CmdAttachHdr {
-            hdr: CtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING),
-            resource_id,
-            nr_entries: entries as u32,
-        };
-        let req_size = core::mem::size_of::<CmdAttachHdr>();
-        let entries_bytes = entries * core::mem::size_of::<MemEntry>();
-        let resp_offset = 64usize;
-        let resp_size = core::mem::size_of::<CtrlHdr>();
-
-        unsafe {
-            core::ptr::write_volatile(self.cmd_dma.virt as *mut CmdAttachHdr, req);
-            core::ptr::write_bytes((self.cmd_dma.virt + resp_offset) as *mut u8, 0, resp_size);
-
-            let q = &mut self.queues[0];
-            write_desc(q.desc_virt(), 0, self.cmd_dma.phys as u64, req_size as u32, VRING_DESC_F_NEXT, 1);
-            write_desc(q.desc_virt(), 1, self.backing_dma.phys as u64, entries_bytes as u32, VRING_DESC_F_NEXT, 2);
-            write_desc(
-                q.desc_virt(),
-                2,
-                (self.cmd_dma.phys + resp_offset) as u64,
-                resp_size as u32,
-                VRING_DESC_F_WRITE,
-                0,
-            );
-
-            let avail = q.avail_virt();
-            let ring_slot = (q.avail_idx as usize) % q.size;
-            core::ptr::write_volatile((avail + 4 + ring_slot * 2) as *mut u16, 0);
-            q.avail_idx = q.avail_idx.wrapping_add(1);
-            fence(Ordering::Release);
-            core::ptr::write_volatile((avail + 2) as *mut u16, q.avail_idx);
-            fence(Ordering::SeqCst);
-            self.notify.write_u16(q.notify_offset, q.index);
-
-            let used = q.used_virt();
-            let mut spins = 0usize;
-            while core::ptr::read_volatile((used + 2) as *const u16) == q.used_idx
-                && spins < TIMEOUT_SPINS
-            {
-                core::hint::spin_loop();
-                spins += 1;
-            }
-            if core::ptr::read_volatile((used + 2) as *const u16) == q.used_idx {
-                return Err(DisplayError::DeviceLost);
-            }
-            fence(Ordering::Acquire);
-            q.used_idx = q.used_idx.wrapping_add(1);
-            let resp = core::ptr::read_volatile((self.cmd_dma.virt + resp_offset) as *const CtrlHdr);
-            if resp.cmd_type == VIRTIO_GPU_RESP_OK_NODATA {
-                Ok(())
-            } else {
-                Err(DisplayError::Io)
-            }
-        }
+        !self.failed && self.fence_seq >= seq
     }
 
     fn submit_cursor_cmd(&mut self, req: &CmdUpdateCursor) -> Result<(), DisplayError> {
@@ -1274,6 +960,26 @@ impl VirtioGpu {
         }
     }
 
+    fn submit_fenced<T: Copy>(&mut self, req: &T) -> Result<(), DisplayError> {
+        match self.submit_cmd::<_, CtrlHdr>(req) {
+            Ok(resp) if resp.cmd_type == VIRTIO_GPU_RESP_OK_NODATA
+                && resp.flags & VIRTIO_GPU_FLAG_FENCE != 0
+                && resp.fence_id == CONTROL_FENCE_ID => Ok(()),
+            _ => {
+                self.quarantine();
+                Err(DisplayError::DeviceLost)
+            }
+        }
+    }
+
+    fn unref_resource(&mut self, resource_id: u32) -> Result<(), DisplayError> {
+        self.submit_fenced(&CmdResourceUnref {
+            hdr: CtrlHdr::fenced(VIRTIO_GPU_CMD_RESOURCE_UNREF),
+            resource_id,
+            padding: 0,
+        })
+    }
+
     fn submit_cmd<Req: Copy, Resp: Copy>(&mut self, req: &Req) -> Result<Resp, DisplayError> {
         if self.failed {
             return Err(DisplayError::DeviceLost);
@@ -1336,7 +1042,7 @@ impl VirtioGpu {
     fn quarantine(&mut self) {
         if !self.failed {
             self.failed = true;
-            let _ = reset_device(&self.common);
+            self.reset_confirmed = reset_device(&self.common);
             crate::serial_write("[VIRTIO-GPU] device offline; DMA quarantined\r\n");
         }
     }

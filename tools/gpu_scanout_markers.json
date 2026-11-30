@@ -8,6 +8,7 @@
     ]
   },
   "required": [
+    "[TERM-007] Starting main loop",
     {
       "marker": "[DISPLAY] backend: virtio-gpu",
       "claim": "VirtIO-GPU backend initialized under QEMU virtio-vga",
@@ -27,6 +28,11 @@
       "marker": "[GPU-SCANOUT] shared_flip OK",
       "claim": "zero-copy SharedFrames page-flip with WaitSet fence completion and unpin cleanup succeeded",
       "source": "kernel/src/drivers/display/virtio_gpu.rs"
+    },
+    {
+      "marker": "[GPU-SCANOUT] eviction and reattach OK",
+      "claim": "four independent shared buffers cross the slot limit and the evicted buffer can be reattached",
+      "source": "userspace/system_apps/gpu_scanout_test/src/main.rs"
     },
     {
       "marker": "[GPU-SCANOUT] OK",

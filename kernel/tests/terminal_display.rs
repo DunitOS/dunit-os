@@ -1,5 +1,7 @@
 //! Actual display/console locks and Bochs programming with emulated port I/O.
 //! Host memory stands in for VRAM. CR3/TLB, device scanout and IRQs need QEMU.
+extern crate alloc;
+
 use std::sync::{
     atomic::{AtomicU64, AtomicUsize, Ordering},
     Mutex, Once,
@@ -11,12 +13,6 @@ use std::time::Duration;
 mod actual_sync;
 mod sync {
     pub use crate::actual_sync::SpinLock;
-    pub struct InterruptGuard;
-    impl InterruptGuard {
-        pub fn new() -> Self {
-            Self
-        }
-    }
 }
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 const VRAM_BYTES: usize = 32 * 1024 * 1024;
@@ -69,7 +65,11 @@ mod drivers {
     pub use crate::display;
     #[allow(dead_code)]
     pub mod pci {
-        pub struct Device {
+        #[derive(Clone, Copy)]
+        pub struct PciDevice {
+            pub bus: u8,
+            pub device: u8,
+            pub function: u8,
             pub vendor_id: u16,
             pub device_id: u16,
             pub class_code: u8,
@@ -83,22 +83,48 @@ mod drivers {
             pub bar: PciBar,
             pub size: u64,
         }
-        pub fn for_each_device(op: impl FnOnce(&Device)) {
-            op(&Device {
+        pub fn for_each_device(op: impl FnOnce(PciDevice)) {
+            op(PciDevice {
+                bus: 0,
+                device: 0,
+                function: 0,
                 vendor_id: 0x1234,
                 device_id: 0x1111,
                 class_code: 3,
             });
         }
-        pub fn read_bar_info(_: &Device, _: u8) -> Resource {
+        pub fn read_bar_info(_: PciDevice, _: u8) -> Resource {
             Resource {
                 bar: PciBar::Memory32(0xe0000000),
                 size: crate::VRAM_BYTES as u64,
             }
         }
+        pub fn read_config(_: u8, _: u8, _: u8, _: u8) -> u32 {
+            unreachable!("the host fixture only enumerates Bochs VGA")
+        }
+        pub fn enable_mmio_bus_master(_: PciDevice) {
+            unreachable!("the host fixture only enumerates Bochs VGA")
+        }
     }
 }
 mod memory {
+    pub mod pmm {
+        pub struct PhysicalAddress(usize);
+        impl PhysicalAddress {
+            pub fn as_usize(self) -> usize { self.0 }
+            pub fn from_usize(address: usize) -> Self { Self(address) }
+        }
+        pub struct Pmm;
+        impl Pmm {
+            pub fn alloc_contiguous(&self, _: usize) -> Option<PhysicalAddress> {
+                unreachable!("VirtIO PCI probe is absent from the fixture")
+            }
+            pub fn free_frame(&self, _: PhysicalAddress) {
+                unreachable!("standalone VirtIO probes own their memory")
+            }
+        }
+        pub fn get_pmm() -> Option<&'static Pmm> { Some(&Pmm) }
+    }
     pub mod vmm {
         use super::super::*;
         pub static MAPS: AtomicUsize = AtomicUsize::new(0);
@@ -112,6 +138,12 @@ mod memory {
         pub fn unmap_mmio_region(_: usize, _: usize) -> bool {
             UNMAPS.fetch_add(1, Ordering::SeqCst);
             true
+        }
+        pub fn map_mmio_region(_: usize, _: usize) -> Option<usize> {
+            unreachable!("VirtIO PCI probe is absent from the fixture")
+        }
+        pub fn phys_to_virt(_: usize) -> usize {
+            unreachable!("standalone VirtIO probes own their memory")
         }
     }
 }
@@ -140,6 +172,12 @@ mod serial {
     }
 }
 use serial::serial_write;
+struct FmtBuf(String);
+impl FmtBuf {
+    fn new() -> Self { Self(String::new()) }
+    fn push_str(&mut self, text: &str) { self.0.push_str(text); }
+    fn as_str(&self) -> &str { &self.0 }
+}
 #[path = "../src/console_font.rs"]
 mod console_font;
 #[path = "../src/terminal.rs"]
@@ -427,6 +465,33 @@ mod process {
         pub pid: Pid,
     }
     pub struct Pid(pub u64);
+    pub enum FdTarget {
+        DisplayFence { seq: u64 },
+    }
+    pub struct FdEntry {
+        pub cloexec: bool,
+    }
+    impl FdEntry {
+        pub fn new(target: FdTarget, _: u32) -> Self {
+            let FdTarget::DisplayFence { seq } = target;
+            assert_ne!(seq, 0);
+            Self { cloexec: false }
+        }
+    }
+    impl Process {
+        pub fn pin_shared_frames(&self, _: u32) -> Result<(u64, Vec<usize>), i64> {
+            unreachable!("this fixture tests the CPU framebuffer syscalls")
+        }
+    }
+    pub fn unpin_shared_frames(_: &[u64]) {
+        unreachable!("this fixture tests the CPU framebuffer syscalls")
+    }
+    pub fn allocate_fd(_: FdEntry) -> Result<u32, i64> {
+        unreachable!("this fixture tests the CPU framebuffer syscalls")
+    }
+    pub fn drop_fd(_: u32) -> Result<(), i64> {
+        unreachable!("this fixture tests the CPU framebuffer syscalls")
+    }
     pub fn with_current_process<R>(op: impl FnOnce(&Process) -> R) -> Option<R> {
         Some(op(&Process { pid: Pid(7) }))
     }
@@ -446,6 +511,17 @@ mod present_syscall {
     }
     pub fn copy_buffer_to_user(_: *mut u8, _: &[u8]) -> Result<(), i64> {
         Ok(())
+    }
+    pub fn copy_buffer_from_user(_: *const u8, _: usize) -> Result<Vec<u8>, i64> {
+        unreachable!("this fixture tests the CPU framebuffer syscalls")
+    }
+    pub fn validate_user_mapping(_: u64, _: usize, _: bool) -> Result<(), i64> {
+        unreachable!("this fixture tests the CPU framebuffer syscalls")
+    }
+    pub fn handle_error_to_errno(error: i64) -> i64 { error }
+    pub fn process_error_to_errno(error: i64) -> i64 { error }
+    pub fn apply_fd_cleanup(_: ()) {
+        unreachable!("this fixture tests the CPU framebuffer syscalls")
     }
     pub fn is_valid_user_pointer(pointer: u64, len: usize) -> bool {
         pointer != 0 && pointer.checked_add(len as u64).is_some()
@@ -507,8 +583,9 @@ mod present_syscall {
 }
 
 use present_syscall::{
-    copy_buffer_to_user, is_valid_user_pointer, user_memory, TerminalCursorInfo, EACCES, EFAULT,
-    EINVAL, EIO, EOPNOTSUPP,
+    apply_fd_cleanup, copy_buffer_from_user, copy_buffer_to_user, handle_error_to_errno,
+    is_valid_user_pointer, process_error_to_errno, user_memory, validate_user_mapping,
+    TerminalCursorInfo, EACCES, EFAULT, EINVAL, EIO, EOPNOTSUPP,
 };
 #[allow(dead_code)]
 #[path = "../src/syscall/display.rs"]

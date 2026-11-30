@@ -277,6 +277,11 @@ jobs:
               --accel tcg --cpus 4 --boot-timeout 180 --cmd-timeout 120 --timeout 300
           done
 
+      - name: VirtIO-GPU shared scanout and slot retirement (QEMU, TCG)
+        run: |
+          python3 tools/qemu_test.py --markers-file tools/gpu_scanout_markers.json \
+            --accel tcg --cpus 4 --boot-timeout 180 --cmd-timeout 120 --timeout 300
+
       - name: Native SDK application APIs (QEMU, TCG)
         run: |
           python3 tools/qemu_test.py --markers-file tools/sdk_api_markers.json \

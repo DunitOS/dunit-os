@@ -262,6 +262,10 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   enable pre-HAL cancelled thread finalization (`begin_dispatched` /
   `retire_cancelled`), close the `create_user_thread` TLS leak on dead owner,
   and prevent cancelled `Lease::drop` re-enqueue (`execution_smoke.rs`).
+- [x] Retain VirtIO-GPU shared-frame pins through device ownership and unpin
+  outside the display guards after fenced retirement or confirmed device reset.
+  Reject malformed completions and keep backing pinned if reset is unconfirmed.
+  Host and QEMU checks cover this path; physical-device DMA recovery is still open.
 
 Remaining gates, in order:
 

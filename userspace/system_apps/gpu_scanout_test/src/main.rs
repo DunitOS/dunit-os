@@ -146,6 +146,22 @@ pub extern "C" fn _start(argc: usize, argv: *const *const u8, envp: *const *cons
             "present_shared A flip back",
         );
         libdunit::println("[GPU-SCANOUT] shared_flip OK");
+
+        // With A and B resident, two more distinct buffers force eviction.
+        // Release each userspace mapping while the driver's pin is still live.
+        for _ in 0..2 {
+            let (handle, address) = create_and_map_shared(bytes);
+            require(
+                libdunit::display_present_shared(handle, fb.width, fb.height, &[], None) == 0,
+                "present additional shared slot",
+            );
+            require(libdunit::shared_buffer::release(handle, address, bytes) == 0, "release slot");
+        }
+        require(
+            libdunit::display_present_shared(h_b, fb.width, fb.height, &[], None) == 0,
+            "reattach evicted slot B",
+        );
+        libdunit::println("[GPU-SCANOUT] eviction and reattach OK");
     } else {
         require(present_a == libdunit::EOPNOTSUPP, "present_shared fallback");
         libdunit::println("[GPU-SCANOUT] shared_flip fallback EOPNOTSUPP OK");

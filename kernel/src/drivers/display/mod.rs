@@ -24,6 +24,12 @@ pub enum DisplayError {
     DeviceLost,
 }
 
+#[derive(Default)]
+struct SharedPins {
+    retained: bool,
+    retired: alloc::vec::Vec<u64>,
+}
+
 /// Kernel mapping descriptor. Copying it grants no pixel access; use the
 /// scoped callbacks below while its owner and geometry are locked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,7 +71,8 @@ trait DisplayBackend {
         _width: u32,
         _height: u32,
         _rects: &[(u32, u32, u32, u32)],
-    ) -> Result<(u64, bool, alloc::vec::Vec<u64>), DisplayError> {
+        _pins: &mut SharedPins,
+    ) -> Result<u64, DisplayError> {
         Err(DisplayError::Unsupported)
     }
     fn release_shared_slots(&mut self) -> alloc::vec::Vec<u64> {
@@ -151,10 +158,11 @@ impl DisplayBackend for Backend {
         width: u32,
         height: u32,
         rects: &[(u32, u32, u32, u32)],
-    ) -> Result<(u64, bool, alloc::vec::Vec<u64>), DisplayError> {
+        pins: &mut SharedPins,
+    ) -> Result<u64, DisplayError> {
         match self {
             Backend::VirtioGpu(device) => {
-                device.present_shared(shared_id, pages, width, height, rects)
+                device.present_shared(shared_id, pages, width, height, rects, pins)
             }
             _ => Err(DisplayError::Unsupported),
         }
@@ -486,6 +494,7 @@ pub(crate) fn move_cursor(pid: u64, x: i32, y: i32, visible: bool) -> Result<(),
     state.backend.move_cursor(x, y, visible)
 }
 
+/// Consumes the caller's pin, releasing it on rejection or cache reuse.
 pub(crate) fn present_shared(
     pid: u64,
     shared_id: u64,
@@ -493,15 +502,28 @@ pub(crate) fn present_shared(
     width: u32,
     height: u32,
     rects: &[(u32, u32, u32, u32)],
-) -> Result<(u64, bool, alloc::vec::Vec<u64>), DisplayError> {
-    let _access = ACCESS.lock();
-    let mut state = STATE.lock();
-    if pid == 0 || state.owner != pid {
-        return Err(DisplayError::AccessDenied);
+) -> Result<u64, DisplayError> {
+    let mut pins = SharedPins::default();
+    let result = {
+        let _access = ACCESS.lock();
+        let mut state = STATE.lock();
+        if pid == 0 || state.owner != pid {
+            Err(DisplayError::AccessDenied)
+        } else {
+            let result = state.backend.present_shared(shared_id, pages, width, height, rects, &mut pins);
+            if result == Err(DisplayError::DeviceLost) {
+                pins.retired.extend(state.backend.release_shared_slots());
+            }
+            result
+        }
+    };
+    if !pins.retained {
+        crate::process::unpin_shared_frames(&[shared_id]);
     }
-    state
-        .backend
-        .present_shared(shared_id, pages, width, height, rects)
+    if !pins.retired.is_empty() {
+        crate::process::unpin_shared_frames(&pins.retired);
+    }
+    result
 }
 
 pub(crate) fn fence_completed(seq: u64) -> bool {
