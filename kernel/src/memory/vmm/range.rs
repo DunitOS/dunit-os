@@ -329,6 +329,7 @@ impl AddressSpace {
         }
         let mut flags = flags | PageFlags::USER;
         flags.set(PageFlags::PRESENT, present);
+        let hardware_flags = (PageFlags::ACCESSED | PageFlags::DIRTY).bits();
         let mut page = start;
         while page < end {
             let leaf = match self.walk_leaf(page)? {
@@ -342,10 +343,16 @@ impl AddressSpace {
             let mut changed = Changed::default();
             for (index, pte) in leaf.entries(page, next).iter().enumerate() {
                 let old = pte.load();
-                if old != 0 {
-                    pte.store((old & (PTE_ADDR_MASK | PTE_OWNED)) | flags.bits());
-                    changed.add(page + index * PAGE_SIZE);
+                if old == 0 {
+                    continue;
                 }
+                let new = (old & (PTE_ADDR_MASK | PTE_OWNED)) | flags.bits();
+                // Hardware access history does not change the effective protection.
+                if (old ^ new) & !hardware_flags == 0 {
+                    continue;
+                }
+                pte.store(new);
+                changed.add(page + index * PAGE_SIZE);
             }
             changed.invalidate(self.root_frame.as_usize());
             page = next;

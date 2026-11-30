@@ -168,6 +168,15 @@ pub extern "C" fn kernel_vm_probe_worker(cpu: u64) {
             let mut space = space.lock();
             if batch_edit {
                 let before = tlb::remote_acks();
+                let writable = vmm::PageFlags::WRITABLE | vmm::PageFlags::NO_EXECUTE;
+                space.protect_mapped_in_range(VIRT, ADJACENT + 4096, writable, true).ok()?;
+                assert_eq!(tlb::remote_acks(), before, "unchanged protection needs no shootdown");
+                if CPUS.load(Ordering::Relaxed) > 1 {
+                    for addr in [VIRT, ADJACENT] {
+                        let (_, flags) = space.user_page_mapping(vmm::VirtualAddress(addr)).ok()??;
+                        assert!(flags.contains(vmm::PageFlags::ACCESSED), "AP accessed bit retained");
+                    }
+                }
                 let free_before = pmm::stats_bytes().1;
                 space.protect_mapped_in_range(VIRT, ADJACENT + 4096, vmm::PageFlags::NO_EXECUTE, true).ok()?;
                 space.unmap_mapped_in_range(VIRT, ADJACENT + 4096, Some(&mut retired)).ok()?;

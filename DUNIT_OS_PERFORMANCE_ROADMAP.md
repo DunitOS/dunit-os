@@ -307,6 +307,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   PTE write. The mapping transaction skips the second protection walk and
   shootdowns. The native VM suite checks initial faults on both guards and
   eager `PROT_NONE`.
+- [x] Skip PTE writes and TLB shootdowns for unchanged range permissions.
+  The AP probe checks that repeating protection preserves accessed bits and
+  sends no remote invalidation, while an actual permission edit still does.
 
 Remaining gates, in order:
 
