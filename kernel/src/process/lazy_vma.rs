@@ -89,7 +89,7 @@ pub(super) fn first_conflict_end(vmas: &[LazyVma], start: usize, end: usize) -> 
 }
 
 /// Checks that every page in `[start, end)` is either covered by a `LazyVma` or
-/// already mapped in `space`, skipping whole lazy VMA intervals in O(1).
+/// already mapped in `space`. Check entire eager runs between the lazy VMAs.
 pub(super) fn range_is_covered(
     vmas: &[LazyVma],
     space: &AddressSpace,
@@ -99,16 +99,28 @@ pub(super) fn range_is_covered(
 ) -> Result<bool, ProcessError> {
     let mut page = start;
     while page < end {
-        if let Some(vma) = covers_page(vmas, page).filter(|vma| {
-            allow_lazy_files || matches!(vma.backing, LazyBacking::Anon)
-        }) {
-            page = vma.end.min(end);
-            continue;
+        let mut eager_end = end;
+        let mut lazy_end = None;
+        for vma in vmas {
+            if !allow_lazy_files && !matches!(vma.backing, LazyBacking::Anon) {
+                continue;
+            }
+            if vma.start > page {
+                eager_end = eager_end.min(vma.start);
+            } else if vma.end > page {
+                lazy_end = Some(vma.end.min(end));
+                break;
+            }
         }
-        match space.translate_user_page(VirtualAddress(page)) {
-            Ok(Some(_)) => page += USER_PAGE_SIZE,
-            Ok(None) => return Ok(false),
-            Err(_) => return Err(ProcessError::InvalidMemoryRange),
+        if let Some(next) = lazy_end {
+            page = next;
+        } else {
+            if !space.mapped_range_is_covered(page, eager_end)
+                .map_err(|_| ProcessError::InvalidMemoryRange)?
+            {
+                return Ok(false);
+            }
+            page = eager_end;
         }
     }
     Ok(true)

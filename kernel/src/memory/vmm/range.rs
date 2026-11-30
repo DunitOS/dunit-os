@@ -219,17 +219,37 @@ impl AddressSpace {
         start: usize,
         end: usize,
     ) -> Result<Option<usize>, AddressSpaceError> {
+        self.first_page_with_mapping_state(start, end, true)
+    }
+
+    pub(crate) fn mapped_range_is_covered(
+        &self,
+        start: usize,
+        end: usize,
+    ) -> Result<bool, AddressSpaceError> {
+        Ok(self
+            .first_page_with_mapping_state(start, end, false)?
+            .is_none())
+    }
+
+    fn first_page_with_mapping_state(
+        &self,
+        start: usize,
+        end: usize,
+        mapped: bool,
+    ) -> Result<Option<usize>, AddressSpaceError> {
         check_range(start, end)?;
         let mut page = start;
         while page < end {
             match self.walk_leaf(page)? {
+                Walk::Missing(_) if !mapped => return Ok(Some(page)),
                 Walk::Missing(next) => page = next,
                 Walk::Leaf(leaf) => {
                     let next = next_boundary(page, LEAF_BYTES).min(end);
                     if let Some(index) = leaf
                         .entries(page, next)
                         .iter()
-                        .position(|pte| !pte.is_unused())
+                        .position(|pte| pte.is_unused() != mapped)
                     {
                         return Ok(Some(page + index * PAGE_SIZE));
                     }

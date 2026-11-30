@@ -300,6 +300,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   the cache reference and PTE under the task and address-space locks before
   installing the private frame. Retire file VMA metadata only after the range
   protection succeeds. Native checks cover pressure and hole rejection.
+- [x] Validate eager coverage by leaf-table runs between lazy VMAs, with the
+  first hole ending validation. A mixed native range covers eager boundaries,
+  untouched lazy pages, and strict hole rejection for unmap and protect.
 
 Remaining gates, in order:
 

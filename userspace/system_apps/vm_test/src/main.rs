@@ -28,6 +28,39 @@ fn wait_for(pid: u32, faulted: bool) {
     fail("wait timeout");
 }
 
+fn check_mixed_coverage(rw: usize, flags: usize) {
+    const PAGE: usize = 4096;
+    const LAZY: usize = 2 * 1024 * 1024;
+    const TOTAL: usize = LAZY + 2 * PAGE;
+    let base = libdunit::vm_map(0, TOTAL, 0, flags);
+    if base <= 0 { fail("mixed range reservation"); }
+    let base = base as usize;
+    let lazy = base + PAGE;
+    let tail = lazy + LAZY;
+    if libdunit::vm_unmap(base, TOTAL) != 0
+        || libdunit::vm_map(base, PAGE, rw, flags) != base as isize
+        || libdunit::vm_map(lazy, LAZY, rw, flags) != lazy as isize
+        || libdunit::vm_map(tail, PAGE, rw, flags) != tail as isize {
+        fail("mixed eager and lazy setup");
+    }
+    unsafe {
+        (base as *mut u8).write_volatile(53);
+        (tail as *mut u8).write_volatile(65);
+    }
+    if libdunit::vm_protect(base, TOTAL, libdunit::VM_PROT_READ) != 0
+        || unsafe { (base as *const u8).read_volatile() != 53
+            || (lazy as *const u8).read_volatile() != 0
+            || (tail as *const u8).read_volatile() != 65 }
+        || libdunit::vm_unmap(lazy, PAGE) != 0
+        || libdunit::vm_unmap(base, TOTAL) != libdunit::EINVAL
+        || libdunit::vm_protect(base, TOTAL, rw) != libdunit::EINVAL
+        || libdunit::vm_unmap(base, PAGE) != 0
+        || libdunit::vm_unmap(lazy + PAGE, LAZY) != 0 {
+        fail("mixed range coverage or hole rejection");
+    }
+    libdunit::println("vm_test: mixed eager and lazy coverage OK");
+}
+
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     libdunit::println("vm_test: start");
@@ -175,6 +208,7 @@ pub extern "C" fn _start() -> ! {
         fail("dense private frame reclaim");
     }
     libdunit::println("vm_test: dense private frames reclaimed OK");
+    check_mixed_coverage(rw, flags);
 
     let fault = libdunit::spawn("vm_guard_fault");
     if fault <= 0 { fail("guard fault spawn"); }
