@@ -144,6 +144,10 @@ pub fn set_mouse_position(x: i32, y: i32) {
     let mut state = STATE.lock();
     (state.x, state.y) = state.clamp(x, y);
 }
+pub fn mouse_bounds() -> (i32, i32) {
+    let state = STATE.lock();
+    (state.max_x, state.max_y)
+}
 pub fn mouse_position() -> (i32, i32) {
     let state = STATE.lock();
     (state.x, state.y)

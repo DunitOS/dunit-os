@@ -110,6 +110,7 @@ struct PointerSession {
     modifiers: u8,
     left: bool,
     right: bool,
+    relative: bool,
     captured_pid: Option<u32>,
     keyboard: input_lifecycle::Lifecycle,
 }
@@ -748,6 +749,7 @@ fn run_desktop_session(
         match pointer_sample.take().expect("input batch always starts with a record or stationary pass") {
             frame_pacing::PointerSample::Queued(sample) => {
                 pointer.modifiers = sample.modifiers as u8;
+                pointer.relative = sample.relative;
                 let event = sample.event;
                 performance.pointer(event.wheel, event.flags & libdunit::pointer::LOST_BEFORE != 0);
                 m = libdunit::MouseState { x: event.x, y: event.y,
@@ -1441,12 +1443,14 @@ fn run_desktop_session(
             ||desktop_tracks.animating(animation_now)||desktop_motion::changed(&workspace_damage_view,bw,bh);
         scanout.sync_cursor(&shell.cursor, skin.cursor_colors());
         let cursor_wanted = !pointer_modes.hidden();
-        scanout.move_cursor(mx, my, cursor_wanted);
-        let sw_cursor = cursor_wanted && !scanout.hw_cursor_active();
+        // Relative devices capture the host pointer on click in QEMU GTK/SDL,
+        // hiding the host cursor without compositing cursorq onto the scanout.
+        let sw_cursor = cursor_wanted && (!scanout.hw_cursor_active() || pointer.relative);
+        scanout.move_cursor(mx, my, cursor_wanted && !sw_cursor);
         let overlay_open = menu_open || menu_was_open || qs_open || switcher.active || !notifs.is_empty() || transfers.active().is_some();
         let perf_compose = performance.begin_compose();
         let direct = scanout.try_direct_scanout(
-            bw, bh, damage_blocked, overlay_open,
+            bw, bh, damage_blocked || sw_cursor, overlay_open,
             &wins, &z, current_ws, clients, &effects,
             animation_now, &theme, &fx, damage_duration,
             &mut damage_cache,

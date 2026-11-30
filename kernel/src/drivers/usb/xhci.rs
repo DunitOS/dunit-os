@@ -220,12 +220,28 @@ impl EventConsumer {
 }
 
 #[derive(Clone, Copy)]
+enum HidPointerKind {
+    BootMouse,
+    Report(super::hid_mouse::HidPointerLayout),
+}
+
+impl HidPointerKind {
+    fn is_absolute(self) -> bool {
+        match self {
+            HidPointerKind::BootMouse => false,
+            HidPointerKind::Report(layout) => layout.is_absolute(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct HidMouseEndpoint {
     slot_id: u8,
     dci: u8,
     mps: usize,
     ring: RingProducer,
     buf: DmaPage,
+    kind: HidPointerKind,
 }
 
 struct XhciActive {
@@ -268,6 +284,8 @@ struct MouseEndpointInfo {
     ep_addr: u8,
     ep_mps: u16,
     ep_interval: u8,
+    is_boot_mouse: bool,
+    report_desc_len: u16,
 }
 
 pub fn init() {
@@ -378,9 +396,6 @@ pub fn poll() {
                 continue;
             }
             let code = ((ev.status >> 24) & 0xFF) as u8;
-            if code != 1 && code != 13 {
-                continue;
-            }
             let slot_id = ((ev.control >> 24) & 0xFF) as u8;
             let dci = ((ev.control >> 16) & 0x1F) as u8;
             let residual = (ev.status & 0x00FF_FFFF) as usize;
@@ -392,25 +407,39 @@ pub fn poll() {
                 if mouse.slot_id != slot_id || mouse.dci != dci {
                     continue;
                 }
-                let xferred = mouse.mps.saturating_sub(residual).min(64);
-                if xferred >= 3 {
-                    let mut pkt = [0u8; 64];
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            mouse.buf.virt as *const u8,
-                            pkt.as_mut_ptr(),
-                            xferred,
-                        );
+                if code == 1 || code == 13 {
+                    let xferred = mouse.mps.saturating_sub(residual).min(64);
+                    if xferred >= 3 {
+                        let mut pkt = [0u8; 64];
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(
+                                mouse.buf.virt as *const u8,
+                                pkt.as_mut_ptr(),
+                                xferred,
+                            );
+                        }
+                        match mouse.kind {
+                            HidPointerKind::BootMouse => {
+                                super::hid_mouse::handle_boot_mouse_packet(&pkt[..xferred]);
+                            }
+                            HidPointerKind::Report(ref layout) => {
+                                super::hid_mouse::handle_hid_pointer_packet(
+                                    layout,
+                                    &pkt[..xferred],
+                                );
+                            }
+                        }
                     }
-                    super::hid_mouse::handle_boot_mouse_packet(&pkt[..xferred]);
                 }
-                mouse.ring.enqueue(
-                    mouse.buf.phys,
-                    mouse.mps as u32,
-                    trb_type(TRB_TYPE_NORMAL) | TRB_IOC | TRB_ISP,
-                );
-                core::sync::atomic::fence(Ordering::Release);
-                ring_doorbell(doorbells, mouse.slot_id as usize, mouse.dci as u32);
+                if code != 26 {
+                    mouse.ring.enqueue(
+                        mouse.buf.phys,
+                        mouse.mps as u32,
+                        trb_type(TRB_TYPE_NORMAL) | TRB_IOC | TRB_ISP,
+                    );
+                    core::sync::atomic::fence(Ordering::Release);
+                    ring_doorbell(doorbells, mouse.slot_id as usize, mouse.dci as u32);
+                }
                 break;
             }
         }
@@ -732,7 +761,11 @@ fn setup_and_enumerate(controller: XhciController) -> Result<Option<XhciActive>,
             port_idx as u8 + 1,
             speed,
         ) {
-            serial_write("[USB:xHCI] HID mouse bound port=");
+            serial_write(if ep.kind.is_absolute() {
+                "[USB:xHCI] HID tablet bound port="
+            } else {
+                "[USB:xHCI] HID mouse bound port="
+            });
             write_dec(port_idx + 1);
             serial_write(" slot=");
             write_dec(ep.slot_id as usize);
@@ -749,6 +782,12 @@ fn setup_and_enumerate(controller: XhciController) -> Result<Option<XhciActive>,
     if mouse_count == 0 {
         return Ok(None);
     }
+
+    let any_abs = mice
+        .iter()
+        .flatten()
+        .any(|ep| ep.kind.is_absolute());
+    crate::input::set_mouse_relative_source(!any_abs);
 
     Ok(Some(XhciActive {
         doorbells,
@@ -961,16 +1000,55 @@ fn configure_hid_mouse_on_port(
         return Ok(None);
     }
 
-    // SET_PROTOCOL(Boot = 0) on the HID interface
-    let _ = control_transfer(
-        doorbells,
-        rings,
-        slot_id,
-        &mut ep0,
-        [0x21, 0x0B, 0x00, 0x00, mouse_ep.iface_num, 0, 0, 0],
-        None,
-        0,
-    );
+    // SET_PROTOCOL(Boot = 0) only on Boot Mouse; report-protocol pointers
+    // (such as usb-tablet) keep their Report Descriptor layout.
+    let kind = if mouse_ep.is_boot_mouse {
+        let _ = control_transfer(
+            doorbells,
+            rings,
+            slot_id,
+            &mut ep0,
+            [0x21, 0x0B, 0x00, 0x00, mouse_ep.iface_num, 0, 0, 0],
+            None,
+            0,
+        );
+        HidPointerKind::BootMouse
+    } else {
+        let rep_len = (mouse_ep.report_desc_len as usize).min(512);
+        if rep_len < 6 {
+            return Ok(None);
+        }
+        zero_page(data_buf);
+        let code = control_transfer(
+            doorbells,
+            rings,
+            slot_id,
+            &mut ep0,
+            [
+                0x81,
+                0x06,
+                0x00,
+                0x22,
+                mouse_ep.iface_num,
+                0,
+                rep_len as u8,
+                (rep_len >> 8) as u8,
+            ],
+            Some(data_buf),
+            rep_len as u16,
+        )?;
+        if code != 1 && code != 13 {
+            return Ok(None);
+        }
+        let mut rdesc = [0u8; 512];
+        unsafe {
+            core::ptr::copy_nonoverlapping(data_buf.virt as *const u8, rdesc.as_mut_ptr(), rep_len);
+        }
+        let Some(layout) = super::hid_mouse::parse_hid_pointer_report(&rdesc[..rep_len]) else {
+            return Ok(None);
+        };
+        HidPointerKind::Report(layout)
+    };
     // SET_IDLE(0) — optional; ignore stalls cleanly.
     let _ = control_transfer(
         doorbells,
@@ -1032,14 +1110,18 @@ fn configure_hid_mouse_on_port(
         mps,
         ring: intr_ring,
         buf: intr_buf,
+        kind,
     }))
 }
 
 fn parse_hid_boot_mouse(desc: &[u8]) -> Option<MouseEndpointInfo> {
     let mut off = 0usize;
     let mut config_val = 1u8;
-    let mut in_boot_mouse = false;
+    let mut in_hid_pointer = false;
+    let mut is_boot_mouse = false;
     let mut iface_num = 0u8;
+    let mut report_desc_len = 0u16;
+    let mut fallback: Option<MouseEndpointInfo> = None;
 
     while off + 2 <= desc.len() {
         let len = desc[off] as usize;
@@ -1050,27 +1132,46 @@ fn parse_hid_boot_mouse(desc: &[u8]) -> Option<MouseEndpointInfo> {
         if dtype == 2 && len >= 6 {
             config_val = desc[off + 5];
         } else if dtype == 4 && len >= 9 {
-            // HID class=3, Boot subclass=1, Mouse protocol=2
-            in_boot_mouse = desc[off + 5] == 3 && desc[off + 6] == 1 && desc[off + 7] == 2;
+            // HID class=3; skip Boot Keyboard (subclass=1, protocol=1).
+            let is_hid = desc[off + 5] == 3;
+            let subclass = desc[off + 6];
+            let protocol = desc[off + 7];
+            let is_boot_kbd = is_hid && subclass == 1 && protocol == 1;
+            in_hid_pointer = is_hid && !is_boot_kbd;
+            is_boot_mouse = is_hid && subclass == 1 && protocol == 2;
             iface_num = desc[off + 2];
-        } else if dtype == 5 && len >= 7 && in_boot_mouse {
+            report_desc_len = 0;
+        } else if dtype == 0x21 && len >= 9 && in_hid_pointer {
+            // HID class descriptor: wDescriptorLength follows bDescriptorType=0x22.
+            if desc[off + 6] == 0x22 {
+                report_desc_len = u16::from_le_bytes([desc[off + 7], desc[off + 8]]);
+            }
+        } else if dtype == 5 && len >= 7 && in_hid_pointer {
             let ep_addr = desc[off + 2];
             let bm_attr = desc[off + 3];
             if (ep_addr & 0x80) != 0 && (bm_attr & 0x03) == 3 {
                 let mps = u16::from_le_bytes([desc[off + 4], desc[off + 5]]) & 0x7FF;
                 let interval = desc[off + 6];
-                return Some(MouseEndpointInfo {
+                let info = MouseEndpointInfo {
                     config_value: config_val,
                     iface_num,
                     ep_addr,
                     ep_mps: mps,
                     ep_interval: interval,
-                });
+                    is_boot_mouse,
+                    report_desc_len,
+                };
+                if is_boot_mouse || report_desc_len > 0 {
+                    return Some(info);
+                }
+                if fallback.is_none() {
+                    fallback = Some(info);
+                }
             }
         }
         off += len;
     }
-    None
+    fallback
 }
 
 fn compute_xhci_interval(speed: u8, b_interval: u8) -> u8 {
