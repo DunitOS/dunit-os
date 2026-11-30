@@ -876,43 +876,6 @@ impl Process {
         Ok(())
     }
 
-    pub fn protect_range(
-        &mut self, start: usize, length: usize, writable: bool,
-        executable: bool, present: bool,
-    ) -> Result<(), ProcessError> {
-        let end = vm_range_bounds(start, length, USER_PAGE_SIZE)?;
-        for (usable, len) in &self.guard_regions {
-            if start <= *usable - USER_PAGE_SIZE && end > *usable - USER_PAGE_SIZE
-                || start <= *usable + *len && end > *usable + *len {
-                return Err(ProcessError::InvalidMemoryRange);
-            }
-        }
-        let flags = (if writable { PageFlags::WRITABLE } else { PageFlags::empty() })
-            | (if executable { PageFlags::empty() } else { PageFlags::NO_EXECUTE });
-        {
-            let mut address_space = self
-                .address_space
-                .as_ref()
-                .ok_or(ProcessError::NoAddressSpace)?
-                .lock();
-            if !lazy_vma::range_is_covered(&self.lazy_vmas, &address_space, start, end, !writable)? {
-                return Err(ProcessError::InvalidMemoryRange);
-            }
-            address_space
-                .protect_mapped_in_range(start, end, flags, present)
-                .map_err(|_| ProcessError::InvalidMemoryRange)?;
-        }
-        lazy_vma::protect_anon_range(
-            &mut self.lazy_vmas,
-            start,
-            end,
-            writable,
-            executable,
-            present,
-        );
-        Ok(())
-    }
-
     pub fn install_tls_template(
         &mut self,
         image: &[u8],
@@ -1518,6 +1481,7 @@ pub fn run_process_address_space_smoke() -> bool {
         }
     }
 
+    lazy_vma::verify_anon_protection(&mut process);
     crate::memory::serial_write("[PROCESS-ADDRSPACE-TEST] OK\r\n");
     true
 }

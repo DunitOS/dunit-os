@@ -310,6 +310,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Skip PTE writes and TLB shootdowns for unchanged range permissions.
   The AP probe checks that repeating protection preserves accessed bits and
   sends no remote invalidation, while an actual permission edit still does.
+- [x] Update anonymous lazy VMA permissions in place, reserving capacity only
+  for newly split boundaries. The address-space probe checks that unchanged
+  permissions leave one interval and a changed middle keeps both neighbors.
 
 Remaining gates, in order:
 

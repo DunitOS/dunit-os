@@ -163,39 +163,85 @@ pub(super) fn trim_range(
     }
 }
 
-/// Updates permissions on any anonymous lazy VMAs intersecting `[start, end)`,
-/// splitting boundary intervals without forcing allocation of untouched pages.
-pub(super) fn protect_anon_range(
-    vmas: &mut Vec<LazyVma>,
-    start: usize,
-    end: usize,
-    writable: bool,
-    executable: bool,
-    present: bool,
-) {
-    let old = core::mem::take(vmas);
-    for mut vma in old {
-        if !matches!(vma.backing, LazyBacking::Anon) || vma.end <= start || vma.start >= end {
-            vmas.push(vma);
-            continue;
+impl Process {
+    pub fn protect_range(
+        &mut self, start: usize, length: usize, writable: bool,
+        executable: bool, present: bool,
+    ) -> Result<(), ProcessError> {
+        let end = vm_range_bounds(start, length, USER_PAGE_SIZE)?;
+        for (usable, len) in &self.guard_regions {
+            if start <= *usable - USER_PAGE_SIZE && end > *usable - USER_PAGE_SIZE
+                || start <= *usable + *len && end > *usable + *len {
+                return Err(ProcessError::InvalidMemoryRange);
+            }
         }
-        if vma.start < start {
-            let mut left = vma.clone();
-            left.end = start;
-            vmas.push(left);
-            vma.start = start;
+        let needs_edit = |vma: &LazyVma| {
+            matches!(vma.backing, LazyBacking::Anon)
+                && vma.start < end
+                && start < vma.end
+                && (vma.writable, vma.executable, vma.present) != (writable, executable, present)
+        };
+        let splits: usize = self.lazy_vmas.iter().filter(|vma| needs_edit(vma))
+            .map(|vma| usize::from(vma.start < start) + usize::from(vma.end > end))
+            .sum();
+        self.lazy_vmas.try_reserve(splits).map_err(|_| ProcessError::OutOfMemory)?;
+        let flags = (if writable { PageFlags::WRITABLE } else { PageFlags::empty() })
+            | (if executable { PageFlags::empty() } else { PageFlags::NO_EXECUTE });
+        {
+            let mut address_space = self
+                .address_space
+                .as_ref()
+                .ok_or(ProcessError::NoAddressSpace)?
+                .lock();
+            if !range_is_covered(&self.lazy_vmas, &address_space, start, end, !writable)? {
+                return Err(ProcessError::InvalidMemoryRange);
+            }
+            address_space
+                .protect_mapped_in_range(start, end, flags, present)
+                .map_err(|_| ProcessError::InvalidMemoryRange)?;
         }
-        if vma.end > end {
-            let mut right = vma.clone();
-            right.start = end;
-            vmas.push(right);
-            vma.end = end;
+        for index in 0..self.lazy_vmas.len() {
+            let vma = &mut self.lazy_vmas[index];
+            if !needs_edit(vma) {
+                continue;
+            }
+            let left = (vma.start < start).then(|| {
+                let mut left = vma.clone();
+                left.end = start;
+                left
+            });
+            let right = (vma.end > end).then(|| {
+                let mut right = vma.clone();
+                right.start = end;
+                right
+            });
+            vma.start = vma.start.max(start);
+            vma.end = vma.end.min(end);
+            (vma.writable, vma.executable, vma.present) = (writable, executable, present);
+            self.lazy_vmas.extend(left.into_iter().chain(right));
         }
-        vma.writable = writable;
-        vma.executable = executable;
-        vma.present = present;
-        vmas.push(vma);
+        Ok(())
     }
+}
+
+#[cfg(feature = "boot-smoke-tests")]
+pub(super) fn verify_anon_protection(process: &mut Process) {
+    let size = ANON_LAZY_THRESHOLD;
+    let base = process.map_anonymous(0, size, true, false, false, true)
+        .expect("anonymous protection test reservation");
+    let middle = base + USER_PAGE_SIZE;
+    let count = process.lazy_vmas.len();
+    process.protect_range(middle, USER_PAGE_SIZE, true, false, true)
+        .expect("unchanged anonymous subrange");
+    assert_eq!(process.lazy_vmas.len(), count);
+
+    process.protect_range(middle, USER_PAGE_SIZE, false, false, false)
+        .expect("restrict anonymous subrange");
+    assert_eq!(process.lazy_vmas.len(), count + 2);
+    assert!(covers_page(&process.lazy_vmas, base).unwrap().writable);
+    assert!(!covers_page(&process.lazy_vmas, middle).unwrap().present);
+    assert!(covers_page(&process.lazy_vmas, middle + USER_PAGE_SIZE).unwrap().writable);
+    process.unmap_range(base, size).expect("release tested reservation");
 }
 
 enum FaultAction {
