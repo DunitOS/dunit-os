@@ -429,7 +429,7 @@ fn fault_anon_page(
             return true;
         }
         if space
-            .map_user_page_with_frame(VirtualAddress(page), frame, flags)
+            .map_user_page_with_frame(VirtualAddress(page), frame, flags, true)
             .is_ok()
         {
             installed_fresh = true;

@@ -303,6 +303,10 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Validate eager coverage by leaf-table runs between lazy VMAs, with the
   first hole ending validation. A mixed native range covers eager boundaries,
   untouched lazy pages, and strict hole rejection for unmap and protect.
+- [x] Install eager `PROT_NONE` and guard pages as non-present on the first
+  PTE write. The mapping transaction skips the second protection walk and
+  shootdowns. The native VM suite checks initial faults on both guards and
+  eager `PROT_NONE`.
 
 Remaining gates, in order:
 

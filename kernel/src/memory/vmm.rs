@@ -235,6 +235,15 @@ impl AddressSpace {
         virt: VirtualAddress,
         flags: PageFlags,
     ) -> Result<PhysicalAddress, AddressSpaceError> {
+        self.map_user_page_with_presence(virt, flags, true)
+    }
+
+    pub(crate) fn map_user_page_with_presence(
+        &mut self,
+        virt: VirtualAddress,
+        flags: PageFlags,
+        present: bool,
+    ) -> Result<PhysicalAddress, AddressSpaceError> {
         let virt_addr = virt.as_usize();
         if virt_addr == 0 || virt_addr >= USER_SPACE_END || (virt_addr & (PAGE_SIZE - 1)) != 0 {
             return Err(AddressSpaceError::InvalidUserAddress);
@@ -248,7 +257,7 @@ impl AddressSpace {
             core::ptr::write_bytes(phys_to_virt(frame.as_usize()) as *mut u8, 0, PAGE_SIZE);
         }
 
-        if let Err(error) = self.map_user_page_with_frame(virt, frame, flags) {
+        if let Err(error) = self.map_user_page_with_frame(virt, frame, flags, present) {
             pmm.free_frame(frame);
             return Err(error);
         }
@@ -262,8 +271,10 @@ impl AddressSpace {
         virt: VirtualAddress,
         frame: PhysicalAddress,
         flags: PageFlags,
+        present: bool,
     ) -> Result<(), AddressSpaceError> {
-        let user_flags = flags | PageFlags::PRESENT | PageFlags::USER;
+        let mut user_flags = flags | PageFlags::USER;
+        user_flags.set(PageFlags::PRESENT, present);
         self.map_user_frame_raw(virt, frame, user_flags.bits() | PTE_OWNED)?;
         self.owned_user_frames += 1;
         Ok(())

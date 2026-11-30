@@ -731,7 +731,10 @@ impl Process {
         let mut mapped_end = start;
         while mapped_end < end {
             let vaddr = crate::memory::vmm::VirtualAddress::from_usize(mapped_end);
-            if address_space.map_user_page(vaddr, page_flags).is_err() {
+            let guard = guarded && (mapped_end == start || mapped_end == end - USER_PAGE_SIZE);
+            let present = accessible && !guard;
+            let flags = if present { page_flags } else { PageFlags::NO_EXECUTE };
+            if address_space.map_user_page_with_presence(vaddr, flags, present).is_err() {
                 let _ = address_space.unmap_mapped_in_range(start, mapped_end, None);
                 return Err(ProcessError::OutOfMemory);
             }
@@ -742,24 +745,7 @@ impl Process {
         if !fixed && requested_addr == 0 {
             self.next_mmap_addr = self.next_mmap_addr.max(end);
         }
-        if !accessible {
-            let accessible_start = if guarded { start + USER_PAGE_SIZE } else { start };
-            let accessible_end = if guarded { end - USER_PAGE_SIZE } else { end };
-            let mut address_space = self.address_space_mut().unwrap();
-            for page in (accessible_start..accessible_end).step_by(USER_PAGE_SIZE) {
-                address_space.protect_user_page(
-                    VirtualAddress(page), PageFlags::NO_EXECUTE, false,
-                ).map_err(|_| ProcessError::InvalidMemoryRange)?;
-            }
-        }
         if guarded {
-            let mut address_space = self.address_space_mut().unwrap();
-            let guard_flags = PageFlags::NO_EXECUTE;
-            address_space.protect_user_page(VirtualAddress(start), guard_flags, false)
-                .map_err(|_| ProcessError::InvalidMemoryRange)?;
-            address_space.protect_user_page(VirtualAddress(end - USER_PAGE_SIZE), guard_flags, false)
-                .map_err(|_| ProcessError::InvalidMemoryRange)?;
-            drop(address_space);
             self.guard_regions.insert(start + USER_PAGE_SIZE, map_length);
             Ok(start + USER_PAGE_SIZE)
         } else {

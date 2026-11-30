@@ -210,9 +210,16 @@ pub extern "C" fn _start() -> ! {
     libdunit::println("vm_test: dense private frames reclaimed OK");
     check_mixed_coverage(rw, flags);
 
-    let fault = libdunit::spawn("vm_guard_fault");
-    if fault <= 0 { fail("guard fault spawn"); }
-    wait_for(fault as u32, true);
+    for args in [
+        &["vm_guard_fault"][..],
+        &["vm_guard_fault", "upper"][..],
+        &["vm_guard_fault", "eager", "prot_none"][..],
+    ] {
+        let fault = libdunit::process::spawn_args("/app/vm_guard_fault", args);
+        if fault <= 0 { fail("initial protection fault spawn"); }
+        wait_for(fault as u32, true);
+    }
+    libdunit::println("vm_test: initial guard and eager PROT_NONE faults OK");
     let fault = libdunit::spawn("vm_protect_fault");
     if fault <= 0 { fail("protect fault spawn"); }
     wait_for(fault as u32, true);
