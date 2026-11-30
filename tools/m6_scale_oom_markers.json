@@ -1,0 +1,53 @@
+{
+  "description": "P2 memory scalability (sparse 256 MiB anon lazy mmap, page-table reclamation on munmap, unpinned page-cache shrink & deterministic process OOM recovery) verification.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": [
+      "exec /app/musl_scale_oom"
+    ]
+  },
+  "required": [
+    {
+      "marker": "[SCALE-OOM] sparse-256m & table-reclaim OK",
+      "claim": "256 MiB PROT_NONE lazy anon mmap reserves virtually without eager PMM drain and munmap reclaims empty page tables",
+      "source": "userspace/ctests/musl_scale_oom.c"
+    },
+    {
+      "marker": "[SCALE-OOM] anon-lazy split & prot OK",
+      "claim": "large lazy anon VMAs support split munmap and PROT_NONE fault isolation",
+      "source": "userspace/ctests/musl_scale_oom.c"
+    },
+    {
+      "marker": "[SCALE-OOM] process oom recovery OK",
+      "claim": "exhaustive memory child terminates cleanly under OOM without kernel panic and returns physical frames",
+      "source": "userspace/ctests/musl_scale_oom.c"
+    },
+    {
+      "marker": "[SCALE-OOM] DONE",
+      "claim": "all P2 scalability and OOM checks completed",
+      "source": "userspace/ctests/musl_scale_oom.c"
+    },
+    {
+      "marker": "[EXEC] /app/musl_scale_oom returned code=0",
+      "claim": "musl_scale_oom exited with status 0",
+      "source": "kernel/src/shell.rs"
+    },
+    {
+      "marker": "[TERM-007] Starting main loop",
+      "claim": "terminal reached main loop cleanly",
+      "source": "kernel/src/lib.rs"
+    }
+  ],
+  "forbidden": [
+    {
+      "marker": "[PANIC]",
+      "why": "kernel must never panic under OOM",
+      "source": "kernel/src/lib.rs"
+    },
+    {
+      "marker": "[SCALE-OOM] FAIL",
+      "why": "test assertion failed",
+      "source": "userspace/ctests/musl_scale_oom.c"
+    }
+  ]
+}

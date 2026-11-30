@@ -1,5 +1,4 @@
 use super::pmm::{get_pmm, PhysicalAddress};
-use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use crate::sync::IrqSafeSpinLock;
 
@@ -10,6 +9,9 @@ const KERNEL_MMIO_BASE: usize = 0xFFFF_C000_0000_0000;
 const KERNEL_MMIO_SIZE: usize = 0x0000_0080_0000_0000;
 const UNINITIALIZED_ROOT: usize = usize::MAX;
 const MAX_MMIO_RANGES: usize = 128;
+const PTE_ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
+// Available software bit 9 marks leaf frames owned by `AddressSpace` (not shared/page-cache).
+const PTE_OWNED: u64 = 1 << 9;
 
 #[derive(Clone, Copy)]
 struct MmioRange {
@@ -95,6 +97,10 @@ impl PageTable {
         &self.entries[index]
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.entries.iter().all(PageTableEntry::is_unused)
+    }
+
 }
 
 // Hardware updates accessed/dirty bits while software walks these tables.
@@ -138,11 +144,15 @@ impl PageTableEntry {
     }
 
     pub fn addr(&self) -> PhysicalAddress {
-        PhysicalAddress((self.load() & 0x000F_FFFF_FFFF_F000) as usize)
+        PhysicalAddress((self.load() & PTE_ADDR_MASK) as usize)
     }
 
     pub fn set(&self, addr: PhysicalAddress, flags: PageFlags) {
         self.store((addr.as_usize() as u64) | flags.bits());
+    }
+
+    pub fn set_raw(&self, addr: PhysicalAddress, raw_flags: u64) {
+        self.store((addr.as_usize() as u64) | raw_flags);
     }
 }
 
@@ -157,14 +167,16 @@ pub enum AddressSpaceError {
 
 pub struct AddressSpace {
     root_frame: PhysicalAddress,
-    user_frames: Vec<PhysicalAddress>,
-    page_table_frames: Vec<PhysicalAddress>,
+    owned_user_frames: usize,
+    page_table_frames: usize,
 }
 
 impl AddressSpace {
     pub fn new() -> Result<Self, AddressSpaceError> {
         let pmm = get_pmm().ok_or(AddressSpaceError::NoPhysicalMemoryManager)?;
-        let root_frame = pmm.alloc_frame().ok_or(AddressSpaceError::OutOfMemory)?;
+        let root_frame = pmm
+            .alloc_frame_reclaim()
+            .ok_or(AddressSpaceError::OutOfMemory)?;
         let root_table = unsafe { page_table_from_phys(root_frame) };
         root_table.zero();
 
@@ -173,13 +185,10 @@ impl AddressSpace {
             return Err(error);
         }
 
-        let mut page_table_frames = Vec::new();
-        page_table_frames.push(root_frame);
-
         Ok(Self {
             root_frame,
-            user_frames: Vec::new(),
-            page_table_frames,
+            owned_user_frames: 0,
+            page_table_frames: 1,
         })
     }
 
@@ -188,10 +197,12 @@ impl AddressSpace {
     }
 
     pub fn user_frame_count(&self) -> usize {
-        self.user_frames.len()
+        self.owned_user_frames
     }
-    #[cfg(feature="boot-smoke-tests")]
-    pub(super) fn page_table_frame_count(&self)->usize {self.page_table_frames.len()}
+    #[cfg(feature = "boot-smoke-tests")]
+    pub(super) fn page_table_frame_count(&self) -> usize {
+        self.page_table_frames
+    }
 
     pub fn translate_user_page(
         &self,
@@ -227,62 +238,237 @@ impl AddressSpace {
         }
 
         let pmm = get_pmm().ok_or(AddressSpaceError::NoPhysicalMemoryManager)?;
-        let frame = pmm.alloc_frame().ok_or(AddressSpaceError::OutOfMemory)?;
+        let frame = pmm
+            .alloc_frame_reclaim()
+            .ok_or(AddressSpaceError::OutOfMemory)?;
         unsafe {
             core::ptr::write_bytes(phys_to_virt(frame.as_usize()) as *mut u8, 0, PAGE_SIZE);
         }
 
-        let user_flags = flags | PageFlags::PRESENT | PageFlags::USER;
-        if let Err(error) = self.map_user_frame(virt, frame, user_flags) {
+        if let Err(error) = self.map_user_page_with_frame(virt, frame, flags) {
             pmm.free_frame(frame);
             return Err(error);
         }
-        self.user_frames.push(frame);
         Ok(frame)
     }
 
-    /// Removes an owned userspace page and returns its physical frame to the
-    /// PMM. Page-table pages are intentionally retained until the address
-    /// space is destroyed so subsequent mappings can reuse the hierarchy.
+    /// Maps a caller-allocated zeroed PMM frame into the address space and transfers
+    /// ownership so `unmap_user_page` / `Drop` release it automatically.
+    pub(crate) fn map_user_page_with_frame(
+        &mut self,
+        virt: VirtualAddress,
+        frame: PhysicalAddress,
+        flags: PageFlags,
+    ) -> Result<(), AddressSpaceError> {
+        let user_flags = flags | PageFlags::PRESENT | PageFlags::USER;
+        self.map_user_frame_raw(virt, frame, user_flags.bits() | PTE_OWNED)?;
+        self.owned_user_frames += 1;
+        Ok(())
+    }
+
+    /// Returns the next page `>= page` whose P4/P3/P2 chain exists (never huge),
+    /// skipping absent P4/P3/P2 subtrees in O(1) per subtree.
+    fn next_present_p1_slot(&self, page: usize) -> Result<(usize, bool), AddressSpaceError> {
+        let v = VirtualAddress(page);
+        let root = unsafe { page_table_from_phys(self.root_frame) };
+        let p4 = root.get_entry(v.p4_index());
+        if p4.is_unused() {
+            return Ok((((page >> 39).saturating_add(1)) << 39, false));
+        }
+        if p4.flags().contains(PageFlags::HUGE) {
+            return Err(AddressSpaceError::HugePageInPath);
+        }
+        let p3_table = unsafe { page_table_from_phys(p4.addr()) };
+        let p3 = p3_table.get_entry(v.p3_index());
+        if p3.is_unused() {
+            return Ok((((page >> 30).saturating_add(1)) << 30, false));
+        }
+        if p3.flags().contains(PageFlags::HUGE) {
+            return Err(AddressSpaceError::HugePageInPath);
+        }
+        let p2_table = unsafe { page_table_from_phys(p3.addr()) };
+        let p2 = p2_table.get_entry(v.p2_index());
+        if p2.is_unused() {
+            return Ok((((page >> 21).saturating_add(1)) << 21, false));
+        }
+        if p2.flags().contains(PageFlags::HUGE) {
+            return Err(AddressSpaceError::HugePageInPath);
+        }
+        let p1_table = unsafe { page_table_from_phys(p2.addr()) };
+        Ok((page, !p1_table.get_entry(v.p1_index()).is_unused()))
+    }
+
+    /// Returns the first mapped page address within `[start, end)`, skipping
+    /// absent P4/P3/P2 subtrees in O(1) per tree node.
+    pub(crate) fn first_mapped_in_range(
+        &self,
+        start: usize,
+        end: usize,
+    ) -> Result<Option<usize>, AddressSpaceError> {
+        if start > end || end > USER_SPACE_END {
+            return Err(AddressSpaceError::InvalidUserAddress);
+        }
+        let mut page = start;
+        while page < end {
+            let (next_page, mapped) = self.next_present_p1_slot(page)?;
+            if next_page != page {
+                page = next_page;
+                continue;
+            }
+            if mapped {
+                return Ok(Some(page));
+            }
+            page += PAGE_SIZE;
+        }
+        Ok(None)
+    }
+
+    /// Unmaps every mapped page in `[start, end)`, skipping absent page-table subtrees.
+    pub(crate) fn unmap_mapped_in_range(
+        &mut self,
+        start: usize,
+        end: usize,
+    ) -> Result<(), AddressSpaceError> {
+        if start > end || end > USER_SPACE_END {
+            return Err(AddressSpaceError::InvalidUserAddress);
+        }
+        let mut page = start;
+        while page < end {
+            let (next_page, mapped) = self.next_present_p1_slot(page)?;
+            if next_page != page {
+                page = next_page;
+                continue;
+            }
+            if mapped {
+                self.unmap_user_page(VirtualAddress(page))?;
+            }
+            page += PAGE_SIZE;
+        }
+        Ok(())
+    }
+
+    /// Updates protection on every mapped page in `[start, end)`, skipping absent subtrees.
+    pub(crate) fn protect_mapped_in_range(
+        &mut self,
+        start: usize,
+        end: usize,
+        flags: PageFlags,
+        present: bool,
+    ) -> Result<(), AddressSpaceError> {
+        if start > end || end > USER_SPACE_END {
+            return Err(AddressSpaceError::InvalidUserAddress);
+        }
+        let mut page = start;
+        while page < end {
+            let (next_page, mapped) = self.next_present_p1_slot(page)?;
+            if next_page != page {
+                page = next_page;
+                continue;
+            }
+            if mapped {
+                self.protect_user_page(VirtualAddress(page), flags, present)?;
+            }
+            page += PAGE_SIZE;
+        }
+        Ok(())
+    }
+
+    /// Removes a userspace page (O(1) owned frame return) and reclaims any
+    /// resulting empty user P1/P2/P3 page tables back to PMM after TLB invalidation.
     pub fn unmap_user_page(&mut self, virt: VirtualAddress) -> Result<bool, AddressSpaceError> {
         let virt_addr = virt.as_usize();
         if virt_addr == 0 || virt_addr >= USER_SPACE_END || (virt_addr & (PAGE_SIZE - 1)) != 0 {
             return Err(AddressSpaceError::InvalidUserAddress);
         }
 
-        let mapping = self.user_page_mapping(virt)?;
-        let Some((frame, _)) = mapping else {
-            return Ok(false);
-        };
-
-        unsafe {
+        let (p4_entry, p3_table, p3_entry, p2_table, p2_entry, p1_table, p1_entry) = unsafe {
             let root = page_table_from_phys(self.root_frame);
             let p4 = root.get_entry(virt.p4_index());
+            if p4.is_unused() {
+                return Ok(false);
+            }
+            if p4.flags().contains(PageFlags::HUGE) {
+                return Err(AddressSpaceError::HugePageInPath);
+            }
             let p3_table = page_table_from_phys(p4.addr());
             let p3 = p3_table.get_entry(virt.p3_index());
+            if p3.is_unused() {
+                return Ok(false);
+            }
+            if p3.flags().contains(PageFlags::HUGE) {
+                return Err(AddressSpaceError::HugePageInPath);
+            }
             let p2_table = page_table_from_phys(p3.addr());
             let p2 = p2_table.get_entry(virt.p2_index());
+            if p2.is_unused() {
+                return Ok(false);
+            }
+            if p2.flags().contains(PageFlags::HUGE) {
+                return Err(AddressSpaceError::HugePageInPath);
+            }
             let p1_table = page_table_from_phys(p2.addr());
-            p1_table.get_entry(virt.p1_index()).set_unused();
+            let p1 = p1_table.get_entry(virt.p1_index());
+            (p4, p3_table, p3, p2_table, p2, p1_table, p1)
+        };
+
+        let old_raw = p1_entry.load();
+        if old_raw == 0 {
+            return Ok(false);
+        }
+        p1_entry.set_unused();
+        unsafe {
             if read_cr3() == self.root_frame.as_usize() {
                 flush_page(virt_addr);
             }
         }
+        super::tlb::invalidate(self.root_frame.as_usize(), virt_addr);
 
-        super::tlb::invalidate(self.root_frame.as_usize(),virt_addr);
+        let pmm = get_pmm();
+        if (old_raw & PTE_OWNED) != 0 {
+            self.owned_user_frames = self.owned_user_frames.saturating_sub(1);
+            if let Some(pmm) = pmm {
+                pmm.free_frame(PhysicalAddress((old_raw & PTE_ADDR_MASK) as usize));
+            }
+        }
 
-        let frame_start = PhysicalAddress(frame.as_usize() & !(PAGE_SIZE - 1));
-        if let Some(index) = self
-            .user_frames
-            .iter()
-            .position(|owned| *owned == frame_start)
-        {
-            self.user_frames.swap_remove(index);
-            if let Some(pmm) = get_pmm() {
-                pmm.free_frame(frame_start);
+        // Reclaim empty leaf/intermediate page tables bottom-up after invalidating
+        // paging-structure caches on active roots.
+        let root_addr = self.root_frame.as_usize();
+        if p1_table.is_empty() {
+            let p1_phys = p2_entry.addr();
+            p2_entry.set_unused();
+            self.reclaim_table_frame(root_addr, virt_addr, p1_phys, pmm);
+            if p2_table.is_empty() {
+                let p2_phys = p3_entry.addr();
+                p3_entry.set_unused();
+                self.reclaim_table_frame(root_addr, virt_addr, p2_phys, pmm);
+                if p3_table.is_empty() {
+                    let p3_phys = p4_entry.addr();
+                    p4_entry.set_unused();
+                    self.reclaim_table_frame(root_addr, virt_addr, p3_phys, pmm);
+                }
             }
         }
         Ok(true)
+    }
+
+    fn reclaim_table_frame(
+        &mut self,
+        root_addr: usize,
+        virt_addr: usize,
+        table_phys: PhysicalAddress,
+        pmm: Option<&'static super::pmm::PhysicalMemoryManager>,
+    ) {
+        unsafe {
+            if read_cr3() == root_addr {
+                flush_page(virt_addr);
+            }
+        }
+        super::tlb::invalidate(root_addr, virt_addr);
+        self.page_table_frames = self.page_table_frames.saturating_sub(1);
+        if let Some(pmm) = pmm {
+            pmm.free_frame(table_phys);
+        }
     }
 
     pub fn map_user_frame(
@@ -291,12 +477,22 @@ impl AddressSpace {
         phys: PhysicalAddress,
         flags: PageFlags,
     ) -> Result<(), AddressSpaceError> {
+        let user_flags = flags | PageFlags::PRESENT | PageFlags::USER;
+        self.map_user_frame_raw(virt, phys, user_flags.bits())
+    }
+
+    fn map_user_frame_raw(
+        &mut self,
+        virt: VirtualAddress,
+        phys: PhysicalAddress,
+        raw_flags: u64,
+    ) -> Result<(), AddressSpaceError> {
         let virt_addr = virt.as_usize();
         if virt_addr == 0
             || virt_addr >= USER_SPACE_END
             || (virt_addr & (PAGE_SIZE - 1)) != 0
             || (phys.as_usize() & (PAGE_SIZE - 1)) != 0
-            || flags.contains(PageFlags::GLOBAL)
+            || (raw_flags & PageFlags::GLOBAL.bits()) != 0
         {
             return Err(AddressSpaceError::InvalidUserAddress);
         }
@@ -310,13 +506,11 @@ impl AddressSpace {
             if !entry.is_unused() {
                 return Err(AddressSpaceError::InvalidUserAddress);
             }
-            entry.set(phys, flags | PageFlags::PRESENT | PageFlags::USER);
-            if read_cr3()==self.root_frame.as_usize() {flush_page(virt_addr);}
+            entry.set_raw(phys, raw_flags);
+            if read_cr3() == self.root_frame.as_usize() {
+                flush_page(virt_addr);
+            }
         }
-        // The entry was unused: x86 does not cache not-present translations.
-        // Replacing a prior mapping must go through unmap's acknowledged
-        // invalidation first. Do not broadcast an NMI for every fresh page.
-
         Ok(())
     }
 
@@ -339,11 +533,13 @@ impl AddressSpace {
             let p3 = page_table_from_phys(root.get_entry(virt.p4_index()).addr());
             let p2 = page_table_from_phys(p3.get_entry(virt.p3_index()).addr());
             let p1 = page_table_from_phys(p2.get_entry(virt.p2_index()).addr());
+            let entry = p1.get_entry(virt.p1_index());
+            let owned_bit = entry.load() & PTE_OWNED;
             let mut new_flags = flags | PageFlags::USER;
             if present {
                 new_flags |= PageFlags::PRESENT;
             }
-            p1.get_entry(virt.p1_index()).set(phys, new_flags);
+            entry.set_raw(phys, new_flags.bits() | owned_bit);
             if read_cr3() == self.root_frame.as_usize() {
                 flush_page(addr);
             }
@@ -373,14 +569,16 @@ impl AddressSpace {
         }
 
         let pmm = get_pmm().ok_or(AddressSpaceError::NoPhysicalMemoryManager)?;
-        let frame = pmm.alloc_frame().ok_or(AddressSpaceError::OutOfMemory)?;
+        let frame = pmm
+            .alloc_frame_reclaim()
+            .ok_or(AddressSpaceError::OutOfMemory)?;
         let table = page_table_from_phys(frame);
         table.zero();
         entry.set(
             frame,
             PageFlags::PRESENT | PageFlags::WRITABLE | PageFlags::USER,
         );
-        self.page_table_frames.push(frame);
+        self.page_table_frames += 1;
         Ok(table)
     }
 }
@@ -548,14 +746,46 @@ pub(super) unsafe fn invalidate_if_active(root:usize,page:usize) {
 impl Drop for AddressSpace {
     fn drop(&mut self) {
         assert_eq!(super::tlb::active_mask(self.root_frame.as_usize()),0,"destroy active address space");
-        if let Some(pmm) = get_pmm() {
-            for frame in self.user_frames.iter().copied() {
-                pmm.free_frame(frame);
-            }
-            for frame in self.page_table_frames.iter().copied() {
-                pmm.free_frame(frame);
+        let Some(pmm) = get_pmm() else {
+            return;
+        };
+        unsafe {
+            let root = page_table_from_phys(self.root_frame);
+            for i4 in 0..PML4_KERNEL_START {
+                let p4 = root.get_entry(i4);
+                if p4.is_unused() || p4.flags().contains(PageFlags::HUGE) {
+                    continue;
+                }
+                let p3_phys = p4.addr();
+                let p3_table = page_table_from_phys(p3_phys);
+                for i3 in 0..512 {
+                    let p3 = p3_table.get_entry(i3);
+                    if p3.is_unused() || p3.flags().contains(PageFlags::HUGE) {
+                        continue;
+                    }
+                    let p2_phys = p3.addr();
+                    let p2_table = page_table_from_phys(p2_phys);
+                    for i2 in 0..512 {
+                        let p2 = p2_table.get_entry(i2);
+                        if p2.is_unused() || p2.flags().contains(PageFlags::HUGE) {
+                            continue;
+                        }
+                        let p1_phys = p2.addr();
+                        let p1_table = page_table_from_phys(p1_phys);
+                        for i1 in 0..512 {
+                            let raw = p1_table.get_entry(i1).load();
+                            if (raw & PTE_OWNED) != 0 {
+                                pmm.free_frame(PhysicalAddress((raw & PTE_ADDR_MASK) as usize));
+                            }
+                        }
+                        pmm.free_frame(p1_phys);
+                    }
+                    pmm.free_frame(p2_phys);
+                }
+                pmm.free_frame(p3_phys);
             }
         }
+        pmm.free_frame(self.root_frame);
     }
 }
 

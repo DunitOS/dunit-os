@@ -1,7 +1,10 @@
-//! Demand-paged read-only file VMAs and shared page-cache fault handling (`P2`).
+//! Demand-paged file & large anonymous VMAs and shared page-cache fault handling (`P2`).
 use super::*;
 use crate::fs::page_cache::{self, CacheKey};
-use crate::memory::vmm::{PageFlags, VirtualAddress};
+use crate::memory::pmm::get_pmm;
+use crate::memory::vmm::{AddressSpace, PageFlags, VirtualAddress};
+
+pub(crate) const ANON_LAZY_THRESHOLD: usize = 256 * 1024;
 
 pub(crate) struct LazyVfsFd(pub crate::fs::vfs::FileDescriptor);
 
@@ -14,18 +17,49 @@ impl Drop for LazyVfsFd {
 }
 
 #[derive(Clone)]
-pub(crate) struct LazyFileVma {
-    pub start: usize,
-    pub end: usize,
+pub(crate) struct LazyFileSpec {
     pub vfs_fd: Arc<LazyVfsFd>,
     pub file_offset: u64,
     pub file_size: u64,
     pub backend_ptr: usize,
     pub file_id: u64,
+    pub shared: bool,
+}
+
+#[derive(Clone)]
+pub(crate) enum LazyBacking {
+    File(LazyFileSpec),
+    Anon,
+}
+
+#[derive(Clone)]
+pub(crate) struct LazyVma {
+    pub start: usize,
+    pub end: usize,
     pub writable: bool,
     pub executable: bool,
     pub present: bool,
-    pub shared: bool,
+    pub backing: LazyBacking,
+}
+
+impl LazyVma {
+    fn is_shared_file(&self) -> bool {
+        matches!(&self.backing, LazyBacking::File(spec) if spec.shared)
+    }
+
+    fn retarget_start(&mut self, new_start: usize) {
+        if let LazyBacking::File(spec) = &mut self.backing {
+            let delta = new_start.saturating_sub(self.start) as u64;
+            spec.file_offset = spec.file_offset.saturating_add(delta);
+        }
+        self.start = new_start;
+    }
+
+    fn retire_into(self, retired: &mut RetiredLazy) {
+        if let LazyBacking::File(spec) = self.backing {
+            retired.vfs_fds.push(spec.vfs_fd);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -43,18 +77,41 @@ impl Drop for RetiredLazy {
     }
 }
 
-pub(super) fn covers_page(vmas: &[LazyFileVma], page: usize) -> Option<&LazyFileVma> {
+pub(super) fn covers_page(vmas: &[LazyVma], page: usize) -> Option<&LazyVma> {
     vmas.iter().find(|v| page >= v.start && page < v.end)
 }
 
-pub(super) fn first_conflict_end(vmas: &[LazyFileVma], start: usize, end: usize) -> Option<usize> {
+pub(super) fn first_conflict_end(vmas: &[LazyVma], start: usize, end: usize) -> Option<usize> {
     vmas.iter()
         .find(|v| start < v.end && end > v.start)
         .map(|v| v.end)
 }
 
+/// Checks that every page in `[start, end)` is either covered by a `LazyVma` or
+/// already mapped in `space`, skipping whole lazy VMA intervals in O(1).
+pub(super) fn range_is_covered(
+    vmas: &[LazyVma],
+    space: &AddressSpace,
+    start: usize,
+    end: usize,
+) -> Result<bool, ProcessError> {
+    let mut page = start;
+    while page < end {
+        if let Some(vma) = covers_page(vmas, page) {
+            page = vma.end.min(end);
+            continue;
+        }
+        match space.translate_user_page(VirtualAddress(page)) {
+            Ok(Some(_)) => page += USER_PAGE_SIZE,
+            Ok(None) => return Ok(false),
+            Err(_) => return Err(ProcessError::InvalidMemoryRange),
+        }
+    }
+    Ok(true)
+}
+
 pub(super) fn trim_range(
-    vmas: &mut Vec<LazyFileVma>,
+    vmas: &mut Vec<LazyVma>,
     cached_pages: &mut BTreeMap<usize, PhysicalAddress>,
     start: usize,
     end: usize,
@@ -72,15 +129,11 @@ pub(super) fn trim_range(
             vmas.push(left);
         }
         if vma.end > end {
-            let delta = (end - vma.start) as u64;
             let mut right = vma.clone();
-            right.start = end;
-            right.file_offset = right.file_offset.saturating_add(delta);
+            right.retarget_start(end);
             vmas.push(right);
         }
-        // Any remaining clones hold the retained `Arc<LazyVfsFd>`; dropping `vma`
-        // moves the last reference into `retired` outside Process locks.
-        retired.vfs_fds.push(vma.vfs_fd);
+        vma.retire_into(retired);
     }
 
     let keys: Vec<usize> = cached_pages
@@ -94,13 +147,60 @@ pub(super) fn trim_range(
     }
 }
 
-#[derive(Clone, Copy)]
-struct FaultSpec {
-    vfs_fd: u32,
-    file_offset: u64,
-    file_size: u64,
-    backend_ptr: usize,
-    file_id: u64,
+/// Updates permissions on any anonymous lazy VMAs intersecting `[start, end)`,
+/// splitting boundary intervals without forcing allocation of untouched pages.
+pub(super) fn protect_anon_range(
+    vmas: &mut Vec<LazyVma>,
+    start: usize,
+    end: usize,
+    writable: bool,
+    executable: bool,
+    present: bool,
+) {
+    let old = core::mem::take(vmas);
+    for mut vma in old {
+        if !matches!(vma.backing, LazyBacking::Anon) || vma.end <= start || vma.start >= end {
+            vmas.push(vma);
+            continue;
+        }
+        if vma.start < start {
+            let mut left = vma.clone();
+            left.end = start;
+            vmas.push(left);
+            vma.start = start;
+        }
+        if vma.end > end {
+            let mut right = vma.clone();
+            right.start = end;
+            vmas.push(right);
+            vma.end = end;
+        }
+        vma.writable = writable;
+        vma.executable = executable;
+        vma.present = present;
+        vmas.push(vma);
+    }
+}
+
+enum FaultAction {
+    File {
+        vfs_fd: u32,
+        file_offset: u64,
+        file_size: u64,
+        backend_ptr: usize,
+        file_id: u64,
+    },
+    Anon,
+}
+
+fn log_oom_fault(pid: u64, page: usize) {
+    let mut line = crate::FmtBuf::new();
+    line.push_str("[OOM] pid=");
+    line.push_u64(pid);
+    line.push_str(" fault cr2=");
+    line.push_u64(page as u64);
+    line.push_str(" out of physical memory\r\n");
+    crate::serial_write(line.as_str());
 }
 
 fn fault_page_into_current_inner(
@@ -109,7 +209,7 @@ fn fault_page_into_current_inner(
     want_write: bool,
     want_exec: bool,
 ) -> bool {
-    let spec = with_current_process(|process| {
+    let plan = with_current_process(|process| {
         let vma = covers_page(&process.lazy_vmas, page)?;
         if enforce_vma_present && !vma.present {
             return None;
@@ -120,37 +220,75 @@ fn fault_page_into_current_inner(
         if want_exec && !vma.executable {
             return None;
         }
-        Some(FaultSpec {
-            vfs_fd: vma.vfs_fd.0,
-            file_offset: vma.file_offset.saturating_add((page - vma.start) as u64),
-            file_size: vma.file_size,
-            backend_ptr: vma.backend_ptr,
-            file_id: vma.file_id,
-        })
+        let action = match &vma.backing {
+            LazyBacking::File(spec) => FaultAction::File {
+                vfs_fd: spec.vfs_fd.0,
+                file_offset: spec.file_offset.saturating_add((page - vma.start) as u64),
+                file_size: spec.file_size,
+                backend_ptr: spec.backend_ptr,
+                file_id: spec.file_id,
+            },
+            LazyBacking::Anon => FaultAction::Anon,
+        };
+        Some((process.pid.0, action))
     })
     .flatten();
 
-    let Some(spec) = spec else {
+    let Some((pid, action)) = plan else {
         return false;
     };
 
+    match action {
+        FaultAction::File {
+            vfs_fd,
+            file_offset,
+            file_size,
+            backend_ptr,
+            file_id,
+        } => fault_file_page(
+            pid,
+            page,
+            enforce_vma_present,
+            want_write,
+            want_exec,
+            vfs_fd,
+            file_offset,
+            file_size,
+            backend_ptr,
+            file_id,
+        ),
+        FaultAction::Anon => {
+            fault_anon_page(pid, page, enforce_vma_present, want_write, want_exec)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fault_file_page(
+    pid: u64,
+    page: usize,
+    enforce_vma_present: bool,
+    want_write: bool,
+    want_exec: bool,
+    vfs_fd: u32,
+    file_offset: u64,
+    file_size: u64,
+    backend_ptr: usize,
+    file_id: u64,
+) -> bool {
     let key = CacheKey {
-        backend_ptr: spec.backend_ptr,
-        file_id: spec.file_id,
-        page_index: spec.file_offset / USER_PAGE_SIZE as u64,
+        backend_ptr,
+        file_id,
+        page_index: file_offset / USER_PAGE_SIZE as u64,
     };
     let frame = match page_cache::get_or_populate(key, |buf| {
-        if spec.file_offset < spec.file_size {
-            let avail = (spec.file_size - spec.file_offset).min(USER_PAGE_SIZE as u64) as usize;
+        if file_offset < file_size {
+            let avail = (file_size - file_offset).min(USER_PAGE_SIZE as u64) as usize;
             let mut done = 0usize;
             while done < avail {
                 let mut vfs = crate::fs::vfs::get_vfs().ok_or(-5i64)?;
                 let n = vfs
-                    .read_at(
-                        spec.vfs_fd,
-                        spec.file_offset + done as u64,
-                        &mut buf[done..avail],
-                    )
+                    .read_at(vfs_fd, file_offset + done as u64, &mut buf[done..avail])
                     .map_err(|_| -5i64)?;
                 if n == 0 {
                     break;
@@ -161,14 +299,20 @@ fn fault_page_into_current_inner(
         Ok(())
     }) {
         Ok(frame) => frame,
-        Err(_) => return false,
+        Err(err) => {
+            if err == -12 {
+                log_oom_fault(pid, page);
+            }
+            return false;
+        }
     };
 
     let installed = with_current_process_mut(|process| {
         let Some(vma) = covers_page(&process.lazy_vmas, page) else {
             return Ok(false);
         };
-        if (enforce_vma_present && !vma.present)
+        if !matches!(vma.backing, LazyBacking::File(_))
+            || (enforce_vma_present && !vma.present)
             || (want_write && !vma.writable)
             || (want_exec && !vma.executable)
         {
@@ -191,8 +335,6 @@ fn fault_page_into_current_inner(
         } else {
             PageFlags::NO_EXECUTE
         };
-        // Cache frames are strictly mapped read-only in hardware page tables;
-        // writable private transitions CoW-break cleanly before enabling WRITABLE.
         if space.map_user_frame(VirtualAddress(page), frame, flags).is_err() {
             return Err(());
         }
@@ -203,8 +345,6 @@ fn fault_page_into_current_inner(
 
     match installed {
         Some(Ok(true)) => {
-            // If `translate_user_page` raced and was already present, `cached_pages`
-            // wasn't updated with our extra ref, so release the duplicate ref when needed.
             let owns_this_frame = with_current_process(|p| p.cached_pages.get(&page).copied())
                 .flatten()
                 == Some(frame);
@@ -220,11 +360,84 @@ fn fault_page_into_current_inner(
     }
 }
 
+fn fault_anon_page(
+    pid: u64,
+    page: usize,
+    enforce_vma_present: bool,
+    want_write: bool,
+    want_exec: bool,
+) -> bool {
+    let Some(pmm) = get_pmm() else {
+        return false;
+    };
+    let Some(frame) = pmm.alloc_frame_reclaim() else {
+        log_oom_fault(pid, page);
+        return false;
+    };
+    unsafe {
+        core::ptr::write_bytes(
+            crate::memory::vmm::phys_to_virt(frame.as_usize()) as *mut u8,
+            0,
+            USER_PAGE_SIZE,
+        );
+    }
+
+    let mut installed_fresh = false;
+    let ok = with_current_process_mut(|process| {
+        let Some(vma) = covers_page(&process.lazy_vmas, page) else {
+            return false;
+        };
+        if !matches!(vma.backing, LazyBacking::Anon)
+            || (enforce_vma_present && !vma.present)
+            || (want_write && !vma.writable)
+            || (want_exec && !vma.executable)
+        {
+            return false;
+        }
+        let mut flags = PageFlags::empty();
+        if vma.writable {
+            flags |= PageFlags::WRITABLE;
+        }
+        if !vma.executable {
+            flags |= PageFlags::NO_EXECUTE;
+        }
+        let Some(mut space) = process.address_space_mut() else {
+            return false;
+        };
+        if space
+            .translate_user_page(VirtualAddress(page))
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            return true;
+        }
+        if space
+            .map_user_page_with_frame(VirtualAddress(page), frame, flags)
+            .is_ok()
+        {
+            installed_fresh = true;
+            true
+        } else {
+            false
+        }
+    })
+    .unwrap_or(false);
+
+    if !installed_fresh {
+        pmm.free_frame(frame);
+        if !ok {
+            log_oom_fault(pid, page);
+        }
+    }
+    ok
+}
+
 fn fault_page_into_current(page: usize, want_write: bool, want_exec: bool) -> bool {
     fault_page_into_current_inner(page, true, want_write, want_exec)
 }
 
-/// Handle a user-mode page fault when `cr2` lies inside a lazy file VMA.
+/// Handle a user-mode page fault when `cr2` lies inside a lazy VMA.
 pub fn try_handle_page_fault(cr2: u64, err_code: u64) -> bool {
     let present = (err_code & (1 << 0)) != 0;
     let write = (err_code & (1 << 1)) != 0;
@@ -298,137 +511,38 @@ pub(crate) fn map_current_lazy_file(
     let retained_fd = Arc::new(LazyVfsFd(vfs_fd));
     let mut retired = RetiredLazy::default();
     let res = with_current_process_mut(|process| {
-        if process.is_kernel || length == 0 || (fixed && requested_addr == 0) {
-            return Err(ProcessError::InvalidMemoryRange);
-        }
-        let map_length = length
-            .checked_add(USER_PAGE_SIZE - 1)
-            .map(|value| value & !(USER_PAGE_SIZE - 1))
-            .ok_or(ProcessError::InvalidMemoryRange)?;
-        let mut start = if requested_addr == 0 {
-            process.next_mmap_addr
-        } else {
-            if requested_addr & (USER_PAGE_SIZE - 1) != 0 {
-                return Err(ProcessError::InvalidMemoryRange);
-            }
-            requested_addr
-        };
-        let mut end = start
-            .checked_add(map_length)
-            .ok_or(ProcessError::InvalidMemoryRange)?;
-        if start < USER_MMAP_BASE || end > USER_MMAP_END {
-            return Err(ProcessError::InvalidMemoryRange);
-        }
-
-        if fixed {
-            for (&usable, &len) in &process.guard_regions {
-                let reservation_start = usable - USER_PAGE_SIZE;
-                let reservation_end = usable + len + USER_PAGE_SIZE;
-                if start < reservation_end && end > reservation_start {
-                    return Err(ProcessError::InvalidMemoryRange);
-                }
-            }
-            for page in (start..end).step_by(USER_PAGE_SIZE) {
-                if process.shared_pages.contains_key(&page) {
-                    return Err(ProcessError::AddressInUse);
-                }
-            }
-            trim_range(
-                &mut process.lazy_vmas,
-                &mut process.cached_pages,
-                start,
-                end,
-                &mut retired,
-            );
-            let mut space = process
-                .address_space
-                .as_ref()
-                .ok_or(ProcessError::NoAddressSpace)?
-                .lock();
-            for page in (start..end).step_by(USER_PAGE_SIZE) {
-                let _ = space.unmap_user_page(VirtualAddress(page));
-            }
-        } else {
-            let space = process
-                .address_space
-                .as_ref()
-                .ok_or(ProcessError::NoAddressSpace)?
-                .lock();
-            if requested_addr == 0 {
-                loop {
-                    let mut conflict = None;
-                    for (&usable, &len) in &process.guard_regions {
-                        let reservation_start = usable - USER_PAGE_SIZE;
-                        let reservation_end = usable + len + USER_PAGE_SIZE;
-                        if start < reservation_end && end > reservation_start {
-                            conflict = Some(reservation_end);
-                            break;
-                        }
-                    }
-                    if conflict.is_none() {
-                        conflict = first_conflict_end(&process.lazy_vmas, start, end);
-                    }
-                    if conflict.is_none() {
-                        let mut page = start;
-                        while page < end {
-                            match space.translate_user_page(VirtualAddress(page)) {
-                                Ok(None) => page += USER_PAGE_SIZE,
-                                Ok(Some(_)) => {
-                                    conflict = Some(page + USER_PAGE_SIZE);
-                                    break;
-                                }
-                                Err(_) => return Err(ProcessError::InvalidMemoryRange),
-                            }
-                        }
-                    }
-                    let Some(next_start) = conflict else {
-                        break;
-                    };
-                    start = next_start;
-                    end = start
-                        .checked_add(map_length)
-                        .ok_or(ProcessError::InvalidMemoryRange)?;
-                    if end > USER_MMAP_END {
-                        return Err(ProcessError::OutOfMemory);
-                    }
-                }
-            } else {
-                for (&usable, &len) in &process.guard_regions {
-                    let reservation_start = usable - USER_PAGE_SIZE;
-                    let reservation_end = usable + len + USER_PAGE_SIZE;
-                    if start < reservation_end && end > reservation_start {
-                        return Err(ProcessError::AddressInUse);
-                    }
-                }
-                if first_conflict_end(&process.lazy_vmas, start, end).is_some() {
-                    return Err(ProcessError::AddressInUse);
-                }
-                for page in (start..end).step_by(USER_PAGE_SIZE) {
-                    match space.translate_user_page(VirtualAddress(page)) {
-                        Ok(None) => {}
-                        Ok(Some(_)) => return Err(ProcessError::AddressInUse),
-                        Err(_) => return Err(ProcessError::InvalidMemoryRange),
-                    }
-                }
-            }
-        }
-
-        if !fixed && requested_addr == 0 {
-            process.next_mmap_addr = process.next_mmap_addr.max(end);
-        }
-        process.lazy_vmas.push(LazyFileVma {
-            start,
-            end,
+        let (start, end) = process.prepare_mmap_slot(
+            requested_addr,
+            length,
+            false,
+            fixed,
+            &mut retired,
+        )?;
+        let mut backing = LazyFileSpec {
             vfs_fd: retained_fd,
             file_offset,
             file_size,
             backend_ptr,
             file_id,
+            shared,
+        };
+        let vma = LazyVma {
+            start,
+            end,
             writable: false,
             executable,
             present,
-            shared,
-        });
+            backing: LazyBacking::File(backing),
+        };
+        if process.lazy_vmas.try_reserve(1).is_err() {
+            backing = match vma.backing {
+                LazyBacking::File(s) => s,
+                LazyBacking::Anon => unreachable!(),
+            };
+            retired.vfs_fds.push(backing.vfs_fd);
+            return Err(ProcessError::OutOfMemory);
+        }
+        process.lazy_vmas.push(vma);
         Ok(start)
     });
     drop(retired);
@@ -452,15 +566,18 @@ pub(crate) fn protect_current_range(
     present: bool,
 ) -> Result<(), ProcessError> {
     let end = vm_range_bounds(start, length, USER_PAGE_SIZE)?;
-    // Materialize any lazy pages in range outside Process locks first.
+    // Materialize only overlapping file-backed lazy VMAs outside Process locks.
     let plan: Vec<(usize, bool)> = with_current_process(|process| {
         let mut out = Vec::new();
         for page in (start..end).step_by(USER_PAGE_SIZE) {
             if let Some(vma) = covers_page(&process.lazy_vmas, page) {
-                if vma.shared && writable {
+                if vma.is_shared_file() && writable {
                     return Err(ProcessError::InvalidMemoryRange);
                 }
-                out.push((page, vma.executable));
+                if matches!(vma.backing, LazyBacking::File(_)) {
+                    out.try_reserve(1).map_err(|_| ProcessError::OutOfMemory)?;
+                    out.push((page, vma.executable));
+                }
             }
         }
         Ok(out)
@@ -484,14 +601,14 @@ pub(crate) fn protect_current_range(
     let res = with_current_process_mut(|process| {
         if writable {
             for (page, _) in &plan {
-                if covers_page(&process.lazy_vmas, *page).is_some_and(|v| v.shared) {
+                if covers_page(&process.lazy_vmas, *page).is_some_and(LazyVma::is_shared_file) {
                     return Err(ProcessError::InvalidMemoryRange);
                 }
             }
             // CoW-break any page-cache-backed pages before marking WRITABLE so
             // writes never mutate shared cache frames.
-            for page in (start..end).step_by(USER_PAGE_SIZE) {
-                if let Some(shared_frame) = process.cached_pages.remove(&page) {
+            for (page, _) in &plan {
+                if let Some(shared_frame) = process.cached_pages.remove(page) {
                     let mut buf = [0u8; USER_PAGE_SIZE];
                     unsafe {
                         core::ptr::copy_nonoverlapping(
@@ -506,15 +623,15 @@ pub(crate) fn protect_current_range(
                             .as_ref()
                             .ok_or(ProcessError::NoAddressSpace)?
                             .lock();
-                        let _ = space.unmap_user_page(VirtualAddress(page));
+                        let _ = space.unmap_user_page(VirtualAddress(*page));
                         if space
-                            .map_user_page(VirtualAddress(page), PageFlags::NO_EXECUTE)
+                            .map_user_page(VirtualAddress(*page), PageFlags::NO_EXECUTE)
                             .is_err()
                         {
                             Err(ProcessError::OutOfMemory)
                         } else {
                             if let Ok(Some(priv_frame)) =
-                                space.translate_user_page(VirtualAddress(page))
+                                space.translate_user_page(VirtualAddress(*page))
                             {
                                 unsafe {
                                     core::ptr::copy_nonoverlapping(
@@ -529,19 +646,36 @@ pub(crate) fn protect_current_range(
                         }
                     };
                     if let Err(err) = map_res {
-                        process.cached_pages.insert(page, shared_frame);
+                        process.cached_pages.insert(*page, shared_frame);
                         return Err(err);
                     }
                     retired.frames.push(shared_frame);
                 }
             }
-            trim_range(
-                &mut process.lazy_vmas,
-                &mut process.cached_pages,
-                start,
-                end,
-                &mut retired,
-            );
+            // Retire only materialized file VMAs on writable transition; leave Anon VMAs intact.
+            let mut file_ranges = core::mem::take(&mut process.lazy_vmas);
+            let old = core::mem::take(&mut file_ranges);
+            for vma in old {
+                if !matches!(vma.backing, LazyBacking::File(_))
+                    || vma.end <= start
+                    || vma.start >= end
+                {
+                    file_ranges.push(vma);
+                    continue;
+                }
+                if vma.start < start {
+                    let mut left = vma.clone();
+                    left.end = start;
+                    file_ranges.push(left);
+                }
+                if vma.end > end {
+                    let mut right = vma.clone();
+                    right.retarget_start(end);
+                    file_ranges.push(right);
+                }
+                vma.retire_into(&mut retired);
+            }
+            process.lazy_vmas = file_ranges;
         }
         process.protect_range(start, length, writable, executable, present)
     });

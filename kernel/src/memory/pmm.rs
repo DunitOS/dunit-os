@@ -36,6 +36,7 @@ struct FramePool {
     bitmap: &'static mut [u8],
     usable_frames: usize,
     free_frames: usize,
+    next_hint: usize,
 }
 impl FramePool {
     fn mark_free(&mut self, index: usize) -> bool {
@@ -45,6 +46,16 @@ impl FramePool {
             return false;
         }
         *byte &= !mask;
+        true
+    }
+
+    fn mark_used(&mut self, index: usize) -> bool {
+        let mask = 1u8 << (index % 8);
+        let byte = &mut self.bitmap[index / 8];
+        if *byte & mask != 0 {
+            return false;
+        }
+        *byte |= mask;
         true
     }
 }
@@ -79,6 +90,7 @@ impl PhysicalMemoryManager {
                 bitmap,
                 usable_frames: total_frames,
                 free_frames: total_frames,
+                next_hint: 0,
             }),
             total_frames,
             base_addr: memory_start,
@@ -90,6 +102,24 @@ impl PhysicalMemoryManager {
         pool.bitmap.fill(0xff);
         pool.usable_frames = 0;
         pool.free_frames = 0;
+        pool.next_hint = 0;
+    }
+
+    fn mark_range_used_in_pool(&self, phys_start: usize, frame_count: usize) {
+        let Some(offset) = phys_start.checked_sub(self.base_addr) else {
+            return;
+        };
+        let first = offset / PAGE_SIZE;
+        let last = first.saturating_add(frame_count).min(self.total_frames);
+        let mut pool = self.pool.lock();
+        let mut newly_used = 0usize;
+        for index in first..last {
+            if pool.mark_used(index) {
+                newly_used += 1;
+            }
+        }
+        pool.usable_frames = pool.usable_frames.saturating_sub(newly_used);
+        pool.free_frames = pool.free_frames.saturating_sub(newly_used);
     }
 
     /// Makes only complete pages inside a usable memory-map region allocatable.
@@ -120,29 +150,92 @@ impl PhysicalMemoryManager {
 
     pub fn alloc_frame(&self) -> Option<PhysicalAddress> {
         let mut pool = self.pool.lock();
-        let byte_index = pool.bitmap.iter().position(|byte| *byte != 0xff)?;
+        if pool.free_frames == 0 || pool.bitmap.is_empty() {
+            return None;
+        }
+        let len = pool.bitmap.len();
+        let start = pool.next_hint.min(len - 1);
+        let byte_index = pool.bitmap[start..]
+            .iter()
+            .position(|b| *b != 0xff)
+            .map(|off| start + off)
+            .or_else(|| pool.bitmap[..start].iter().position(|b| *b != 0xff))?;
         let bit = (!pool.bitmap[byte_index]).trailing_zeros() as usize;
         let index = byte_index * 8 + bit;
         debug_assert!(index < self.total_frames);
         pool.bitmap[byte_index] |= 1 << bit;
         pool.free_frames -= 1;
+        pool.next_hint = byte_index;
         Some(PhysicalAddress(self.base_addr + index * PAGE_SIZE))
+    }
+
+    /// Allocates one frame strictly below `max_phys_end` (exclusive).
+    pub fn alloc_frame_below(&self, max_phys_end: usize) -> Option<PhysicalAddress> {
+        if max_phys_end <= self.base_addr {
+            return None;
+        }
+        let limit_frames = ((max_phys_end - self.base_addr) / PAGE_SIZE).min(self.total_frames);
+        if limit_frames == 0 {
+            return None;
+        }
+        let limit_bytes = limit_frames.div_ceil(8);
+        let mut pool = self.pool.lock();
+        if pool.free_frames == 0 {
+            return None;
+        }
+        for (byte_index, byte) in pool.bitmap[..limit_bytes].iter().enumerate() {
+            if *byte != 0xff {
+                let bit = (!*byte).trailing_zeros() as usize;
+                let index = byte_index * 8 + bit;
+                if index < limit_frames {
+                    pool.bitmap[byte_index] |= 1 << bit;
+                    pool.free_frames -= 1;
+                    return Some(PhysicalAddress(self.base_addr + index * PAGE_SIZE));
+                }
+            }
+        }
+        None
+    }
+
+    /// Allocates a frame, shrinking unpinned page-cache entries if PMM is empty.
+    pub fn alloc_frame_reclaim(&self) -> Option<PhysicalAddress> {
+        if let Some(frame) = self.alloc_frame() {
+            return Some(frame);
+        }
+        for _ in 0..8 {
+            if crate::fs::page_cache::shrink_frames(64) == 0 {
+                break;
+            }
+            if let Some(frame) = self.alloc_frame() {
+                return Some(frame);
+            }
+        }
+        None
     }
 
     /// First-fit contiguous run; scan and reservation form one transaction.
     pub fn alloc_contiguous(&self, count: usize) -> Option<PhysicalAddress> {
+        self.alloc_contiguous_below(count, usize::MAX)
+    }
+
+    /// First-fit contiguous run whose physical end stays `<= max_phys_end`.
+    pub fn alloc_contiguous_below(&self, count: usize, max_phys_end: usize) -> Option<PhysicalAddress> {
         if count == 0 || count > self.total_frames {
             return None;
         }
-        if count == 1 {
+        if count == 1 && max_phys_end == usize::MAX {
             return self.alloc_frame();
         } // no lock held on this path
+        if max_phys_end <= self.base_addr {
+            return None;
+        }
+        let limit_frames = ((max_phys_end - self.base_addr) / PAGE_SIZE).min(self.total_frames);
         let mut pool = self.pool.lock();
-        if count > pool.free_frames {
+        if count > pool.free_frames || count > limit_frames {
             return None;
         }
         let mut run = 0;
-        for index in 0..self.total_frames {
+        for index in 0..limit_frames {
             if pool.bitmap[index / 8] & (1 << (index % 8)) == 0 {
                 run += 1;
                 if run == count {
@@ -155,6 +248,22 @@ impl PhysicalMemoryManager {
                 }
             } else {
                 run = 0;
+            }
+        }
+        None
+    }
+
+    /// Allocates a contiguous run, shrinking unpinned page-cache entries if needed.
+    pub fn alloc_contiguous_reclaim(&self, count: usize) -> Option<PhysicalAddress> {
+        if let Some(frame) = self.alloc_contiguous(count) {
+            return Some(frame);
+        }
+        for _ in 0..16 {
+            if crate::fs::page_cache::shrink_frames(64) == 0 {
+                break;
+            }
+            if let Some(frame) = self.alloc_contiguous(count) {
+                return Some(frame);
             }
         }
         None
@@ -175,6 +284,7 @@ impl PhysicalMemoryManager {
         let mut pool = self.pool.lock();
         if pool.mark_free(index) {
             pool.free_frames += 1;
+            pool.next_hint = pool.next_hint.min(index / 8);
         }
     }
 
@@ -260,6 +370,32 @@ fn usable_pool_bounds(regions: &[MemRegion]) -> Option<(usize, usize)> {
     (first < last).then_some((first, last))
 }
 
+fn select_dynamic_bitmap_region(
+    regions: &[MemRegion],
+    pool_start: usize,
+    pool_end: usize,
+    bitmap_pages: usize,
+) -> Option<(usize, usize)> {
+    let needed_bytes = bitmap_pages.checked_mul(PAGE_SIZE)?;
+    for min_base in [0x10_0000usize, PAGE_SIZE] {
+        for region in regions {
+            if region.region_type != MEMMAP_USABLE || region.length < needed_bytes as u64 {
+                continue;
+            }
+            let r_start = (region.base as usize)
+                .saturating_add(PAGE_SIZE - 1)
+                & !(PAGE_SIZE - 1);
+            let r_end = (region.base as usize).saturating_add(region.length as usize) & !(PAGE_SIZE - 1);
+            let start = r_start.max(pool_start).max(min_base);
+            let end = r_end.min(pool_end);
+            if end >= start && end - start >= needed_bytes {
+                return Some((start, bitmap_pages));
+            }
+        }
+    }
+    None
+}
+
 pub fn init() -> bool {
     let _init = PMM_INIT.lock();
     if PMM_INSTANCE.is_initialized() {
@@ -298,17 +434,28 @@ pub fn init() -> bool {
     let total_frames = pool_size / PAGE_SIZE;
     let bitmap_size = (total_frames + 7) / 8;
 
-    if bitmap_size > BITMAP_BYTES {
-        serial_write("[PMM] FAIL\r\n");
-        return false;
-    }
-
-    // Take the single mutable slice out of the static bitmap storage. `init`
-    // runs once at boot before the PMM is published, so this is the only live
-    // mutable borrow of PMM_BITMAP for the whole program.
-    let bitmap = unsafe {
-        let base = PMM_BITMAP.0.get() as *mut u8;
-        core::slice::from_raw_parts_mut(base, bitmap_size)
+    let mut reserved_bitmap: Option<(usize, usize)> = None;
+    let bitmap = if bitmap_size <= BITMAP_BYTES {
+        // Static backing fits spans <= 2 GiB with zero dynamic footprint.
+        unsafe {
+            let base = PMM_BITMAP.0.get() as *mut u8;
+            core::slice::from_raw_parts_mut(base, bitmap_size)
+        }
+    } else {
+        if crate::memory::vmm::get_hhdm_offset() == 0 {
+            serial_write("[PMM] FAIL\r\n");
+            return false;
+        }
+        let bitmap_pages = bitmap_size.div_ceil(PAGE_SIZE);
+        let Some((bitmap_phys, pages)) =
+            select_dynamic_bitmap_region(regions, pool_start, pool_end, bitmap_pages)
+        else {
+            serial_write("[PMM] FAIL: no region for bitmap\r\n");
+            return false;
+        };
+        reserved_bitmap = Some((bitmap_phys, pages));
+        let bitmap_virt = crate::memory::vmm::phys_to_virt(bitmap_phys) as *mut u8;
+        unsafe { core::slice::from_raw_parts_mut(bitmap_virt, bitmap_size) }
     };
 
     serial_write("[PMM] pool ready\r\n");
@@ -321,6 +468,9 @@ pub fn init() -> bool {
         if region.region_type == MEMMAP_USABLE {
             pmm.mark_region_free_in_pool(region.base, region.length);
         }
+    }
+    if let Some((bitmap_phys, pages)) = reserved_bitmap {
+        pmm.mark_range_used_in_pool(bitmap_phys, pages);
     }
 
     if pmm.available_memory() == 0 {

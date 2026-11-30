@@ -56,7 +56,11 @@ pub(crate) fn copy_buffer_from_user(ptr: *const u8, len: usize) -> Result<Vec<u8
     validate_user_range(ptr as u64, len)?;
     // Allocate and initialize before pinning a mapping. The callback only
     // overwrites initialized kernel bytes and cannot grow or drop this Vec.
-    let mut out = alloc::vec![0u8; len];
+    let mut out = Vec::new();
+    if out.try_reserve_exact(len).is_err() {
+        return Err(crate::syscall::ENOMEM);
+    }
+    out.resize(len, 0);
     let mut offset = 0;
     while offset < len {
         let address = ptr as u64 + offset as u64;

@@ -117,7 +117,7 @@ pub(super) struct VmResources {
     owned: Vec<u64>,
     handles: Vec<HandleObject>,
     cached_pages: BTreeMap<usize, PhysicalAddress>,
-    lazy_vmas: Vec<lazy_vma::LazyFileVma>,
+    lazy_vmas: Vec<lazy_vma::LazyVma>,
     retired_lazy: lazy_vma::RetiredLazy,
 }
 impl Drop for VmResources {

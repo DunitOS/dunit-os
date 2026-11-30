@@ -176,7 +176,7 @@ struct HeapRegion {
 impl HeapRegion {
     fn acquire(min_bytes: usize) -> Option<Self> {
         let size = align_up_checked(min_bytes.max(HEAP_GROW_CHUNK), PAGE_SIZE)?;
-        let physical = crate::memory::pmm::get_pmm()?.alloc_contiguous(size / PAGE_SIZE)?;
+        let physical = crate::memory::pmm::get_pmm()?.alloc_contiguous_reclaim(size / PAGE_SIZE)?;
         let virtual_start = crate::memory::vmm::phys_to_virt(physical.as_usize());
         let region = Self { physical, virtual_start, size };
         if virtual_start == 0 {

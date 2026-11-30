@@ -94,6 +94,46 @@ pub(crate) fn stats() -> CacheStats {
     }
 }
 
+/// Shrinks up to `target` unpinned (`cache_held && map_refs == 0`) cached frames
+/// using stack storage only so PMM/allocator OOM paths never recurse into heap.
+pub(crate) fn shrink_frames(target: usize) -> usize {
+    const MAX_BATCH: usize = 64;
+    let mut batch = [PhysicalAddress(0); MAX_BATCH];
+    let mut count = 0usize;
+    let limit = target.min(MAX_BATCH);
+    if limit == 0 {
+        return 0;
+    }
+    {
+        let mut cache = PAGE_CACHE.lock();
+        while count < limit {
+            let victim = cache
+                .frames
+                .iter()
+                .filter(|(_, e)| e.cache_held && e.map_refs == 0)
+                .min_by_key(|(_, e)| e.stamp)
+                .map(|(&addr, e)| (addr, e.active_key));
+            let Some((addr, active_key)) = victim else {
+                break;
+            };
+            if let Some(key) = active_key {
+                cache.active.remove(&key);
+            }
+            cache.frames.remove(&addr);
+            batch[count] = PhysicalAddress(addr);
+            count += 1;
+        }
+    }
+    if count > 0 {
+        if let Some(pmm) = get_pmm() {
+            for &frame in &batch[..count] {
+                pmm.free_frame(frame);
+            }
+        }
+    }
+    count
+}
+
 /// Look up a cached 4 KiB page or populate it using `fill` outside any cache lock.
 /// Increments `map_refs` for the returned `PhysicalAddress`; the caller owns that
 /// reference until calling [`release_frame`].
@@ -118,7 +158,7 @@ pub(crate) fn get_or_populate(
     fill(&mut page_bytes)?;
 
     let pmm = get_pmm().ok_or(-12)?; // ENOMEM
-    let frame = pmm.alloc_frame().ok_or(-12)?;
+    let frame = pmm.alloc_frame_reclaim().ok_or(-12)?;
     unsafe {
         core::ptr::copy_nonoverlapping(
             page_bytes.as_ptr(),

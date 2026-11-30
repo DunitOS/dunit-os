@@ -139,7 +139,11 @@ fn read(handle: u64, ptr: u64, len: u64, offset: u64, rights: u64) -> Result<i64
         return Ok(0);
     }
     validate_user_mapping(ptr, len as usize, true)?;
-    let mut bytes = alloc::vec![0;len as usize];
+    let mut bytes = alloc::vec::Vec::new();
+    if bytes.try_reserve_exact(len as usize).is_err() {
+        return Err(crate::syscall::ENOMEM);
+    }
+    bytes.resize(len as usize, 0);
     let n = file
         .read_at(offset, &mut bytes)
         .map_err(vfs_error_to_errno)?;
