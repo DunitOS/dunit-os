@@ -73,8 +73,17 @@ mod process {
         }
         fn add_pending_signal(&mut self,value:u64) { self.signals=self.signals.saturating_add(value); }
     }
-    #[derive(Clone,Copy)] pub enum ProcessState { Prepared,Ready,Running,Blocked,Dead,Reaped }
-    pub struct ProcessRecord {pid:ProcessId,state:ProcessState,process:Option<std::sync::Arc<crate::sync::IrqSafeSpinLock<Process>>>}
+    #[derive(Clone,Copy,PartialEq,Eq)] pub enum ProcessState { Prepared,Ready,Running,Blocked,Dead,Reaped }
+    #[path=@STATE@] mod execution_state;
+    pub struct ProcessRecord {
+        pid:ProcessId,state:ProcessState,process:Option<registry::Task>,
+        execution:execution_state::State,status:Option<i32>,
+    }
+    impl ProcessRecord {
+        fn new(pid:ProcessId,state:ProcessState,process:Option<registry::Task>)->Self {
+            Self{pid,state,process,execution:execution_state::State::default(),status:None}
+        }
+    }
     // This fixture exercises access/futex scopes, not dispatch/teardown.
     mod execution { pub fn group_entered(_: &[super::ProcessRecord],_:super::ProcessId)->bool { false } }
     #[path=@REGISTRY@] pub mod registry;
@@ -95,11 +104,11 @@ mod process {
             Arc::new(crate::sync::IrqSafeSpinLock::new(Process {pid:4,cwd:String::new(),
                 cap:Arc::new(4),pending:false,signals:0,retired:Vec::new()}))
         }
-        registry::table().push(ProcessRecord {pid:ProcessId(4),state:ProcessState::Ready,process:Some(object())});
+        registry::table().push(ProcessRecord::new(ProcessId(4),ProcessState::Ready,Some(object())));
         let pin=registry::task(ProcessId(4)).unwrap();let weak=Arc::downgrade(&pin);
         let retired={registry::table().pop().unwrap()};
         assert_eq!(registry::validate(ProcessId(4),&pin),Err(ProcessError::NoSuchProcess));
-        registry::table().push(ProcessRecord {pid:ProcessId(4),state:ProcessState::Ready,process:Some(object())});
+        registry::table().push(ProcessRecord::new(ProcessId(4),ProcessState::Ready,Some(object())));
         assert_eq!(registry::validate(ProcessId(4),&pin),Err(ProcessError::ProcessNotPrepared));
         drop(retired);assert!(weak.upgrade().is_some());drop(pin);assert!(weak.upgrade().is_none());
         assert_eq!(DROPS.load(Ordering::SeqCst),1);
@@ -128,7 +137,7 @@ mod process {
         while !entered.load(Ordering::SeqCst) {std::thread::yield_now();}
         let retired={registry::table().pop().unwrap()};drop(retired);
         assert!(weak.upgrade().is_some());assert_eq!(DROPS.load(Ordering::SeqCst),1);
-        registry::table().push(ProcessRecord {pid:ProcessId(4),state:ProcessState::Ready,process:Some(object())});
+        registry::table().push(ProcessRecord::new(ProcessId(4),ProcessState::Ready,Some(object())));
         with_process_mut(ProcessId(4),|p| {p.signals=100;Ok(())}).unwrap();
         finish.store(true,Ordering::SeqCst);assert_eq!(worker.join().unwrap(),8002);
         assert!(weak.upgrade().is_none());assert_eq!(DROPS.load(Ordering::SeqCst),2);
@@ -140,7 +149,7 @@ mod process {
         let waiter=std::thread::spawn(||with_process_mut(ProcessId(4),|p| {p.signals=999;Ok(())}));
         while Arc::strong_count(&pin)<3 {std::thread::yield_now();}
         let retired={registry::table().pop().unwrap()};
-        registry::table().push(ProcessRecord {pid:ProcessId(4),state:ProcessState::Ready,process:Some(object())});
+        registry::table().push(ProcessRecord::new(ProcessId(4),ProcessState::Ready,Some(object())));
         drop(retired);drop(guard);
         assert_eq!(waiter.join().unwrap(),Err(ProcessError::ProcessNotPrepared));
         assert_eq!(current_access::with_process(ProcessId(4),|p|p.signals),Ok(0));
@@ -189,9 +198,9 @@ mod process {
         assert_eq!(current_access::with_current_process(|p|p.pending),Some(false));
     }
     pub fn init() {
-        for n in 1..=2 { process_table().push(ProcessRecord {pid:ProcessId(n),state:ProcessState::Ready,process:Some(std::sync::Arc::new(crate::sync::IrqSafeSpinLock::new(Process {
-            pid:n,cwd:format!("task{n}"),cap:std::sync::Arc::new(n),pending:false,signals:0,retired:Vec::new() })))}); }
-        process_table().push(ProcessRecord {pid:ProcessId(3),state:ProcessState::Prepared,process:None});
+        for n in 1..=2 { process_table().push(ProcessRecord::new(ProcessId(n),ProcessState::Ready,Some(std::sync::Arc::new(crate::sync::IrqSafeSpinLock::new(Process {
+            pid:n,cwd:format!("task{n}"),cap:std::sync::Arc::new(n),pending:false,signals:0,retired:Vec::new() }))))); }
+        process_table().push(ProcessRecord::new(ProcessId(3),ProcessState::Prepared,None));
     }
     pub fn read_missing(read: impl for<'a> FnOnce(&'a Process)->u64)->Result<u64,ProcessError> {
         current_access::with_process(ProcessId(99),read)
@@ -203,7 +212,7 @@ fn main() {
 process::init();
 @BODY@
 }
-'''.replace('@SYNC@', json.dumps(str(ROOT / 'kernel/src/sync.rs'))).replace('@REGISTRY@', json.dumps(str(ROOT / 'kernel/src/process/registry.rs'))).replace('@ACCESS@', json.dumps(str(ROOT / 'kernel/src/process/current_access.rs'))).replace('@PREDICATES@', '\n'.join(predicates)).replace('@BODY@', body)
+'''.replace('@SYNC@', json.dumps(str(ROOT / 'kernel/src/sync.rs'))).replace('@REGISTRY@', json.dumps(str(ROOT / 'kernel/src/process/registry.rs'))).replace('@STATE@', json.dumps(str(ROOT / 'kernel/src/process/execution_state.rs'))).replace('@ACCESS@', json.dumps(str(ROOT / 'kernel/src/process/current_access.rs'))).replace('@PREDICATES@', '\n'.join(predicates)).replace('@BODY@', body)
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'access.rs'
             path.write_text(source)

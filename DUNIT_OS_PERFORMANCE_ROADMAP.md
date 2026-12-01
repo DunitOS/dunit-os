@@ -418,12 +418,17 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   sibling. This removes the inverse of thread → shared signal state.
   The native signal suite masks the owner, delivers to the sibling and checks
   the handler runs on that thread.
+- [x] Let task and registry guards manage their own IRQ state during lookup
+  and revalidation. A contended task acquisition can now keep IRQs enabled
+  up to the successful lock attempt. Host access and retirement tests and
+  the 2/4/8-vCPU KVM execution matrix cover the changed scopes.
 
 Remaining gates, in order:
 
 - [ ] Bound end-to-end IRQ-off syscall/frame-present work and complete remaining
-  driver/heap edges. Interruptible handler entry alone does not bound every
-  IRQ-safe critical section.
+  driver/heap edges. The present probe measures Rust guards. Assembly syscall
+  entry/return timing, VFS backend I/O under IRQ-safe guards, and heap
+  free-list search and growth still need bounds.
 - [x] Verify stop acknowledgement and deferred group finalization. The native
   execution matrix stops live AP siblings and cancels a sibling parked in
   `Sleep`, covering joinable and detached records. Waitable exit follows the

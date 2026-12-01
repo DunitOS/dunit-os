@@ -1,6 +1,6 @@
 //! Registry membership and task data have separate ownership/exclusion.
 use super::{Process, ProcessError, ProcessId, ProcessRecord};
-use crate::sync::{InterruptGuard, IrqSafeSpinLock, IrqSafeSpinLockGuard};
+use crate::sync::{IrqSafeSpinLock, IrqSafeSpinLockGuard};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -65,7 +65,6 @@ fn with_record_checked<R>(
     quiescent_group: bool,
     update: impl for<'a, 'b> FnOnce(&'a mut Process, &'b mut ProcessRecord) -> Result<R, ProcessError>,
 ) -> Result<R, ProcessError> {
-    let _irq = InterruptGuard::new();
     let task = task(pid)?;
     let mut process = task.lock();
     let mut records = table();
