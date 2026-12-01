@@ -38,3 +38,18 @@ client redraw time spent awaiting FrameDone was 94–97%. Queue residence,
 scheduler, client and compositor counters are independent aggregates.
 The host stream timer includes QMP injection and serial polling. Physical
 scanout, exclusive CPU time and cross-stage per-event correlation are unmeasured.
+
+## IPC wake selection
+
+Publishing IPC readiness scans the task wait queue once. It wakes direct IPC
+waiters and scoped wait sets observing the target inbox. Scoped waits for
+unrelated inboxes, timers, pipes and children stay parked. Persistent sets and
+scoped waits on wait-set descriptors retain conservative wakeups because their
+readiness can depend on another registration. Publication still advances the
+checkpoint during the check/register gap.
+
+On 1 and 4 KVM vCPUs the native wait-set, epoll, IPC latency and FD-transfer
+contracts all passed, including descriptor exhaustion rollback and retry.
+The host wait-queue test selects three matching registrations and leaves the
+two unrelated scoped waiters parked. The host syscall and parking regressions
+also passed, including 8,000 forced check/register races.

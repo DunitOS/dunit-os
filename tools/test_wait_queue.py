@@ -82,7 +82,7 @@ mod process {
         let checkpoint = q.lock().checkpoint();
         q.lock().push(entry(1, WaitKey::Timer, Some(1)));
         q.lock().remove_entity(ProcessId(1)); // cached minimum is stale
-        q.lock().push(entry(2, WaitKey::WaitSet, Some(3)));
+        q.lock().push(entry(2, WaitKey::WaitSet { inbox: None, indirect: false }, Some(3)));
         assert_eq!(wake_due(&q, 2, |_, _| panic!("deadline fired early")), 0);
         assert!(!q.lock().changed(checkpoint));
         assert_eq!(wake_due(&q, 3, |e, _| {
@@ -92,6 +92,16 @@ mod process {
         assert_eq!(wake_due(&q, 5, |_, _| panic!("reentrant deadline fired early")), 0);
         assert_eq!(wake_due(&q, 6, |e, _| assert_eq!(e.entity, ProcessId(3))), 1);
         assert!(!q.lock().changed(checkpoint));
+        q.lock().push(entry(1, WaitKey::Ipc(ProcessId(7)), None));
+        q.lock().push(entry(2, WaitKey::WaitSet { inbox: Some(ProcessId(7)), indirect: false }, None));
+        q.lock().push(entry(3, WaitKey::WaitSet { inbox: Some(ProcessId(8)), indirect: false }, None));
+        q.lock().push(entry(4, WaitKey::WaitSet { inbox: None, indirect: false }, None));
+        q.lock().push(entry(5, WaitKey::WaitSet { inbox: None, indirect: true }, None));
+        let mut inbox_wakes = Vec::new();
+        assert_eq!(wake_matching(&q, |e| e.key.observes_ipc(ProcessId(7)), 0,
+            |e, _| inbox_wakes.push(e.entity.0)), 3);
+        assert_eq!(inbox_wakes, [1, 2, 5]);
+        assert_eq!(wake_matching(&q, |_| true, 0, |_, _| {}), 2);
         // Concurrent registration/selection uses real kernel SpinLock storage.
         let q = std::sync::Arc::new(SpinLock::new(WaitQueue::new()));
         let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -99,7 +109,7 @@ mod process {
             let q = q.clone(); let count = count.clone();
             std::thread::spawn(move || {
                 for _ in 0..1000 {
-                    q.lock().push(entry(n, WaitKey::WaitSet, None));
+                    q.lock().push(entry(n, WaitKey::WaitSet { inbox: None, indirect: false }, None));
                     wake_matching(&q, |_| true, 1, |_, _generation| {
                         count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     });

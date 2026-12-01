@@ -110,8 +110,15 @@ pub(crate) fn poll_block_current(
 pub(crate) fn wait_set_block_current(
     deadline_ns: u64,
     checkpoint: WaitCheckpoint,
+    ipc_owner: Option<ProcessId>,
+    indirect: bool,
 ) -> Result<(), ProcessError> {
-    readiness_block(deadline_ns, WaitKey::WaitSet, signal::BlockedWaitKind::WaitSet, checkpoint)
+    readiness_block(
+        deadline_ns,
+        WaitKey::WaitSet { inbox: ipc_owner, indirect },
+        signal::BlockedWaitKind::WaitSet,
+        checkpoint,
+    )
 }
 pub(crate) fn sigsuspend_block_current(checkpoint: WaitCheckpoint) -> Result<(), ProcessError> {
     capture_block(

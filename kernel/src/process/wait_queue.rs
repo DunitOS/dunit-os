@@ -18,7 +18,19 @@ pub(super) enum WaitKey {
     /// with readers still open.
     Pipe(u64),
     Poll,
-    WaitSet,
+    /// An explicit IPC interest observes the owner's inbox. A persistent wait
+    /// or a nested wait-set descriptor can also observe indirect readiness.
+    WaitSet { inbox: Option<ProcessId>, indirect: bool },
+}
+
+impl WaitKey {
+    pub(super) fn observes_ipc(&self, target: ProcessId) -> bool {
+        match self {
+            Self::Ipc(pid) => *pid == target,
+            Self::WaitSet { inbox, indirect } => *indirect || *inbox == Some(target),
+            Self::Timer | Self::Word { .. } | Self::Pipe(_) | Self::Poll => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

@@ -39,6 +39,9 @@ static OUTPUT_FAULT:AtomicBool=AtomicBool::new(false);
 static OUTPUT_BYTES_UNDER_IRQ:AtomicUsize=AtomicUsize::new(0);
 static FD_ID:AtomicU64=AtomicU64::new(1);
 static FD_LOOKUPS:AtomicUsize=AtomicUsize::new(0);
+static WAIT_SET_FD:AtomicBool=AtomicBool::new(false);
+static BLOCKED_INBOX:AtomicU64=AtomicU64::new(0);
+static BLOCKED_INDIRECT:AtomicBool=AtomicBool::new(false);
 static BAD_OUTPUT:AtomicU64=AtomicU64::new(0);
 static COPY_WRITES:AtomicUsize=AtomicUsize::new(0);
 static SEND_FAIL:AtomicBool=AtomicBool::new(false);
@@ -98,10 +101,12 @@ mod process {
         }
         pub fn handle_close(&mut self,_:u32)->Result<Option<ProcessId>,i64> {CLOSED.fetch_add(1,Ordering::SeqCst);Ok(None)}
     }
-    pub struct Fd {pub identity:u64}
+    pub enum FdTarget {Pipe, WaitSet {id:u64}}
+    pub struct Fd {pub identity:u64,pub target:FdTarget}
     pub fn get_fd(_:u32)->Option<Fd> {
         FD_LOOKUPS.fetch_add(1,Ordering::SeqCst);
-        Some(Fd{identity:FD_ID.load(Ordering::SeqCst)})
+        let target=if WAIT_SET_FD.load(Ordering::SeqCst) {FdTarget::WaitSet{id:1}} else {FdTarget::Pipe};
+        Some(Fd{identity:FD_ID.load(Ordering::SeqCst),target})
     }
     pub struct Status {pub kind:u32,pub code:i32}
     pub fn child_exit_snapshot(_:ProcessId)->Result<Option<Status>,i64> {Ok(None)}
@@ -114,7 +119,11 @@ mod process {
         if BLOCK_FAIL.load(Ordering::SeqCst) {Err(-5)} else {Ok(())}
     }
     pub fn poll_block_current(_:u64,c:u64)->Result<(),i64> {block(c)}
-    pub fn wait_set_block_current(_:u64,c:u64)->Result<(),i64> {block(c)}
+    pub fn wait_set_block_current(_:u64,c:u64,inbox:Option<ProcessId>,indirect:bool)->Result<(),i64> {
+        BLOCKED_INBOX.store(inbox.map_or(0,|pid|pid.0),Ordering::SeqCst);
+        BLOCKED_INDIRECT.store(indirect,Ordering::SeqCst);
+        block(c)
+    }
     pub fn wake_ipc_waiters(_:ProcessId) {assert_eq!(irq(),0);WAKES.fetch_add(1,Ordering::SeqCst);}
 }
 mod ipc {
@@ -235,6 +244,13 @@ mod syscall {
         assert_eq!(output,old_output);OUTPUT_FAULT.store(false,Ordering::SeqCst);
         READY.store(false,Ordering::SeqCst);BLOCK_FAIL.store(true,Ordering::SeqCst);
         assert_eq!(wait_set::wait(interests.as_ptr() as u64,64,output.as_mut_ptr() as u64,64,INFINITE,0),-5);
+        assert_eq!(BLOCKED_INBOX.load(Ordering::SeqCst),0);
+        assert!(!BLOCKED_INDIRECT.load(Ordering::SeqCst));
+        interests[..4].copy_from_slice(&IPC.to_le_bytes());
+        WAIT_SET_FD.store(true,Ordering::SeqCst);
+        assert_eq!(wait_set::wait(interests.as_ptr() as u64,2,output.as_mut_ptr() as u64,2,INFINITE,0),-5);
+        assert_eq!(BLOCKED_INBOX.load(Ordering::SeqCst),1);
+        assert!(BLOCKED_INDIRECT.load(Ordering::SeqCst));
         assert!(process::with_current_thread_mut(|t|t.wait_set.is_none()).unwrap());BLOCK_FAIL.store(false,Ordering::SeqCst);
         let input=[0u8;256];
         assert_eq!(attached_ipc::send(2,1,1,input.as_ptr() as u64,256,0),256);assert_eq!(WAKES.load(Ordering::SeqCst),1);

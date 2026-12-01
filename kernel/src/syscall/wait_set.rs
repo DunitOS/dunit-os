@@ -100,11 +100,14 @@ pub(super) fn wait(
     let checkpoint = crate::process::wait_checkpoint();
     let now = crate::clock::monotonic_ns();
     let mut wake_deadline = pending.deadline;
+    let mut ipc_owner = None;
+    let mut indirect = false;
     for (interest, identity) in &pending.interests {
         let mut data = 0;
         let events = match interest.kind {
             IPC => {
                 let pid = crate::process::with_current_process(|process| process.pid).unwrap();
+                ipc_owner = Some(pid);
                 if crate::ipc::get_ipc_manager()
                     .map(|ipc| ipc.has_messages(pid))
                     .unwrap_or(false)
@@ -116,6 +119,7 @@ pub(super) fn wait(
             }
             DESCRIPTOR => match crate::process::get_fd(interest.object as u32) {
                 Some(entry) if entry.identity == *identity => {
+                    indirect |= matches!(entry.target, crate::process::FdTarget::WaitSet { .. });
                     native_fd::readiness_for(&entry, interest.interest as u16) as u32
                 }
                 _ => HANGUP | ERROR,
@@ -161,7 +165,7 @@ pub(super) fn wait(
         };
     }
     crate::process::with_current_thread_mut(|thread| thread.wait_set = Some(pending)).unwrap();
-    match crate::process::wait_set_block_current(wake_deadline, checkpoint) {
+    match crate::process::wait_set_block_current(wake_deadline, checkpoint, ipc_owner, indirect) {
         Ok(()) => USER_CONTEXT_RETURN_MAGIC,
         Err(error) => {
             // Retire the heap snapshot after the task scope has ended, including
@@ -290,7 +294,9 @@ pub(super) fn poll_persistent(
         };
     }
 
-    match crate::process::wait_set_block_current(deadline_ns, checkpoint) {
+    // Persistent registrations may change while parked and may watch
+    // descriptors that reflect another wait-set's IPC readiness.
+    match crate::process::wait_set_block_current(deadline_ns, checkpoint, None, true) {
         Ok(()) => USER_CONTEXT_RETURN_MAGIC,
         Err(error) => {
             if error != crate::process::ProcessError::Interrupted {

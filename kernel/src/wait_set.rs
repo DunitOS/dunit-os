@@ -180,21 +180,19 @@ pub fn notify_pipe(id: u64, mask: u32) {
     }
 }
 
-pub fn notify_source(source: SourceKey) {
-    let mut wake = false;
-    {
-        let mut reg = REGISTRY.lock();
-        if let Some(targets) = reg.subscribers.get(&source).cloned() {
-            for (ws_id, key) in targets {
-                if reg.push_ready_if_armed(ws_id, key) {
-                    wake = true;
-                }
-            }
+fn publish_source(source: SourceKey) {
+    let mut reg = REGISTRY.lock();
+    if let Some(targets) = reg.subscribers.get(&source).cloned() {
+        for (ws_id, key) in targets {
+            reg.push_ready_if_armed(ws_id, key);
         }
     }
-    if wake {
-        process::wake_wait_set_waiters();
-    }
+}
+
+/// IPC registration can only name the owning process's inbox. The sender
+/// wakes that owner's wait registrations after publishing the ready hint.
+pub fn publish_ipc(owner: ProcessId) {
+    publish_source(SourceKey::Ipc(owner));
 }
 
 pub fn notify_poll_sources() {
@@ -230,7 +228,7 @@ pub fn notify_process_exits() {
             .collect()
     };
     for key in keys {
-        notify_source(key);
+        publish_source(key);
     }
 }
 

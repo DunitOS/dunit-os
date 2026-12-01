@@ -96,7 +96,7 @@ mod process {
             match key {
                 0=>parking::block_current(Some(ProcessId(1)),None,Some(checkpoint)),
                 1=>parking::poll_block_current(u64::MAX,checkpoint),
-                _=>parking::wait_set_block_current(u64::MAX,checkpoint),
+                _=>parking::wait_set_block_current(u64::MAX,checkpoint,None,false),
             }.unwrap();assert_eq!(state(),ProcessState::Ready);
         }
         // Force a remote producer into the check/register gap on every trial.

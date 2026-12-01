@@ -479,20 +479,19 @@ pub(super) fn cleanup_owned_threads(owner: ProcessId) -> Result<(), ProcessError
 }
 
 pub fn wake_ipc_waiters(pid: ProcessId) {
-    crate::wait_set::notify_source(crate::wait_set::SourceKey::Ipc(pid));
-    wake_wait_set_waiters();
-    wake_matching(&WAIT_QUEUE, |entry| entry.key == WaitKey::Ipc(pid), 0, wake_entry);
+    crate::wait_set::publish_ipc(pid);
+    wake_matching(&WAIT_QUEUE, |entry| entry.key.observes_ipc(pid), 0, wake_entry);
 }
 
 pub fn wake_poll_waiters() {
     crate::wait_set::notify_poll_sources();
-    wake_matching(&WAIT_QUEUE, |entry| matches!(entry.key, WaitKey::Poll | WaitKey::WaitSet), 0, wake_entry);
+    wake_matching(&WAIT_QUEUE, |entry| matches!(entry.key, WaitKey::Poll | WaitKey::WaitSet { .. }), 0, wake_entry);
 }
 /// Event-driven rescan of call-scoped sets. Unrelated producers may cause a
 /// spurious rescan; the original snapshot/deadline is preserved across restart.
 pub(crate) fn wake_wait_set_waiters() {
     crate::wait_set::notify_process_exits();
-    wake_matching(&WAIT_QUEUE, |entry| entry.key == WaitKey::WaitSet, 0, wake_entry);
+    wake_matching(&WAIT_QUEUE, |entry| matches!(entry.key, WaitKey::WaitSet { .. }), 0, wake_entry);
 }
 pub fn terminal_input_ready() -> bool {
     let Some(pid) = current_pid() else { return false; };
