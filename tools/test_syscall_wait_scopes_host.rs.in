@@ -43,6 +43,9 @@ static BAD_OUTPUT:AtomicU64=AtomicU64::new(0);
 static COPY_WRITES:AtomicUsize=AtomicUsize::new(0);
 static SEND_FAIL:AtomicBool=AtomicBool::new(false);
 static STALE_PACKET:AtomicBool=AtomicBool::new(false);
+static REJECT_TRANSFER:AtomicBool=AtomicBool::new(false);
+static TRANSFER_REF:AtomicBool=AtomicBool::new(false);
+static TRANSFER_DROPS:AtomicUsize=AtomicUsize::new(0);
 static CONSUMED:AtomicUsize=AtomicUsize::new(0);
 static CLOSED:AtomicUsize=AtomicUsize::new(0);
 static WAKES:AtomicUsize=AtomicUsize::new(0);
@@ -59,12 +62,40 @@ mod process {
         TASK.with(|v|v.set(v.get()-1));out
     }
     pub fn with_current_thread_mut<R>(f:impl FnOnce(&mut Process)->R)->Option<R> {with_current_process_mut(f)}
-    pub fn with_process_mut<R>(_:ProcessId,f:impl FnOnce(&mut Process)->Result<R,i64>)->Result<R,i64> {with_current_process_mut(f).unwrap()}
+    pub fn with_process_mut<R>(_:ProcessId,f:impl FnOnce(&mut Process)->Result<R,i64>)->Result<R,i64> {
+        with_current_process_mut(|p| {
+            if REJECT_TRANSFER.load(Ordering::SeqCst) && TRANSFER_REF.load(Ordering::SeqCst) {
+                p.state=ProcessState::Dead;
+            }
+            let result=f(p);
+            p.state=ProcessState::Running;
+            result
+        }).unwrap()
+    }
+    pub struct Transfer;
+    impl Transfer {
+        pub fn install(&mut self,_:&mut Process,_:u32)->u32 {
+            assert!(TASK.with(|v|v.get()>0));
+            assert!(TRANSFER_REF.swap(false,Ordering::SeqCst));
+            9
+        }
+    }
+    impl Drop for Transfer {
+        fn drop(&mut self) {
+            assert_eq!(irq(),0);
+            assert_eq!(TASK.with(|v|v.get()),0);
+            if TRANSFER_REF.swap(false,Ordering::SeqCst) {
+                TRANSFER_DROPS.fetch_add(1,Ordering::SeqCst);
+            }
+        }
+    }
     impl Process {
-        pub fn handle_rights(&self,_:u32)->Result<u32,i64> {assert!(irq()>0);Ok(255)}
-        pub fn handle_dup(&mut self,_:u32,_:u32)->Result<u32,i64> {assert!(irq()>0);Ok(7)}
-        pub fn handle_take_for_transfer(&mut self,_:u32)->Result<(handle::HandleObject,u32),i64> {Ok((handle::HandleObject,255))}
-        pub fn handle_receive(&mut self,_:handle::HandleObject,_:u32)->u32 {assert!(irq()>0);9}
+        pub fn handle_rights(&self,_:u32)->Result<u32,i64> {assert!(TASK.with(|v|v.get()>0));Ok(255)}
+        pub fn handle_dup(&mut self,_:u32,_:u32)->Result<u32,i64> {assert!(TASK.with(|v|v.get()>0));Ok(7)}
+        pub fn handle_take_for_transfer(&mut self,_:u32)->Result<Transfer,i64> {
+            assert!(!TRANSFER_REF.swap(true,Ordering::SeqCst));
+            Ok(Transfer)
+        }
         pub fn handle_close(&mut self,_:u32)->Result<Option<ProcessId>,i64> {CLOSED.fetch_add(1,Ordering::SeqCst);Ok(None)}
     }
     pub struct Fd {pub identity:u64}
@@ -91,7 +122,7 @@ mod ipc {
     pub const MAX_MESSAGE_SIZE:usize=256;
     #[derive(Clone)]pub struct Message {pub data:[u8;256],pub len:usize,pub sender:process::ProcessId,pub attachment:u32,pub fd_attachments:Vec<()>}
     pub fn send_attached(_:process::ProcessId,_:&mut process::Process,b:&[u8],h:u32)->Result<(),i64> {
-        assert!(irq()>0);assert_eq!(u32::from_le_bytes(b[..4].try_into().unwrap()),h);
+        assert!(TASK.with(|v|v.get()>0));assert_eq!(u32::from_le_bytes(b[..4].try_into().unwrap()),h);
         if SEND_FAIL.load(Ordering::SeqCst) {Err(-11)} else {Ok(())}
     }
     pub fn peek_attached(_:process::ProcessId)->Result<Message,i64> {Ok(Message{data:[5;256],len:256,sender:process::ProcessId(3),attachment:9,fd_attachments:Vec::new()})}
@@ -209,6 +240,10 @@ mod syscall {
         assert_eq!(attached_ipc::send(2,1,1,input.as_ptr() as u64,256,0),256);assert_eq!(WAKES.load(Ordering::SeqCst),1);
         SEND_FAIL.store(true,Ordering::SeqCst);assert_eq!(attached_ipc::send(2,1,1,input.as_ptr() as u64,256,0),-11);
         assert_eq!(CLOSED.load(Ordering::SeqCst),1);assert_eq!(WAKES.load(Ordering::SeqCst),1);
+        SEND_FAIL.store(false,Ordering::SeqCst);REJECT_TRANSFER.store(true,Ordering::SeqCst);
+        assert_eq!(attached_ipc::send(2,1,1,input.as_ptr() as u64,256,0),ENOENT);
+        assert_eq!(TRANSFER_DROPS.load(Ordering::SeqCst),1);
+        assert_eq!(WAKES.load(Ordering::SeqCst),1);
         let mut message=[0xaau8;256];let mut sender=0xaaaaaaaau32;let mut handle=0xaaaaaaaau32;
         BAD_OUTPUT.store(&mut handle as *mut u32 as u64,Ordering::SeqCst);let writes=COPY_WRITES.load(Ordering::SeqCst);
         assert_eq!(attached_ipc::receive(message.as_mut_ptr() as u64,256,&mut sender as *mut u32 as u64,&mut handle as *mut u32 as u64),EFAULT);

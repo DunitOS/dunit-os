@@ -105,6 +105,7 @@ pub(crate) use shared_vm::{create_current as create_current_shared, Destination 
 #[cfg(feature = "boot-smoke-tests")]
 pub(crate) use shared_vm::run_lifetime_smoke as run_shared_vm_lifetime_smoke;
 use shared_vm::release as shared_vm_release;
+use resources::TransferredHandle;
 
 mod registry;
 #[cfg(feature = "boot-smoke-tests")]
@@ -1203,20 +1204,25 @@ impl Process {
     /// Забирает хэндл из таблицы для передачи; проверяет право TRANSFER.
     /// Мастер-право на дисплей не переносится (эксклюзивный системный ресурс с
     /// отдельным учётом владельца) — попытка её передать отклоняется.
-    pub fn handle_take_for_transfer(
+    pub(crate) fn handle_take_for_transfer(
         &mut self,
         handle: Handle,
-    ) -> Result<(HandleObject, u32), HandleError> {
+    ) -> Result<TransferredHandle, HandleError> {
+        self.validate_transfer_handle(handle)?;
+        Ok(TransferredHandle::new(self.handle_table.remove(handle)?))
+    }
+
+    pub(crate) fn handle_reserve_for_transfer(&mut self, handle: Handle) -> Result<TransferredHandle, HandleError> {
+        self.validate_transfer_handle(handle)?;
+        Ok(TransferredHandle::new(self.handle_table.reserve_transfer(handle)?))
+    }
+
+    fn validate_transfer_handle(&self, handle: Handle) -> Result<(), HandleError> {
         let entry = self.handle_table.require(handle, RIGHT_TRANSFER)?;
         if matches!(entry.object, HandleObject::Display | HandleObject::Input | HandleObject::NetRoot | HandleObject::NetDevice(_) | HandleObject::NetConnect { .. }) {
             return Err(HandleError::WrongType);
         }
-        self.handle_table.take_for_transfer(handle)
-    }
-
-    /// Принимает переданный объект в свою таблицу, сохраняя (сужённые) права.
-    pub fn handle_receive(&mut self, object: HandleObject, rights: u32) -> Handle {
-        self.handle_table.insert(object, rights)
+        Ok(())
     }
 }
 

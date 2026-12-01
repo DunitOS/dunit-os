@@ -110,21 +110,14 @@ pub enum HandleObject {
     SharedFrames { id: u64 },
 }
 
-impl HandleObject {
-    /// Move-клон объекта при передаче хэндла: буфер памяти переносится целиком,
-    /// остальные объекты копируются по значению.
-    fn take(self) -> HandleObject {
-        self
-    }
-}
-
 pub struct HandleEntry {
     pub object: HandleObject,
     pub rights: u32,
 }
 
 pub struct HandleTable {
-    entries: BTreeMap<Handle, HandleEntry>,
+    // An empty slot reserves its handle number until a transfer finishes.
+    entries: BTreeMap<Handle, Option<HandleEntry>>,
     next: Handle,
 }
 
@@ -153,24 +146,30 @@ impl HandleTable {
         let id = self.allocate_id();
         self.entries.insert(
             id,
-            HandleEntry {
+            Some(HandleEntry {
                 object,
                 rights: rights & RIGHTS_ALL,
-            },
+            }),
         );
         id
     }
 
     pub fn get(&self, handle: Handle) -> Result<&HandleEntry, HandleError> {
-        self.entries.get(&handle).ok_or(HandleError::BadHandle)
+        self.entries.get(&handle).and_then(Option::as_ref).ok_or(HandleError::BadHandle)
     }
 
     pub fn get_mut(&mut self, handle: Handle) -> Result<&mut HandleEntry, HandleError> {
-        self.entries.get_mut(&handle).ok_or(HandleError::BadHandle)
+        self.entries.get_mut(&handle).and_then(Option::as_mut).ok_or(HandleError::BadHandle)
     }
 
     pub fn remove(&mut self, handle: Handle) -> Result<HandleEntry, HandleError> {
-        self.entries.remove(&handle).ok_or(HandleError::BadHandle)
+        let slot = self.entries.entry(handle);
+        match slot {
+            alloc::collections::btree_map::Entry::Occupied(entry) if entry.get().is_some() => {
+                Ok(entry.remove().unwrap())
+            }
+            _ => Err(HandleError::BadHandle),
+        }
     }
 
     pub fn rights(&self, handle: Handle) -> Result<u32, HandleError> {
@@ -226,15 +225,24 @@ impl HandleTable {
     }
 
     /// Забирает из таблицы объект+права для передачи в другую таблицу.
-    pub fn take_for_transfer(&mut self, handle: Handle) -> Result<(HandleObject, u32), HandleError> {
-        let entry = self.remove(handle)?;
-        Ok((entry.object.take(), entry.rights))
+    pub(crate) fn reserve_transfer(&mut self, handle: Handle) -> Result<HandleEntry, HandleError> {
+        self.entries.get_mut(&handle).and_then(Option::take).ok_or(HandleError::BadHandle)
+    }
+
+    pub(crate) fn finish_transfer(&mut self, handle: Handle, restored: Option<HandleEntry>) {
+        assert!(self.entries.get(&handle).is_some_and(Option::is_none));
+        if let Some(entry) = restored {
+            *self.entries.get_mut(&handle).unwrap() = Some(entry);
+        } else {
+            self.entries.remove(&handle);
+        }
     }
 
     /// Итерирует объекты для teardown (например, чтобы освободить дисплей).
     pub fn drain_objects(&mut self) -> Vec<HandleObject> {
         core::mem::take(&mut self.entries)
             .into_values()
+            .flatten()
             .map(|entry| entry.object)
             .collect()
     }

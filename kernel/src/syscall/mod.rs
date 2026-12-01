@@ -876,15 +876,19 @@ fn sys_handle_transfer(handle: u32, target_pid: u64) -> i64 {
         Some(pid) => pid, None => return EINVAL,
     };
     if target != self_pid && !crate::process::process_exists(target) { return ENOENT; }
-    let (object, rights) = match crate::process::with_current_process_mut(|process| process.handle_take_for_transfer(handle)) {
-        Some(Ok(pair)) => pair,
+    let mut transfer = match crate::process::with_current_process_mut(|process| process.handle_reserve_for_transfer(handle)) {
+        Some(Ok(transfer)) => transfer,
         Some(Err(error)) => return handle_error_to_errno(error),
         None => return EINVAL,
     };
-    if target == self_pid {
-        return crate::process::with_current_process_mut(|process| process.handle_receive(object, rights) as i64).unwrap_or(EINVAL);
-    }
-    match crate::process::with_process_mut(target, |t| Ok(t.handle_receive(object, rights))) {
+    let result = crate::process::with_process_mut(target, |process| {
+        if matches!(process.state, crate::process::ProcessState::Dead | crate::process::ProcessState::Reaped) {
+            return Err(crate::process::ProcessError::NoSuchProcess);
+        }
+        Ok(transfer.install(process, u32::MAX))
+    });
+    crate::process::with_current_process_mut(|process| transfer.finish_source(process, handle));
+    match result {
         Ok(new_handle) => new_handle as i64,
         Err(_) => ENOENT,
     }

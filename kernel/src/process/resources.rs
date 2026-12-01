@@ -1,6 +1,35 @@
 //! Owned cleanup batches: extraction borrows a Process, release never does.
 use super::*;
 
+/// Own a removed capability until another task installs it. Shared frames
+/// carry a registry reference that an ordinary HandleObject drop cannot release.
+pub(crate) struct TransferredHandle {
+    payload: Option<crate::handle::HandleEntry>,
+}
+
+impl TransferredHandle {
+    pub(super) fn new(entry: crate::handle::HandleEntry) -> Self {
+        Self { payload: Some(entry) }
+    }
+
+    pub(crate) fn install(&mut self, target: &mut Process, rights: u32) -> Handle {
+        let entry = self.payload.take().expect("transfer already installed");
+        target.handle_table.insert(entry.object, entry.rights & rights)
+    }
+
+    pub(crate) fn finish_source(&mut self, source: &mut Process, handle: Handle) {
+        source.handle_table.finish_transfer(handle, self.payload.take());
+    }
+}
+
+impl Drop for TransferredHandle {
+    fn drop(&mut self) {
+        if let Some(crate::handle::HandleEntry { object: HandleObject::SharedFrames { id }, .. }) = self.payload.take() {
+            shared_vm_release(id, 1);
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct RetiredResources {
     pub(super) endpoints: Vec<Arc<crate::pty::Endpoint>>,

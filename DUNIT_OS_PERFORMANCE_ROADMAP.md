@@ -399,6 +399,10 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Drain unread IPC attachments before normal group exit becomes visible.
   The native FD suite leaves the last VFS reference to an unlinked file in
   an unread packet and checks that no open descriptions survive exit.
+- [x] Keep detached capabilities owned through transfer. A refused direct
+  transfer restores the original slot, and an unaccepted IPC duplicate
+  retires after task unlock. Native checks cover a dead target and last
+  shared-frame reclamation; host checks force rejection after duplication.
 
 Remaining gates, in order:
 

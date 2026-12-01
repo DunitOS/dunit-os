@@ -9,6 +9,7 @@
   "required": [
     "[HANDLE-SIGNAL] cross-task sum=10 OK",
     "[HANDLE-SIGNAL] self/cross-task/rights/reaped target OK",
+    "[HANDLE-TRANSFER] dead target preserves source capability OK",
     {
       "marker": "[TERM-007] Starting main loop",
       "claim": "booted to terminal",

@@ -52,6 +52,7 @@ pub extern "C" fn _start(argc:usize,argv:*const *const u8,envp:*const *const u8)
         fail("signal peer timeout");
     }
     if libdunit::arg(1)==Some("--cap-peer"){file_caps::peer();}
+    if libdunit::arg(1)==Some("--ended-peer"){libdunit::exit(0);}
     if libdunit::arg(1)==Some("--persist-prepare"){file_caps::persistent(false);}
     if libdunit::arg(1)==Some("--persist-verify"){file_caps::persistent(true);}
     libdunit::println("handle_test: start");
@@ -212,6 +213,24 @@ pub extern "C" fn _start(argc:usize,argv:*const *const u8,envp:*const *const u8)
     }
     libdunit::println("[DISPLAY-LEASE] repeated acquire survives first close and revokes on last close OK");
     libdunit::println("[DISPLAY-ACCESS] padded record, copy errors, clipped rect and revoked write OK");
+
+    let ended = libdunit::process::spawn_args("/app/handle_test", &["/app/handle_test", "--ended-peer"]);
+    if ended <= 0 { fail("transfer rollback peer spawn"); }
+    use libdunit::wait_set::{self, Event, Interest, EXITED, INFINITE};
+    let mut events = [Event::default(); 1];
+    if wait_set::wait(&[Interest::process(ended as u32, 1)], &mut events, INFINITE) != Ok(1)
+        || events[0].events & EXITED == 0
+    {
+        fail("transfer rollback peer exit");
+    }
+    if libdunit::handle_transfer(hmem, ended as u32) != libdunit::ENOENT
+        || libdunit::handle_rights(hmem) & RIGHT_TRANSFER as isize == 0
+    {
+        fail("failed transfer did not restore source");
+    }
+    let mut status = libdunit::WaitStatus::empty();
+    if libdunit::wait(ended as u32, &mut status) != ended { fail("transfer rollback peer reap"); }
+    libdunit::println("[HANDLE-TRANSFER] dead target preserves source capability OK");
 
     // 11) TRANSFER (себе): хэндл-источник становится невалидным, а объект
     // доступен под новым хэндлом с теми же данными.

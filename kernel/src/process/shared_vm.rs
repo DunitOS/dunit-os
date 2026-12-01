@@ -176,5 +176,16 @@ pub(crate) fn run_lifetime_smoke() {
     assert_eq!(pmm.available_memory(), available);
     drop(device);
     assert_eq!(pmm.available_memory(), available + count * USER_PAGE_SIZE);
+
+    let baseline = pmm.available_memory();
+    let id = publish(prepare(USER_PAGE_SIZE).unwrap());
+    let transfer = super::TransferredHandle::new(crate::handle::HandleEntry {
+        object: HandleObject::SharedFrames { id },
+        rights: RIGHT_READ | RIGHT_TRANSFER,
+    });
+    assert_eq!(frame_count(id), Some(1));
+    drop(transfer);
+    assert_eq!(frame_count(id), None);
+    assert_eq!(pmm.available_memory(), baseline);
     crate::serial_write("[SHARED-VM] backing pinned through last reader and reclaimed OK\r\n");
 }
