@@ -38,11 +38,13 @@ pub extern "C" fn kernel_irq_progress_worker(cpu: u64) {
     }
     if IDLE_PHASE.load(Ordering::Acquire) == ARM_IDLE {
         use crate::process::scheduler;
+        let if_before = crate::sync::interrupts_enabled();
         scheduler::halt_if(|| {
             assert!(!scheduler::has_ready_tasks(), "idle probe needs an empty queue");
             IDLE_PHASE.store(IDLE_COMMITTED, Ordering::Release);
             true
         });
+        assert_eq!(crate::sync::interrupts_enabled(), if_before, "idle handoff changed caller IF");
         assert!(scheduler::has_ready_tasks(), "woken CPU must see the ready publication");
         assert_eq!(super::pending(), None, "an idle wake must not reserve a stop ticket");
         IDLE_PHASE.store(IDLE_WOKE, Ordering::Release);

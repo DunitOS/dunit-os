@@ -78,6 +78,20 @@ mod process {
             |e, _generation| assert_eq!(e.entity, ProcessId(1))), 1);
         assert_eq!(wake_matching(&q, |_| true, 0,
             |e, _generation| assert_eq!(e.entity, ProcessId(2))), 1);
+        let q = SpinLock::new(WaitQueue::new());
+        let checkpoint = q.lock().checkpoint();
+        q.lock().push(entry(1, WaitKey::Timer, Some(1)));
+        q.lock().remove_entity(ProcessId(1)); // cached minimum is stale
+        q.lock().push(entry(2, WaitKey::WaitSet, Some(3)));
+        assert_eq!(wake_due(&q, 2, |_, _| panic!("deadline fired early")), 0);
+        assert!(!q.lock().changed(checkpoint));
+        assert_eq!(wake_due(&q, 3, |e, _| {
+            assert_eq!(e.entity, ProcessId(2));
+            q.lock().push(entry(3, WaitKey::Timer, Some(6)));
+        }), 1);
+        assert_eq!(wake_due(&q, 5, |_, _| panic!("reentrant deadline fired early")), 0);
+        assert_eq!(wake_due(&q, 6, |e, _| assert_eq!(e.entity, ProcessId(3))), 1);
+        assert!(!q.lock().changed(checkpoint));
         // Concurrent registration/selection uses real kernel SpinLock storage.
         let q = std::sync::Arc::new(SpinLock::new(WaitQueue::new()));
         let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));

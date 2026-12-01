@@ -519,10 +519,7 @@ pub fn wake_pipe_write_waiters(id: u64) {
 }
 
 pub fn wake_expired_waiters() {
-    let now = crate::clock::monotonic_ticks();
-    wake_matching(&WAIT_QUEUE, |entry| {
-        entry.deadline.map(|deadline| now >= deadline).unwrap_or(false)
-    }, 0, wake_entry);
+    wait_queue::wake_due(&WAIT_QUEUE, crate::clock::monotonic_ticks(), wake_entry);
 }
 
 pub fn is_pid_blocked(pid: ProcessId) -> bool {

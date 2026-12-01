@@ -40,6 +40,9 @@ pub(super) struct WaitQueue {
     entries: Vec<Registration>,
     next_generation: u64,
     notifications: u64,
+    /// Lower bound on the next deadline. Removals can leave it stale until
+    /// the first tick reaching it, when it is refreshed from live entries.
+    next_deadline: Option<u64>,
 }
 
 impl WaitQueue {
@@ -48,6 +51,7 @@ impl WaitQueue {
             entries: Vec::new(),
             next_generation: 0,
             notifications: 0,
+            next_deadline: None,
         }
     }
 
@@ -59,6 +63,9 @@ impl WaitQueue {
     }
 
     pub(super) fn push(&mut self, entry: WaitEntry) -> u64 {
+        if let Some(deadline) = entry.deadline {
+            self.next_deadline = Some(self.next_deadline.map_or(deadline, |old| old.min(deadline)));
+        }
         let generation = self.next_generation;
         // Never reuse a generation: a callback may remove and re-register a PID.
         self.next_generation = generation
@@ -83,7 +90,7 @@ pub(super) fn wake_matching(
     queue: &SpinLock<WaitQueue>,
     matches: impl Fn(&WaitEntry) -> bool,
     max: usize,
-    mut wake: impl FnMut(WaitEntry, u64),
+    wake: impl FnMut(WaitEntry, u64),
 ) -> usize {
     let cutoff = {
         let mut queue = queue.lock();
@@ -95,6 +102,38 @@ pub(super) fn wake_matching(
             .expect("wait notification exhausted");
         queue.next_generation
     };
+    wake_before(queue, cutoff, matches, max, wake)
+}
+
+pub(super) fn wake_due(
+    queue: &SpinLock<WaitQueue>,
+    now: u64,
+    wake: impl FnMut(WaitEntry, u64),
+) -> usize {
+    let cutoff = {
+        let guard = queue.lock();
+        if guard.next_deadline.is_none_or(|deadline| deadline > now) {
+            return 0;
+        }
+        guard.next_generation
+    };
+    // Timed admission checks its own absolute deadline under the registration
+    // lock. A clock tick does not change unrelated producer checkpoints.
+    let woken = wake_before(queue, cutoff, |entry| {
+        entry.deadline.is_some_and(|deadline| deadline <= now)
+    }, 0, wake);
+    let mut guard = queue.lock();
+    guard.next_deadline = guard.entries.iter().filter_map(|entry| entry.entry.deadline).min();
+    woken
+}
+
+fn wake_before(
+    queue: &SpinLock<WaitQueue>,
+    cutoff: u64,
+    matches: impl Fn(&WaitEntry) -> bool,
+    max: usize,
+    mut wake: impl FnMut(WaitEntry, u64),
+) -> usize {
     let mut woken = 0;
     while max == 0 || woken < max {
         let entry = {

@@ -68,3 +68,24 @@ regressed in this run, so these samples establish neither consistent latency
 gains nor GUI acceptance. The host queue test verifies the bounded preference,
 generation checks, exclusion and 8,000 contended requeues.
 Raw results are under `build/op5-policy/{1,2,4,8}/`.
+
+## Idle and deadline checks
+
+The AP timer stays armed across ready tasks and is masked before the AP enters
+idle. The BSP retains its PIT for timekeeping fallback, preemption and deferred
+device work. The idle handoff uses `STI; HLT` for callers with IF set, removing
+the masked epilogue after wake. Callers that enter with IF clear recover that
+state. The isolated AP wake test checks the actual caller IF after handback.
+
+The wait queue tracks a lower bound for the next deadline. A tick preceding
+that bound skips the registration scan. Deadline delivery preserves
+generation-checked callbacks and leaves unrelated producer checkpoints alone.
+Admission checks the absolute deadline under the registration lock, including
+the case where a registration arrives after the timer takes its cutoff.
+
+The full OP4 workload matrix passed on 1/2/4/8 KVM vCPUs after these changes.
+The 4-vCPU IRQ test confirmed AP idle wake, deferred handback and preserved
+user registers with `smp=off`. The 4-vCPU desktop test passed resize, reload and
+client recycle at 512 MiB. The 4-vCPU scheduler benchmark passed the 32 deadline
+checks and measured wake p99 in the 32–64 µs bucket. The three results and
+scheduler samples are under `build/op5-regression/` and `build/op5-idle/4/`.

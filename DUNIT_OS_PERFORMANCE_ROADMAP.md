@@ -278,9 +278,11 @@ the [OP4 verification](docs/performance/smp.md#op4-verification).
   queues, remote enqueue and bounded balancing.
 - [x] Add CPU accounting and wakeup→run latency measurement.
   [Per-CPU KVM profile](docs/performance/scheduler-profile.md).
-- [ ] Shorten non-preemptible/IRQ-off sections.
+- [x] Shorten non-preemptible/IRQ-off sections.
+  The idle return avoids an IRQ-masked epilogue when entered with IF set.
 - [x] Provide interactive policy without starving background jobs.
-- [ ] Add idle/deadline/tickless work after timer correctness.
+- [x] Add idle/deadline/tickless work after timer correctness.
+  APs stop their tick in idle and deadline polling skips future waits.
 
 Acceptance: loaded GUI meets OP0 budgets, no starvation/lost wakeups or busy idle,
 and scaling improves or evidence shows the shared queue is not yet the limit.

@@ -245,16 +245,25 @@ pub extern "C" fn kernel_ap_dispatch() -> ! {
     let mut scope = dispatch::DispatchScope::new().expect("AP dispatch scope");
     crate::cpu::record_dispatch_online();
     let mut next = None;
+    let mut timer_armed = false;
     loop {
         let candidate = next.take().filter(|pid| is_pid_runnable(*pid))
             .or_else(scheduler::pick_next_candidate);
         let Some(pid) = candidate else {
+            if timer_armed {
+                unsafe { hal_mp_dispatch_timer(0) };
+                timer_armed = false;
+            }
             scheduler::halt_if(|| !scheduler::has_ready_tasks());
             continue;
         };
-        unsafe { hal_mp_dispatch_timer(1) };
+        // Keep the preemption tick running across busy dispatches. Mask it
+        // before idle so idle CPUs only wake for work or an external IPI.
+        if !timer_armed {
+            unsafe { hal_mp_dispatch_timer(1) };
+            timer_armed = true;
+        }
         let result = dispatch_once(&mut scope, pid);
-        unsafe { hal_mp_dispatch_timer(0) };
         if let Err(error) = result {
             assert!(stale_candidate(&error), "AP dispatch of {:?} failed: {:?}", pid, error);
         }

@@ -16,8 +16,9 @@ extern crate alloc;
 #[allow(dead_code)] #[path=@SYNC@] mod actual_sync;
 mod sync {
     pub use crate::actual_sync::SpinLock;
-    pub struct InterruptGuard;
-    impl InterruptGuard { pub fn new() -> Self { Self } }
+    pub fn interrupts_enabled() -> bool { true }
+    pub fn disable_interrupts() {}
+    pub fn enable_interrupts() {}
 }
 mod memory { pub fn serial_write(_: &str) {} }
 mod cpu { pub fn index() -> usize { 0 } }

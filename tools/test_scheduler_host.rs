@@ -11,8 +11,9 @@ mod memory {pub fn serial_write(_: &str) {}}
 mod cpu {pub fn index()->usize {0}}
 mod interrupts {pub fn has_deferred_work()->bool {false}}
 mod sync {
-    pub struct InterruptGuard;
-    impl InterruptGuard {pub fn new()->Self {Self}}
+    pub fn interrupts_enabled()->bool {true}
+    pub fn disable_interrupts() {}
+    pub fn enable_interrupts() {}
     pub struct SpinLock<T>(std::sync::Mutex<T>);
     impl<T> SpinLock<T> {
         pub const fn new(value:T)->Self {Self(std::sync::Mutex::new(value))}
