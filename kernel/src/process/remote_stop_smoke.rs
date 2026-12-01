@@ -17,7 +17,7 @@ pub(crate) fn run_on_ap(cpu: u64) -> bool {
     // Enable ordinary interrupts so the AP can use the production return path.
     let previous_root = unsafe { crate::memory::vmm::active_root_frame() };
     crate::sync::enable_interrupts();
-    let result = runner::run_remote_stop_probe(ProcessId(pid));
+    let result = runner::run_ap_probe(ProcessId(pid));
     crate::sync::disable_interrupts();
     assert!(result.is_ok(), "remote CPL3 task did not stop cleanly");
     assert_eq!(unsafe { crate::memory::vmm::active_root_frame() }, previous_root);
@@ -33,23 +33,8 @@ fn wait_until(message: &str, ready: impl Fn() -> bool) {
     }
 }
 
-pub(crate) fn run() {
-    extern "C" {
-        fn hal_mp_count() -> u64;
-        fn hal_mp_irq_probe() -> i32;
-    }
-    if unsafe { hal_mp_count() } < 2 {
-        return;
-    }
-    let pid = allocate_pid();
-    let mut task = Process::new_user(pid).expect("remote CPL3 task");
+fn map_code(task: &mut Process, program: &[u8]) -> usize {
     let code = task.map_anonymous(0, USER_PAGE_SIZE, true, false, false, true).unwrap();
-    let stack = task.map_anonymous(0, USER_PAGE_SIZE, true, false, false, true).unwrap();
-    let (data, shared) = shared_vm::map_probe_page(&mut task);
-    let progress = shared.frames()[0];
-
-    // mov dword [rdi], 1; pause; jmp pause
-    let program = [0xc7u8, 0x07, 1, 0, 0, 0, 0xf3, 0x90, 0xeb, 0xfc];
     {
         let space = task.address_space().unwrap();
         let frame = space.translate_user_page(VirtualAddress(code)).unwrap().unwrap();
@@ -57,15 +42,40 @@ pub(crate) fn run() {
         unsafe { core::ptr::copy_nonoverlapping(program.as_ptr(), target, program.len()) };
     }
     task.protect_range(code, USER_PAGE_SIZE, false, true, true).unwrap();
+    code
+}
+
+fn start(program: &[u8], call_target: Option<&[u8]>) -> (ProcessId, Arc<shared_vm::SharedBacking>, Option<usize>) {
+    extern "C" { fn hal_mp_irq_probe() -> i32; }
+    let pid = allocate_pid();
+    let mut task = Process::new_user(pid).expect("remote CPL3 task");
+    let code = map_code(&mut task, program);
+    let target = call_target.map(|bytes| map_code(&mut task, bytes));
+    let stack = task.map_anonymous(0, USER_PAGE_SIZE, true, false, false, true).unwrap();
+    let (data, shared) = shared_vm::map_probe_page(&mut task);
     task.context.rip = code as u64;
     task.context.rsp = (stack + USER_PAGE_SIZE) as u64;
     task.context.rdi = data as u64;
+    task.context.rsi = target.unwrap_or(0) as u64;
     task.context.rflags = 0x202;
     insert_process_record(pid, current_pid(), String::new(), ProcessState::Ready, true, false, Some(task));
+    COMPLETED.store(false, Ordering::Release);
     PROBE_PID.store(pid.0, Ordering::Release);
     assert_ne!(unsafe { hal_mp_irq_probe() }, 0, "remote CPL3 test IPI");
-    let word = crate::memory::vmm::phys_to_virt(progress.as_usize()) as *const AtomicU32;
-    wait_until("AP did not reach CPL3", || unsafe { (*word).load(Ordering::Acquire) == 1 });
+    wait_until("AP did not reach CPL3", || progress(&shared).load(Ordering::Acquire) == 1);
+    (pid, shared, target)
+}
+
+fn progress(backing: &shared_vm::SharedBacking) -> &AtomicU32 {
+    // The HHDM frame is aligned and remains owned for the reference lifetime.
+    let word = crate::memory::vmm::phys_to_virt(backing.frames()[0].as_usize());
+    unsafe { &*(word as *const AtomicU32) }
+}
+
+fn stop_ap() {
+    // mov dword [rdi], 1; pause; jmp pause
+    let program = [0xc7, 0x07, 1, 0, 0, 0, 0xf3, 0x90, 0xeb, 0xfc];
+    let (pid, shared, _) = start(&program, None);
     assert!(lifecycle::child_exit_snapshot(pid).unwrap().is_none());
     let generation = crate::cpu::reschedule::reserve_undelivered_for_probe(1);
     assert!(!crate::cpu::reschedule::acknowledged(1, generation));
@@ -81,4 +91,34 @@ pub(crate) fn run() {
     drop(shared);
     assert_eq!(pmm.available_memory(), available + USER_PAGE_SIZE);
     crate::memory::serial_write("[REMOTE-STOP] AP CPL3 IPI stop, root restore and wait publication OK\r\n");
+}
+
+fn revoke_execute_on_ap() {
+    // Warm the call target, signal progress, wait for the BSP, then call again.
+    // UD2 distinguishes a stale successful call from the expected page fault.
+    let program = [
+        0xff, 0xd6,                         // call rsi
+        0xc7, 0x07, 1, 0, 0, 0,             // mov dword [rdi], 1
+        0xf3, 0x90,                         // pause
+        0x83, 0x3f, 2, 0x75, 0xf9,           // cmp dword [rdi], 2; jne pause
+        0xff, 0xd6, 0x0f, 0x0b,             // call rsi; ud2
+    ];
+    let (pid, shared, target) = start(&program, Some(&[0xc3])); // ret
+    let target = target.unwrap();
+    with_process_mut(pid, |task| task.protect_range(target, USER_PAGE_SIZE, false, false, true))
+        .expect("remote NX protection change");
+    progress(&shared).store(2, Ordering::Release);
+    wait_until("AP execute fault did not return through HAL", || COMPLETED.load(Ordering::Acquire));
+    let exit = wait_for_child(pid).expect("remote fault published after cleanup");
+    let expected = ProcessExitStatus::Fault(ProcessFault::PageFault);
+    assert_eq!((exit.kind, exit.code), (expected.kind_code(), expected.exit_code()));
+    crate::memory::serial_write("[REMOTE-VM] AP CPL3 executes RX then faults after remote NX change OK\r\n");
+}
+
+pub(crate) fn run() {
+    extern "C" { fn hal_mp_count() -> u64; }
+    if unsafe { hal_mp_count() } >= 2 {
+        stop_ap();
+        revoke_execute_on_ap();
+    }
 }

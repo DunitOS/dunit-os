@@ -338,6 +338,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Retry an outstanding reschedule ticket on a later stop notification. The
   AP probe reserves an undelivered request and verifies acknowledgement only
   after the stop returns through HAL.
+- [x] Revoke execute access on a live AP address space. The isolated CPL3
+  probe warms the RX translation and gets a page fault after the BSP changes
+  it to NX while the AP waits on a shared page.
 
 Remaining gates, in order:
 

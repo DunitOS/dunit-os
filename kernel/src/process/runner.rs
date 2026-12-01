@@ -140,7 +140,7 @@ fn current_group_cancel_code(pid: ProcessId) -> Option<i32> {
 }
 
 #[cfg(feature = "boot-smoke-tests")]
-pub(super) fn run_remote_stop_probe(pid: ProcessId) -> Result<(), ProcessError> {
+pub(super) fn run_ap_probe(pid: ProcessId) -> Result<(), ProcessError> {
     let mut scope = dispatch::DispatchScope::new();
     let mut frame = dispatch::prepare(pid)?;
     crate::cpu::runtime().current_pid.store(pid.0, Ordering::Release);
