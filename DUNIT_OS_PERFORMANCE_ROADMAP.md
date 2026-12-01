@@ -404,6 +404,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   transfer restores the original slot, and an unaccepted IPC duplicate
   retires after task unlock. Native checks cover a dead target and last
   shared-frame reclamation; host checks force rejection after duplication.
+- [x] Use the original descriptor snapshot for VFS read, write, stat, seek
+  and truncate. Closed VFS descriptions cannot be reused on identifier wrap.
+  The native VFS matrix covers descriptor and backend behavior on 4-vCPU KVM.
 
 Remaining gates, in order:
 

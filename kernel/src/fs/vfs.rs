@@ -390,11 +390,14 @@ impl VirtualFileSystem {
     pub fn open_at(&mut self, cwd: &str, path: &str, flags: OpenFlags) -> Result<FileDescriptor> {
         let mut path_buffer = [0; 256];
         let (fs, relative_path) = self.resolve_path(path, cwd, &mut path_buffer)?;
+        // Descriptor snapshots may be used after another task closes them.
+        // Never wrap an exhausted identifier back to a previous description.
+        let fd = self.next_fd;
+        let next = fd.checked_add(1).ok_or(VfsError::IoError)?;
         let fs_flags = OpenFlags::from_bits(flags.bits() & !OpenFlags::APPEND.bits());
         let handle = fs.lock().open(relative_path, fs_flags)?;
 
-        let fd = self.next_fd;
-        self.next_fd += 1;
+        self.next_fd = next;
         self.open_files.insert(fd, OpenFile::new(fs, handle, flags));
 
         Ok(fd)
@@ -844,6 +847,12 @@ fn run_backend_ownership_smoke() -> Result<()> {
     namespace.mount("/", root.clone())?;
     let cap = namespace.open_capability("/", "/tmp/owned", OpenFlags::READ_WRITE)?;
     let fd = namespace.open_at("/", "/tmp/owned", OpenFlags::READ)?;
+    namespace.next_fd = FileDescriptor::MAX;
+    if namespace.open_at("/", "/tmp/owned", OpenFlags::READ) != Err(VfsError::IoError)
+        || root.lock().stats().open_handles != 2
+    {
+        return Err(VfsError::IoError);
+    }
     let mut file = namespace.open_files.remove(&fd).ok_or(VfsError::IoError)?;
     drop(namespace);
     drop(root);

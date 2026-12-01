@@ -940,7 +940,7 @@ fn sys_read(fd: u32, buf: *mut u8, count: usize) -> i64 {
         Some(entry) => entry,
         None => return EBADF,
     };
-    match entry.target {
+    let vfs_fd = match entry.target {
         crate::process::FdTarget::Stdin => {
             // PTY slave? Drain the master→slave ring before the legacy path.
             if let Some(endpoint) = entry.terminal.as_ref() {
@@ -989,12 +989,7 @@ fn sys_read(fd: u32, buf: *mut u8, count: usize) -> i64 {
         crate::process::FdTarget::WaitSet { .. } | crate::process::FdTarget::DisplayFence { .. } => {
             return EBADF
         }
-        crate::process::FdTarget::Vfs(_) => {}
-    }
-
-    let vfs_fd = match process_vfs_fd(fd) {
-        Ok(vfs_fd) => vfs_fd,
-        Err(error) => return error,
+        crate::process::FdTarget::Vfs(vfs_fd) => vfs_fd,
     };
 
     let mut kernel_buf = Vec::new();
@@ -1122,14 +1117,10 @@ fn sys_fstat(fd: u32, stat: *mut UserFileStat) -> i64 {
         return error;
     }
     // stat-by-fd only applies to real VFS files (not stdio streams).
-    match crate::process::get_fd(fd).map(|entry| entry.target) {
-        Some(crate::process::FdTarget::Vfs(_)) => {}
+    let vfs_fd = match crate::process::get_fd(fd).map(|entry| entry.target) {
+        Some(crate::process::FdTarget::Vfs(vfs_fd)) => vfs_fd,
         Some(_) => return EINVAL,
         None => return EBADF,
-    }
-    let vfs_fd = match process_vfs_fd(fd) {
-        Ok(vfs_fd) => vfs_fd,
-        Err(error) => return error,
     };
     let file_stat = match crate::fs::vfs::get_vfs()
         .ok_or(EIO)
@@ -1159,14 +1150,10 @@ fn sys_seek(fd: u32, offset: i64, whence: u32) -> i64 {
         return EBADF;
     }
     // Only real VFS files are seekable; stdio streams return ESPIPE like a pipe.
-    match crate::process::get_fd(fd).map(|entry| entry.target) {
-        Some(crate::process::FdTarget::Vfs(_)) => {}
+    let vfs_fd = match crate::process::get_fd(fd).map(|entry| entry.target) {
+        Some(crate::process::FdTarget::Vfs(vfs_fd)) => vfs_fd,
         Some(_) => return ESPIPE,
         None => return EBADF,
-    }
-    let vfs_fd = match process_vfs_fd(fd) {
-        Ok(vfs_fd) => vfs_fd,
-        Err(error) => return error,
     };
     match crate::fs::vfs::get_vfs()
         .ok_or(EIO)
@@ -1185,14 +1172,10 @@ fn sys_truncate(fd: u32, length: i64) -> i64 {
         return EINVAL;
     }
     // Only real VFS files can be truncated; pipes/stdio streams -> EINVAL.
-    match crate::process::get_fd(fd).map(|entry| entry.target) {
-        Some(crate::process::FdTarget::Vfs(_)) => {}
+    let vfs_fd = match crate::process::get_fd(fd).map(|entry| entry.target) {
+        Some(crate::process::FdTarget::Vfs(vfs_fd)) => vfs_fd,
         Some(_) => return EINVAL,
         None => return EBADF,
-    }
-    let vfs_fd = match process_vfs_fd(fd) {
-        Ok(vfs_fd) => vfs_fd,
-        Err(error) => return error,
     };
     match crate::fs::vfs::get_vfs()
         .ok_or(EIO)
@@ -1232,7 +1215,7 @@ fn sys_write(fd: u32, buf: *const u8, count: usize) -> i64 {
         Some(entry) => entry,
         None => return EBADF,
     };
-    match entry.target {
+    let vfs_fd = match entry.target {
         crate::process::FdTarget::Stdout | crate::process::FdTarget::Stderr => {
             let tag = if matches!(entry.target, crate::process::FdTarget::Stderr) { "STDERR" } else { "STDOUT" };
             let routed = entry.terminal.as_ref().and_then(|endpoint| crate::pty::slave_write_stdout(endpoint, &data));
@@ -1256,12 +1239,7 @@ fn sys_write(fd: u32, buf: *const u8, count: usize) -> i64 {
             unreachable!("owner-bound write handled before copy")
         }
 
-        crate::process::FdTarget::Vfs(_) => {}
-    }
-
-    let vfs_fd = match process_vfs_fd(fd) {
-        Ok(vfs_fd) => vfs_fd,
-        Err(error) => return error,
+        crate::process::FdTarget::Vfs(vfs_fd) => vfs_fd,
     };
 
     match crate::fs::vfs::get_vfs()
@@ -1912,24 +1890,6 @@ fn open_flags_from_u32(flags: u32) -> Result<crate::fs::vfs::OpenFlags, i64> {
         Ok(flags)
     } else {
         Err(EINVAL)
-    }
-}
-
-fn process_vfs_fd(fd: u32) -> Result<crate::fs::vfs::FileDescriptor, i64> {
-    match crate::process::get_fd(fd).map(|entry| entry.target) {
-        Some(crate::process::FdTarget::Vfs(vfs_fd)) => Ok(vfs_fd),
-        Some(
-            crate::process::FdTarget::Stdin
-            | crate::process::FdTarget::Stdout
-            | crate::process::FdTarget::Stderr,
-        ) => Err(EBADF),
-        Some(crate::process::FdTarget::Pipe { .. }
-            | crate::process::FdTarget::Packet { .. }
-            | crate::process::FdTarget::NetSocket { .. }
-            | crate::process::FdTarget::NetService { .. }
-            | crate::process::FdTarget::WaitSet { .. }
-            | crate::process::FdTarget::DisplayFence { .. }) => Err(EBADF),
-        None => Err(EBADF),
     }
 }
 
