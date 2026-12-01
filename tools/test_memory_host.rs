@@ -92,7 +92,7 @@ mod memory {
             Some(&Pmm)
         }
         impl Pmm {
-            pub fn alloc_contiguous(&self, pages: usize) -> Option<PhysicalAddress> {
+            pub fn alloc_contiguous_reclaim(&self, pages: usize) -> Option<PhysicalAddress> {
                 assert_eq!(crate::sync::HEAP_HELD.with(std::cell::Cell::get), 0);
                 if let Some(hook) = crate::ON_GROW.with(|hook| hook.borrow_mut().take()) {
                     hook();
@@ -113,15 +113,17 @@ mod memory {
                     Some(PhysicalAddress(address))
                 })
             }
-            pub fn free_frame(&self, frame: PhysicalAddress) {
+            pub fn free_contiguous(&self, frame: PhysicalAddress, pages: usize) {
                 assert_eq!(crate::sync::HEAP_HELD.with(std::cell::Cell::get), 0);
                 crate::BACKING.with(|pool| {
                     let mut pool = pool.borrow_mut();
-                    assert!(
-                        pool.live.remove(&frame.0),
-                        "frame freed twice or outside allocation"
-                    );
-                    pool.available += 1;
+                    for page in 0..pages {
+                        assert!(
+                            pool.live.remove(&(frame.0 + page * 4096)),
+                            "frame freed twice or outside allocation"
+                        );
+                    }
+                    pool.available += pages;
                 });
             }
         }

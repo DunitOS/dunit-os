@@ -347,6 +347,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Keep a cancelled Ready task dispatchable for cleanup when cancellation
   races a completed HAL handback. The execution probe checks requeue after
   return and verifies that the next admission cannot enter HAL.
+- [x] Retire the old dispatch address-space pin after dropping the mapping
+  guard and restoring the caller's interrupt state. CR3 and the CPU-local
+  mapping pointer are published before the old root can be freed.
 
 Remaining gates, in order:
 

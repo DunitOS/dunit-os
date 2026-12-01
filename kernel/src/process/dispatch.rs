@@ -43,46 +43,58 @@ impl DispatchScope {
         }
     }
     unsafe fn enter(&mut self, space: &Arc<IrqSafeSpinLock<AddressSpace>>) {
-        let _irq=InterruptGuard::new();
-        let mapped=space.lock();
-        let root = mapped.root_frame().as_usize();
-        // This also refreshes the canonical kernel half, even for the same
-        // CR3. Do not bypass VMM synchronization with a raw equality shortcut.
-        crate::memory::vmm::switch_to_root_frame(root);
-        drop(mapped);
-        if !self
-            .active
-            .as_ref()
-            .map(|old| Arc::ptr_eq(old, space))
-            .unwrap_or(false)
-        {
-            self.active = Some(space.clone()); // retire old root only after switching
-        }
-        crate::cpu::runtime().active_space.store(Arc::as_ptr(space) as usize,Ordering::Release);
+        let retired = {
+            let _irq = InterruptGuard::new();
+            let mapped = space.lock();
+            // Refresh the canonical kernel half even when CR3 stays the same.
+            crate::memory::vmm::switch_to_root_frame(mapped.root_frame().as_usize());
+            let retired = if self.active.as_ref().is_some_and(|old| Arc::ptr_eq(old, space)) {
+                None
+            } else {
+                self.active.replace(space.clone())
+            };
+            crate::cpu::runtime().active_space.store(Arc::as_ptr(space) as usize, Ordering::Release);
+            retired
+        };
+        // AddressSpace::drop may walk and free every old user page table.
+        drop(retired);
     }
+
     pub(super) fn restore_root(&mut self) {
-        let _irq=InterruptGuard::new();
-        let _previous_guard=self._previous_space.as_ref().map(|space|space.lock());
+        let retired = {
+            let _irq = InterruptGuard::new();
+            self.restore_mapping()
+        };
+        drop(retired);
+    }
+
+    /// The caller keeps interrupts masked through CPU-local publication.
+    fn restore_mapping(&mut self) -> Option<Arc<IrqSafeSpinLock<AddressSpace>>> {
+        let _previous_guard = self._previous_space.as_ref().map(|space| space.lock());
         unsafe {
             crate::memory::vmm::switch_to_root_frame(self.previous_root);
         }
-        crate::cpu::runtime().active_space.store(self._previous_space.as_ref().map(|space|Arc::as_ptr(space) as usize).unwrap_or(0),Ordering::Release);
-        self.active = None;
+        let previous = self._previous_space.as_ref().map_or(0, |space| Arc::as_ptr(space) as usize);
+        crate::cpu::runtime().active_space.store(previous, Ordering::Release);
+        self.active.take()
     }
 }
 impl Drop for DispatchScope {
     fn drop(&mut self) {
-        self.restore_root();
-        crate::cpu::runtime()
-            .current_pid
-            .store(self.previous_pid, Ordering::SeqCst);
-        unsafe {
-            if let Some(stack) = &self.previous_stack {
-                crate::hal::syscall_set_kernel_stack_top(stack.top() as u64);
-            } else {
-                Process::reset_syscall_stack_policy();
+        let retired = {
+            let _irq = InterruptGuard::new();
+            let retired = self.restore_mapping();
+            crate::cpu::runtime().current_pid.store(self.previous_pid, Ordering::SeqCst);
+            unsafe {
+                if let Some(stack) = &self.previous_stack {
+                    crate::hal::syscall_set_kernel_stack_top(stack.top() as u64);
+                } else {
+                    Process::reset_syscall_stack_policy();
+                }
             }
-        }
+            retired
+        };
+        drop(retired);
     }
 }
 
