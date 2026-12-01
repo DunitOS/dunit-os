@@ -322,6 +322,8 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Reuse resident file pages when repeating `PROT_NONE` or restoring access.
   The file-mapping suite checks shared read access and private CoW after
   protection is restored, including ranges with initially untouched pages.
+- [x] Release the page-cache lock after detaching each OOM reclaim victim.
+  The shrinker returns frames to PMM between scans, with no heap scratch.
 
 Remaining gates, in order:
 

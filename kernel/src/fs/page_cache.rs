@@ -52,22 +52,18 @@ impl PageCache {
         s
     }
 
-    fn evict_one_unpinned(&mut self, to_free: &mut Vec<PhysicalAddress>) -> bool {
-        let victim = self
+    fn evict_one_unpinned(&mut self) -> Option<PhysicalAddress> {
+        let (addr, active_key) = self
             .frames
             .iter()
             .filter(|(_, e)| e.cache_held && e.map_refs == 0)
             .min_by_key(|(_, e)| e.stamp)
-            .map(|(&addr, e)| (addr, e.active_key));
-        let Some((addr, active_key)) = victim else {
-            return false;
-        };
+            .map(|(&addr, e)| (addr, e.active_key))?;
         if let Some(key) = active_key {
             self.active.remove(&key);
         }
         self.frames.remove(&addr);
-        to_free.push(PhysicalAddress(addr));
-        true
+        Some(PhysicalAddress(addr))
     }
 }
 
@@ -94,44 +90,22 @@ pub(crate) fn stats() -> CacheStats {
     }
 }
 
-/// Shrinks up to `target` unpinned (`cache_held && map_refs == 0`) cached frames
-/// using stack storage only so PMM/allocator OOM paths never recurse into heap.
+/// Shrinks up to `target` unpinned cached frames without allocating scratch.
+/// Each victim uses one cache lock scope. Return its frame to PMM after unlock.
 pub(crate) fn shrink_frames(target: usize) -> usize {
     const MAX_BATCH: usize = 64;
-    let mut batch = [PhysicalAddress(0); MAX_BATCH];
-    let mut count = 0usize;
-    let limit = target.min(MAX_BATCH);
-    if limit == 0 {
+    let Some(pmm) = get_pmm() else {
         return 0;
+    };
+    let limit = target.min(MAX_BATCH);
+    for count in 0..limit {
+        let victim = PAGE_CACHE.lock().evict_one_unpinned();
+        let Some(frame) = victim else {
+            return count;
+        };
+        pmm.free_frame(frame);
     }
-    {
-        let mut cache = PAGE_CACHE.lock();
-        while count < limit {
-            let victim = cache
-                .frames
-                .iter()
-                .filter(|(_, e)| e.cache_held && e.map_refs == 0)
-                .min_by_key(|(_, e)| e.stamp)
-                .map(|(&addr, e)| (addr, e.active_key));
-            let Some((addr, active_key)) = victim else {
-                break;
-            };
-            if let Some(key) = active_key {
-                cache.active.remove(&key);
-            }
-            cache.frames.remove(&addr);
-            batch[count] = PhysicalAddress(addr);
-            count += 1;
-        }
-    }
-    if count > 0 {
-        if let Some(pmm) = get_pmm() {
-            for &frame in &batch[..count] {
-                pmm.free_frame(frame);
-            }
-        }
-    }
-    count
+    limit
 }
 
 /// Look up a cached 4 KiB page or populate it using `fill` outside any cache lock.
@@ -196,9 +170,10 @@ pub(crate) fn get_or_populate(
             }
         } else {
             while cache.active.len() >= MAX_CACHED_PAGES {
-                if !cache.evict_one_unpinned(&mut to_free) {
+                let Some(victim) = cache.evict_one_unpinned() else {
                     break;
-                }
+                };
+                to_free.push(victim);
             }
             let stamp = cache.bump_stamp();
             cache.active.insert(key, frame);
