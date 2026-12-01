@@ -17,6 +17,7 @@ struct AhciPort {
 struct VirtioCompletion {
     used: usize,
     data: usize,
+    len: usize,
     status: usize,
 }
 #[derive(Default)]
@@ -94,9 +95,15 @@ mod memory {
                 self.alloc_contiguous(1)
             }
             pub fn alloc_contiguous(&self, pages: usize) -> Option<PhysicalAddress> {
+                self.alloc_contiguous_below(pages, usize::MAX)
+            }
+            pub fn alloc_frame_below(&self, limit: usize) -> Option<PhysicalAddress> {
+                self.alloc_contiguous_below(1, limit)
+            }
+            pub fn alloc_contiguous_below(&self, pages: usize, limit: usize) -> Option<PhysicalAddress> {
                 let mut h = crate::HARDWARE.lock().unwrap();
                 let first = h.next;
-                if first + pages * 4096 > 1 << 20 {
+                if first + pages * 4096 > limit.min(1 << 20) {
                     return None;
                 }
                 for page in 0..pages {
@@ -215,12 +222,12 @@ mod hal {
         } else if port == 16 {
             h.notifications += 1;
             if let Some(completion) = &h.virtio_completion {
-                core::ptr::write_bytes(completion.data as *mut u8, 0x66, 512);
+                core::ptr::write_bytes(completion.data as *mut u8, 0x66, completion.len);
                 core::ptr::write_volatile(completion.status as *mut u8, 0);
                 let idx = core::ptr::read_volatile((completion.used + 2) as *const u16);
                 let slot = completion.used + 4 + usize::from(idx % 8) * 8;
                 core::ptr::write_volatile(slot as *mut u32, 0);
-                core::ptr::write_volatile((slot + 4) as *mut u32, 513);
+                core::ptr::write_volatile((slot + 4) as *mut u32, (completion.len + 1) as u32);
                 core::ptr::write_volatile((completion.used + 2) as *mut u16, idx.wrapping_add(1));
             }
         }
@@ -471,23 +478,8 @@ mod ahci {
 mod virtio {
     include!("../kernel/src/drivers/virtio_blk.rs");
     fn device() -> VirtioBlkDevice {
-        let (_, queue_virt) = alloc_contiguous_queue(vring_bytes(8)).unwrap();
-        let (io_phys, io_virt) = alloc_frame_pair().unwrap();
-        unsafe {
-            core::ptr::write_bytes(queue_virt as *mut u8, 0, vring_bytes(8));
-        }
-        VirtioBlkDevice {
-            io_base: 0,
-            capacity_sectors: 1024,
-            readonly: false,
-            queue_virt,
-            queue_size: 8,
-            io_phys,
-            io_virt,
-            avail_idx: 0,
-            used_idx: 0,
-            failed: false,
-        }
+        crate::HARDWARE.lock().unwrap().config.insert(0x80000010, 1);
+        init_device(crate::pci_device(0)).unwrap()
     }
     #[test]
     fn readonly_feature_rejects_writes_before_dma_and_keeps_reads_working() {
@@ -500,18 +492,19 @@ mod virtio {
         }
         let dev = init_device(crate::pci_device(0)).unwrap();
         assert!(dev.readonly);
-        let io = dev.io_virt;
-        let before = unsafe { core::slice::from_raw_parts(io as *const u8, 4096) }.to_vec();
+        let dma = dev.dma.as_ref().unwrap();
+        let meta = dma.meta_virt;
+        let data_page = dma.data_pages[0].virt;
+        let before = [meta, data_page].map(page_bytes);
         crate::HARDWARE.lock().unwrap().virtio_completion = Some(crate::VirtioCompletion {
-            used: used_offset(dev.queue_virt, dev.queue_size),
-            data: io + 64,
-            status: io + 64 + SECTOR_SIZE,
+            used: used_offset(dma.queue_virt, dma.queue_size),
+            data: data_page,
+            len: 1024,
+            status: meta + 64,
         });
         *VD0.lock() = Some(dev);
         assert_eq!(vd0_write(0, &[0xaa; 1024]), Err(BlockError::Io));
-        assert_eq!(before, unsafe {
-            core::slice::from_raw_parts(io as *const u8, 4096)
-        });
+        assert_eq!(before, [meta, data_page].map(page_bytes));
         assert_eq!(crate::HARDWARE.lock().unwrap().notifications, 0);
         let mut data = [0; 1024];
         assert_eq!(vd0_read(0, &mut data), Ok(1024));
@@ -519,9 +512,12 @@ mod virtio {
         assert!(!VD0.lock().as_ref().unwrap().failed);
         let h = crate::HARDWARE.lock().unwrap();
         assert_eq!(h.virtio_guest_features, VIRTIO_BLK_F_RO);
-        assert_eq!(h.notifications, 2);
+        assert_eq!(h.notifications, 1);
         drop(h);
         *VD0.lock() = None;
+    }
+    fn page_bytes(page: usize) -> Vec<u8> {
+        unsafe { core::slice::from_raw_parts(page as *const u8, 4096) }.to_vec()
     }
     #[test]
     fn queue_allocation_failure_and_invalid_sizes_publish_failed_status() {
@@ -548,28 +544,46 @@ mod virtio {
         let _test = crate::TEST_LOCK.lock().unwrap();
         crate::reset();
         let dev = device();
-        let queue = dev.queue_virt;
-        let io = dev.io_virt;
+        let dma = dev.dma.as_ref().unwrap();
+        let queue = dma.queue_virt;
+        let pages = [dma.meta_virt, dma.data_pages[0].virt];
         {
             let mut h = crate::HARDWARE.lock().unwrap();
             h.status = STATUS_DRIVER_OK;
             h.stuck_reset = true;
         }
         *VD0.lock() = Some(dev);
-        assert_eq!(transfer(0, &mut [0x55; 512], true), Err(BlockError::Io));
+        assert_eq!(vd0_write(0, &[0x55; 512]), Err(BlockError::Io));
         assert!(VD0.lock().as_ref().unwrap().failed);
-        let data = unsafe { core::slice::from_raw_parts(io as *const u8, 4096) }.to_vec();
+        assert!(VD0.lock().as_ref().unwrap().dma.is_some());
+        let data = pages.map(page_bytes);
         // A device can publish a late used entry after the caller has timed out.
         unsafe {
             write_u16(used_offset(queue, 8) + 2, 1);
         }
-        assert_eq!(transfer(1, &mut [0xaa; 512], true), Err(BlockError::Io));
-        assert_eq!(data, unsafe {
-            core::slice::from_raw_parts(io as *const u8, 4096)
-        });
+        assert_eq!(vd0_write(1, &[0xaa; 512]), Err(BlockError::Io));
+        assert_eq!(data, pages.map(page_bytes));
         let h = crate::HARDWARE.lock().unwrap();
         assert_eq!(h.notifications, 1);
         assert!(h.freed.is_empty());
+        drop(h);
+        *VD0.lock() = None;
+    }
+    #[test]
+    fn confirmed_reset_retires_every_dma_page_once() {
+        let _test = crate::TEST_LOCK.lock().unwrap();
+        crate::reset();
+        *VD0.lock() = Some(device());
+        let allocated = crate::HARDWARE.lock().unwrap().allocated.len();
+        assert!(allocated > 0);
+        assert_eq!(vd0_read(0, &mut [0; 512]), Err(BlockError::Io));
+        assert!(VD0.lock().as_ref().unwrap().dma.is_none());
+        assert_eq!(vd0_write(1, &[0xaa; 512]), Err(BlockError::Io));
+        let h = crate::HARDWARE.lock().unwrap();
+        assert!(h.allocated.is_empty());
+        assert_eq!(h.freed.len(), allocated);
+        assert_eq!(h.notifications, 1);
+        assert_eq!(h.status, 0);
         drop(h);
         *VD0.lock() = None;
     }
@@ -604,12 +618,13 @@ mod virtio {
         let _test = crate::TEST_LOCK.lock().unwrap();
         crate::reset();
         let dev = device();
+        let dma = dev.dma.as_ref().unwrap();
         unsafe {
-            write_u16(used_offset(dev.queue_virt, 8) + 2, 1);
-            write_u32(used_offset(dev.queue_virt, 8) + 4, 7);
+            write_u16(used_offset(dma.queue_virt, 8) + 2, 1);
+            write_u32(used_offset(dma.queue_virt, 8) + 4, 7);
         }
         *VD0.lock() = Some(dev);
-        assert_eq!(transfer(0, &mut [0; 512], false), Err(BlockError::Io));
+        assert_eq!(vd0_read(0, &mut [0; 512]), Err(BlockError::Io));
         assert!(VD0.lock().as_ref().unwrap().failed);
         *VD0.lock() = None;
     }

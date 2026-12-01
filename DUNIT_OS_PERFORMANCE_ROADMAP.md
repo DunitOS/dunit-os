@@ -341,6 +341,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Revoke execute access on a live AP address space. The isolated CPL3
   probe warms the RX translation and gets a page fault after the BSP changes
   it to NX while the AP waits on a shared page.
+- [x] Retire the VirtIO-blk ring, metadata and data frames once the device
+  confirms reset. An unconfirmed reset keeps them quarantined. Host fault
+  tests cover both outcomes using the production transfer path.
 
 Remaining gates, in order:
 

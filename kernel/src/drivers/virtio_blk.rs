@@ -49,15 +49,30 @@ struct VirtioBlkDevice {
     io_base: u16,
     capacity_sectors: u64,
     readonly: bool,
+    dma: Option<VirtioBlkDma>,
+    avail_idx: u16,
+    used_idx: u16,
+    failed: bool,
+}
+
+struct VirtioBlkDma {
+    queue_phys: usize,
     queue_virt: usize,
     queue_size: usize,
     meta_phys: usize,
     meta_virt: usize,
     data_pages: [DmaPage; BLOCK_DMA_PAGES],
     data_page_count: usize,
-    avail_idx: u16,
-    used_idx: u16,
-    failed: bool,
+}
+
+impl VirtioBlkDma {
+    fn release_after_reset(self) {
+        free_queue(self.queue_phys, vring_bytes(self.queue_size).div_ceil(PAGE_SIZE));
+        free_dma_page(DmaPage { phys: self.meta_phys as u64, virt: self.meta_virt });
+        for &page in &self.data_pages[..self.data_page_count] {
+            free_dma_page(page);
+        }
+    }
 }
 
 // Polling keeps IRQs enabled; no interrupt handler takes this lock.
@@ -198,12 +213,15 @@ fn init_device(dev: pci::PciDevice) -> Option<VirtioBlkDevice> {
         io_base,
         capacity_sectors: capacity,
         readonly,
-        queue_virt,
-        queue_size,
-        meta_phys,
-        meta_virt,
-        data_pages,
-        data_page_count,
+        dma: Some(VirtioBlkDma {
+            queue_phys,
+            queue_virt,
+            queue_size,
+            meta_phys,
+            meta_virt,
+            data_pages,
+            data_page_count,
+        }),
         avail_idx: 0,
         used_idx: 0,
         failed: false,
@@ -242,7 +260,7 @@ unsafe fn transfer_range(
         return Err(BlockError::OutOfRange);
     }
 
-    let max_chunk_bytes = dev.data_page_count * PAGE_SIZE;
+    let max_chunk_bytes = dev.dma.as_ref().ok_or(BlockError::Io)?.data_page_count * PAGE_SIZE;
     let mut done = 0usize;
     while done < length {
         let chunk = (length - done).min(max_chunk_bytes);
@@ -260,7 +278,8 @@ unsafe fn transfer_chunk(
     chunk: usize,
     write: bool,
 ) -> Result<(), BlockError> {
-    let header_ptr = dev.meta_virt as *mut VirtioBlkReq;
+    let dma = dev.dma.as_ref().ok_or(BlockError::Io)?;
+    let header_ptr = dma.meta_virt as *mut VirtioBlkReq;
     (*header_ptr).request_type = if write {
         VIRTIO_BLK_T_OUT
     } else {
@@ -269,24 +288,24 @@ unsafe fn transfer_chunk(
     (*header_ptr).reserved = 0;
     (*header_ptr).sector = sector;
 
-    let status_virt = dev.meta_virt + 64;
-    let status_phys = dev.meta_phys + 64;
+    let status_virt = dma.meta_virt + 64;
+    let status_phys = dma.meta_phys + 64;
     let status_ptr = status_virt as *mut u8;
     core::ptr::write_volatile(status_ptr, 0xFF);
 
     let used_pages = chunk.div_ceil(PAGE_SIZE);
     if write {
-        copy_to_dma_pages(&dev.data_pages[..used_pages], buffer, chunk);
+        copy_to_dma_pages(&dma.data_pages[..used_pages], buffer, chunk);
     } else {
-        for page in &dev.data_pages[..used_pages] {
+        for page in &dma.data_pages[..used_pages] {
             core::ptr::write_bytes(page.virt as *mut u8, 0, PAGE_SIZE);
         }
     }
 
     write_desc(
-        dev.queue_virt,
+        dma.queue_virt,
         0,
-        dev.meta_phys as u64,
+        dma.meta_phys as u64,
         core::mem::size_of::<VirtioBlkReq>() as u32,
         VRING_DESC_F_NEXT,
         1,
@@ -299,16 +318,16 @@ unsafe fn transfer_chunk(
     for page_idx in 0..used_pages {
         let page_len = (chunk - page_idx * PAGE_SIZE).min(PAGE_SIZE) as u32;
         write_desc(
-            dev.queue_virt,
+            dma.queue_virt,
             1 + page_idx as usize,
-            dev.data_pages[page_idx].phys,
+            dma.data_pages[page_idx].phys,
             page_len,
             data_flags,
             (2 + page_idx) as u16,
         );
     }
     write_desc(
-        dev.queue_virt,
+        dma.queue_virt,
         1 + used_pages,
         status_phys as u64,
         1,
@@ -316,8 +335,8 @@ unsafe fn transfer_chunk(
         0,
     );
 
-    let avail = avail_offset(dev.queue_virt, dev.queue_size);
-    let ring_slot = dev.avail_idx as usize % dev.queue_size;
+    let avail = avail_offset(dma.queue_virt, dma.queue_size);
+    let ring_slot = dev.avail_idx as usize % dma.queue_size;
     write_u16(avail + 4 + ring_slot * 2, 0);
     dev.avail_idx = dev.avail_idx.wrapping_add(1);
     fence(Ordering::Release);
@@ -326,7 +345,7 @@ unsafe fn transfer_chunk(
     fence(Ordering::SeqCst);
     outw(dev.io_base + REG_QUEUE_NOTIFY, 0);
 
-    let used = used_offset(dev.queue_virt, dev.queue_size);
+    let used = used_offset(dma.queue_virt, dma.queue_size);
     let mut spins = 0usize;
     while read_u16(used + 2) == dev.used_idx && spins < TIMEOUT_SPINS {
         core::hint::spin_loop();
@@ -338,7 +357,7 @@ unsafe fn transfer_chunk(
     }
     fence(Ordering::Acquire);
     let used_id = core::ptr::read_volatile(
-        (used + 4 + (dev.used_idx as usize % dev.queue_size) * 8) as *const u32,
+        (used + 4 + (dev.used_idx as usize % dma.queue_size) * 8) as *const u32,
     );
     if read_u16(used + 2) != dev.used_idx.wrapping_add(1) || used_id != 0 {
         offline(dev);
@@ -350,7 +369,7 @@ unsafe fn transfer_chunk(
         return Err(BlockError::Io);
     }
     if !write {
-        copy_from_dma_pages(&dev.data_pages[..used_pages], buffer, chunk);
+        copy_from_dma_pages(&dma.data_pages[..used_pages], buffer, chunk);
     }
     Ok(())
 }
@@ -432,14 +451,15 @@ fn reset_device(io_base: u16) -> bool {
 
 fn offline(dev: &mut VirtioBlkDevice) {
     dev.failed = true;
-    let stopped = reset_device(dev.io_base);
-    // Keep queue, header, status and data allocated even on failed reset. No
-    // later transfer may edit them while a device could still own the chain.
-    crate::serial_write(if stopped {
-        "[VIRTIO-BLK] disk offline; reset complete; DMA retained\r\n"
+    if reset_device(dev.io_base) {
+        fence(Ordering::SeqCst);
+        if let Some(dma) = dev.dma.take() {
+            dma.release_after_reset();
+        }
+        crate::serial_write("[VIRTIO-BLK] disk offline; reset complete; DMA released\r\n");
     } else {
-        "[VIRTIO-BLK] disk offline; reset failed; DMA quarantined\r\n"
-    });
+        crate::serial_write("[VIRTIO-BLK] disk offline; reset failed; DMA quarantined\r\n");
+    }
 }
 
 fn fail_device(io_base: u16) {
