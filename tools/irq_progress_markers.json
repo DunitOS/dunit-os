@@ -2,6 +2,7 @@
   "description": "Feature-only native TinyCC proof of PIT/AP ordinary IPI progress inside DebugLog, deferred HAL return ACK, register/SIMD/result/TLS preservation; requires at least two CPUs and boot-smoke-tests",
   "run": {
     "config": "limine_test_terminal.conf",
+    "smp_dispatch": false,
     "cmd": [
       "exec /system/bin/tcc /assets/tcc/irq_progress.c -o /tmp/irq-progress",
       "exec /tmp/irq-progress"

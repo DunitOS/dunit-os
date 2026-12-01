@@ -31,7 +31,7 @@ pub fn run_execution_ownership_smoke() -> bool {
         }
         lease.start()?;
         if autoreap_process(pid, "active-execution-smoke") != Err(ProcessError::NotRunnable)
-            || kill_process(pid, 19) != Err(ProcessError::NotRunnable)
+            || kill_process(pid, 19) != Ok(false)
             || !with_process_mut(pid, |p| Ok(p.address_space.is_some()))?
         {
             return Err(ProcessError::InvalidUserContext);
@@ -168,7 +168,7 @@ fn check_group_cancel() -> Result<(), ProcessError> {
         Ok(())
     })?;
     returned_lease.returned();
-    if kill_process(owner, -9) != Err(ProcessError::NotRunnable) {
+    if kill_process(owner, -9) != Ok(false) {
         return Err(ProcessError::InvalidUserContext);
     }
     let ready_before = scheduler::ready_len();

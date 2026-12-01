@@ -365,24 +365,27 @@ def network_test_config(config: str, workdir: Path) -> str:
     """Copy a smoke config, preserving the basename that enables its checks."""
     from pack_initrd import SMOKE_CONFIGS
 
-    source = Path(config)
-    if not source.is_absolute():
-        source = REPO_ROOT / source
-    if source.name not in SMOKE_CONFIGS:
+    if Path(config).name not in SMOKE_CONFIGS:
         raise ValueError("--net-test builds require a boot-smoke configuration")
+    return config_with_token(config, workdir / "net-config", "net_irq_test=1")
+
+
+def config_with_token(config: str, destination: Path, token: str) -> str:
+    source = REPO_ROOT / config
     lines = source.read_text().splitlines(keepends=True)
     matches = [i for i, line in enumerate(lines) if line.lstrip().startswith("cmdline:")]
     if len(matches) != 1:
-        raise ValueError("--net-test requires exactly one kernel cmdline")
+        raise ValueError("a test boot override requires exactly one kernel cmdline")
     i = matches[0]
     prefix, command = lines[i].split("cmdline:", 1)
     tokens = command.split()
-    if any(token.startswith("net_irq_test=") and token != "net_irq_test=1" for token in tokens):
-        raise ValueError("conflicting network diagnostic boot option")
-    if "net_irq_test=1" not in tokens:
-        tokens.append("net_irq_test=1")
+    key = token.split("=")[0] + "="
+    if any(other.startswith(key) and other != token for other in tokens):
+        raise ValueError(f"conflicting test boot option {token}")
+    if token not in tokens:
+        tokens.append(token)
     lines[i] = prefix + "cmdline: " + " ".join(tokens) + "\n"
-    output = workdir / "net-config" / source.name
+    output = destination / source.name
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text("".join(lines))
     return str(output.resolve())
@@ -646,6 +649,8 @@ def run(args: argparse.Namespace) -> RunResult:
     if args.build:
         if net_test:
             args.config = network_test_config(args.config, workdir)
+        if run_defaults.get("smp_dispatch") is False:
+            args.config = config_with_token(args.config, workdir / "up-config", "smp=off")
         image = build_iso(args.config, args.variant, args.initrd_overlay, args.image_profile)
     elif args.build_disk:
         image = build_disk(args.config, workdir)

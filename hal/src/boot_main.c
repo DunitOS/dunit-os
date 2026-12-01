@@ -156,6 +156,8 @@ static int strstr_contains(const char *haystack, const char *needle) {
 
 static int network_irq_test;
 int hal_network_irq_test_enabled(void) { return network_irq_test; }
+static int smp_disabled;
+int hal_smp_dispatch_disabled(void) { return smp_disabled; }
 
 /* Private smoke configuration, never a substring inside another option. */
 static int cmdline_has_token(const char *line, const char *token) {
@@ -241,6 +243,7 @@ void boot_main(void) {
     if (kf_resp && kf_resp->kernel_file && kf_resp->kernel_file->cmdline) {
         network_irq_test = cmdline_has_token(kf_resp->kernel_file->cmdline,
                                             "net_irq_test=1");
+        smp_disabled = cmdline_has_token(kf_resp->kernel_file->cmdline, "smp=off");
         if (strstr_contains(kf_resp->kernel_file->cmdline, "mode=terminal")) {
             terminal_mode = 1;
             serial_write("[BOOT] terminal mode OK\r\n");

@@ -61,6 +61,7 @@ mod process {
     mod scheduler {
         use super::*;
         pub fn remove(_:ProcessId) { let _records=registry::table(); }
+        pub fn notify_ready() { let _records=registry::table(); }
         pub fn enqueue_ready(_:ProcessId)->Result<(),ProcessError> { let _records=registry::table();Ok(()) }
     }
     mod parking {

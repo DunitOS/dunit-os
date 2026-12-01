@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 #[path = "scheduler_idle.rs"]
 mod idle;
 pub(crate) use idle::{halt_if, record_wake};
+pub(super) use idle::notify_ready;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Candidate {
@@ -29,17 +30,21 @@ impl Scheduler {
     }
 
     fn enqueue(&mut self, pid: ProcessId) {
-        if self.ready_queue.iter().any(|entry| entry.pid == pid) {
-            return;
-        }
         self.generation = self
             .generation
             .checked_add(1)
             .expect("scheduler generation exhausted");
-        self.ready_queue.push(Candidate {
+        let candidate = Candidate {
             pid,
             generation: self.generation,
-        });
+        };
+        // A picker may still be holding the old observation outside the
+        // queue lock when a HAL handback republishes this PID.
+        if let Some(entry) = self.ready_queue.iter_mut().find(|entry| entry.pid == pid) {
+            *entry = candidate;
+        } else {
+            self.ready_queue.push(candidate);
+        }
     }
 
     fn remove_candidate(&mut self, candidate: Candidate) {
@@ -153,7 +158,6 @@ pub fn ready_len() -> usize {
 }
 
 /// A readiness observation, not an atomic SMP Ready -> Running claim.
-#[cfg(any(feature = "boot-smoke-tests", test))]
 pub fn has_ready_tasks() -> bool {
     let Some((len, generation)) = with_scheduler(|scheduler| (scheduler.len(), scheduler.generation)) else {
         return false;

@@ -1,5 +1,4 @@
-/* Isolated AP bring-up only: no process, heap, VFS or userspace dispatch on
- * APs. */
+/* AP bring-up, interrupt transport and transfer to the Rust dispatcher. */
 #include "mp.h"
 #include "hal.h"
 #include "limine.h"
@@ -21,6 +20,7 @@ extern void kernel_pmm_probe_worker(uint64_t index) __attribute__((weak));
 extern void kernel_vm_probe_worker(uint64_t index) __attribute__((weak));
 extern void kernel_irq_progress_worker(uint64_t index) __attribute__((weak));
 extern void kernel_reschedule_ipi(void);
+extern void kernel_ap_dispatch(void);
 typedef struct { uint64_t ready, done; uint8_t padding[48]; }
   __attribute__((aligned(64))) pmm_probe_slot;
 static pmm_probe_slot pmm_slots[HAL_CPU_CAPACITY];
@@ -28,12 +28,12 @@ static pmm_probe_slot vm_slots[HAL_CPU_CAPACITY];
 static uint32_t vm_requested, vm_gate;
 static uint32_t pmm_requested, pmm_gate; /* gate: 0 rendezvous, 1 run, 2 abort */
 typedef struct {
-  uint64_t apic, ready, request, ack, ticks, work, clock;
-  uint8_t padding[8];
+  uint64_t apic, ready, request, ack, ticks, work, clock, timer_period;
 } __attribute__((aligned(64))) cpu_slot;
 static cpu_slot slots[HAL_CPU_CAPACITY];
 static uint64_t count = 1;
 static volatile uint32_t prepared;
+static uint32_t dispatch_enabled;
 static uint64_t mmio;
 static int x2;
 static uint64_t rdmsr(uint32_t r) {
@@ -119,8 +119,12 @@ static int timer_init(void) {
   uint32_t passed = 0xffffffffu - load(0x390);
   if (!passed)
     return 0;
+  uint32_t period = passed / 5;
+  if (!period)
+    return 0;
+  slots[hal_cpu_index()].timer_period = period;
   store(0x320, 0x20000 | TIMER);
-  store(0x380, passed / 5);
+  store(0x380, period);
   return 1;
 }
 static int send(uint32_t apic, uint32_t vector) {
@@ -168,8 +172,15 @@ void hal_mp_ap_main(struct LIMINE_MP(info) * info) {
     sum += (uint64_t)n * (i + 1);
   __atomic_store_n(&slots[i].work, sum, __ATOMIC_RELAXED);
   __atomic_store_n(&slots[i].ready, 1, __ATOMIC_RELEASE);
-  for (;;)
-    __asm__ volatile("hlt");
+  for (;;) {
+    __asm__ volatile("cli" ::: "memory");
+    if (__atomic_load_n(&dispatch_enabled, __ATOMIC_ACQUIRE))
+      break;
+    __asm__ volatile("sti; hlt" ::: "memory");
+  }
+  __asm__ volatile("sti" ::: "memory");
+  kernel_ap_dispatch();
+  __builtin_unreachable();
 }
 int hal_mp_interrupt(uint64_t vector) {
   if (!__atomic_load_n(&prepared, __ATOMIC_ACQUIRE))
@@ -207,7 +218,8 @@ int hal_mp_interrupt(uint64_t vector) {
     uint64_t ticks = __atomic_add_fetch(&slots[i].ticks, 1, __ATOMIC_RELAXED);
     /* A parked AP has no runnable tasks. Once its timer has been proved,
      * stop periodic wakeups; an IPI still wakes HLT normally. */
-    if (i && ticks >= 2 && __atomic_load_n(&slots[i].request, __ATOMIC_ACQUIRE))
+    if (i && ticks >= 2 && __atomic_load_n(&slots[i].request, __ATOMIC_ACQUIRE)
+        && !__atomic_load_n(&dispatch_enabled, __ATOMIC_ACQUIRE))
       store(0x320, 0x10000 | TIMER);
   }
   if (vector == PROBE) {
@@ -300,6 +312,21 @@ int hal_mp_start(void) {
   return 1;
 }
 uint64_t hal_mp_count(void) { return count; }
+
+int hal_mp_enable_dispatch(void) {
+  __atomic_store_n(&dispatch_enabled, 1, __ATOMIC_RELEASE);
+  for (uint64_t i = 1; i < count; i++) {
+    if (!hal_mp_send_reschedule(i))
+      return 0;
+  }
+  return 1;
+}
+
+void hal_mp_dispatch_timer(int enabled) {
+  uint64_t cpu = hal_cpu_index();
+  store(0x320, (enabled ? 0x20000 : 0x10000) | TIMER);
+  store(0x380, enabled ? (uint32_t)slots[cpu].timer_period : 0);
+}
 void hal_mp_snapshot(uint64_t i, uint64_t *out) {
   if (i >= count)
     return;
@@ -382,6 +409,7 @@ int hal_mp_send_reschedule(uint64_t cpu) {
 }
 int hal_mp_irq_probe_cpu(uint64_t cpu) {
   if (!kernel_irq_progress_worker || cpu == 0 || cpu >= count || hal_cpu_index() != 0 ||
+      __atomic_load_n(&dispatch_enabled, __ATOMIC_ACQUIRE) ||
       !__atomic_load_n(&slots[cpu].ready, __ATOMIC_ACQUIRE)) return 0;
   return send((uint32_t)slots[cpu].apic, IRQ_PROBE);
 }

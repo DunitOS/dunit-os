@@ -169,113 +169,94 @@ pub(super) fn run_ap_probe(pid: ProcessId) -> Result<(), ProcessError> {
     finalize_dispatched_task(pid, ProcessExit { pid, status }, true, &mut scope, frame)
 }
 
+/// Run one reservation through hardware handback and resource retirement.
+/// Ready-queue selection can race another CPU. The lease owns admission.
+fn dispatch_once(
+    scope: &mut dispatch::DispatchScope,
+    pid: ProcessId,
+) -> Result<(), ProcessError> {
+    let mut frame = dispatch::prepare(pid)?;
+    crate::cpu::runtime().current_pid.store(pid.0, Ordering::Release);
+    let entered = if current_group_cancel_code(pid).is_some() {
+        false
+    } else {
+        match unsafe { frame.run(scope) } {
+            Ok(()) => true,
+            Err(ProcessError::NotRunnable) if current_group_cancel_code(pid).is_some() => false,
+            Err(error) => return Err(error),
+        }
+    };
+    if !entered {
+        let code = current_group_cancel_code(pid).ok_or(ProcessError::NotRunnable)?;
+        let exit = ProcessExit { pid, status: ProcessExitStatus::Exited(code) };
+        return finalize_dispatched_task(pid, exit, false, scope, frame);
+    }
+
+    #[cfg(feature = "boot-smoke-tests")]
+    fault_irq_smoke::verify();
+
+    if take_process_yield_request() {
+        return release_yielded_dispatch(pid, scope, frame);
+    }
+    let status = match take_process_exit_request() {
+        Some((_, status)) => status,
+        None => with_process_mut(pid, |finished| {
+            Ok(finished.status.unwrap_or(ProcessExitStatus::Fault(ProcessFault::Unknown)))
+        })?,
+    };
+    finalize_dispatched_task(pid, ProcessExit { pid, status }, true, scope, frame)
+}
+
+fn stale_candidate(error: &ProcessError) -> bool {
+    matches!(error, ProcessError::NotRunnable | ProcessError::NoSuchProcess | ProcessError::ProcessNotPrepared)
+}
+
 pub fn enter_user_process(pid: ProcessId) -> Result<ProcessExit, ProcessError> {
     let mut scope = dispatch::DispatchScope::new()?;
-    let root_pid = pid;
-    let mut next_pid = pid;
+    let mut next = Some(pid);
     loop {
         crate::interrupts::service_deferred();
-        if let Some(exit) = finalization::published_exit(root_pid) {
+        if let Some(exit) = finalization::published_exit(pid) {
             return Ok(exit);
         }
-        if is_pid_blocked(next_pid) || finalization::pending_exit(next_pid) {
-            let Some(candidate) = scheduler::pick_next_candidate() else {
-                return finalization::published_exit(root_pid).ok_or(ProcessError::SchedulerUnavailable);
-            };
-            next_pid = candidate;
-        }
-        let mut frame = match dispatch::prepare(next_pid) {
-            Ok(frame) => frame,
-            Err(error) => {
-                if finalization::pending_exit(next_pid) {
-                    return Err(ProcessError::SchedulerUnavailable);
-                }
-                if let Some(exit) = finalization::published_exit(root_pid) {
-                    return Ok(exit);
-                }
+        let candidate = next.take().filter(|candidate| is_pid_runnable(*candidate))
+            .or_else(scheduler::pick_next_candidate)
+            .ok_or(ProcessError::SchedulerUnavailable)?;
+        if let Err(error) = dispatch_once(&mut scope, candidate) {
+            if !stale_candidate(&error) {
                 return Err(error);
             }
-        };
-        crate::cpu::runtime().current_pid.store(next_pid.0, Ordering::SeqCst);
-
-        if let Some(cancel_code) = current_group_cancel_code(next_pid) {
-            let exit = ProcessExit {
-                pid: next_pid,
-                status: ProcessExitStatus::Exited(cancel_code),
-            };
-            finalize_dispatched_task(next_pid, exit, false, &mut scope, frame)?;
-        } else {
-            match unsafe { frame.run(&mut scope) } {
-                Ok(()) => {
-                    #[cfg(feature = "boot-smoke-tests")]
-                    fault_irq_smoke::verify();
-
-                    if take_process_yield_request() {
-                        release_yielded_dispatch(next_pid, &mut scope, frame)?;
-                    } else {
-                        let status = match take_process_exit_request() {
-                            Some((_, status)) => status,
-                            None => with_process_mut(next_pid, |finished| {
-                                Ok(finished
-                                    .status
-                                    .unwrap_or(ProcessExitStatus::Fault(ProcessFault::Unknown)))
-                            })?,
-                        };
-                        let exit = ProcessExit { pid: next_pid, status };
-                        finalize_dispatched_task(next_pid, exit, true, &mut scope, frame)?;
-                    }
-                }
-                Err(ProcessError::NotRunnable | ProcessError::ProcessNotPrepared) => {
-                    if let Some(cancel_code) = current_group_cancel_code(next_pid) {
-                        let exit = ProcessExit {
-                            pid: next_pid,
-                            status: ProcessExitStatus::Exited(cancel_code),
-                        };
-                        finalize_dispatched_task(next_pid, exit, false, &mut scope, frame)?;
-                    } else {
-                        drop(frame);
-                        if next_pid == root_pid {
-                            if finalization::pending_exit(root_pid) {
-                                return Err(ProcessError::SchedulerUnavailable);
-                            }
-                            let status = with_process_mut(next_pid, |finished| Ok(finished.status))
-                                .ok()
-                                .flatten()
-                                .unwrap_or(ProcessExitStatus::Exited(-9));
-                            return Ok(ProcessExit { pid: next_pid, status });
-                        }
-                    }
-                }
-                Err(error) => return Err(error),
-            }
+            continue;
         }
-
-        if let Some(exit) = finalization::published_exit(root_pid) {
-            return Ok(exit);
-        }
-        let hinted = take_schedule_hint()
-            .filter(|candidate| *candidate != next_pid && is_pid_runnable(*candidate));
-        let preferred_root =
-            (next_pid != root_pid && is_pid_runnable(root_pid)).then_some(root_pid);
-        match hinted
-            .or(preferred_root)
-            .or_else(|| crate::process::scheduler::pick_next_candidate_excluding(next_pid))
-            .or_else(|| is_pid_runnable(next_pid).then_some(next_pid))
-        {
-            Some(candidate) => {
-                next_pid = candidate;
-            }
-            None => {
-                if next_pid == root_pid || is_pid_blocked(root_pid) || finalization::pending_exit(root_pid) {
-                    return Err(ProcessError::SchedulerUnavailable);
-                }
-                next_pid = root_pid;
-            }
-        }
+        next = take_schedule_hint().filter(|hint| *hint != candidate && is_pid_runnable(*hint))
+            .or_else(|| (candidate != pid && is_pid_runnable(pid)).then_some(pid))
+            .or_else(|| scheduler::pick_next_candidate_excluding(candidate));
     }
 }
 
-
+/// APs enter on their permanent kernel stack after boot-only probes finish.
+#[no_mangle]
+pub extern "C" fn kernel_ap_dispatch() -> ! {
+    extern "C" { fn hal_mp_dispatch_timer(enabled: i32); }
+    let mut scope = dispatch::DispatchScope::new().expect("AP dispatch scope");
+    crate::cpu::record_dispatch_online();
+    let mut next = None;
+    loop {
+        let candidate = next.take().filter(|pid| is_pid_runnable(*pid))
+            .or_else(scheduler::pick_next_candidate);
+        let Some(pid) = candidate else {
+            scheduler::halt_if(|| !scheduler::has_ready_tasks());
+            continue;
+        };
+        unsafe { hal_mp_dispatch_timer(1) };
+        let result = dispatch_once(&mut scope, pid);
+        unsafe { hal_mp_dispatch_timer(0) };
+        if let Err(error) = result {
+            assert!(stale_candidate(&error), "AP dispatch of {:?} failed: {:?}", pid, error);
+        }
+        next = take_schedule_hint();
+    }
+}
 
 const fn fault_kind_from_i32(value: i32, code: i32) -> ProcessFault {
     match value {

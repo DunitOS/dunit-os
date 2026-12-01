@@ -269,6 +269,13 @@ pub fn run() {
         "peer actual outcomes",
     );
     let mut status = libdunit::WaitStatus::empty();
+    use libdunit::wait_set::{self, Event, Interest, EXITED, INFINITE};
+    let mut events = [Event::default(); 1];
+    check(
+        wait_set::wait(&[Interest::process(child, 1)], &mut events, INFINITE) == Ok(1)
+            && events[0].events & EXITED != 0,
+        "peer exit readiness",
+    );
     check(
         libdunit::wait(child, &mut status) == child as isize && status.exited() && status.code == 0,
         "peer exit",

@@ -1,6 +1,6 @@
 # Dunit OS performance and SMP roadmap
 
-Updated 1 December 2026. The OP3 safety gates are complete and OP4 can begin.
+Updated 1 December 2026. The OP3 safety gates are complete and OP4 is in progress.
 This track complements the
 [technical roadmap](DUNIT_OS_TECHNICAL_ROADMAP.md); it does not close M7.
 Implementation details and evidence are in [SMP](docs/performance/smp.md),
@@ -17,9 +17,10 @@ reproducible build and scene exist. CPU/SMP is the first path; measure the
 software renderer's limits before proposing GPU acceleration. NUMA, CPU hotplug
 and hard real-time guarantees are outside this first pass.
 
-The verified TCG matrix boots up to eight CPUs, but applications remain
-`scheduler=up dispatch_cpus=1 APs=parked`. APs run isolated hardware/PMM probes.
-CPU count, AP boot and `online=4` do not prove simultaneous useful execution.
+The pre-dispatch matrix verifies hardware startup on up to eight CPUs. After
+boot-only probes finish, the application scheduler enables AP dispatch and
+reports `[SMP-DISPATCH] dispatch_cpus=`. The 4-vCPU KVM terminal regression
+passed with this mode. The checked workload matrix is tracked in OP4.
 KVM runs verify native correctness on this runner. The calibrated KVM
 performance baseline is still open. q35 uses validated HPET with a 10 ns
 counter step and PIT fallback; timer events are still PIT 100 Hz. Counter
@@ -32,7 +33,7 @@ measurements do not establish per-event tails or input-to-photon latency.
 | OP1 | Partial | Remote lifecycle/cancellation and IRQ/preemption/idle model |
 | OP2 | Partial | Timer event model, x2APIC/KVM/hardware platform coverage |
 | OP3 | Complete | [Verification report](docs/performance/op3-verification.md) |
-| OP4 | Ready to start | AP application dispatch, remote wakeups, migration and overlapping execution |
+| OP4 | In progress | Remote stop, wakeups, migration and checked overlapping execution |
 | OP5 | Not started | Scheduler scaling, accounting and latency |
 | OP6–OP8 | Open | New profile-driven input, rendering, memory and I/O work |
 | OP9 | Open | Final correctness/scaling/performance and regression matrix |
@@ -255,8 +256,9 @@ userspace dispatch is the next OP4 task.
   before HAL and forbid readmission until return/cleanup handoff finishes.
 - [x] Check retirement across owner/thread groups; pass actual-lease host stress
   and native UP regressions.
-- [ ] Enable AP application dispatch only after every OP3 safety gate passes,
-  retaining the exclusive Ready→Running(cpu) claim.
+- [x] Enable AP application dispatch only after every OP3 safety gate passes,
+  retaining the exclusive Ready→Running(cpu) claim. The 4-vCPU KVM terminal
+  suite passed with four dispatch CPUs and one shared ready queue.
 - [ ] Add remote cancellation and stop acknowledgements for concurrent executors.
 - [ ] Implement remote wakeup/reschedule IPIs and race-safe block/wake/deadlines.
 - [ ] Provide CPU-local idle and preserve GPR/FPU/TLS across preemption/migration.

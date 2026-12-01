@@ -529,19 +529,23 @@ pub fn is_pid_blocked(pid: ProcessId) -> bool {
         .any(|record| record.pid == pid && record.state == ProcessState::Blocked)
 }
 
-/// Foreground retry predicate, not execution admission. Observe both states
-/// together so an IRQ wake from Blocked to Ready cannot fall between queries.
+/// A foreground task can be ready, parked or executing on another CPU.
+/// Observe lifecycle states and publication together under the registry.
 pub(crate) fn is_pid_waiting_for_dispatch(pid: ProcessId) -> bool {
     let table = process_table();
     process_record_index(&table, pid)
         .map(|index| {
             let record = &table[index];
             record.process.is_some()
-                && (matches!(record.state, ProcessState::Ready | ProcessState::Blocked)
+                && (matches!(record.state, ProcessState::Ready | ProcessState::Blocked | ProcessState::Running)
                     || record.execution.finalizing()
                     || (record.state == ProcessState::Dead && record.status.is_some()))
         })
         .unwrap_or(false)
+}
+
+pub(crate) fn foreground_has_exited(pid: ProcessId) -> bool {
+    finalization::published_exit(pid).is_some()
 }
 
 pub(super) fn remove_waiter(entity: ProcessId) {
@@ -619,8 +623,10 @@ pub fn kill_process(pid: ProcessId, code: i32) -> Result<bool, ProcessError> {
 
     let exit = ProcessExit { pid, status: ProcessExitStatus::Exited(code) };
     if let Err(err) = finalization::begin(exit, false) {
-        if err == ProcessError::NotRunnable {
-            execution::cancel_group_and_notify(pid, code);
+        if err == ProcessError::NotRunnable && execution::cancel_group_and_notify(pid, code).count != 0 {
+            // Active target accepted the stop. Its exit remains unobservable
+            // until acknowledgement, HAL handback and cleanup are complete.
+            return Ok(false);
         }
         return Err(err);
     }

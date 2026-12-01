@@ -27,32 +27,15 @@ fn align_down(value: usize, align: usize) -> usize {
     value & !(align - 1)
 }
 
-pub fn prepare_process_elf(pid: ProcessId, data: &[u8], argv: &[String]) -> Result<(), ElfError> {
-    prepare_process_elf_env(pid, data, argv, &[])
-}
-
-/// Like [`prepare_process_elf`] with spawner-supplied `KEY=VALUE` entries.
-/// Environment defaults and command search are userspace policy. The exec ABI already carries
-/// an `envp` array (see [`prepare_initial_stack`]); this is the generic hook a
-/// spawner uses to hand a child extra environment (e.g. a terminal passing its
-/// configured `PROMPT` to the shell) without the kernel knowing any app specifics.
-pub fn prepare_process_elf_env(
-    pid: ProcessId,
-    data: &[u8],
-    argv: &[String],
-    extra_env: &[&str],
-) -> Result<(), ElfError> {
-    prepare_process_elf_env_impl(pid, data, argv, extra_env, true)
-}
-/// Prepare memory/argv/TLS without publishing a schedulable child. SpawnArgs
-/// applies the entire descriptor transaction before the final ready transition.
+/// Prepare argv, env and TLS. The caller publishes the task after committing
+/// its foreground or descriptor state.
 pub fn prepare_process_elf_env_suspended(
     pid: ProcessId,
     data: &[u8],
     argv: &[String],
     extra_env: &[&str],
 ) -> Result<(), ElfError> {
-    prepare_process_elf_env_impl(pid, data, argv, extra_env, false)
+    prepare_process_elf_env_impl(pid, data, argv, extra_env)
 }
 const MAX_INTERP_PATH: usize = 256;
 const MAX_INTERP_BYTES: usize = 8 * 1024 * 1024;
@@ -136,7 +119,6 @@ fn prepare_process_elf_env_impl(
     data: &[u8],
     argv: &[String],
     extra_env: &[&str],
-    publish: bool,
 ) -> Result<(), ElfError> {
     let parser = ElfParser::parse_image(data)?;
     let (dynamic, interp) = parser.linker_requirement()?;
@@ -154,12 +136,12 @@ fn prepare_process_elf_env_impl(
             INTERPRETER_BIAS,
             PAGE_SIZE..USER_STACK_TOP - USER_STACK_SIZE,
         )?;
-        prepare_process_image(pid, &parser, &main, Some(&interpreter), argv, extra_env, publish)
+        prepare_process_image(pid, &parser, &main, Some(&interpreter), argv, extra_env)
     } else if dynamic {
         Err(ElfError::UnsupportedDynamicLinking)
     } else {
         let plan = parser.load_plan(main_bias, PAGE_SIZE..USER_STACK_TOP - USER_STACK_SIZE)?;
-        prepare_process_image(pid, &parser, &plan, None, argv, extra_env, publish)
+        prepare_process_image(pid, &parser, &plan, None, argv, extra_env)
     }
 }
 
@@ -170,7 +152,6 @@ fn prepare_process_image(
     interpreter: Option<&InterpreterLoadPlan<'_>>,
     argv: &[String],
     env: &[&str],
-    publish: bool,
 ) -> Result<(), ElfError> {
     let prepared = crate::process::with_process_mut(pid, |process| {
         if load_into_process_address_space(main, interpreter, process).is_err() {
@@ -205,9 +186,7 @@ fn prepare_process_image(
         Ok(())
     });
 
-    if prepared.is_err()
-        || (publish && crate::process::mark_process_prepared_as_ready(pid).is_err())
-    {
+    if prepared.is_err() {
         return Err(ElfError::InvalidProgramHeader);
     }
 

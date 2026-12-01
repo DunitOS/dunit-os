@@ -49,7 +49,9 @@ pub(super) fn arm_group_cancel(table: &mut [ProcessRecord], pid: ProcessId, code
         } else {
             record.pid == pid
         };
-        if matches && !record.execution.finalizing() {
+        if matches && !record.execution.finalizing()
+            && !matches!(record.state, ProcessState::Dead | ProcessState::Reaped)
+        {
             record.execution.request_cancel(code);
             if target.count < target.pids.len() {
                 target.pids[target.count] = Some(record.pid);

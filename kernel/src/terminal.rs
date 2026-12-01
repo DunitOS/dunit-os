@@ -587,13 +587,16 @@ static CONSOLE: SpinLock<ConsoleState> = SpinLock::new(ConsoleState {
 });
 
 fn serial_write_text(text: &str) {
-    use crate::serial::serial_write_byte;
-    for byte in text.bytes() {
-        if byte == b'\n' {
-            serial_write_byte(b'\r');
+    crate::serial::write_record(|writer| {
+        for part in text.split_inclusive('\n') {
+            if let Some(line) = part.strip_suffix('\n') {
+                let _ = writer.write_str(line);
+                let _ = writer.write_str("\r\n");
+            } else {
+                let _ = writer.write_str(part);
+            }
         }
-        serial_write_byte(byte);
-    }
+    });
 }
 
 pub fn init() -> bool {

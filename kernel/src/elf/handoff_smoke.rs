@@ -49,9 +49,9 @@ fn run(main: &[u8], interpreter: &[u8]) -> bool {
         Some(&interpreter),
         &[String::from(MAIN_PATH)],
         &[],
-        true,
     )
     .is_ok()
+        && process::mark_process_prepared_as_ready(pid).is_ok()
         && process::enter_user_process(pid).is_ok_and(|exit| {
             exit.status == process::ProcessExitStatus::Exited(MAIN_EXIT_STATUS)
         });

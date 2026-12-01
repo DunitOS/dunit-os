@@ -139,12 +139,12 @@ mod process {
     }
     pub fn probe_foreground_retry() {
         let pid=ProcessId(1);
-        for state in [ProcessState::Prepared,ProcessState::Running,ProcessState::Dead,ProcessState::Reaped] {
+        for state in [ProcessState::Prepared,ProcessState::Dead,ProcessState::Reaped] {
             process_table()[0].state=state;
             assert!(!is_pid_waiting_for_dispatch(pid));
         }
         assert!(!is_pid_waiting_for_dispatch(ProcessId(99)));
-        for state in [ProcessState::Ready,ProcessState::Blocked] {
+        for state in [ProcessState::Ready,ProcessState::Blocked,ProcessState::Running] {
             process_table()[2].state=state;
             assert!(!is_pid_waiting_for_dispatch(ProcessId(3))); // no prepared backing
             process_table()[0].state=state;

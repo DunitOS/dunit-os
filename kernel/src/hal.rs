@@ -65,8 +65,11 @@ pub extern "C" fn interrupt_handler(frame: *const InterruptFrame) -> u64 {
     if frame.int_no>=240 {
         extern "C"{fn hal_mp_interrupt(vector:u64)->i32;}
         if unsafe{hal_mp_interrupt(frame.int_no)}!=0 {
-            if frame.int_no == 246 && frame.cs & 3 == 3 {
+            if matches!(frame.int_no, 242 | 246) && frame.cs & 3 == 3 {
                 crate::sync::enable_interrupts();
+                if frame.int_no == 242 && unsafe { syscall_get_escape_active() } != 0 {
+                    crate::process::timer_preempt_save_and_schedule(frame);
+                }
                 return finish_user_interrupt(frame);
             }
             return 0;

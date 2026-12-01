@@ -58,6 +58,7 @@ fn panic(info: &PanicInfo) -> ! {
         hal::hal_disable_interrupts();
     }
 
+    serial::enter_panic();
     serial_write("\r\n[PANIC] ");
     let _ = write!(SerialPanicWriter, "{}", info);
     serial_write("\r\n");
@@ -947,6 +948,7 @@ pub extern "C" fn kernel_main(
         }
     }
 
+    cpu::enable_application_dispatch();
     screen_log("[ OK ] System initialization complete", false);
     screen_log("[ OK ] Dunit OS (Green Tea) ready", false);
 

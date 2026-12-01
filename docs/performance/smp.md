@@ -1,8 +1,9 @@
 # SMP foundations and remaining safety gates
 
-Applications and pthreads execute on BSP (`scheduler=up dispatch_cpus=1`).
-APs initialize private hardware state, run isolated hardware and execution
-probes, then park. General AP dispatch is the next OP4 milestone.
+APs initialize private hardware state and complete the isolated boot probes
+before joining the shared ready queue. `smp=off` retains BSP-only dispatch for
+diagnostic runs. The `[SMP]` report describes bring-up and `[SMP-DISPATCH]`
+reports CPUs that entered the application scheduler.
 
 This document describes the current invariants. Linked JSON receipts retain the
 tested source/image versions, commands, failures and historical boundaries.

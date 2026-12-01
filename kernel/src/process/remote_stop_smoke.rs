@@ -92,7 +92,7 @@ fn stop_ap() {
     assert!(lifecycle::child_exit_snapshot(pid).unwrap().is_none());
     let generation = crate::cpu::reschedule::reserve_undelivered_for_probe(1);
     assert!(!crate::cpu::reschedule::acknowledged(1, generation));
-    assert_eq!(kill_process(pid, 37), Err(ProcessError::NotRunnable));
+    assert_eq!(kill_process(pid, 37), Ok(false));
     wait_until("CPL3 stop did not return through HAL", || PROBES[1].completed.load(Ordering::Acquire));
     assert!(crate::cpu::reschedule::acknowledged(1, generation));
     let exit = wait_for_child(pid).expect("remote exit published after cleanup");

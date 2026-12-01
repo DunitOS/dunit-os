@@ -98,11 +98,6 @@ pub(super) fn published_exit(pid: ProcessId) -> Option<ProcessExit> {
     record.status.map(|status| ProcessExit { pid, status })
 }
 
-pub(super) fn pending_exit(pid: ProcessId) -> bool {
-    let records = process_table();
-    process_record_index(&records, pid).is_some_and(|index| records[index].execution.finalizing())
-}
-
 fn close_admission(
     process: &mut Process,
     record: &mut ProcessRecord,
@@ -154,5 +149,6 @@ pub(super) fn publish(exit: ProcessExit) -> Result<(), ProcessError> {
     // Detached status storage and any final task owner retire outside metadata.
     drop(retired);
     wake_wait_set_waiters();
+    scheduler::notify_ready();
     Ok(())
 }

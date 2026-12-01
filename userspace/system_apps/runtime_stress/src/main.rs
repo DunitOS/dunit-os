@@ -49,17 +49,6 @@ fn append_u32_decimal(out: &mut [u8], mut len: usize, value: u32) -> usize {
     len
 }
 
-fn wait_exited(pid: u32, code: i32, label: &str) {
-    let mut status = libdunit::WaitStatus::empty();
-    let waited = libdunit::wait(pid, &mut status);
-    if waited != pid as isize {
-        fail(label, 20);
-    }
-    if !status.exited() || status.code != code {
-        fail(label, 21);
-    }
-}
-
 fn wait_faulted(pid: u32, label: &str) {
     let mut status = libdunit::WaitStatus::empty();
     let mut waited = libdunit::EAGAIN;
@@ -95,18 +84,13 @@ fn wait_exited_or_blocked(pid: u32, code: i32, label: &str) -> bool {
 }
 
 fn drive_until_exited(pid: u32, code: i32, label: &str) {
-    let mut attempts = 0usize;
-    while attempts < 8 {
+    for _ in 0..100 {
         if wait_exited_or_blocked(pid, code, label) {
             return;
         }
-        let yielded = libdunit::yield_now();
-        if yielded < 0 && yielded != libdunit::EAGAIN {
-            fail(label, 26);
-        }
-        attempts += 1;
+        libdunit::sleep_ms(10);
     }
-    wait_exited(pid, code, label);
+    fail(label, 26);
 }
 
 fn exercise_vfs() {
@@ -279,12 +263,7 @@ fn exercise_ipc_roundtrip() {
     }
 
     let mut pong = [0u8; 16];
-    let mut pong_len = libdunit::EAGAIN;
-    for _ in 0..32 {
-        pong_len = libdunit::ipc_recv(&mut pong);
-        if pong_len != libdunit::EAGAIN { break; }
-        let _ = libdunit::yield_now();
-    }
+    let pong_len = libdunit::ipc_recv_blocking(&mut pong, 1000);
     if pong_len != 4 || &pong[..4] != b"pong" {
         fail("ipc recv pong", 54);
     }
@@ -325,7 +304,7 @@ fn exercise_kill_prepared_child() {
     if libdunit::kill(child) != 0 {
         fail("kill prepared child", 66);
     }
-    wait_exited(child, -9, "wait killed child");
+    drive_until_exited(child, -9, "wait killed child");
     libdunit::println("runtime_stress: kill OK");
 }
 

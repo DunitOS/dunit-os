@@ -156,12 +156,12 @@ fn run_foreground(
         match process::bootstrap_net_root(pid) {
             Ok(handle) => {
                 let env = alloc::format!("DUNIT_NET_ROOT={handle}");
-                crate::elf::prepare_process_elf_env(pid, data, &argv, &[env.as_str()]).is_ok()
+                crate::elf::prepare_process_elf_env_suspended(pid, data, &argv, &[env.as_str()]).is_ok()
             }
             Err(_) => false,
         }
     } else {
-        crate::elf::prepare_process_elf(pid, data, &argv).is_ok()
+        crate::elf::prepare_process_elf_env_suspended(pid, data, &argv, &[]).is_ok()
     };
     if !prepared {
         let _ = process::autoreap_process(pid, "exec-prepare-failed");
@@ -170,6 +170,11 @@ fn run_foreground(
 
     crate::serial_write("[ELF-TEST] userspace app started\r\n");
     process::set_foreground_process(Some(pid), sink);
+    if process::mark_process_prepared_as_ready(pid).is_err() {
+        process::set_foreground_process(None, ProcessOutputSink::SerialOnly);
+        let _ = process::autoreap_process(pid, "exec-publish-failed");
+        return Err(ExecRunError::ElfLaunch);
+    }
     let run_result = loop {
         match process::enter_user_process(pid) {
             Ok(exit) => break Ok(exit),
@@ -194,7 +199,10 @@ fn run_foreground(
                     }
                 }
                 process::scheduler::halt_if(|| {
-                    process::is_pid_blocked(pid) && process::scheduler::ready_len() == 0
+                    process::is_pid_waiting_for_dispatch(pid)
+                        && !process::foreground_has_exited(pid)
+                        && process::terminal_stdin_waiting_pid().is_none()
+                        && !process::scheduler::has_ready_tasks()
                 });
             }
             Err(_) => break Err(ExecRunError::ElfLaunch),

@@ -17,7 +17,6 @@ mod spawn_actions;
 mod signal;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::fmt::Write;
 #[cfg(feature = "boot-smoke-tests")]
 use core::cell::UnsafeCell;
 #[cfg(feature = "boot-smoke-tests")]
@@ -444,17 +443,8 @@ unsafe impl Sync for UserSmokeStack {}
 #[cfg(feature = "boot-smoke-tests")]
 static USER_SMOKE_STACK: UserSmokeStack = UserSmokeStack(UnsafeCell::new([0; 4096]));
 
-struct SyscallLogWriter;
-
-impl core::fmt::Write for SyscallLogWriter {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        crate::memory::serial_write(s);
-        Ok(())
-    }
-}
-
 fn syscall_log(args: core::fmt::Arguments) {
-    let _ = SyscallLogWriter.write_fmt(args);
+    crate::serial::write_record(|writer| { let _ = writer.write_fmt(args); });
 }
 
 macro_rules! syscall_log {
@@ -1708,14 +1698,15 @@ fn sys_stat(path: *const u8, path_len: usize, stat: *mut UserFileStat) -> i64 {
 }
 
 fn write_stdio(label: &str, data: &[u8]) {
-    syscall_log!("[{}] ", label);
-    for byte in data {
-        let ch = *byte as char;
-        syscall_log!("{}", ch);
-    }
-    if data.last().copied() != Some(b'\n') {
-        syscall_log!("\r\n");
-    }
+    crate::serial::write_record(|writer| {
+        let _ = write!(writer, "[{}] ", label);
+        for &byte in data {
+            let _ = writer.write_char(byte as char);
+        }
+        if !data.ends_with(b"\n") {
+            let _ = writer.write_str("\r\n");
+        }
+    });
 }
 
 fn write_terminal_foreground(data: &[u8]) {
@@ -2237,7 +2228,7 @@ fn spawn_process_from_user(
         .unwrap_or(resolved.as_str());
     let default_argv = [String::from(argv0)];
     let argv = explicit_argv.unwrap_or(&default_argv);
-    if crate::elf::prepare_process_elf_env(pid, &data, argv, extra_env).is_err() {
+    if crate::elf::prepare_process_elf_env_suspended(pid, &data, argv, extra_env).is_err() {
         syscall_log(format_args!(
             "[SPAWN] prepare failed pid={} path={}\n",
             pid.0, resolved
@@ -2246,16 +2237,25 @@ fn spawn_process_from_user(
         return Err(EIO);
     }
 
-    syscall_log(format_args!(
-        "[SPAWN] ready pid={} path={} execution=not-started\n",
-        pid.0, resolved
-    ));
     Ok(pid)
+}
+
+fn publish_spawn(pid: crate::process::ProcessId) -> i64 {
+    match crate::process::mark_process_prepared_as_ready(pid) {
+        Ok(()) => {
+            syscall_log(format_args!("[SPAWN] ready pid={}\n", pid.0));
+            pid.0 as i64
+        }
+        Err(error) => {
+            let _ = crate::process::autoreap_process(pid, "spawn-publish-failed");
+            process_error_to_errno(error)
+        }
+    }
 }
 
 fn sys_spawn_process(path: *const u8, path_len: usize) -> i64 {
     match spawn_process_from_user(path, path_len, &[], None) {
-        Ok(pid) => pid.0 as i64,
+        Ok(pid) => publish_spawn(pid),
         Err(error) => error,
     }
 }
@@ -2326,7 +2326,7 @@ fn sys_pty_spawn(
     if crate::process::with_process_mut(child, |process| { process.bind_terminal(endpoint); Ok(()) }).is_err() {
         let _ = crate::process::autoreap_process(child, "pty-bind-failed"); return EINVAL;
     }
-    child.0 as i64
+    publish_spawn(child)
 }
 
 /// Master side: drain the slave's stdout. Returns bytes read (0 = nothing yet),

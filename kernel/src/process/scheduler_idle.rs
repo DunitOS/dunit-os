@@ -28,7 +28,7 @@ pub(crate) fn record_wake() {
     POKED_CPUS.fetch_or(1 << crate::cpu::index(), SeqCst);
 }
 
-pub(super) fn notify_ready() {
+pub(crate) fn notify_ready() {
     let idle = IDLE_CPUS.load(SeqCst);
     if idle == 0 {
         return;

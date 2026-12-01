@@ -18,7 +18,7 @@ pub unsafe fn init_fpu() {
 }
 
 include!("cpu_layout.rs");
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 #[repr(align(64))]
 pub struct Runtime {
     pub current_pid: AtomicU64,
@@ -49,6 +49,7 @@ impl Runtime {
     }
 }
 static RUNTIME: [Runtime; CPU_CAPACITY] = [const { Runtime::new() }; CPU_CAPACITY];
+static DISPATCH_CPUS: AtomicU64 = AtomicU64::new(1);
 pub fn index() -> usize {
     unsafe {
         extern "C" {
@@ -68,6 +69,8 @@ extern "C" {
     fn hal_mp_count() -> u64;
     fn hal_mp_clock_verified() -> u64;
     fn hal_mp_snapshot(index: u64, out: *mut u64);
+    fn hal_mp_enable_dispatch() -> i32;
+    fn hal_smp_dispatch_disabled() -> i32;
 }
 #[no_mangle]
 pub extern "C" fn kernel_mp_ticks() -> u64 {
@@ -115,6 +118,29 @@ pub fn start_multiprocessor() {
     line.push_u64(count);
     line.push_str(" scheduler=up dispatch_cpus=1 APs=parked\r\n");
     crate::memory::serial_write(line.as_str());
+}
+
+/// Release APs after all boot-only workspace and execution probes are done.
+pub fn enable_application_dispatch() {
+    let count = unsafe { hal_mp_count() };
+    if count < 2 || unsafe { hal_smp_dispatch_disabled() } != 0 {
+        return;
+    }
+    assert_ne!(unsafe { hal_mp_enable_dispatch() }, 0, "AP dispatch IPI delivery");
+    let deadline = crate::clock::monotonic_ns().saturating_add(2_000_000_000);
+    while u64::from(DISPATCH_CPUS.load(Ordering::Acquire).count_ones()) != count {
+        assert!(crate::clock::monotonic_ns() < deadline, "AP dispatch entry");
+        core::hint::spin_loop();
+    }
+    let mut line = crate::FmtBuf::new();
+    line.push_str("[SMP-DISPATCH] dispatch_cpus=");
+    line.push_u64(count);
+    line.push_str("\r\n");
+    crate::serial_write(line.as_str());
+}
+
+pub(crate) fn record_dispatch_online() {
+    DISPATCH_CPUS.fetch_or(1 << index(), Ordering::Release);
 }
 
 /// Permanent per-online-CPU storage allocated on the BSP before AP publication.

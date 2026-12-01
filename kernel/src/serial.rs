@@ -3,6 +3,30 @@
 //! carrying its own copy of the port I/O loop.
 
 use core::sync::atomic::{AtomicBool, Ordering};
+use core::fmt::{self, Write};
+
+static PORT: crate::sync::SpinLock<()> = crate::sync::SpinLock::new(());
+static PANICKING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn enter_panic() {
+    PANICKING.store(true, Ordering::Relaxed);
+}
+
+struct Writer;
+impl Write for Writer {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        for byte in text.bytes() {
+            serial_write_byte(byte);
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn write_record(write: impl FnOnce(&mut dyn Write)) {
+    // A panic may have interrupted the owner of the UART.
+    let _guard = (!PANICKING.load(Ordering::Relaxed)).then(|| PORT.lock());
+    write(&mut Writer);
+}
 
 /// When false (default), high-frequency debug traces on hot paths
 /// (scheduling, process state transitions) are suppressed. Unconditional
@@ -31,7 +55,7 @@ pub fn trace(s: &str) {
 /// Write one byte to COM1, spinning until the transmitter holding register is
 /// empty.
 #[inline]
-pub fn serial_write_byte(byte: u8) {
+fn serial_write_byte(byte: u8) {
     unsafe {
         loop {
             let status: u8;
@@ -56,9 +80,7 @@ pub fn serial_write_byte(byte: u8) {
 
 /// Write a UTF-8 string to COM1 byte-for-byte.
 pub fn serial_write(s: &str) {
-    for byte in s.bytes() {
-        serial_write_byte(byte);
-    }
+    write_record(|writer| { let _ = writer.write_str(s); });
 }
 
 /// Write `value` as `digits` lowercase hex digits (zero-padded, no `0x`).

@@ -37,7 +37,9 @@ mod process {
         if mode != 0 {
             // Models remove+reenqueue between the observation and queue commit.
             // This would deadlock if validation held the scheduler lock.
-            scheduler::remove(pid);
+            if mode != 3 {
+                scheduler::remove(pid);
+            }
             scheduler::enqueue_ready(pid).unwrap();
             return mode == 2;
         }
@@ -58,7 +60,8 @@ mod process {
         assert_eq!(pick_next_candidate_excluding(ProcessId(1)), None);
         assert_eq!(pick_next_candidate(), Some(ProcessId(1)));
         assert_eq!(enqueue_ready(ProcessId(2)), Err(ProcessError::NotRunnable));
-        for mode in [1,2] {
+        // A second publish on the still-present PID must refresh its identity.
+        for mode in [1,2,3] {
             HOOK.store(mode, Ordering::SeqCst);
             assert_eq!(pick_next_candidate(), None);
             assert_eq!(ready_len(), 1);
