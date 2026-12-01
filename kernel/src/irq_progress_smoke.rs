@@ -3,16 +3,65 @@ use core::sync::atomic::{AtomicU64, Ordering};
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static PHASE: AtomicU64 = AtomicU64::new(0);
 static PROBE_LOCK: crate::sync::IrqSafeSpinLock<()> = crate::sync::IrqSafeSpinLock::new(());
+static LOCK_PHASE: AtomicU64 = AtomicU64::new(0);
+const HOLD_LOCK: u64 = 1;
+const LOCK_HELD: u64 = 2;
+const WAITING_FOR_LOCK: u64 = 3;
+const PIT_PROGRESS: u64 = 4;
 const RESULT: i64 = 0x1357_2468;
+
+extern "C" {
+    fn hal_mp_irq_probe() -> i32;
+}
+
+fn wait_for(mut predicate: impl FnMut() -> bool) -> bool {
+    for _ in 0..100_000_000 {
+        if predicate() {
+            return true;
+        }
+        core::hint::spin_loop();
+    }
+    false
+}
 
 #[no_mangle]
 pub extern "C" fn kernel_irq_progress_worker(cpu: u64) {
     if crate::process::remote_stop_smoke::run_on_ap(cpu) {
         return;
     }
-    if cpu != 1 || PHASE.load(Ordering::Acquire) != 1 { return; }
+    if cpu != 1 {
+        return;
+    }
+    if LOCK_PHASE.load(Ordering::Acquire) == HOLD_LOCK {
+        let _lock = PROBE_LOCK.lock();
+        LOCK_PHASE.store(LOCK_HELD, Ordering::Release);
+        if wait_for(|| LOCK_PHASE.load(Ordering::Acquire) == WAITING_FOR_LOCK) {
+            let start = crate::clock::pit_interrupts();
+            if wait_for(|| crate::clock::pit_interrupts().wrapping_sub(start) >= 3) {
+                LOCK_PHASE.store(PIT_PROGRESS, Ordering::Release);
+            }
+        }
+        return;
+    }
+    if PHASE.load(Ordering::Acquire) != 1 {
+        return;
+    }
     let generation = super::request(0).expect("BSP reschedule request admission");
     GENERATION.store(generation, Ordering::Release);
+}
+
+fn verify_contended_lock_progress() {
+    LOCK_PHASE.store(HOLD_LOCK, Ordering::Release);
+    assert_ne!(unsafe { hal_mp_irq_probe() }, 0, "contention probe requires AP");
+    assert!(wait_for(|| LOCK_PHASE.load(Ordering::Acquire) == LOCK_HELD));
+    LOCK_PHASE.store(WAITING_FOR_LOCK, Ordering::Release);
+    {
+        let _lock = PROBE_LOCK.lock();
+        assert_eq!(LOCK_PHASE.load(Ordering::Acquire), PIT_PROGRESS);
+        assert!(!crate::sync::interrupts_enabled());
+    }
+    assert!(crate::sync::interrupts_enabled());
+    crate::serial_write("[IRQ-PROGRESS] PIT delivered while waiting for an AP-owned lock\r\n");
 }
 
 pub(crate) fn debug_log() -> i64 {
@@ -20,9 +69,9 @@ pub(crate) fn debug_log() -> i64 {
     assert!(crate::sync::interrupts_enabled(), "syscall body must permit IRQs");
     match PHASE.load(Ordering::Acquire) {
         0 => {
-            extern "C" { fn hal_mp_irq_probe() -> i32; }
             let pid = crate::process::ProcessId(crate::process::current_tid().unwrap().0);
             assert!(matches!(crate::process::enter_user_process(pid), Err(crate::process::ProcessError::NotRunnable)));
+            verify_contended_lock_progress();
             {
                 let _lock = PROBE_LOCK.lock();
                 assert!(!crate::sync::interrupts_enabled(), "task lock must mask IRQs");

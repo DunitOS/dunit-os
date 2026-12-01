@@ -111,13 +111,17 @@ impl<T: ?Sized> SpinLock<T> {
             .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
         {
-            while self.locked.load(Ordering::Relaxed) {
-                core::hint::spin_loop();
-            }
+            self.wait_until_unlocked();
         }
         SpinLockGuard {
             lock: self,
             _cpu_bound: PhantomData,
+        }
+    }
+
+    fn wait_until_unlocked(&self) {
+        while self.locked.load(Ordering::Relaxed) {
+            core::hint::spin_loop();
         }
     }
 
@@ -177,7 +181,8 @@ impl<T: ?Sized> Drop for SpinLockGuard<'_, T> {
 /// обработчик прерывания (например, таблица процессов и путь преемпшна из IRQ
 /// таймера). Прерывания запрещаются ДО захвата лока и восстанавливаются ПОСЛЕ
 /// его освобождения, поэтому на одном ядре обработчик прерывания физически не
-/// может вклиниться в критическую секцию, а на SMP лок продолжает крутиться.
+/// может вклиниться в критическую секцию. Ожидание чужого владельца сохраняет
+/// исходное разрешение прерываний, если вызывающий код не держит внешний страж.
 pub struct IrqSafeSpinLock<T: ?Sized> {
     inner: SpinLock<T>,
 }
@@ -196,9 +201,18 @@ impl<T> IrqSafeSpinLock<T> {
 impl<T: ?Sized> IrqSafeSpinLock<T> {
     /// Запрещает прерывания и захватывает лок.
     pub fn lock(&self) -> IrqSafeSpinLockGuard<'_, T> {
-        let irq = InterruptGuard::new();
-        let guard = self.inner.lock();
-        IrqSafeSpinLockGuard { guard, _irq: irq }
+        loop {
+            let irq = InterruptGuard::new();
+            if !irq.were_enabled {
+                let guard = self.inner.lock();
+                return IrqSafeSpinLockGuard { guard, _irq: irq };
+            }
+            if let Some(guard) = self.inner.try_lock() {
+                return IrqSafeSpinLockGuard { guard, _irq: irq };
+            }
+            drop(irq);
+            self.inner.wait_until_unlocked();
+        }
     }
 
     /// Пытается захватить лок без ожидания, предварительно запретив прерывания.

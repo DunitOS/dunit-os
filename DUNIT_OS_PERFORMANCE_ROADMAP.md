@@ -392,6 +392,10 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Commit received FDs under task → address space → IPC. The 4-vCPU KVM
   regression forces descriptor exhaustion after the first install and checks
   rollback, untouched output and successful retry of the same packet.
+- [x] Restore IF between attempts when an IRQ-enabled caller waits for a
+  contended IRQ-safe lock. The native syscall probe waits for an AP lock owner
+  that releases only after three BSP PIT deliveries, then checks IF is
+  masked under the acquired guard and restored on release.
 
 Remaining gates, in order:
 
