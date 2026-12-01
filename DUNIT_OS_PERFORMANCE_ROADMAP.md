@@ -331,6 +331,10 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   DMA ceiling inside the final byte.
 - [x] Return unpublished heap backing in one PMM transaction using bitmap
   byte masks. Host and AP probes mix single-frame and contiguous release.
+- [x] Reserve free PMM runs by masking the edge bytes and filling the interior
+  bytes under one lock. Host checks cover mixed boundaries, DMA ceilings and
+  80,000 concurrent allocations and handbacks. Native PMM and heap workloads
+  passed on 1/4/8-vCPU KVM.
 - [x] Stop a single CPL3 task on an AP with the ordinary reschedule IPI. The
   isolated boot probe covers remote kill, post-return parent wait, restored CR3,
   and reclaim of a shared page after the final reader. Group cancellation and

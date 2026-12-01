@@ -95,6 +95,22 @@ impl FramePool {
         released
     }
 
+    // The first-fit search already verified that every bit in this run is
+    // clear under the same lock. Interior bytes can be reserved as a slice.
+    fn mark_free_run_used(&mut self, start: usize, end: usize) {
+        let first = start / 8;
+        let last = (end - 1) / 8;
+        let low_mask = u8::MAX << (start % 8);
+        let high_mask = u8::MAX >> (7 - (end - 1) % 8);
+        if first == last {
+            self.bitmap[first] |= low_mask & high_mask;
+        } else {
+            self.bitmap[first] |= low_mask;
+            self.bitmap[first + 1..last].fill(u8::MAX);
+            self.bitmap[last] |= high_mask;
+        }
+    }
+
     fn mark_used(&mut self, index: usize) -> bool {
         let mask = 1u8 << (index % 8);
         let byte = &mut self.bitmap[index / 8];
@@ -281,9 +297,7 @@ impl PhysicalMemoryManager {
             return None;
         }
         let start = pool.first_free_run(count, limit_frames)?;
-        for frame in start..start + count {
-            pool.bitmap[frame / 8] |= 1 << (frame % 8);
-        }
+        pool.mark_free_run_used(start, start + count);
         pool.free_frames -= count;
         Some(PhysicalAddress(self.base_addr + start * PAGE_SIZE))
     }
