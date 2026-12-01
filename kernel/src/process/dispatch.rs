@@ -147,7 +147,13 @@ impl DispatchFrame {
         crate::hal::syscall_set_kernel_stack_top(self.stack.top() as u64);
         crate::hal::set_user_fpu_state(self.fpu.0.get().cast::<u8>());
         crate::hal::set_fs_base(self.fs_base);
+        #[cfg(feature = "boot-smoke-tests")]
+        let sample = scheduler_profile::RunSample::start(self.lease.as_ref().unwrap().sample);
         crate::hal::run_user_context(&self.context as *const CpuContext);
+        #[cfg(feature = "boot-smoke-tests")]
+        if let Some(sample) = sample {
+            sample.finish();
+        }
         crate::hal::set_fs_base(0);
         crate::hal::set_user_fpu_state(core::ptr::null_mut());
         Process::reset_syscall_stack_policy();

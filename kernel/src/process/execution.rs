@@ -92,6 +92,8 @@ pub(super) struct Lease {
     pid: ProcessId,
     task: registry::Task,
     ticket: Ticket,
+    #[cfg(feature = "boot-smoke-tests")]
+    pub(super) sample: scheduler_profile::TaskSample,
     _cpu_bound: PhantomData<*mut ()>,
 }
 impl Lease {
@@ -110,6 +112,8 @@ impl Lease {
             pid,
             task: record.process.clone().expect("verified task"),
             ticket,
+            #[cfg(feature = "boot-smoke-tests")]
+            sample: Default::default(),
             _cpu_bound: PhantomData,
         })
     }
@@ -149,6 +153,11 @@ impl Lease {
             process.state = ProcessState::Running;
             from
         };
+        #[cfg(feature = "boot-smoke-tests")]
+        if scheduler_profile::active() {
+            self.sample = core::mem::take(&mut process.schedule_sample);
+            process.schedule_sample.last_cpu = Some(crate::cpu::index());
+        }
         drop(process);
         scheduler::remove(self.pid);
         log_process_transition(self.pid, from, ProcessState::Running, "enter-user");

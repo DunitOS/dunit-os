@@ -138,6 +138,10 @@ fn wake_entry_inner(entry: WaitEntry, generation: u64, clear_interrupt: bool) {
         if record.state != ProcessState::Blocked || record.wait_generation != Some(generation) {
             return Ok(false);
         }
+        #[cfg(feature = "boot-smoke-tests")]
+        {
+            process.schedule_sample.woke_at = scheduler_profile::stamp();
+        }
         record.wait_generation = None;
         record.state = ProcessState::Ready;
         process.state = ProcessState::Ready;

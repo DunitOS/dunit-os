@@ -104,11 +104,23 @@ pub fn init() {
 }
 
 fn with_scheduler_mut<R>(f: impl FnOnce(&mut Scheduler) -> R) -> Option<R> {
+    #[cfg(feature = "boot-smoke-tests")]
+    if let Some(started) = super::scheduler_profile::queue_stamp() {
+        let immediate = SCHEDULER.try_lock();
+        let contended = immediate.is_none();
+        let mut guard = immediate.unwrap_or_else(|| SCHEDULER.lock());
+        let acquired = super::scheduler_profile::local_ticks();
+        let depth = guard.as_ref().map_or(0, Scheduler::len);
+        let result = guard.as_mut().map(f);
+        drop(guard);
+        super::scheduler_profile::record_queue(started, acquired, contended, depth);
+        return result;
+    }
     SCHEDULER.lock().as_mut().map(f)
 }
 
 fn with_scheduler<R>(f: impl FnOnce(&Scheduler) -> R) -> Option<R> {
-    SCHEDULER.lock().as_ref().map(f)
+    with_scheduler_mut(|scheduler| f(scheduler))
 }
 
 pub fn enqueue_ready(pid: ProcessId) -> Result<(), ProcessError> {

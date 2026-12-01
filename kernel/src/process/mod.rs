@@ -14,6 +14,8 @@ pub(crate) fn thread_owner_of(entity: ProcessId) -> Option<ProcessId> {
     owner_of(entity)
 }
 pub mod scheduler;
+#[cfg(feature = "boot-smoke-tests")]
+pub(crate) mod scheduler_profile;
 mod transitions;
 mod syscall_boundary;
 pub(crate) use syscall_boundary::reschedule_user_interrupt;
@@ -277,6 +279,8 @@ impl FpuState {
 
 pub struct Process {
     pub pid: ProcessId,
+    #[cfg(feature = "boot-smoke-tests")]
+    schedule_sample: scheduler_profile::TaskSample,
     pub state: ProcessState,
     pub context: CpuContext,
     /// 16-byte aligned legacy x87/MMX/SSE state (FXSAVE format).
@@ -367,6 +371,8 @@ impl Process {
     fn new_without_address_space(pid: ProcessId, is_kernel: bool) -> Self {
         let mut process = Self {
             pid,
+            #[cfg(feature = "boot-smoke-tests")]
+            schedule_sample: Default::default(),
             state: ProcessState::Ready,
             context: CpuContext::new(),
             fpu_state: Arc::new(FpuState::new()),
@@ -415,6 +421,8 @@ impl Process {
         let kernel_stack = Arc::new(KernelStack::new());
         let mut process = Self {
             pid,
+            #[cfg(feature = "boot-smoke-tests")]
+            schedule_sample: Default::default(),
             state: ProcessState::Ready,
             context: CpuContext::new(),
             fpu_state: Arc::new(FpuState::new()),

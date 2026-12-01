@@ -1,0 +1,33 @@
+{
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": [
+      "exec /system/bin/tcc /assets/tcc/schedbench.c -o /tmp/schedbench",
+      "exec /tmp/schedbench",
+      "exec /tmp/schedbench profile"
+    ],
+    "command_actions": {
+      "exec /system/bin/tcc /assets/tcc/schedbench.c -o /tmp/schedbench": [
+        {"wait_marker": "[EXEC] /system/bin/tcc returned code=0", "timeout": 60}
+      ],
+      "exec /tmp/schedbench": [
+        {"wait_marker": "[SCHED-BENCH] profile=0 work and deadlines OK", "timeout": 60}
+      ],
+      "exec /tmp/schedbench profile": [
+        {"wait_marker": "[SCHED-BENCH] profile=1 work and deadlines OK", "timeout": 60}
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[SCHED-BENCH] profile=0 work and deadlines OK",
+    "[SCHED-BENCH] profile=1 work and deadlines OK",
+    "[SCHED-PROFILE] cpu=0",
+    "[EXEC] /tmp/schedbench returned code=0"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[PROCESS-RUN] VFS handles leaked",
+    {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}
+  ]
+}

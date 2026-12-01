@@ -33,7 +33,7 @@ measurements do not establish per-event tails or input-to-photon latency.
 | OP2 | Partial | Timer event model, x2APIC/KVM/hardware platform coverage |
 | OP3 | Complete | [Verification report](docs/performance/op3-verification.md) |
 | OP4 | Complete | [Concurrent dispatch verification](docs/performance/smp.md#op4-verification) |
-| OP5 | Not started | Scheduler scaling, accounting and latency |
+| OP5 | In progress | Scheduler scaling and latency under load |
 | OP6–OP8 | Open | New profile-driven input, rendering, memory and I/O work |
 | OP9 | Open | Final correctness/scaling/performance and regression matrix |
 
@@ -276,7 +276,8 @@ the [OP4 verification](docs/performance/smp.md#op4-verification).
 
 - [ ] Profile contention/migration/cache locality before choosing per-CPU ready
   queues, remote enqueue and bounded balancing.
-- [ ] Add CPU accounting and wakeup→run latency measurement.
+- [x] Add CPU accounting and wakeup→run latency measurement.
+  [Per-CPU KVM profile](docs/performance/scheduler-profile.md).
 - [ ] Shorten non-preemptible/IRQ-off sections.
 - [ ] Provide interactive policy without starving background jobs.
 - [ ] Add idle/deadline/tickless work after timer correctness.
