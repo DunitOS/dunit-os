@@ -364,6 +364,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Use bulk RAM copies in the validated user-copy scopes. Input remains
   page-bounded and output completes full-range preflight before the first
   write. Host coverage checks zero writes when the tail page is inaccessible.
+- [x] Run concurrent group exit on a shared root with up to three live AP
+  siblings. Confirm every return and shared-frame retirement before consuming
+  the owner status. The probe mixes joinable and detached siblings.
 
 Remaining gates, in order:
 
@@ -381,9 +384,11 @@ Remaining gates, in order:
 - [ ] Prove heap/PMM/shared-frame/handle/device order and final-reader lifetime.
   Address-space/task/execution pins are different contracts; no one pin replaces
   mapping ownership or shared-frame bookkeeping.
-- [ ] Real remote CPL3/shared-VM/W^X fault, concurrent exit, migration and page-reclaim
-  stress, with fault injection. Existing isolated AP probes and UP regressions
-  do not replace this matrix.
+- [x] Verify remote CPL3/shared-VM/W^X faults, concurrent exit, migration and
+  frame reclaim in the pre-dispatch matrix. `tools/test_execution_native.py`
+  on 2/4/8 KVM CPUs runs simultaneous BSP/AP group exits, live NX revocation,
+  16 migrations, and delivery retry. `tools/test_tlb.py` injects a missing
+  acknowledgement and verifies reclaim refusal.
 - [x] Verify software-side AHCI/VirtIO recovery and final DMA retirement.
   Host fault injection covers timeout, late completion, confirmed engine
   stop/reset and quarantine when the controller cannot confirm quiescence.

@@ -11,4 +11,5 @@ int hal_mp_interrupt(uint64_t vector);
 int hal_mp_run_pmm_probe(void);
 int hal_mp_send_reschedule(uint64_t cpu);
 int hal_mp_irq_probe(void);
+int hal_mp_irq_probe_cpu(uint64_t cpu);
 #endif

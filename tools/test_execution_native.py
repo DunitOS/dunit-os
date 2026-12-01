@@ -18,6 +18,8 @@ def manifest(cpus):
         result['required'].append('[REMOTE-VM] AP CPL3 executes RX then faults after remote NX change OK')
         result['required'].append('[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK')
         result['required'].append('[REMOTE-MIGRATION] AP handback, BSP GPR/SIMD resume and frame retirement OK')
+    if cpus > 2:
+        result['required'].append('[REMOTE-GROUP] multiple live AP siblings stopped and retired OK')
     return result
 
 

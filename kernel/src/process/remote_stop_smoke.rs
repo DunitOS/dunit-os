@@ -1,15 +1,22 @@
-//! Runs one specified boot-test task on AP 1 without an AP scheduler.
+//! Runs explicitly selected boot-test tasks without an AP scheduler.
 use super::*;
 use core::sync::atomic::AtomicU32;
 
-static PROBE_PID: AtomicU64 = AtomicU64::new(0);
-static COMPLETED: AtomicBool = AtomicBool::new(false);
+struct ProbeSlot {
+    pid: AtomicU64,
+    completed: AtomicBool,
+}
+
+static PROBES: [ProbeSlot; crate::cpu::CPU_CAPACITY] = [const { ProbeSlot {
+    pid: AtomicU64::new(0), completed: AtomicBool::new(false),
+} }; crate::cpu::CPU_CAPACITY];
 
 pub(crate) fn run_on_ap(cpu: u64) -> bool {
-    if cpu != 1 {
+    if cpu == 0 {
         return false;
     }
-    let pid = PROBE_PID.swap(0, Ordering::AcqRel);
+    let slot = &PROBES[cpu as usize];
+    let pid = slot.pid.swap(0, Ordering::AcqRel);
     if pid == 0 {
         return false;
     }
@@ -21,7 +28,7 @@ pub(crate) fn run_on_ap(cpu: u64) -> bool {
     crate::sync::disable_interrupts();
     assert!(result.is_ok(), "remote CPL3 task did not stop cleanly");
     assert_eq!(unsafe { crate::memory::vmm::active_root_frame() }, previous_root);
-    COMPLETED.store(true, Ordering::Release);
+    slot.completed.store(true, Ordering::Release);
     true
 }
 
@@ -45,12 +52,13 @@ fn map_code(task: &mut Process, program: &[u8]) -> usize {
     code
 }
 
-fn launch(pid: ProcessId, shared: &shared_vm::SharedBacking) {
-    extern "C" { fn hal_mp_irq_probe() -> i32; }
-    COMPLETED.store(false, Ordering::Release);
-    PROBE_PID.store(pid.0, Ordering::Release);
-    assert_ne!(unsafe { hal_mp_irq_probe() }, 0, "remote CPL3 test IPI");
-    wait_until("AP did not reach CPL3", || progress(shared).load(Ordering::Acquire) == 1);
+fn launch(cpu: usize, pid: ProcessId, word: &AtomicU32) {
+    extern "C" { fn hal_mp_irq_probe_cpu(cpu: u64) -> i32; }
+    let slot = &PROBES[cpu];
+    slot.completed.store(false, Ordering::Release);
+    slot.pid.store(pid.0, Ordering::Release);
+    assert_ne!(unsafe { hal_mp_irq_probe_cpu(cpu as u64) }, 0, "remote CPL3 test IPI");
+    wait_until("AP did not reach CPL3", || word.load(Ordering::Acquire) == 1);
 }
 
 fn start(program: &[u8], call_target: Option<&[u8]>) -> (ProcessId, Arc<shared_vm::SharedBacking>, Option<usize>) {
@@ -66,14 +74,15 @@ fn start(program: &[u8], call_target: Option<&[u8]>) -> (ProcessId, Arc<shared_v
     task.context.rsi = target.unwrap_or(0) as u64;
     task.context.rflags = 0x202;
     insert_process_record(pid, current_pid(), String::new(), ProcessState::Ready, true, false, Some(task));
-    launch(pid, &shared);
+    launch(1, pid, progress(&shared, 0));
     (pid, shared, target)
 }
 
-fn progress(backing: &shared_vm::SharedBacking) -> &AtomicU32 {
+fn progress(backing: &shared_vm::SharedBacking, index: usize) -> &AtomicU32 {
     // The HHDM frame is aligned and remains owned for the reference lifetime.
+    assert!(index < USER_PAGE_SIZE / core::mem::size_of::<AtomicU32>());
     let word = crate::memory::vmm::phys_to_virt(backing.frames()[0].as_usize());
-    unsafe { &*(word as *const AtomicU32) }
+    unsafe { &*(word as *const AtomicU32).add(index) }
 }
 
 fn stop_ap() {
@@ -84,7 +93,7 @@ fn stop_ap() {
     let generation = crate::cpu::reschedule::reserve_undelivered_for_probe(1);
     assert!(!crate::cpu::reschedule::acknowledged(1, generation));
     assert_eq!(kill_process(pid, 37), Err(ProcessError::NotRunnable));
-    wait_until("CPL3 stop did not return through HAL", || COMPLETED.load(Ordering::Acquire));
+    wait_until("CPL3 stop did not return through HAL", || PROBES[1].completed.load(Ordering::Acquire));
     assert!(crate::cpu::reschedule::acknowledged(1, generation));
     let exit = wait_for_child(pid).expect("remote exit published after cleanup");
     assert_eq!(exit.code, 37);
@@ -111,45 +120,54 @@ fn revoke_execute_on_ap() {
     let target = target.unwrap();
     with_process_mut(pid, |task| task.protect_range(target, USER_PAGE_SIZE, false, false, true))
         .expect("remote NX protection change");
-    progress(&shared).store(2, Ordering::Release);
-    wait_until("AP execute fault did not return through HAL", || COMPLETED.load(Ordering::Acquire));
+    progress(&shared, 0).store(2, Ordering::Release);
+    wait_until("AP execute fault did not return through HAL", || PROBES[1].completed.load(Ordering::Acquire));
     let exit = wait_for_child(pid).expect("remote fault published after cleanup");
     let expected = ProcessExitStatus::Fault(ProcessFault::PageFault);
     assert_eq!((exit.kind, exit.code), (expected.kind_code(), expected.exit_code()));
     crate::memory::serial_write("[REMOTE-VM] AP CPL3 executes RX then faults after remote NX change OK\r\n");
 }
 
-fn exit_with_ap_sibling(detached: bool) {
+fn exit_with_ap_siblings(count: usize, round: usize) {
     let pid = allocate_pid();
-    let tid = allocate_pid();
     let mut owner = Process::new_user(pid).unwrap();
     // mov edi, 47; xor eax, eax; syscall (Exit); ud2
     let exit = map_code(&mut owner, &[0xbf, 47, 0, 0, 0, 0x31, 0xc0, 0x0f, 0x05, 0x0f, 0x0b]);
     let spin = map_code(&mut owner, &[0xc7, 0x07, 1, 0, 0, 0, 0xf3, 0x90, 0xeb, 0xfc]);
-    let stack = owner.map_anonymous(0, 2 * USER_PAGE_SIZE, true, false, false, true).unwrap();
+    let stack = owner.map_anonymous(0, (count + 1) * USER_PAGE_SIZE, true, false, false, true).unwrap();
     let (data, shared) = shared_vm::map_probe_page(&mut owner);
     owner.context.rip = exit as u64;
     owner.context.rsp = (stack + USER_PAGE_SIZE) as u64;
     owner.context.rflags = 0x202;
-    let mut thread = Process::new_user_thread(ThreadId(tid.0), spin as u64,
-        (stack + 2 * USER_PAGE_SIZE) as u64, data as u64);
-    thread.shared_signals = owner.shared_signals.clone();
+    let signals = owner.shared_signals.clone();
     let parent = current_pid();
     insert_process_record(pid, parent, String::new(), ProcessState::Ready, true, false, Some(owner));
-    process_table().push(ProcessRecord {
-        pid: tid, owner: Some(pid), parent: None, thread_auto_reap: detached,
-        state: ProcessState::Ready, status: None, has_run: false, waitable: false,
-        path: String::new(), process: Some(Arc::new(IrqSafeSpinLock::new(thread))),
-        execution: execution::State::default(), wait_generation: None,
-    });
-    launch(tid, &shared);
+    let mut tids = Vec::with_capacity(count);
+    for cpu in 1..=count {
+        let tid = allocate_pid();
+        let word = data + cpu * core::mem::size_of::<AtomicU32>();
+        let mut thread = Process::new_user_thread(ThreadId(tid.0), spin as u64,
+            (stack + (cpu + 1) * USER_PAGE_SIZE) as u64, word as u64);
+        thread.shared_signals = signals.clone();
+        let task = Arc::new(IrqSafeSpinLock::new(thread));
+        process_table().push(ProcessRecord {
+            pid: tid, owner: Some(pid), parent: None, thread_auto_reap: (cpu + round) % 2 == 0,
+            state: ProcessState::Ready, status: None, has_run: false, waitable: false,
+            path: String::new(), process: Some(task),
+            execution: execution::State::default(), wait_generation: None,
+        });
+        tids.push(tid);
+        launch(cpu, tid, progress(&shared, cpu));
+    }
     assert!(lifecycle::child_exit_snapshot(pid).unwrap().is_none());
     let exit = enter_user_process(pid);
     assert!(matches!(exit, Ok(_) | Err(ProcessError::SchedulerUnavailable)));
-    wait_until("owner exit did not stop its AP sibling", || COMPLETED.load(Ordering::Acquire));
+    wait_until("owner exit did not stop its AP siblings", || {
+        (1..=count).all(|cpu| PROBES[cpu].completed.load(Ordering::Acquire))
+    });
     assert_eq!(enter_user_process(pid).expect("owner status after sibling cleanup").status.exit_code(), 47);
     assert_eq!(wait_for_child(pid).unwrap().code, 47);
-    assert!(registry::task(tid).is_err());
+    assert!(tids.into_iter().all(|tid| registry::task(tid).is_err()));
     let pmm = crate::memory::pmm::get_pmm().unwrap();
     let available = pmm.available_memory();
     drop(shared);
@@ -169,11 +187,11 @@ fn migrate_to_bsp() {
     ];
     let (pid, shared, _) = start(&program, None);
     let generation = crate::cpu::reschedule::request(1).unwrap();
-    wait_until("AP did not yield for migration", || COMPLETED.load(Ordering::Acquire));
+    wait_until("AP did not yield for migration", || PROBES[1].completed.load(Ordering::Acquire));
     assert!(crate::cpu::reschedule::acknowledged(1, generation));
     assert!(lifecycle::child_exit_snapshot(pid).unwrap().is_none());
     assert!(is_pid_runnable(pid));
-    progress(&shared).store(2, Ordering::Release);
+    progress(&shared, 0).store(2, Ordering::Release);
     assert_eq!(enter_user_process(pid).expect("resume migrated task").status.exit_code(), 91);
     assert_eq!(wait_for_child(pid).unwrap().code, 91);
     let pmm = crate::memory::pmm::get_pmm().unwrap();
@@ -184,13 +202,18 @@ fn migrate_to_bsp() {
 
 pub(crate) fn run() {
     extern "C" { fn hal_mp_count() -> u64; }
-    if unsafe { hal_mp_count() } >= 2 {
+    let cpus = unsafe { hal_mp_count() } as usize;
+    if cpus >= 2 {
         stop_ap();
         revoke_execute_on_ap();
+        let participants = (cpus - 1).min(3);
         for round in 0..8 {
-            exit_with_ap_sibling(round % 2 == 0);
+            exit_with_ap_siblings(participants, round);
         }
         crate::memory::serial_write("[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK\r\n");
+        if participants > 1 {
+            crate::memory::serial_write("[REMOTE-GROUP] multiple live AP siblings stopped and retired OK\r\n");
+        }
         for _ in 0..16 {
             migrate_to_bsp();
         }

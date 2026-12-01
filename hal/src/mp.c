@@ -380,8 +380,11 @@ int hal_mp_send_reschedule(uint64_t cpu) {
       !__atomic_load_n(&slots[cpu].ready, __ATOMIC_ACQUIRE)) return 0;
   return send((uint32_t)slots[cpu].apic, RESCHEDULE);
 }
+int hal_mp_irq_probe_cpu(uint64_t cpu) {
+  if (!kernel_irq_progress_worker || cpu == 0 || cpu >= count || hal_cpu_index() != 0 ||
+      !__atomic_load_n(&slots[cpu].ready, __ATOMIC_ACQUIRE)) return 0;
+  return send((uint32_t)slots[cpu].apic, IRQ_PROBE);
+}
 int hal_mp_irq_probe(void) {
-  if (!kernel_irq_progress_worker || count < 2 || hal_cpu_index() != 0 ||
-      !__atomic_load_n(&slots[1].ready, __ATOMIC_ACQUIRE)) return 0;
-  return send((uint32_t)slots[1].apic, IRQ_PROBE);
+  return hal_mp_irq_probe_cpu(1);
 }
