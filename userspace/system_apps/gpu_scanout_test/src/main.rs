@@ -30,6 +30,12 @@ fn create_and_map_shared(bytes: usize) -> (u32, usize) {
     (handle, addr as usize)
 }
 
+fn free_frame_bytes() -> u64 {
+    let mut stats = libdunit::SystemStats::default();
+    require(libdunit::get_system_stats(&mut stats) == 0, "get_system_stats");
+    stats.pmm_free_bytes
+}
+
 fn wait_fence(fence_fd: u32, token: u64) {
     let interests = [Interest::descriptor(fence_fd, READ, token)];
     let mut events = [Event::default(); 1];
@@ -172,8 +178,17 @@ pub extern "C" fn _start(argc: usize, argv: *const *const u8, envp: *const *cons
     }
 
     require(libdunit::shared_buffer::release(h_a, addr_a, bytes) == 0, "release A");
+    let before_release = free_frame_bytes();
     require(libdunit::shared_buffer::release(h_b, addr_b, bytes) == 0, "release B");
+    let before_close = free_frame_bytes();
     require(libdunit::handle_close(disp_handle) == 0, "close display lease");
+
+    if gpu_expected {
+        let backing_bytes = (bytes.div_ceil(4096) * 4096) as u64;
+        require(before_close.saturating_sub(before_release) < backing_bytes, "backing freed while scanned out");
+        require(free_frame_bytes().saturating_sub(before_close) >= backing_bytes, "scanout never freed");
+        libdunit::println("[GPU-SCANOUT] last DMA reader retained and released backing OK");
+    }
 
     libdunit::println("[GPU-SCANOUT] OK");
     libdunit::exit(0)

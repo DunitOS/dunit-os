@@ -45,6 +45,11 @@
       "source": "userspace/system_apps/gpu_scanout_test/src/main.rs"
     },
     {
+      "marker": "[GPU-SCANOUT] last DMA reader retained and released backing OK",
+      "claim": "PMM retains the active buffer after userspace closes and unmaps it and reclaims backing after the display lease closes",
+      "source": "userspace/system_apps/gpu_scanout_test/src/main.rs"
+    },
+    {
       "marker": "[GPU-SCANOUT] OK",
       "claim": "all GPU scanout assertions completed",
       "source": "userspace/system_apps/gpu_scanout_test/src/main.rs"

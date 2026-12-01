@@ -1,6 +1,6 @@
 # Dunit OS performance and SMP roadmap
 
-Updated 22 November 2026. OP0–OP3 are partial. Finish the OP3 safety gates
+Updated 1 December 2026. OP0–OP3 are partial. Finish the OP3 safety gates
 before OP4 application dispatch. This track complements the
 [technical roadmap](DUNIT_OS_TECHNICAL_ROADMAP.md); it does not close M7.
 Implementation details and evidence are in [SMP](docs/performance/smp.md),
@@ -20,7 +20,8 @@ and hard real-time guarantees are outside this first pass.
 The verified TCG matrix boots up to eight CPUs, but applications remain
 `scheduler=up dispatch_cpus=1 APs=parked`. APs run isolated hardware/PMM probes.
 CPU count, AP boot and `online=4` do not prove simultaneous useful execution.
-KVM is unavailable on the current runner. q35 uses validated HPET with a 10 ns
+KVM runs verify native correctness on this runner. The calibrated KVM
+performance baseline is still open. q35 uses validated HPET with a 10 ns
 counter step and PIT fallback; timer events are still PIT 100 Hz. Counter
 resolution is not wakeup latency. Historical PIT elapsed and host/QMP stream
 measurements do not establish per-event tails or input-to-photon latency.
@@ -30,7 +31,7 @@ measurements do not establish per-event tails or input-to-photon latency.
 | OP0 | Partial | KVM runner, remaining scenes, full telemetry, budgets/noise |
 | OP1 | Partial | Remote lifecycle/cancellation and IRQ/preemption/idle model |
 | OP2 | Partial | Timer event model, x2APIC/KVM/hardware platform coverage |
-| OP3 | In progress | DMA fault coverage, remote stop/cancel, IRQ-off budgets, lock ranking, concurrent VM stress |
+| OP3 | In progress | IRQ-off bounds, lock ordering and remote ready-queue notification |
 | OP4 | Prepared only | AP application dispatch, remote wakeups, migration and overlapping execution |
 | OP5 | Not started | Scheduler scaling, accounting and latency |
 | OP6–OP8 | Open | New profile-driven input, rendering, memory and I/O work |
@@ -418,9 +419,13 @@ Remaining gates, in order:
   heap/PMM/VMM and devices. Never sleep under a spinlock or wait for an ack while
   holding a lock the receiver needs. Extend the verified syscall/IPI boundary to
   bounded IRQ-off sections and remote runqueue notifications.
-- [ ] Prove heap/PMM/shared-frame/handle/device order and final-reader lifetime.
-  Address-space/task/execution pins are different contracts; no one pin replaces
-  mapping ownership or shared-frame bookkeeping.
+- [x] Verify software retirement order and final-reader lifetime. The heap
+  requests and returns backing outside the free-list lock, and the bitmap
+  lock is a leaf. Handle, mapping and device teardown release detached shared
+  backing after their guards or acknowledged translation/device retirement.
+  Host checks cover allocation rollback and last references. On 4-vCPU KVM
+  VirtIO-GPU pins the active frame past userspace unmap/close and returns
+  backing to PMM after the display lease retires scanout.
 - [x] Verify remote CPL3/shared-VM/W^X faults, concurrent exit, migration and
   frame reclaim in the pre-dispatch matrix. `tools/test_execution_native.py`
   on 2/4/8 KVM CPUs runs simultaneous BSP/AP group exits, live NX revocation,
