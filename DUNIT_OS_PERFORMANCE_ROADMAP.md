@@ -367,6 +367,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Run concurrent group exit on a shared root with up to three live AP
   siblings. Confirm every return and shared-frame retirement before consuming
   the owner status. The probe mixes joinable and detached siblings.
+- [x] Reject nested user entry while the outer HAL escape frame owns the
+  CPU-local syscall context. The native syscall/IPI probe tries nested
+  entry and verifies that the outer call resumes with its state intact.
 
 Remaining gates, in order:
 

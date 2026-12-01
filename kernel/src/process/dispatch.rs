@@ -31,16 +31,21 @@ pub(super) struct DispatchScope {
     _cpu_bound: core::marker::PhantomData<*mut ()>,
 }
 impl DispatchScope {
-    pub(super) fn new() -> Self {
+    pub(super) fn new() -> Result<Self, ProcessError> {
         let _irq = InterruptGuard::new();
-        Self {
+        // A live outer HAL escape frame owns the CPU-local syscall scratch,
+        // kernel return stack, and user FPU pointer until it hands back.
+        if unsafe { crate::hal::syscall_get_escape_active() } != 0 {
+            return Err(ProcessError::NotRunnable);
+        }
+        Ok(Self {
             previous_root: unsafe { crate::memory::vmm::active_root_frame() },
             previous_pid: crate::cpu::runtime().current_pid.load(Ordering::SeqCst),
             previous_stack: with_current_thread(|p| p.kernel_stack.clone()).flatten(),
             _previous_space: active_address_space_pin().or_else(||with_current_process(|p| p.address_space.clone()).flatten()),
             active: None,
             _cpu_bound: core::marker::PhantomData,
-        }
+        })
     }
     unsafe fn enter(&mut self, space: &Arc<IrqSafeSpinLock<AddressSpace>>) {
         let retired = {
@@ -227,7 +232,7 @@ pub fn run_dispatch_pin_smoke() -> bool {
             weak_fpu: &alloc::sync::Weak<FpuState>,
             weak_space: &alloc::sync::Weak<IrqSafeSpinLock<AddressSpace>>,
         ) -> Result<(), ProcessError> {
-            let mut scope = DispatchScope::new();
+            let mut scope = DispatchScope::new()?;
             unsafe {
                 scope.enter(&frame.address_space);
             }

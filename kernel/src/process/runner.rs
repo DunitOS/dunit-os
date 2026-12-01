@@ -156,7 +156,7 @@ fn current_group_cancel_code(pid: ProcessId) -> Option<i32> {
 
 #[cfg(feature = "boot-smoke-tests")]
 pub(super) fn run_ap_probe(pid: ProcessId) -> Result<(), ProcessError> {
-    let mut scope = dispatch::DispatchScope::new();
+    let mut scope = dispatch::DispatchScope::new()?;
     let mut frame = dispatch::prepare(pid)?;
     crate::cpu::runtime().current_pid.store(pid.0, Ordering::Release);
     unsafe { frame.run(&mut scope)? };
@@ -168,7 +168,7 @@ pub(super) fn run_ap_probe(pid: ProcessId) -> Result<(), ProcessError> {
 }
 
 pub fn enter_user_process(pid: ProcessId) -> Result<ProcessExit, ProcessError> {
-    let mut scope = dispatch::DispatchScope::new();
+    let mut scope = dispatch::DispatchScope::new()?;
     let root_pid = pid;
     let mut next_pid = pid;
     loop {

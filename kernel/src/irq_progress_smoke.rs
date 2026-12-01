@@ -1,4 +1,4 @@
-//! Feature-only isolated AP worker: atomics/APIC only, never task dispatch.
+//! Feature-only AP probe dispatch and syscall interrupt-progress checks.
 use core::sync::atomic::{AtomicU64, Ordering};
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static PHASE: AtomicU64 = AtomicU64::new(0);
@@ -21,6 +21,8 @@ pub(crate) fn debug_log() -> i64 {
     match PHASE.load(Ordering::Acquire) {
         0 => {
             extern "C" { fn hal_mp_irq_probe() -> i32; }
+            let pid = crate::process::ProcessId(crate::process::current_tid().unwrap().0);
+            assert!(matches!(crate::process::enter_user_process(pid), Err(crate::process::ProcessError::NotRunnable)));
             {
                 let _lock = PROBE_LOCK.lock();
                 assert!(!crate::sync::interrupts_enabled(), "task lock must mask IRQs");
@@ -57,6 +59,7 @@ pub(crate) fn debug_log() -> i64 {
             assert!(PROBE_LOCK.try_lock().is_some(), "no mutex across HAL return");
             PHASE.store(3, Ordering::Release);
             crate::memory::serial_write("[IRQ-PROGRESS] PIT and AP IPI inside syscall; lock masks IRQ; HAL return ACK OK\r\n");
+            crate::memory::serial_write("[IRQ-PROGRESS] nested dispatch refused while outer HAL owns the CPU\r\n");
             RESULT
         }
         _ => -22,
