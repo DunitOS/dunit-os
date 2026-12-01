@@ -93,3 +93,17 @@ A stale configure serial fails the pending commit. The SDK destroys the old
 surface to release pending attachments, retires the old buffer objects,
 recreates the surface with the latest available geometry and redraws a full
 baseline. This uses the existing gui-v1 requests and bounded recovery.
+
+The 4-vCPU KVM resize fixture issued a resize during paint and verified
+`[SDKRESIZE] recovered repaint OK`, restored placement and clean client exit.
+The gui-v1 host test `stale_frame_can_release_both_buffers_and_recreate_on_same_connection`
+verified buffer retirement through that transition. The 1/4-vCPU typing trials
+also required matched commit and FrameDone counts.
+
+The 4-vCPU KVM input fixture exercised the batch API with exact mixed text,
+selection, undo/redo, password limits and resize. The transfer fixture passed
+UTF-8 and image delivery, file capabilities, drag across workspaces and cleanup.
+The C pointer contract verified relative deltas, button/wheel counts and the
+cursor pixels after emergency release and client exit. The native pointer-queue
+and host input regressions covered edge order, modifier snapshots and
+`LOST_BEFORE` on overflow.

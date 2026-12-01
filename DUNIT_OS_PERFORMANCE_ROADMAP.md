@@ -1,6 +1,6 @@
 # Dunit OS performance and SMP roadmap
 
-Updated 1 December 2026. OP3, OP4 and the OP5 scheduler acceptance are complete.
+Updated 1 December 2026. OP3 through OP6 are complete.
 This track complements the
 [technical roadmap](DUNIT_OS_TECHNICAL_ROADMAP.md); it does not close M7.
 Implementation details and evidence are in [SMP](docs/performance/smp.md),
@@ -34,7 +34,8 @@ measurements do not establish per-event tails or input-to-photon latency.
 | OP3 | Complete | [Verification report](docs/performance/op3-verification.md) |
 | OP4 | Complete | [Concurrent dispatch verification](docs/performance/smp.md#op4-verification) |
 | OP5 | Complete | [Scheduler and loaded GUI verification](docs/performance/scheduler-profile.md#loaded-gui-acceptance) |
-| OP6–OP8 | Open | New profile-driven input, rendering, memory and I/O work |
+| OP6 | Complete | [Input, IPC and frame verification](docs/performance/op6.md) |
+| OP7–OP8 | Open | Profile-driven rendering, memory and I/O work |
 | OP9 | Open | Final correctness/scaling/performance and regression matrix |
 
 A completed subtask below is a narrow implementation with evidence. It does
@@ -301,11 +302,14 @@ profile passed. See [OP5 verification](docs/performance/scheduler-profile.md).
 - [x] Remove unnecessary wakes/copies/syscalls and batch bounded updates while
   preserving key/button ordering, wheel detents, LOST_BEFORE recovery, cursor
   modes and transfers. [IPC wake selection and SDK batches](docs/performance/op6.md).
-- [ ] If FrameDone is a limit, define bounded frames in flight, backpressure and
+- [x] If FrameDone is a limit, define bounded frames in flight, backpressure and
   resize cancellation; published buffers remain immutable until final release.
+  [Frame backpressure and resize verification](docs/performance/op6.md#frame-backpressure-and-resize).
 
 Acceptance: p95/p99 and backlog improve on UP and SMP while exact text, selection,
 undo, transfers, cursor lock, resize and frame completion remain correct.
+The paired 1/4-vCPU KVM runs passed, with typing stream p95/p99 down to
+229–248 ms from 732–751 ms and SDK input depth down to 16–17 from 39.
 Public protocol changes require an approved contract first.
 
 ## OP7 — software rendering and parallel SDK work
