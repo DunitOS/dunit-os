@@ -73,13 +73,17 @@ pub(super) fn fcntl(fd: u32, command: u32, arg: u64) -> i64 {
     }
 }
 
-pub(crate) fn readiness(fd: i32, events: u16) -> u16 {
+fn readiness(fd: i32, events: u16) -> u16 {
     if fd < 0 {
         return 0;
     }
     let Some(entry) = crate::process::get_fd(fd as u32) else {
         return POLL_INVALID;
     };
+    readiness_for(&entry, events)
+}
+
+pub(crate) fn readiness_for(entry: &crate::process::FdEntry, events: u16) -> u16 {
     let mut result = 0;
     use crate::process::FdTarget;
     match entry.target {

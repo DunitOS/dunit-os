@@ -38,6 +38,7 @@ static COPY_FAULT:AtomicBool=AtomicBool::new(false);
 static OUTPUT_FAULT:AtomicBool=AtomicBool::new(false);
 static OUTPUT_BYTES_UNDER_IRQ:AtomicUsize=AtomicUsize::new(0);
 static FD_ID:AtomicU64=AtomicU64::new(1);
+static FD_LOOKUPS:AtomicUsize=AtomicUsize::new(0);
 static BAD_OUTPUT:AtomicU64=AtomicU64::new(0);
 static COPY_WRITES:AtomicUsize=AtomicUsize::new(0);
 static SEND_FAIL:AtomicBool=AtomicBool::new(false);
@@ -66,7 +67,10 @@ mod process {
         pub fn handle_close(&mut self,_:u32)->Result<Option<ProcessId>,i64> {CLOSED.fetch_add(1,Ordering::SeqCst);Ok(None)}
     }
     pub struct Fd {pub identity:u64}
-    pub fn get_fd(_:u32)->Option<Fd> {Some(Fd{identity:FD_ID.load(Ordering::SeqCst)})}
+    pub fn get_fd(_:u32)->Option<Fd> {
+        FD_LOOKUPS.fetch_add(1,Ordering::SeqCst);
+        Some(Fd{identity:FD_ID.load(Ordering::SeqCst)})
+    }
     pub struct Status {pub kind:u32,pub code:i32}
     pub fn child_exit_snapshot(_:ProcessId)->Result<Option<Status>,i64> {Ok(None)}
     pub fn wait_checkpoint()->u64 {assert_eq!(irq(),0);EPOCH.load(Ordering::SeqCst)}
@@ -115,7 +119,10 @@ mod syscall {
     }
     pub mod native_fd {
         use super::*;const POLL_READ:u16=1;const POLL_WRITE:u16=2;
-        pub fn readiness(_:i32,_:u16)->u16 {
+        fn readiness(fd:i32,events:u16)->u16 {
+            readiness_for(&process::get_fd(fd as u32).unwrap(),events)
+        }
+        pub fn readiness_for(_entry:&process::Fd,_:u16)->u16 {
             assert_eq!(irq(),0,"readiness under outer guard");
             if NOTIFY.swap(false,Ordering::SeqCst) {
                 // A real remote producer wins after this predicate was read.
@@ -150,7 +157,9 @@ mod syscall {
         // A restarted wait must retain its snapshot even when the original
         // userspace request changes to invalid bytes.
         interests.fill(255);READY.store(true,Ordering::SeqCst);
+        FD_LOOKUPS.store(0,Ordering::SeqCst);
         assert_eq!(wait_set::wait(0,0,0,0,0,0),64);
+        assert_eq!(FD_LOOKUPS.load(Ordering::SeqCst),64);
         for (i,b) in output.chunks_exact(24).enumerate() {assert_eq!(u64::from_le_bytes(b[..8].try_into().unwrap()),i as u64);}
         interests.fill(0);for b in interests.chunks_exact_mut(32) {b[..4].copy_from_slice(&DESCRIPTOR.to_le_bytes());b[4..8].copy_from_slice(&READ.to_le_bytes());}
         // The restarted request retains the original descriptor generation.

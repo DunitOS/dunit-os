@@ -377,6 +377,10 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   polling outside their own IRQ-masking guards. The timer uses try-lock
   and skips jitter sampling while the CSPRNG is busy. The 4-vCPU KVM native
   descriptor suite passed with VirtIO-RNG seeding and `getrandom` checks.
+- [x] Probe readiness through the same descriptor snapshot that matched the
+  armed identity. A concurrent close/reuse can no longer redirect either
+  WaitSet probe to the replacement descriptor. Host tests count one lookup
+  per resumed interest. Native WaitSet and musl epoll passed on 4-vCPU KVM.
 
 Remaining gates, in order:
 

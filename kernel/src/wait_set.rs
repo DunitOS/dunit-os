@@ -252,9 +252,8 @@ fn probe_candidate(owner: ProcessId, cand: &PoppedCandidate) -> (u32, u64, bool)
     match cand.kind {
         DESCRIPTOR => match process::get_fd(cand.object as u32) {
             Some(entry) if entry.identity == cand.fd_identity => {
-                let events =
-                    crate::syscall::native_fd::readiness(cand.object as i32, cand.interest as u16)
-                        as u32;
+                let events = crate::syscall::native_fd::readiness_for(&entry, cand.interest as u16)
+                    as u32;
                 (events, 0, false)
             }
             _ => (0, 0, true),
