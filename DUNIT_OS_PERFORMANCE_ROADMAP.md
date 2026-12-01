@@ -355,6 +355,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   status hidden through sibling cleanup and root release. Native probes run
   joinable and detached AP siblings alongside the BSP owner. Yield and park
   restore the caller's root before releasing the execution lease.
+- [x] Repeatedly migrate an isolated CPL3 task from AP to BSP after an
+  acknowledged reschedule. The native matrix checks shared-page handoff,
+  GPR/SIMD state, waitable exit and frame reclamation over 16 rounds.
 
 Remaining gates, in order:
 

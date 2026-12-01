@@ -132,6 +132,22 @@ fn finish_group_exit(owner: ProcessId) -> Result<(), ProcessError> {
     finalization::publish(ProcessExit { pid: owner, status })
 }
 
+fn release_yielded_dispatch(
+    pid: ProcessId,
+    scope: &mut dispatch::DispatchScope,
+    frame: dispatch::DispatchFrame,
+) -> Result<(), ProcessError> {
+    let owner = owner_of(pid);
+    // A concurrent finalizer can claim this group as soon as the returned
+    // lease drops, including on a park.
+    scope.restore_root();
+    drop(frame);
+    if let Some(owner) = owner {
+        finish_group_exit(owner)?;
+    }
+    Ok(())
+}
+
 fn current_group_cancel_code(pid: ProcessId) -> Option<i32> {
     let _irq = InterruptGuard::new();
     let table = registry::table();
@@ -144,6 +160,9 @@ pub(super) fn run_ap_probe(pid: ProcessId) -> Result<(), ProcessError> {
     let mut frame = dispatch::prepare(pid)?;
     crate::cpu::runtime().current_pid.store(pid.0, Ordering::Release);
     unsafe { frame.run(&mut scope)? };
+    if take_process_yield_request() {
+        return release_yielded_dispatch(pid, &mut scope, frame);
+    }
     let (_, status) = take_process_exit_request().ok_or(ProcessError::NotRunnable)?;
     finalize_dispatched_task(pid, ProcessExit { pid, status }, true, &mut scope, frame)
 }
@@ -189,14 +208,7 @@ pub fn enter_user_process(pid: ProcessId) -> Result<ProcessExit, ProcessError> {
                     fault_irq_smoke::verify();
 
                     if take_process_yield_request() {
-                        let owner = owner_of(next_pid);
-                        // A concurrent finalizer can claim this group as soon
-                        // as the returned lease drops, including on a park.
-                        scope.restore_root();
-                        drop(frame);
-                        if let Some(owner) = owner {
-                            finish_group_exit(owner)?;
-                        }
+                        release_yielded_dispatch(next_pid, &mut scope, frame)?;
                     } else {
                         let status = match take_process_exit_request() {
                             Some((_, status)) => status,

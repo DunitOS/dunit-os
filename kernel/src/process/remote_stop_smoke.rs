@@ -156,6 +156,32 @@ fn exit_with_ap_sibling(detached: bool) {
     assert_eq!(pmm.available_memory(), available + USER_PAGE_SIZE);
 }
 
+fn migrate_to_bsp() {
+    let program = [
+        0xbb, 91, 0, 0, 0,                  // mov ebx, 91
+        0x66, 0x0f, 0x6e, 0xc3,             // movd xmm0, ebx
+        0xc7, 0x07, 1, 0, 0, 0,             // mov dword [rdi], 1
+        0xf3, 0x90,                         // pause
+        0x83, 0x3f, 2, 0x75, 0xf9,           // cmp dword [rdi], 2; jne pause
+        0x66, 0x0f, 0x7e, 0xc7,             // movd edi, xmm0
+        0x39, 0xfb, 0x75, 0x04,             // cmp ebx, edi; jne ud2
+        0x31, 0xc0, 0x0f, 0x05, 0x0f, 0x0b, // xor eax, eax; syscall (Exit); ud2
+    ];
+    let (pid, shared, _) = start(&program, None);
+    let generation = crate::cpu::reschedule::request(1).unwrap();
+    wait_until("AP did not yield for migration", || COMPLETED.load(Ordering::Acquire));
+    assert!(crate::cpu::reschedule::acknowledged(1, generation));
+    assert!(lifecycle::child_exit_snapshot(pid).unwrap().is_none());
+    assert!(is_pid_runnable(pid));
+    progress(&shared).store(2, Ordering::Release);
+    assert_eq!(enter_user_process(pid).expect("resume migrated task").status.exit_code(), 91);
+    assert_eq!(wait_for_child(pid).unwrap().code, 91);
+    let pmm = crate::memory::pmm::get_pmm().unwrap();
+    let available = pmm.available_memory();
+    drop(shared);
+    assert_eq!(pmm.available_memory(), available + USER_PAGE_SIZE);
+}
+
 pub(crate) fn run() {
     extern "C" { fn hal_mp_count() -> u64; }
     if unsafe { hal_mp_count() } >= 2 {
@@ -165,5 +191,9 @@ pub(crate) fn run() {
             exit_with_ap_sibling(round % 2 == 0);
         }
         crate::memory::serial_write("[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK\r\n");
+        for _ in 0..16 {
+            migrate_to_bsp();
+        }
+        crate::memory::serial_write("[REMOTE-MIGRATION] AP handback, BSP GPR/SIMD resume and frame retirement OK\r\n");
     }
 }

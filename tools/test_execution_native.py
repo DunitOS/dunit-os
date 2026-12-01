@@ -17,6 +17,7 @@ def manifest(cpus):
         result['required'].append('[REMOTE-STOP] AP CPL3 IPI stop, root restore and wait publication OK')
         result['required'].append('[REMOTE-VM] AP CPL3 executes RX then faults after remote NX change OK')
         result['required'].append('[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK')
+        result['required'].append('[REMOTE-MIGRATION] AP handback, BSP GPR/SIMD resume and frame retirement OK')
     return result
 
 
