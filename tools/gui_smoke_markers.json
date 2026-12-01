@@ -222,6 +222,11 @@
       "marker": "resize failed; previous grid and surface retained",
       "why": "terminal resize failed",
       "source": "userspace/system_apps/gui_terminal/src/main.rs"
+    },
+    {
+      "marker": "application failed: ENOMEM",
+      "why": "a desktop client exhausted memory during startup or concurrent resize",
+      "source": "runtime/dunit/src/entry.rs"
     }
   ]
 }
