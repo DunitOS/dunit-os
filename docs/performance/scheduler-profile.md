@@ -97,3 +97,38 @@ down from 4,990 ms with the polling loop. Each AP stayed below the 10 ms host
 counter granularity in both runs. Injecting `help` after the final sample woke
 the terminal and printed its command list. The host task-stat deltas, serial
 and command lines are under `build/op5-idle/quiet{,-final}/`.
+
+## Loaded GUI acceptance
+
+Five KVM boots used the same production DWM image on four vCPUs, with QEMU
+11.1.2, BIOS/q35, 512 MiB and 1920×1080 scanout. A 640×360 SDK window updated its
+visible count on each key. Six independent CPU-bound background threads
+checked a fixed-work sum in each batch. Every worker advanced during input
+and every run published all 125 updates in order.
+
+The host timer brackets QMP key injection through receipt of the client's
+serial record after `FRAME_DONE`. The interval includes QMP and UART
+overhead and the host's 1 ms marker poll. It ends at the acknowledged
+publication. The first five keys warm up the scene, leaving 120 observations
+per boot. The compositor's existing work counter measures each frame at
+millisecond resolution, excluding time waiting for the next frame.
+
+| Boot | p95 | p99 | Max compositor work (reported) |
+| ---: | ---: | ---: | ---: |
+| 1 | 26.52 ms | 36.33 ms | 9 ms |
+| 2 | 23.68 ms | 37.26 ms | 12 ms |
+| 3 | 27.78 ms | 40.46 ms | 12 ms |
+| 4 | 28.72 ms | 36.28 ms | 9 ms |
+| 5 | 28.82 ms | 39.54 ms | 14 ms |
+
+All five boots met the OP0 target of p95 ≤ 33 ms, p99 ≤ 50 ms and frame work
+below 16.67 ms in this scene. The complete OP0 reference matrix and physical
+scanout measurements remain open.
+
+```sh
+python3 tools/scheduler_gui_profile.py --cpus 4 --output build/performance/op5-gui
+```
+
+Repeat with `--reuse-image` and a new output directory. The five final reports,
+per-key records, serial logs and image provenance are in
+`build/op5-loaded-gui/final-{first,second,third,fourth,fifth}/`.

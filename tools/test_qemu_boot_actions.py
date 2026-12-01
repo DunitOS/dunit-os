@@ -35,7 +35,8 @@ class BootActionBudgetTests(unittest.TestCase):
             markers.write_text(json.dumps({'run': defaults, 'required': ['ready', wait_marker], 'forbidden': ['PANIC']}))
             args = SimpleNamespace(workdir=folder, markers_file=str(markers), require_marker=[],
                 forbid_marker=[], config=qemu_test.DEFAULT_CONFIG, build=False, build_disk=False,
-                disk=None, iso=str(image), cmd=['exec sample'] if command else [], scratch_disk=None,
+                disk=None, iso=str(image), initrd_overlay=None,
+                cmd=['exec sample'] if command else [], scratch_disk=None,
                 scratch_bus='ahci', uefi=False, qemu_arg=[], accel='tcg', mem='64M', interactive=False,
                 timeout=overall, boot_timeout=20, ready_marker='ready', post_boot_delay=0,
                 cmd_timeout=15, settle=0, linger=0,

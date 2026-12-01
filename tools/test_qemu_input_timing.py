@@ -24,4 +24,14 @@ class Timing(unittest.TestCase):
             with self.subTest(actions=actions),self.assertRaises(ValueError):qemu_test.run_command_actions(Qmp(),Serial(),actions,0,float('inf'))
     def test_timing_cannot_extend_command_deadline(self):
         with self.assertRaises(RuntimeError):qemu_test.run_command_actions(Qmp(),Serial(),[{'measure_start':'x'}],0,0)
+    def test_fast_marker_poll_is_opt_in_and_bounded(self):
+        for options, interval in (({}, 0.02), ({'poll_ms': 1}, 0.001)):
+            serial = Serial()
+            serial.text = ''
+            with patch('qemu_test.time.sleep', side_effect=lambda _: setattr(serial, 'text', 'done')) as sleep:
+                qemu_test.run_command_actions(Qmp(), serial, [{'wait_marker': 'done', **options}], 0, float('inf'))
+            sleep.assert_called_once_with(interval)
+        for invalid in (0, 21, 1.5):
+            with self.subTest(poll=invalid), self.assertRaises(ValueError):
+                qemu_test.run_command_actions(Qmp(), Serial(), [{'wait_marker': 'done', 'poll_ms': invalid}], 0, float('inf'))
 if __name__=='__main__':unittest.main()

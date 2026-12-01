@@ -1,0 +1,24 @@
+[meta]
+schema_version = 2
+
+[display]
+width = 1920
+height = 1080
+
+[startup]
+entries = ["sdk_scheduler_latency_fixture"]
+self_test = false
+
+[rules.main]
+app = "sdk_scheduler_latency_fixture"
+x = 100
+y = 100
+width = 640
+height = 360
+floating = true
+
+[notifications]
+enabled = false
+
+[diagnostics]
+performance = true

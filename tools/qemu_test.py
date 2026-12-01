@@ -479,6 +479,9 @@ def run_command_actions(qmp: Qmp, serial: SerialTail, steps: list[dict],
             occurrences=step.get("occurrences",1)
             if not isinstance(occurrences,int) or not 1<=occurrences<=1024:
                 raise ValueError("marker occurrences must be between 1 and 1024")
+            poll_ms = step.get("poll_ms", 20)
+            if not isinstance(poll_ms, int) or not 1 <= poll_ms <= 20:
+                raise ValueError("marker poll interval must be between 1 and 20 ms")
             wait_deadline = min(deadline, time.monotonic() + float(step.get("timeout", 20)))
             while True:
                 serial.pump()
@@ -486,7 +489,7 @@ def run_command_actions(qmp: Qmp, serial: SerialTail, steps: list[dict],
                     break
                 if time.monotonic() >= wait_deadline:
                     raise RuntimeError(f"command action marker not seen: {marker!r}")
-                time.sleep(0.02)
+                time.sleep(poll_ms / 1000)
         elif "type_text" in step:
             # Slow software-rendered editors need realistic input pacing; keep
             # the existing terminal default and bound manifest overrides.

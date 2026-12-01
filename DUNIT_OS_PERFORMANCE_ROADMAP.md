@@ -1,6 +1,6 @@
 # Dunit OS performance and SMP roadmap
 
-Updated 1 December 2026. The OP3 safety gates and OP4 scheduling are complete.
+Updated 1 December 2026. OP3, OP4 and the OP5 scheduler acceptance are complete.
 This track complements the
 [technical roadmap](DUNIT_OS_TECHNICAL_ROADMAP.md); it does not close M7.
 Implementation details and evidence are in [SMP](docs/performance/smp.md),
@@ -33,7 +33,7 @@ measurements do not establish per-event tails or input-to-photon latency.
 | OP2 | Partial | Timer event model, x2APIC/KVM/hardware platform coverage |
 | OP3 | Complete | [Verification report](docs/performance/op3-verification.md) |
 | OP4 | Complete | [Concurrent dispatch verification](docs/performance/smp.md#op4-verification) |
-| OP5 | In progress | Scheduler scaling and latency under load |
+| OP5 | Complete | [Scheduler and loaded GUI verification](docs/performance/scheduler-profile.md#loaded-gui-acceptance) |
 | OP6–OP8 | Open | New profile-driven input, rendering, memory and I/O work |
 | OP9 | Open | Final correctness/scaling/performance and regression matrix |
 
@@ -287,6 +287,9 @@ the [OP4 verification](docs/performance/smp.md#op4-verification).
 Acceptance: loaded GUI meets OP0 budgets, no starvation/lost wakeups or busy idle,
 and scaling improves or evidence shows the shared queue is not yet the limit.
 Extra timer interrupts alone are not an optimization.
+The reference 1920×1080 GUI scene passed all five KVM runs with six CPU-bound
+workers. The terminal idle test, the 1/2/4/8-vCPU regressions and the queue
+profile passed. See [OP5 verification](docs/performance/scheduler-profile.md).
 
 ## OP6 — input, IPC and SDK latency
 

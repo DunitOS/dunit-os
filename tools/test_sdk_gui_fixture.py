@@ -16,7 +16,7 @@ from dunit_manifest import installed_manifest
 def main(fixture=None):
     parser = argparse.ArgumentParser(description=__doc__)
     if fixture is None:
-        parser.add_argument('fixture', choices=('resize', 'canvas', 'component', 'theme', 'effects', 'backdrop', 'motion', 'buttons', 'checks', 'input', 'multiline', 'scroll', 'scroll_xy', 'autoscroll', 'slider', 'spinbox', 'vertical_slider', 'progress', 'menus', 'workspace', 'list', 'tree', 'collections', 'lifecycle', 'latency', 'console', 'modifiers', 'transfer', 'matrix', 'clipboard', 'shellprobe', 'threads'))
+        parser.add_argument('fixture', choices=('resize', 'canvas', 'component', 'theme', 'effects', 'backdrop', 'motion', 'buttons', 'checks', 'input', 'multiline', 'scroll', 'scroll_xy', 'autoscroll', 'slider', 'spinbox', 'vertical_slider', 'progress', 'menus', 'workspace', 'list', 'tree', 'collections', 'lifecycle', 'latency', 'scheduler_latency', 'console', 'modifiers', 'transfer', 'matrix', 'clipboard', 'shellprobe', 'threads'))
     parser.add_argument('--accel', choices=('auto', 'kvm', 'tcg'), default='tcg')
     parser.add_argument("--markers-file", type=Path)
     parser.add_argument("--run-dir", type=Path)
@@ -31,7 +31,12 @@ def main(fixture=None):
     app_id = f'sdk_{fixture}_fixture'
     config_name = f'sdk-{fixture.replace("_", "-")}.toml'
     markers=args.markers_file or ROOT / f'tools/{source_name}_markers.json'
-    contract = json.loads(markers.read_text()) if fixture != "matrix" else {}
+    generated_markers = fixture == "scheduler_latency" and args.markers_file is None
+    if generated_markers:
+        from scheduler_gui_profile import contract as scheduler_contract
+        contract = scheduler_contract(args.cpus)
+    else:
+        contract = json.loads(markers.read_text()) if fixture != "matrix" else {}
     image_profile = contract.get("run", {}).get("image_profile", "dwm")
     if image_profile not in ("dwm", "full"):
         raise ValueError("SDK fixtures require dwm or full image composition")
@@ -78,6 +83,10 @@ def main(fixture=None):
         command[command.index('--cmd-timeout')+1]='480'
     (ROOT / 'build').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f'sdk-{fixture}-', dir=ROOT / 'build') as folder:
+        if generated_markers:
+            markers = Path(folder) / "markers.json"
+            markers.write_text(json.dumps(contract, indent=2) + "\n")
+            command[command.index("--markers-file") + 1] = str(markers)
         if not args.reuse_image:
             folder = Path(folder)
             overlay = folder / 'overlay'
