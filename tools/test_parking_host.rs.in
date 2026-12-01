@@ -27,12 +27,25 @@ mod process {
     use crate::sync::{InterruptGuard,IrqSafeSpinLock};
     #[derive(Clone,Copy,Debug,PartialEq,Eq)] pub struct ProcessId(pub u64);
     #[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum ProcessState {Running,Ready,Blocked}
-    #[derive(Debug,PartialEq,Eq)] pub enum ProcessError {NoCurrentProcess,NoSuchProcess,ProcessNotPrepared,NotRunnable,InvalidUserContext}
-    pub struct Process {state:ProcessState,is_kernel:bool,context:u64}
-    pub struct ProcessRecord {pid:ProcessId,state:ProcessState,wait_generation:Option<u64>,process:Option<registry::Task>}
+    #[derive(Debug,PartialEq,Eq)] pub enum ProcessError {NoCurrentProcess,NoSuchProcess,ProcessNotPrepared,NotRunnable,InvalidUserContext,Interrupted}
+    pub struct Process {state:ProcessState,is_kernel:bool,context:u64,signal_state:signal::State}
+    pub struct ProcessRecord {
+        pid:ProcessId,owner:Option<ProcessId>,state:ProcessState,wait_generation:Option<u64>,
+        process:Option<registry::Task>,execution:Execution,
+    }
+    struct Execution(Option<i32>);
+    impl Execution { fn pending_cancel(&self)->Option<i32> {self.0} }
     mod execution {pub fn group_entered(_: &[super::ProcessRecord],_:super::ProcessId)->bool {false}}
+    mod signal {
+        #[derive(Clone,Copy)]
+        pub enum BlockedWaitKind {PipeIo,WaitEvent,Sleep,Poll,WaitSet,SigSuspend}
+        #[derive(Default)]
+        pub struct State {pub interrupted_wait:Option<BlockedWaitKind>}
+        pub fn has_deliverable_locked(_: &super::Process)->bool {false}
+        pub fn deliverable_restarts_pipe_locked(_: &super::Process)->bool {false}
+    }
     #[path=@REGISTRY@] mod registry;
-    use registry::with_record as with_task_record;
+    use registry::{table as process_table, with_record as with_task_record};
     #[path=@WAIT@] mod wait_queue;
     use wait_queue::{WaitEntry,WaitKey,WaitQueue,wake_matching,Checkpoint as WaitCheckpoint};
     static WAIT_QUEUE:IrqSafeSpinLock<WaitQueue>=IrqSafeSpinLock::new(WaitQueue::new());
@@ -52,8 +65,13 @@ mod process {
     fn state()->ProcessState {registry::table()[0].state}
     fn notify() {wake_matching(&WAIT_QUEUE, |_|true,0,parking::wake_entry);}
     pub fn run() {
-        registry::table().push(ProcessRecord {pid:ProcessId(1),state:ProcessState::Running,wait_generation:None,
-            process:Some(Arc::new(IrqSafeSpinLock::new(Process {state:ProcessState::Running,is_kernel:false,context:0})))});
+        registry::table().push(ProcessRecord {
+            pid:ProcessId(1),owner:None,state:ProcessState::Running,wait_generation:None,
+            execution:Execution(None),
+            process:Some(Arc::new(IrqSafeSpinLock::new(Process {
+                state:ProcessState::Running,is_kernel:false,context:0,signal_state:signal::State::default(),
+            }))),
+        });
         // A producer wins after the false predicate and before registration.
         let checkpoint=wait_checkpoint();notify();
         parking::pipe_block_current(7,checkpoint).unwrap();assert_eq!(state(),ProcessState::Ready);
@@ -69,6 +87,11 @@ mod process {
         assert_eq!(state(),ProcessState::Blocked);notify();assert_eq!(state(),ProcessState::Ready);
         // IPC/sleep captures return context; poll/wait-set/pipe capture restart.
         running();parking::block_current(None,Some(99),None).unwrap();assert_eq!(state(),ProcessState::Ready);
+        // A cancel that wins before the task registers must skip parking.
+        running();registry::table()[0].execution.0=Some(-9);
+        parking::block_current(None,None,None).unwrap();assert_eq!(state(),ProcessState::Ready);
+        assert_eq!(wake_matching(&WAIT_QUEUE, |_|true,0,|_,_|panic!("cancelled task parked")),0);
+        registry::table()[0].execution.0=None;
         for key in 0..3 {
             running();let checkpoint=wait_checkpoint();notify();
             match key {
