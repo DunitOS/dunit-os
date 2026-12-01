@@ -3,7 +3,7 @@ use crate::drivers::pci::{self, PciBar, PciDevice};
 use crate::hal;
 use crate::memory::pmm::{get_pmm, PhysicalAddress};
 use crate::memory::vmm;
-use crate::sync::IrqSafeSpinLock;
+use crate::sync::SpinLock;
 use core::sync::atomic::{compiler_fence, fence, Ordering};
 
 const VIRTIO_VENDOR_ID: u16 = 0x1AF4;
@@ -39,7 +39,8 @@ struct VirtioRngDevice {
     failed: bool,
 }
 
-static RNG0: IrqSafeSpinLock<Option<VirtioRngDevice>> = IrqSafeSpinLock::new(None);
+// Only initialization and synchronous CSPRNG reseeding submit requests.
+static RNG0: SpinLock<Option<VirtioRngDevice>> = SpinLock::new(None);
 
 /// Probe and initialize legacy PCI `virtio-rng` (BAR0 I/O space), then seed ChaCha20 CSPRNG.
 pub fn init() {

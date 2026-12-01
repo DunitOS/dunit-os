@@ -373,6 +373,10 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Measure outer Rust IRQ guards through a full 1920×1080 present and
   VirtIO-GPU publication. The 4-vCPU KVM smoke recorded 18,480 ns maximum
   and 11 PIT deliveries. See [framebuffer progress](docs/performance/framebuffer-progress.md).
+- [x] Keep software entropy generation and synchronous VirtIO-RNG request
+  polling outside their own IRQ-masking guards. The timer uses try-lock
+  and skips jitter sampling while the CSPRNG is busy. The 4-vCPU KVM native
+  descriptor suite passed with VirtIO-RNG seeding and `getrandom` checks.
 
 Remaining gates, in order:
 

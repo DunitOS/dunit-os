@@ -1,5 +1,5 @@
 //! Kernel ChaCha20 CSPRNG fed by CPU hardware entropy (RDSEED/RDRAND) and timing jitter.
-use crate::sync::IrqSafeSpinLock;
+use crate::sync::SpinLock;
 use core::sync::atomic::{compiler_fence, Ordering};
 
 const CHACHA_SIGMA: [u32; 4] = [0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574];
@@ -335,16 +335,20 @@ impl Csprng {
     }
 }
 
-static RNG: IrqSafeSpinLock<Csprng> = IrqSafeSpinLock::new(Csprng::new());
+// The timer only tries the lock; it skips sampling when it interrupts a fill.
+static RNG: SpinLock<Csprng> = SpinLock::new(Csprng::new());
 
 pub fn init() {
-    let mut rng = RNG.lock();
-    rng.ensure_seeded();
+    let (rdseed, rdrand) = {
+        let mut rng = RNG.lock();
+        rng.ensure_seeded();
+        (rng.rdseed, rng.rdrand)
+    };
     let mut line = crate::FmtBuf::new();
     line.push_str("[ENTROPY] csprng=chacha20 rdseed=");
-    line.push_u64(u64::from(rng.rdseed));
+    line.push_u64(u64::from(rdseed));
     line.push_str(" rdrand=");
-    line.push_u64(u64::from(rng.rdrand));
+    line.push_u64(u64::from(rdrand));
     line.push_str("\r\n");
     crate::memory::serial_write(line.as_str());
 }
