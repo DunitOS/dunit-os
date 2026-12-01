@@ -53,6 +53,17 @@ fn main() {
     let block=p.alloc_contiguous(9).unwrap();assert_eq!(block,Phys(0x100000));
     assert!(p.alloc_frame().is_none());for n in 0..9 {p.free_frame(Phys(block.0+n*PAGE));}
 
+    // The first fitting run crosses mixed and empty bitmap bytes. Its last
+    // page must fit under a DMA ceiling that ends partway through a byte.
+    let dma=pool(43);
+    let dma_frames:Vec<_>=(0..43).map(|_|dma.alloc_frame().unwrap()).collect();
+    for i in (8..10).chain(21..40) {dma.free_frame(dma_frames[i]);}
+    assert!(dma.alloc_contiguous_below(17, dma_frames[37].0).is_none());
+    assert_eq!(dma.alloc_contiguous_below(17, dma_frames[38].0 + 123),Some(dma_frames[21]));
+    assert_eq!(dma.alloc_contiguous_below(2, dma_frames[40].0),Some(dma_frames[8]));
+    assert_eq!(dma.alloc_contiguous_below(2, dma_frames[40].0),Some(dma_frames[38]));
+    assert_eq!(dma.available_memory(),0);
+
     // Boot map retains only complete usable pages and never bridges a hole.
     assert!(memory::pmm::init());let global=memory::pmm::get_pmm().unwrap();
     assert_eq!(global.stats_bytes(),(5*PAGE as u64,5*PAGE as u64));

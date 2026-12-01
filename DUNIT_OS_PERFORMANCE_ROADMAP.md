@@ -326,6 +326,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   The shrinker returns frames to PMM between scans, with no heap scratch.
 - [x] Make heap-growth reclaim skip a busy page cache. The boot probe holds
   the cache lock and verifies that a PMM backing shortage returns promptly.
+- [x] Scan fully occupied or free PMM bitmap bytes as units during contiguous
+  allocation. Host coverage checks first-fit across mixed bytes and a
+  DMA ceiling inside the final byte.
 
 Remaining gates, in order:
 

@@ -40,6 +40,36 @@ struct FramePool {
     next_hint: usize,
 }
 impl FramePool {
+    fn first_free_run(&self, count: usize, limit: usize) -> Option<usize> {
+        let mut run = 0;
+        for (index, &used) in self.bitmap[..limit.div_ceil(8)].iter().enumerate() {
+            let start = index * 8;
+            let width = (limit - start).min(8);
+            match used {
+                0xff => run = 0,
+                0 => {
+                    if run + width >= count {
+                        return Some(start - run);
+                    }
+                    run += width;
+                }
+                _ => {
+                    for bit in 0..width {
+                        if used & (1 << bit) == 0 {
+                            run += 1;
+                            if run == count {
+                                return Some(start + bit + 1 - count);
+                            }
+                        } else {
+                            run = 0;
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
     fn mark_free(&mut self, index: usize) -> bool {
         let mask = 1u8 << (index % 8);
         let byte = &mut self.bitmap[index / 8];
@@ -235,23 +265,12 @@ impl PhysicalMemoryManager {
         if count > pool.free_frames || count > limit_frames {
             return None;
         }
-        let mut run = 0;
-        for index in 0..limit_frames {
-            if pool.bitmap[index / 8] & (1 << (index % 8)) == 0 {
-                run += 1;
-                if run == count {
-                    let start = index + 1 - count;
-                    for frame in start..=index {
-                        pool.bitmap[frame / 8] |= 1 << (frame % 8);
-                    }
-                    pool.free_frames -= count;
-                    return Some(PhysicalAddress(self.base_addr + start * PAGE_SIZE));
-                }
-            } else {
-                run = 0;
-            }
+        let start = pool.first_free_run(count, limit_frames)?;
+        for frame in start..start + count {
+            pool.bitmap[frame / 8] |= 1 << (frame % 8);
         }
-        None
+        pool.free_frames -= count;
+        Some(PhysicalAddress(self.base_addr + start * PAGE_SIZE))
     }
 
     /// Allocates heap backing, shrinking unpinned page-cache entries if available.
