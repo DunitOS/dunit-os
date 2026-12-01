@@ -47,11 +47,19 @@ fn release(
     pmm: Option<&PhysicalMemoryManager>,
     slot: usize,
     frames: &[Option<PhysicalAddress>; WIDTH],
+    contiguous: bool,
 ) {
-    for (index, frame) in frames.iter().enumerate() {
+    for index in 0..WIDTH {
         LIVE[slot * WIDTH + index].store(0, Ordering::Release);
-        if let (Some(pmm), Some(frame)) = (pmm, frame) {
-            pmm.free_frame(*frame);
+    }
+    let Some(pmm) = pmm else { return; };
+    if contiguous {
+        if let Some(first) = frames[0] {
+            pmm.free_contiguous(first, WIDTH);
+        }
+    } else {
+        for &frame in frames.iter().flatten() {
+            pmm.free_frame(frame);
         }
     }
 }
@@ -66,9 +74,10 @@ pub extern "C" fn kernel_pmm_probe_worker(slot: u64) {
     }
     let pmm = get_pmm();
     for round in 0..ROUNDS {
+        let contiguous = round % 2 == 0;
         let mut frames = [None; WIDTH];
         if let Some(pmm) = pmm {
-            if round % 2 == 0 {
+            if contiguous {
                 if let Some(first) = pmm.alloc_contiguous(WIDTH) {
                     for (index, frame) in frames.iter_mut().enumerate() {
                         *frame = Some(PhysicalAddress(first.0 + index * super::PAGE_SIZE));
@@ -89,7 +98,7 @@ pub extern "C" fn kernel_pmm_probe_worker(slot: u64) {
         }
         // All CPUs hold allocations simultaneously before uniqueness is read.
         if !barrier() {
-            release(pmm, slot, &frames);
+            release(pmm, slot, &frames, contiguous);
             break;
         }
         if slot == 0 {
@@ -104,10 +113,10 @@ pub extern "C" fn kernel_pmm_probe_worker(slot: u64) {
             }
         }
         if !barrier() {
-            release(pmm, slot, &frames);
+            release(pmm, slot, &frames, contiguous);
             break;
         }
-        release(pmm, slot, &frames);
+        release(pmm, slot, &frames, contiguous);
         if !barrier() {
             break;
         }

@@ -80,6 +80,21 @@ impl FramePool {
         true
     }
 
+    fn mark_run_free(&mut self, start: usize, end: usize) -> usize {
+        let first_byte = start / 8;
+        let last_byte = (end - 1) / 8;
+        let mut released = 0;
+        for (index, byte) in (first_byte..=last_byte).zip(&mut self.bitmap[first_byte..=last_byte]) {
+            let base = index * 8;
+            let low = start.saturating_sub(base);
+            let high = (end - base).min(8);
+            let mask = (u8::MAX << low) & (u8::MAX >> (8 - high));
+            released += (*byte & mask).count_ones() as usize;
+            *byte &= !mask;
+        }
+        released
+    }
+
     fn mark_used(&mut self, index: usize) -> bool {
         let mask = 1u8 << (index % 8);
         let byte = &mut self.bitmap[index / 8];
@@ -307,6 +322,26 @@ impl PhysicalMemoryManager {
         if pool.mark_free(index) {
             pool.free_frames += 1;
             pool.next_hint = pool.next_hint.min(index / 8);
+        }
+    }
+
+    /// Releases a contiguous run after its owner has retired all users/TLBs.
+    pub(crate) fn free_contiguous(&self, addr: PhysicalAddress, count: usize) {
+        let Some(offset) = addr.0.checked_sub(self.base_addr) else {
+            return;
+        };
+        if count == 0 || offset % PAGE_SIZE != 0 {
+            return;
+        }
+        let start = offset / PAGE_SIZE;
+        let Some(end) = start.checked_add(count).filter(|&end| end <= self.total_frames) else {
+            return;
+        };
+        let mut pool = self.pool.lock();
+        let released = pool.mark_run_free(start, end);
+        if released != 0 {
+            pool.free_frames += released;
+            pool.next_hint = pool.next_hint.min(start / 8);
         }
     }
 

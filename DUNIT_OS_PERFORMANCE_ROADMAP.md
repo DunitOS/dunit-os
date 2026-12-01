@@ -329,6 +329,8 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Scan fully occupied or free PMM bitmap bytes as units during contiguous
   allocation. Host coverage checks first-fit across mixed bytes and a
   DMA ceiling inside the final byte.
+- [x] Return unpublished heap backing in one PMM transaction using bitmap
+  byte masks. Host and AP probes mix single-frame and contiguous release.
 
 Remaining gates, in order:
 

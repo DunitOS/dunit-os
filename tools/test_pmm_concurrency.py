@@ -64,6 +64,19 @@ fn main() {
     assert_eq!(dma.alloc_contiguous_below(2, dma_frames[40].0),Some(dma_frames[38]));
     assert_eq!(dma.available_memory(),0);
 
+    let bulk=pool(25);
+    let first=bulk.alloc_contiguous(25).unwrap();
+    let middle=Phys(first.0+3*PAGE);
+    bulk.free_contiguous(middle,23);
+    assert_eq!(bulk.available_memory(),0);
+    bulk.free_contiguous(middle,19);
+    bulk.free_contiguous(middle,19);
+    assert_eq!(bulk.available_memory(),19*PAGE);
+    assert!(bulk.alloc_contiguous(20).is_none());
+    assert_eq!(bulk.alloc_contiguous(19),Some(middle));
+    bulk.free_contiguous(first,25);
+    assert_eq!(bulk.available_memory(),25*PAGE);
+
     // Boot map retains only complete usable pages and never bridges a hole.
     assert!(memory::pmm::init());let global=memory::pmm::get_pmm().unwrap();
     assert_eq!(global.stats_bytes(),(5*PAGE as u64,5*PAGE as u64));
@@ -96,8 +109,8 @@ fn main() {
                 std::thread::yield_now();
                 for index in start..start+count {
                     assert_eq!(live[index].swap(0,Ordering::SeqCst),tag);
-                    p.free_frame(Phys(0x100000+index*PAGE));
                 }
+                if count==1 {p.free_frame(first);} else {p.free_contiguous(first,count);}
                 total.fetch_add(count,Ordering::SeqCst);
             }
         })

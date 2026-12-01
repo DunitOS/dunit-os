@@ -188,9 +188,7 @@ impl HeapRegion {
 
     fn release(self) {
         let pmm = crate::memory::pmm::get_pmm().expect("unpublished heap backing owns PMM frames");
-        for offset in (0..self.size).step_by(PAGE_SIZE) {
-            pmm.free_frame(PhysicalAddress::from_usize(self.physical.as_usize() + offset));
-        }
+        pmm.free_contiguous(self.physical, self.size / PAGE_SIZE);
     }
 }
 
