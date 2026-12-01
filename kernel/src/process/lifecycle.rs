@@ -645,30 +645,34 @@ pub fn kill_process(pid: ProcessId, code: i32) -> Result<bool, ProcessError> {
 
 /// An owned observation; execution ownership is a separate scheduler gate.
 pub fn is_pid_runnable(pid: ProcessId) -> bool {
+    runnable_preference(pid).is_some()
+}
+
+pub(super) fn runnable_preference(pid: ProcessId) -> Option<scheduler::ReadyPreference> {
     let (task, owner) = {
         let table = process_table();
-        let Some(index) = process_record_index(&table, pid) else { return false; };
+        let index = process_record_index(&table, pid)?;
         let record = &table[index];
-        if record.state != ProcessState::Ready || record.execution.busy() { return false; }
-        let Some(task) = record.process.clone() else { return false; };
+        if record.state != ProcessState::Ready || record.execution.busy() { return None; }
+        let task = record.process.clone()?;
         let owner = if let Some(owner) = record.owner {
             process_record_index(&table, owner).and_then(|index| table[index].process.clone())
         } else { None };
         (task, owner)
     };
-    let (context_ready, own_space) = {
+    let (context_ready, own_space, preference) = {
         let process = task.lock();
         (!process.is_kernel && process.context.rip != 0 && process.context.rsp != 0
-            && process.kernel_stack_top().is_some(), process.address_space.is_some())
+            && process.kernel_stack_top().is_some(), process.address_space.is_some(), process.ready_preference)
     };
-    if !context_ready { return false; }
+    if !context_ready { return None; }
     // Never hold two task locks (thread -> owner would permit ABBA).
     let has_space = owner.map(|owner| owner.lock().address_space.is_some()).unwrap_or(own_space);
-    if !has_space { return false; }
+    if !has_space { return None; }
     let table = process_table();
-    process_record_index(&table, pid).map(|index| {
-        table[index].state == ProcessState::Ready && !table[index].execution.busy() && registry::verify(&table[index], &task).is_ok()
-    }).unwrap_or(false)
+    let record = &table[process_record_index(&table, pid)?];
+    (record.state == ProcessState::Ready && !record.execution.busy() && registry::verify(record, &task).is_ok())
+        .then_some(preference)
 }
 
 /// Non-consuming observation, with exactly the existing child-wait authority.

@@ -274,12 +274,12 @@ the [OP4 verification](docs/performance/smp.md#op4-verification).
 
 ## OP5 — scheduler scaling and predictable latency
 
-- [ ] Profile contention/migration/cache locality before choosing per-CPU ready
+- [x] Profile contention/migration/cache locality before choosing per-CPU ready
   queues, remote enqueue and bounded balancing.
 - [x] Add CPU accounting and wakeup→run latency measurement.
   [Per-CPU KVM profile](docs/performance/scheduler-profile.md).
 - [ ] Shorten non-preemptible/IRQ-off sections.
-- [ ] Provide interactive policy without starving background jobs.
+- [x] Provide interactive policy without starving background jobs.
 - [ ] Add idle/deadline/tickless work after timer correctness.
 
 Acceptance: loaded GUI meets OP0 budgets, no starvation/lost wakeups or busy idle,

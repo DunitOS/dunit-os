@@ -122,6 +122,7 @@ impl Lease {
     }
 
     pub(super) fn start(&mut self) -> Result<(), ProcessError> {
+        let cpu = crate::cpu::index();
         let mut process = self.task.lock();
         let from = {
             let mut table = process_table();
@@ -143,7 +144,7 @@ impl Lease {
             }
             let record = &mut table[index];
             if record.state != ProcessState::Ready
-                || !record.execution.start(self.ticket, crate::cpu::index())
+                || !record.execution.start(self.ticket, cpu)
             {
                 return Err(ProcessError::NotRunnable);
             }
@@ -156,8 +157,10 @@ impl Lease {
         #[cfg(feature = "boot-smoke-tests")]
         if scheduler_profile::active() {
             self.sample = core::mem::take(&mut process.schedule_sample);
-            process.schedule_sample.last_cpu = Some(crate::cpu::index());
+            self.sample.last_cpu = process.ready_preference.last_cpu;
         }
+        process.ready_preference.last_cpu = Some(cpu);
+        process.ready_preference.woken = false;
         drop(process);
         scheduler::remove(self.pid);
         log_process_transition(self.pid, from, ProcessState::Running, "enter-user");

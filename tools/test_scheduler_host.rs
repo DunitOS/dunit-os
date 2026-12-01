@@ -4,6 +4,9 @@ use std::sync::atomic::{AtomicU64,Ordering};
 #[derive(Debug)] pub enum ProcessError {NotRunnable,SchedulerUnavailable}
 static READY:AtomicU64=AtomicU64::new(0);
 pub fn is_pid_runnable(pid:ProcessId)->bool {READY.load(Ordering::Relaxed)&(1<<pid.0)!=0}
+fn runnable_preference(pid:ProcessId)->Option<scheduler::ReadyPreference> {
+    is_pid_runnable(pid).then(scheduler::ReadyPreference::default)
+}
 mod memory {pub fn serial_write(_: &str) {}}
 mod cpu {pub fn index()->usize {0}}
 mod interrupts {pub fn has_deferred_work()->bool {false}}

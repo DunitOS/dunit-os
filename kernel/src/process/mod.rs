@@ -14,6 +14,7 @@ pub(crate) fn thread_owner_of(entity: ProcessId) -> Option<ProcessId> {
     owner_of(entity)
 }
 pub mod scheduler;
+use lifecycle::runnable_preference;
 #[cfg(feature = "boot-smoke-tests")]
 pub(crate) mod scheduler_profile;
 mod transitions;
@@ -279,6 +280,7 @@ impl FpuState {
 
 pub struct Process {
     pub pid: ProcessId,
+    ready_preference: scheduler::ReadyPreference,
     #[cfg(feature = "boot-smoke-tests")]
     schedule_sample: scheduler_profile::TaskSample,
     pub state: ProcessState,
@@ -371,6 +373,7 @@ impl Process {
     fn new_without_address_space(pid: ProcessId, is_kernel: bool) -> Self {
         let mut process = Self {
             pid,
+            ready_preference: Default::default(),
             #[cfg(feature = "boot-smoke-tests")]
             schedule_sample: Default::default(),
             state: ProcessState::Ready,
@@ -421,6 +424,7 @@ impl Process {
         let kernel_stack = Arc::new(KernelStack::new());
         let mut process = Self {
             pid,
+            ready_preference: Default::default(),
             #[cfg(feature = "boot-smoke-tests")]
             schedule_sample: Default::default(),
             state: ProcessState::Ready,

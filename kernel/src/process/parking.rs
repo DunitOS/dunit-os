@@ -142,6 +142,7 @@ fn wake_entry_inner(entry: WaitEntry, generation: u64, clear_interrupt: bool) {
         {
             process.schedule_sample.woke_at = scheduler_profile::stamp();
         }
+        process.ready_preference.woken = true;
         record.wait_generation = None;
         record.state = ProcessState::Ready;
         process.state = ProcessState::Ready;

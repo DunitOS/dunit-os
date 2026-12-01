@@ -31,6 +31,8 @@ mod process {
     #[derive(Debug, PartialEq, Eq)] pub enum ProcessError { NotRunnable, SchedulerUnavailable }
     static READY: AtomicU64 = AtomicU64::new(0);
     static HOOK: AtomicU8 = AtomicU8::new(0);
+    static LOCAL: AtomicU64 = AtomicU64::new(0);
+    static WOKEN: AtomicU64 = AtomicU64::new(0);
     #[path=@QUEUE@] pub mod scheduler;
     pub fn is_pid_runnable(pid: ProcessId) -> bool {
         let mode = HOOK.swap(0, Ordering::SeqCst);
@@ -44,6 +46,12 @@ mod process {
             return mode == 2;
         }
         READY.load(Ordering::SeqCst) & (1 << pid.0) != 0
+    }
+    fn runnable_preference(pid: ProcessId) -> Option<scheduler::ReadyPreference> {
+        is_pid_runnable(pid).then(|| scheduler::ReadyPreference {
+            last_cpu: (LOCAL.load(Ordering::SeqCst) & (1 << pid.0) != 0).then_some(0),
+            woken: WOKEN.load(Ordering::SeqCst) & (1 << pid.0) != 0,
+        })
     }
     pub fn run() {
         use scheduler::*;
@@ -85,7 +93,19 @@ mod process {
         let mut seen = 0;
         for _ in 0..8 { seen |= 1 << pick_next_candidate().unwrap().0; }
         assert_eq!(seen, 510);
-        println!("scheduler: round-robin/exclusion/stale removal/reentrant ABA/8000 concurrent requeues OK");
+        init(); READY.store(30, Ordering::SeqCst);
+        LOCAL.store(1<<2, Ordering::SeqCst);
+        WOKEN.store(1<<3, Ordering::SeqCst);
+        for n in 1..=4 { enqueue_ready(ProcessId(n)).unwrap(); }
+        assert_eq!(pick_next_candidate(), Some(ProcessId(3))); // wake beats locality
+        remove(ProcessId(3));
+        assert_eq!(pick_next_candidate(), Some(ProcessId(2))); // local CPU
+        remove(ProcessId(2));
+        WOKEN.store(1<<4, Ordering::SeqCst);
+        enqueue_ready(ProcessId(1)).unwrap(); // refresh keeps the deferral bound
+        enqueue_ready(ProcessId(4)).unwrap();
+        assert_eq!(pick_next_candidate(), Some(ProcessId(1))); // background cannot be deferred again
+        println!("scheduler: round-robin/exclusion/ABA/8000 requeues/bounded locality and wake preference OK");
     }
 }
 fn main() { process::run(); }

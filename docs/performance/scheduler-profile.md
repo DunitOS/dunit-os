@@ -45,3 +45,26 @@ python3 tools/scheduler_profile_report.py build/scheduler-profile/4/qemu-serial.
 Reuse the same image for the other topologies by omitting `--build`. The raw
 logs, metadata, trials and per-CPU histograms for these runs are under
 `build/op5-profile/final-{1,2,4,8}/`.
+
+## Bounded wake and CPU locality preference
+
+The scheduler retains one shared ready queue. Each selection considers at most
+four entries and prefers a newly woken task, then a task last admitted on this
+CPU. A displaced entry is protected from a second bypass in the same ready
+interval. Refreshing its queue identity preserves that protection. Reordering
+advances the queue generation so an idle CPU rechecks a concurrent change.
+The dispatch lease still owns admission.
+
+| vCPU | Median without profile, before → after | Migrating dispatches, before → after | Wake p99, before → after |
+| ---: | ---: | ---: | ---: |
+| 1 | 15.06 → 15.14 ms | 0.0 → 0.0% | 512–1024 → 512–1024 µs |
+| 2 | 15.20 → 15.19 ms | 47.4 → 3.3% | 64–128 → 512–1024 µs |
+| 4 | 14.85 → 14.91 ms | 75.4 → 34.8% | 64–128 → 64–128 µs |
+| 8 | 18.15 → 17.59 ms | 85.1 → 63.4% | 64–128 → 32–64 µs |
+
+The checked workload finished on all topologies. Migration is the CPU locality
+proxy here. Sampled queue collisions remained below 4%. The two-vCPU wake tail
+regressed in this run, so these samples establish neither consistent latency
+gains nor GUI acceptance. The host queue test verifies the bounded preference,
+generation checks, exclusion and 8,000 contended requeues.
+Raw results are under `build/op5-policy/{1,2,4,8}/`.

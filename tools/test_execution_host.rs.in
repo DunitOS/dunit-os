@@ -26,7 +26,8 @@ mod process {
     #[derive(Clone,Copy,Debug,PartialEq,Eq)] pub struct ProcessId(pub u64);
     #[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum ProcessState { Ready,Running,Blocked,Dead,Reaped }
     #[derive(Debug,PartialEq,Eq)] pub enum ProcessError { NoSuchProcess,ProcessNotPrepared,NotRunnable }
-    pub struct Process {state:ProcessState}
+    #[derive(Default)] struct ReadyPreference {last_cpu:Option<usize>,woken:bool}
+    pub struct Process {state:ProcessState,ready_preference:ReadyPreference}
     pub struct ProcessRecord {
         pid:ProcessId,owner:Option<ProcessId>,state:ProcessState,has_run:bool,
         process:Option<registry::Task>,execution:execution::State,
@@ -66,7 +67,7 @@ mod process {
             ENQUEUES.fetch_add(1,Ordering::SeqCst);Ok(())
         }
     }
-    fn object()->registry::Task { Arc::new(SpinLock::new(Process {state:ProcessState::Ready})) }
+    fn object()->registry::Task { Arc::new(SpinLock::new(Process {state:ProcessState::Ready,ready_preference:Default::default()})) }
     fn record(task:registry::Task)->ProcessRecord { ProcessRecord {pid:ProcessId(1),owner:None,
         state:ProcessState::Ready,has_run:false,process:Some(task),execution:execution::State::default()} }
     fn reserve()->Result<execution::Lease,ProcessError> {

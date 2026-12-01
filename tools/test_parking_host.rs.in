@@ -26,7 +26,8 @@ mod process {
     #[derive(Clone,Copy,Debug,PartialEq,Eq)] pub struct ProcessId(pub u64);
     #[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum ProcessState {Running,Ready,Blocked}
     #[derive(Debug,PartialEq,Eq)] pub enum ProcessError {NoCurrentProcess,NoSuchProcess,ProcessNotPrepared,NotRunnable,InvalidUserContext,Interrupted}
-    pub struct Process {state:ProcessState,is_kernel:bool,context:u64,signal_state:signal::State}
+    #[derive(Default)] struct ReadyPreference {woken:bool}
+    pub struct Process {state:ProcessState,is_kernel:bool,context:u64,signal_state:signal::State,ready_preference:ReadyPreference}
     pub struct ProcessRecord {
         pid:ProcessId,owner:Option<ProcessId>,state:ProcessState,wait_generation:Option<u64>,
         process:Option<registry::Task>,execution:Execution,
@@ -67,7 +68,7 @@ mod process {
             pid:ProcessId(1),owner:None,state:ProcessState::Running,wait_generation:None,
             execution:Execution(None),
             process:Some(Arc::new(SpinLock::new(Process {
-                state:ProcessState::Running,is_kernel:false,context:0,signal_state:signal::State::default(),
+                state:ProcessState::Running,is_kernel:false,context:0,signal_state:signal::State::default(),ready_preference:Default::default(),
             }))),
         });
         // A producer wins after the false predicate and before registration.
