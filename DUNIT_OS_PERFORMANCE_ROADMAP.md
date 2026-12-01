@@ -31,7 +31,7 @@ measurements do not establish per-event tails or input-to-photon latency.
 | OP0 | Partial | KVM runner, remaining scenes, full telemetry, budgets/noise |
 | OP1 | Partial | Remote lifecycle/cancellation and IRQ/preemption/idle model |
 | OP2 | Partial | Timer event model, x2APIC/KVM/hardware platform coverage |
-| OP3 | In progress | IRQ-off bounds, lock ordering and remote ready-queue notification |
+| OP3 | In progress | IRQ-off bounds and lock ordering |
 | OP4 | Prepared only | AP application dispatch, remote wakeups, migration and overlapping execution |
 | OP5 | Not started | Scheduler scaling, accounting and latency |
 | OP6–OP8 | Open | New profile-driven input, rendering, memory and I/O work |
@@ -410,6 +410,10 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Use the original descriptor snapshot for VFS read, write, stat, seek
   and truncate. Closed VFS descriptions cannot be reused on identifier wrap.
   The native VFS matrix covers descriptor and backend behavior on 4-vCPU KVM.
+- [x] Publish idle intent before the last ready-queue check and wake a remote
+  idle CPU after enqueue unlock. The 4-vCPU KVM IRQ probe commits AP idle
+  with its timer masked, then verifies the AP observes the BSP's new ready
+  entry without creating an execution-stop ticket.
 
 Remaining gates, in order:
 
@@ -424,7 +428,7 @@ Remaining gates, in order:
 - [ ] Complete lock ranking/reentry for registry/task, VFS/task snapshots, waits, IPC/handles,
   heap/PMM/VMM and devices. Never sleep under a spinlock or wait for an ack while
   holding a lock the receiver needs. Extend the verified syscall/IPI boundary to
-  bounded IRQ-off sections and remote runqueue notifications.
+  the remaining IRQ-off sections.
 - [x] Verify software retirement order and final-reader lifetime. The heap
   requests and returns backing outside the free-list lock, and the bitmap
   lock is a leaf. Handle, mapping and device teardown release detached shared

@@ -4,10 +4,14 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 static PHASE: AtomicU64 = AtomicU64::new(0);
 static PROBE_LOCK: crate::sync::IrqSafeSpinLock<()> = crate::sync::IrqSafeSpinLock::new(());
 static LOCK_PHASE: AtomicU64 = AtomicU64::new(0);
+static IDLE_PHASE: AtomicU64 = AtomicU64::new(0);
 const HOLD_LOCK: u64 = 1;
 const LOCK_HELD: u64 = 2;
 const WAITING_FOR_LOCK: u64 = 3;
 const PIT_PROGRESS: u64 = 4;
+const ARM_IDLE: u64 = 1;
+const IDLE_COMMITTED: u64 = 2;
+const IDLE_WOKE: u64 = 3;
 const RESULT: i64 = 0x1357_2468;
 
 extern "C" {
@@ -30,6 +34,18 @@ pub extern "C" fn kernel_irq_progress_worker(cpu: u64) {
         return;
     }
     if cpu != 1 {
+        return;
+    }
+    if IDLE_PHASE.load(Ordering::Acquire) == ARM_IDLE {
+        use crate::process::scheduler;
+        assert!(scheduler::halt_if(|| {
+            assert!(!scheduler::has_ready_tasks(), "idle probe needs an empty queue");
+            IDLE_PHASE.store(IDLE_COMMITTED, Ordering::Release);
+            true
+        }));
+        assert!(scheduler::has_ready_tasks(), "woken CPU must see the ready publication");
+        assert_eq!(super::pending(), None, "an idle wake must not reserve a stop ticket");
+        IDLE_PHASE.store(IDLE_WOKE, Ordering::Release);
         return;
     }
     if LOCK_PHASE.load(Ordering::Acquire) == HOLD_LOCK {
@@ -64,6 +80,25 @@ fn verify_contended_lock_progress() {
     crate::serial_write("[IRQ-PROGRESS] PIT delivered while waiting for an AP-owned lock\r\n");
 }
 
+fn verify_ready_wakes_idle_ap() {
+    use crate::process;
+    let pid = process::create_user_process_record("[ready-wake-proof]".into(), false, false)
+        .expect("idle probe record");
+    process::with_process_mut(pid, |process| {
+        // This record is only observed in the queue, then reaped on the BSP.
+        process.context.rip = 0x200000;
+        process.context.rsp = 0x7fffffffe000;
+        Ok(())
+    }).expect("idle probe context");
+    IDLE_PHASE.store(ARM_IDLE, Ordering::Release);
+    assert_ne!(unsafe { hal_mp_irq_probe() }, 0, "idle proof requires AP");
+    assert!(wait_for(|| IDLE_PHASE.load(Ordering::Acquire) == IDLE_COMMITTED));
+    process::mark_process_prepared_as_ready(pid).expect("publish idle probe task");
+    assert!(wait_for(|| IDLE_PHASE.load(Ordering::Acquire) == IDLE_WOKE));
+    process::autoreap_process(pid, "ready-wake-proof-done").expect("retire idle probe record");
+    crate::serial_write("[IRQ-PROGRESS] ready queue publication woke the idle AP\r\n");
+}
+
 pub(crate) fn debug_log() -> i64 {
     assert_eq!(crate::cpu::index(), 0);
     assert!(crate::sync::interrupts_enabled(), "syscall body must permit IRQs");
@@ -72,6 +107,7 @@ pub(crate) fn debug_log() -> i64 {
             let pid = crate::process::ProcessId(crate::process::current_tid().unwrap().0);
             assert!(matches!(crate::process::enter_user_process(pid), Err(crate::process::ProcessError::NotRunnable)));
             verify_contended_lock_progress();
+            verify_ready_wakes_idle_ap();
             {
                 let _lock = PROBE_LOCK.lock();
                 assert!(!crate::sync::interrupts_enabled(), "task lock must mask IRQs");

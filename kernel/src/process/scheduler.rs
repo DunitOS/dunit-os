@@ -2,6 +2,10 @@ use super::{ProcessError, ProcessId};
 use crate::sync::{InterruptGuard, IrqSafeSpinLock};
 use alloc::vec::Vec;
 
+#[path = "scheduler_idle.rs"]
+mod idle;
+pub(crate) use idle::halt_if;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Candidate {
     pid: ProcessId,
@@ -45,6 +49,7 @@ impl Scheduler {
             .position(|entry| *entry == candidate)
         {
             self.ready_queue.remove(index);
+            self.generation = self.generation.checked_add(1).expect("scheduler generation exhausted");
             // next_candidate already advanced past this entry; account for the
             // shift so removing a stale entry does not skip its successor.
             if index < self.cursor {
@@ -102,15 +107,17 @@ fn with_scheduler<R>(f: impl FnOnce(&Scheduler) -> R) -> Option<R> {
 }
 
 pub fn enqueue_ready(pid: ProcessId) -> Result<(), ProcessError> {
-    let _irq = InterruptGuard::new();
+    let irq = InterruptGuard::new();
     // Queue -> process-table acquisition is forbidden. Ready state may become
     // stale later; dispatch validates it again before using a queue candidate.
     if !super::is_pid_runnable(pid) {
         return Err(ProcessError::NotRunnable);
     }
     with_scheduler_mut(|scheduler| scheduler.enqueue(pid))
-        .map(|_| ())
-        .ok_or(ProcessError::SchedulerUnavailable)
+        .ok_or(ProcessError::SchedulerUnavailable)?;
+    drop(irq);
+    idle::notify_ready();
+    Ok(())
 }
 
 pub fn remove(pid: ProcessId) {
@@ -151,7 +158,10 @@ pub fn ready_len() -> usize {
 /// A readiness observation, not an atomic SMP Ready -> Running claim.
 pub fn has_ready_tasks() -> bool {
     let _irq = InterruptGuard::new();
-    for index in 0..ready_len() {
+    let Some((len, generation)) = with_scheduler(|scheduler| (scheduler.len(), scheduler.generation)) else {
+        return false;
+    };
+    for index in 0..len {
         let candidate =
             with_scheduler(|scheduler| scheduler.ready_queue.get(index).copied()).flatten();
         if let Some(candidate) = candidate {
@@ -162,5 +172,7 @@ pub fn has_ready_tasks() -> bool {
             }
         }
     }
-    false
+    // A concurrent deletion can shift a runnable entry behind the scan.
+    // Retry the idle decision whenever the queue changed during observation.
+    with_scheduler(|scheduler| scheduler.generation != generation).unwrap_or(false)
 }

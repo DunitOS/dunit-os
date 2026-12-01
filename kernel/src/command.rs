@@ -193,9 +193,9 @@ fn run_foreground(
                         }
                     }
                 }
-                if process::is_pid_blocked(pid) && !process::scheduler::has_ready_tasks() {
-                    unsafe { core::arch::asm!("sti; hlt", options(nomem, nostack)); }
-                }
+                process::scheduler::halt_if(|| {
+                    process::is_pid_blocked(pid) && !process::scheduler::has_ready_tasks()
+                });
             }
             Err(_) => break Err(ExecRunError::ElfLaunch),
         }

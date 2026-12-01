@@ -21,6 +21,10 @@ mod sync {
     impl InterruptGuard { pub fn new() -> Self { Self } }
 }
 mod memory { pub fn serial_write(_: &str) {} }
+mod cpu { pub fn index() -> usize { 0 } }
+#[no_mangle] extern "C" fn hal_mp_send_reschedule(_: u64) -> i32 {
+    unreachable!("host queue test does not halt a CPU")
+}
 mod process {
     use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
     #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct ProcessId(pub u64);
@@ -60,7 +64,7 @@ mod process {
             assert_eq!(ready_len(), 1);
             assert_eq!(pick_next_candidate(), Some(ProcessId(1)));
         }
-        HOOK.store(2, Ordering::SeqCst); assert!(!has_ready_tasks());
+        HOOK.store(2, Ordering::SeqCst); assert!(has_ready_tasks());
         assert!(has_ready_tasks());
         init(); READY.store(6, Ordering::SeqCst);
         enqueue_ready(ProcessId(1)).unwrap(); enqueue_ready(ProcessId(2)).unwrap();
