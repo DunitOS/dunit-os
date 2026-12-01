@@ -36,6 +36,16 @@ class Contracts(unittest.TestCase):
         ]:
             self.assertEqual(metadata.cpu_count(args), n)
 
+    def test_scheduler_entry_supersedes_ap_bringup(self):
+        boot = "[SMP] hardware_online=4 scheduler=up dispatch_cpus=1 APs=parked\n"
+        self.assertEqual(metadata.guest_cpu_state(""), {})
+        self.assertEqual(metadata.guest_cpu_state(boot), {
+            "kernel_online_cpus": 4, "kernel_scheduler": "up", "dispatch_cpus": 1,
+        })
+        self.assertEqual(metadata.guest_cpu_state(boot + "[SMP-DISPATCH] dispatch_cpus=4\n"), {
+            "kernel_online_cpus": 4, "kernel_scheduler": "smp", "dispatch_cpus": 4,
+        })
+
     def test_hash_records_file_content(self):
         with tempfile.TemporaryDirectory() as folder:
             p = Path(folder) / "image"

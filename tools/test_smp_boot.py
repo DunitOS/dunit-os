@@ -14,6 +14,7 @@ def manifest(cpus):
     return {
         "run": {
             "config": "limine_test_terminal.conf",
+            "smp_dispatch": False,
             "cmd": [
                 "exec /system/bin/tcc /assets/tcc/performance.c -o /tmp/performance",
                 "exec /tmp/performance",
@@ -27,6 +28,7 @@ def manifest(cpus):
         ],
         "forbidden": [
             "[PANIC]",
+            "[SMP-DISPATCH]",
             "tcc: error",
             {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"},
         ],
@@ -35,6 +37,8 @@ def manifest(cpus):
 
 def verify(serial, cpus):
     text = Path(serial).read_text()
+    if "[SMP-DISPATCH]" in text:
+        raise ValueError("the AP hardware probe requires a BSP-only application scheduler")
     rows = re.findall(
         r"\[SMP\] cpu=(\d+) apic=(\d+) ready=(\d+) ipi=(\d+) timer=(\d+) work=(\d+)",
         text,

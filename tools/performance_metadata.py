@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 
 
@@ -44,6 +45,20 @@ def cpu_count(command_line):
         return int(first.removeprefix("cpus="))
     except ValueError:
         return None
+
+
+def guest_cpu_state(serial):
+    boot = re.search(
+        r"\[SMP\] hardware_online=(\d+) scheduler=(\w+) dispatch_cpus=(\d+)", serial
+    )
+    if boot is None:
+        return {}
+    dispatch = re.search(r"\[SMP-DISPATCH\] dispatch_cpus=(\d+)", serial[boot.end():])
+    return {
+        "kernel_online_cpus": int(boot[1]),
+        "kernel_scheduler": "smp" if dispatch else boot[2],
+        "dispatch_cpus": int(dispatch[1] if dispatch else boot[3]),
+    }
 
 
 def collect(root, image, qemu_command, profile):

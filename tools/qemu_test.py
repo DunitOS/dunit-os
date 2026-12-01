@@ -973,17 +973,9 @@ def run(args: argparse.Namespace) -> RunResult:
             if result.network_test is not None:
                 metadata["network_test"] = result.network_test
             import re
+            from performance_metadata import guest_cpu_state
 
-            cpu_state = re.search(
-                r"\[SMP\] hardware_online=(\d+) scheduler=(\w+) dispatch_cpus=(\d+)",
-                serial.text,
-            )
-            if cpu_state:
-                metadata["guest"].update(
-                    kernel_online_cpus=int(cpu_state[1]),
-                    kernel_scheduler=cpu_state[2],
-                    dispatch_cpus=int(cpu_state[3]),
-                )
+            metadata["guest"].update(guest_cpu_state(serial.text))
             clock_state = re.search(r"\[CLOCK\] source=(\w+) resolution_ns=(\d+) event=([\w-]+)", serial.text)
             if clock_state:
                 metadata["clock"].update(guest_source=clock_state[1], guest_resolution_ns=int(clock_state[2]), guest_timer_event=clock_state[3])
