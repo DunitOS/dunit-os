@@ -1,10 +1,8 @@
 # SMP foundations and remaining safety gates
 
-Current state: 16 November 2026. Applications and pthreads execute on BSP:
-`scheduler=up dispatch_cpus=1`. APs initialize private hardware state, run
-isolated hardware, PMM and TLB probes, then park. More online CPUs do not
-establish parallel applications or a speedup. OP0–OP3 remain partial; OP4
-application dispatch is not accepted.
+Applications and pthreads execute on BSP (`scheduler=up dispatch_cpus=1`).
+APs initialize private hardware state, run isolated hardware and execution
+probes, then park. General AP dispatch is the next OP4 milestone.
 
 This document describes the current invariants. Linked JSON receipts retain the
 tested source/image versions, commands, failures and historical boundaries.
@@ -128,22 +126,23 @@ and exposes owned values only. Clear-child-tid requires WRITABLE, uses Release
 store, unlocks mappings, then notifies. Page-end aligned words are valid;
 PROT_NONE/unmapped words are rejected. Sleep has no producer predicate.
 
-IPC uses a real IRQ-safe guard and bounded VecDeque FIFO. Byte send keeps a live
+IPC uses an interruptible spinlock and bounded VecDeque FIFO. Byte send keeps a live
 target task; task -> IPC -> metadata validation orders send with retirement.
 Capability insertion and publication share the target transaction; rollback and
 notifications run outside IPC/task guards. Attached receive copies an owned
 snapshot, then commits only if its unique sequence still identifies the exact
-head. A stale receiver cannot pop the next packet. No IPC guard spans user copy.
+head. Receive commits the packet and descriptor outputs through preflighted
+mapping pins. A stale receiver cannot pop the next packet.
 
 ## Memory and TLB
 
-PMM bitmap scan/reserve/clear and counters share one IRQ-safe leaf lock. A separate
+PMM bitmap scan/reserve/clear and counters share one interruptible leaf lock. A separate
 initialization lock transfers static bitmap backing once; repeated/concurrent
 init cannot reset live allocations. First-fit single/contiguous allocation,
 tail-bit reservation, constructor bounds and unaligned-free rejection remain.
 Heap/AddressSpace/device owners may acquire PMM; PMM never allocates, logs,
-maps, enters process callbacks or waits for peers. Contiguous scanning remains
-a coarse IRQ-off section. Freeing still requires final reader/DMA/mapping ownership.
+maps, enters process callbacks or waits for peers. Freeing requires final
+reader, DMA and mapping ownership.
 
 Actual BSP/AP probes perform 128 simultaneously live mixed allocation cohorts
 per CPU, check every frame identity before any frees, and restore PMM stats.
@@ -186,7 +185,7 @@ paths on stack. Task metadata snapshots avoid holding task locks across callback
 is one-shot; concurrent hotplug/unmount and persistent format changes are outside
 this work. Coarse VFS locks do not establish throughput scaling.
 
-PTY table transactions retain a real IRQ-safe guard through ring/geometry access.
+PTY table transactions use an interruptible lock through ring and geometry access.
 Slave I/O/ioctl/readiness holds a privately constructed owning endpoint throughout
 the operation, including user copy. Master metadata checks happen outside PTY
 locking and preserve EOF if detached resource cleanup is delayed. Notifications,
@@ -200,13 +199,12 @@ unlocks the task before destruction/readiness, including callback errors and
 empty stdio paths. State/context registry callbacks perform no fd operations.
 These boundaries do not make arbitrary task callbacks reentrant.
 
-## Pre-OP4 gates
+## Pre-OP4 implementation
 
 The global VMM getter was removed in the acknowledged-TLB implementation.
 Boot metadata is atomic; MMIO extents and kernel table publication share a lock,
 and process mappings use owning address-space scopes. Active-root mutation
-helpers are restricted to early boot smoke tests. This closes the old getter
-item, not the concurrent shared-VM/final-reader acceptance gates.
+helpers are restricted to early boot smoke tests.
 
 Console history now belongs to the console under one spinlock. Shell and
 foreground output use a handle whose operations release the guard before return;
@@ -315,28 +313,11 @@ The production read-only VirtIO scenario
 showed `ro`, rejected block writes and installation, and read the original bytes
 again. The complete 256 MiB image SHA-256 remained unchanged; screenshots and
 serial are in `build/virtio-readonly` and `build/review-nov16/readonly-current`.
-Hardware recovery, full lock order
-and IRQ progress stay open.
 
-The following require implementation or further native proof before AP application
-dispatch:
-
-- Remaining driver shared-state owners, complete task/VFS/backend/device/heap/
-  PMM/IRQ lock ranking, and bounded IRQ-off syscall/frame-present work.
-- Interruptible syscall/IPI progress, remote cancellation/group-stop
-  acknowledgements and cleanup only after active CPUs hand back execution.
-- Remote runqueues, reschedule/idle notifications, migration and wake/check-sleep
-  ordering with real overlapping userspace execution.
-- Remote CPL3 faults/W^X, concurrent shared mappings/process exit and final
-  shared-frame/DMA readers; isolated TLB/allocator probes are narrower proofs.
-- A parallel application regression matrix and a stable KVM/reference platform
-  for performance acceptance. Later OP stages and latency goals remain open.
-
-Lock order currently established: lookup releases metadata before task; mutation
-uses task -> AddressSpace when needed -> metadata -> wait registrations; VFS
-uses registry -> backend. Metadata never waits for task/AddressSpace/VFS, runs
-external callbacks or destroys resources. Leaf heap/PMM and registration-storage
-allocation are explicit commit exceptions requiring the full ranking above.
+The [OP3 verification report](op3-verification.md) records the current lock
+order, interrupt boundaries, remote stop and DMA retirement results. OP4 covers
+general AP dispatch and correctness under overlapping application execution.
+Physical controller recovery is tracked in OP9.
 
 ## Verification
 

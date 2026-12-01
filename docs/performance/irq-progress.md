@@ -60,6 +60,7 @@ for image hashes and separate run results. The native probe exercises CPL0
 delivery followed by the syscall return boundary; direct CPL3 IPI capture is
 covered by the host boundary test, not a native remote-stop proof.
 
-IRQ-off latency budgets, complete lock ranking, remote stop/cancel, remote
-idle/runqueues and concurrent application/VM/fault stress remain open gates.
-No KVM or application scheduling speedup was measured.
+Subsequent KVM runs cover native CPL3 IPI capture, cancellation, fault return,
+and PIT delivery while the actual task, address-space and heap guards are held.
+See the [OP3 verification report](op3-verification.md) for the current lock
+order and tests.

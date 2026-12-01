@@ -1,7 +1,7 @@
 # Dunit OS performance and SMP roadmap
 
-Updated 1 December 2026. OP0–OP3 are partial. Finish the OP3 safety gates
-before OP4 application dispatch. This track complements the
+Updated 1 December 2026. The OP3 safety gates are complete and OP4 can begin.
+This track complements the
 [technical roadmap](DUNIT_OS_TECHNICAL_ROADMAP.md); it does not close M7.
 Implementation details and evidence are in [SMP](docs/performance/smp.md),
 [measurements](docs/performance/measurements.md) and
@@ -31,8 +31,8 @@ measurements do not establish per-event tails or input-to-photon latency.
 | OP0 | Partial | KVM runner, remaining scenes, full telemetry, budgets/noise |
 | OP1 | Partial | Remote lifecycle/cancellation and IRQ/preemption/idle model |
 | OP2 | Partial | Timer event model, x2APIC/KVM/hardware platform coverage |
-| OP3 | In progress | IRQ-off bounds and lock ordering |
-| OP4 | Prepared only | AP application dispatch, remote wakeups, migration and overlapping execution |
+| OP3 | Complete | [Verification report](docs/performance/op3-verification.md) |
+| OP4 | Ready to start | AP application dispatch, remote wakeups, migration and overlapping execution |
 | OP5 | Not started | Scheduler scaling, accounting and latency |
 | OP6–OP8 | Open | New profile-driven input, rendering, memory and I/O work |
 | OP9 | Open | Final correctness/scaling/performance and regression matrix |
@@ -207,252 +207,26 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   in host tests; verify no retry rewrites backing or releases live DMA pages.
   VirtIO read-only negotiation and invalid-queue/OOM failure paths are also covered.
 
-- [x] [Fence exit publication through cleanup](docs/performance/op3-lifecycle.md):
-  revoke unused execution admission, exclude wait/reap/replace during finalization,
-  release fd/TLS/VM/HAL backing before publishing status, and keep private TLS
-  cleanup idempotent without weakening public munmap. This does not stop a remote
-  active executor or close the remote cancellation gate.
+Implementation history, lock order and native test results are in the
+[OP3 verification report](docs/performance/op3-verification.md).
 
-- [x] Enable interrupts only after syscall scratch/FPU state and kernel stack are
-  established, then close an IRQ-disabled return boundary after handler guards
-  unwind. Ordinary reschedule IPI generations distinguish receipt from actual
-  HAL handback; CPL0 IRQs and all NMIs return to their interrupted context.
-  Native probes preserve syscall results, GPR/SIMD/TLS and lock exclusion.
-  This does not authorize remote stop/cancel or reclamation.
+### Safety gates
 
-- [x] Bound framebuffer source validation to one-page scopes and source copies
-  to 4 KiB per mapping pin, release the VM guard before scanout writes, and
-  retain display owner/geometry through a separate access scope. Other syscall,
-  driver and heap IRQ-off work remains open; see [present ownership](docs/performance/framebuffer-progress.md).
-
-- [x] Copy bulk input and fixed-length strings through page-aligned mapping
-  scopes of at most 4 KiB; allocate owned output before mapping guards and parse
-  UTF-8 afterward. Host checks reject allocator activity under the mapped guard
-  and cover inter-chunk unmap/permission loss. Copyout, outer IRQ guards and heap
-  latency remain separate open work. See [source-copy scope](docs/performance/user-copy-progress.md).
-
-- [x] Prepare poll and wait-set requests outside the outer IRQ guard and
-  narrow attached IPC send to the capability/publication transaction. Preserve
-  wait generation checks and preflighted reply writes. See
-  [wait and IPC scope verification](docs/performance/wait-ipc-scopes.md).
-
-- [x] Remove the syscall-wide IRQ guard from file capability open/operations.
-  Release the VFS namespace before opening on the pinned backend and check
-  child grants with the parent pin in one task scope. Backend and mapping
-  critical sections still need their own bounds.
-  [Native and host checks](docs/verification/op3-filecap-elf-2026-11-21.json)
-
-- [x] Allocate and retire PTY ring storage outside the IRQ-safe table guard.
-  Copy wrapped reads in two spans and limit PTY read scratch to the ring
-  capacity. [Host and native checks](docs/verification/op3-pty-elf-2026-11-22.json)
-- [x] Reuse the prepared ring operations for anonymous pipes. Allocate backing
-  outside the registry guard, recheck readers and capacity before publishing,
-  and retire the final buffer after unlocking. Preserve pipe restart and EOF.
-  [Pipe and interpreter checks](docs/verification/op3-pipe-handoff-2026-11-22.json)
-- [x] Move contiguous PMM allocation and rollback out of the heap free-list
-  guard. Serialize growth attempts separately and reuse a newly freed block
-  before publishing new backing. PMM search and growth coordination still
-  need IRQ-off latency measurements.
-  [Heap and DSO verification](docs/verification/op3-heap-dso-2026-11-22.json)
-- [x] Remove coarse `InterruptGuard` spans across display `set_mode`, thread/TLS
-  teardown (`release_finished_thread`, `wait_thread`), `remove_waiter` pending
-  drop, and wake/futex/signal notification loops so hardware polling, TLB
-  invalidations, wake callbacks and drops run with IRQs enabled.
-- [x] Unify group cancellation (`cancel_group_and_notify`), fix `>32`-member
-  wait-queue overflow without spurious unrelated wakes (`parking::cancel_waiters`),
-  enable pre-HAL cancelled thread finalization (`begin_dispatched` /
-  `retire_cancelled`), close the `create_user_thread` TLS leak on dead owner,
-  and prevent cancelled `Lease::drop` re-enqueue (`execution_smoke.rs`).
-- [x] Retain VirtIO-GPU shared-frame pins through device ownership and unpin
-  outside the display guards after fenced retirement or confirmed device reset.
-  Reject malformed completions and keep backing pinned if reset is unconfirmed.
-  Host and QEMU checks cover this path; physical-device DMA recovery is still open.
-- [x] Acquire and release display leases outside the task lock. Roll back the
-  lease if handle publication fails and avoid reversing the display-access to
-  user-mapping lock order during concurrent presentation and handle changes.
-- [x] Pin immutable shared frame lists in constant time for mappings and DMA.
-  Detach the final object under the registry lock and release frames afterward.
-  The boot probe checks that snapshot readers outlive the shared ID and delay
-  PMM reclamation until the final snapshot is dropped.
-- [x] Allocate and zero shared backing before taking the task lock. Publish
-  its ID and caller ownership together after revalidation. The smoke kernel
-  checks interrupt state and the native VM suite checks size limits and 8 MiB
-  allocation and reclamation.
-- [x] Detach the last shared backing during close, unmap, and mapping rollback.
-  Reclaim it after the task guard restores the caller's interrupt state.
-  Host probes cover cleanup after errors, reentry, and nested IRQ guards.
-- [x] Build the lazy-file protection plan from intersecting VMAs. Sparse
-  anonymous ranges need no per-page planning under the task lock.
-  The scale test protects and unmaps a sparse 1 TiB reservation.
-- [x] Walk range edits one leaf table at a time, pruning empty tables once
-  per batch and reclaiming after acknowledged TLB invalidation. The AP
-  probe checks that adjacent translations refresh with one NMI acknowledgement
-  per active remote CPU for each leaf edit. Range-wide IRQ scopes remain open.
-- [x] Defer bulk `munmap` PMM releases until after task and address-space
-  unlock. The detached frames carry their own reclamation lists after TLB
-  acknowledgement, so retirement needs no heap allocation. The AP probe
-  checks delayed table reclaim and the VM suite checks a dense 4 MiB unmap.
-  Replacement mappings retain immediate reclaim so the same call can use it.
-- [x] Prepare copy-on-write frames before replacing borrowed PTEs during
-  `mprotect`. Copy directly into the final frame and retain the old PTE on
-  allocation failure. The file-mapping suite exercises real PMM exhaustion
-  and retries the protection change after returning memory.
-- [x] Pin each CoW source across an IRQ-enabled allocation and copy. Recheck
-  the cache reference and PTE under the task and address-space locks before
-  installing the private frame. Retire file VMA metadata only after the range
-  protection succeeds. Native checks cover pressure and hole rejection.
-- [x] Validate eager coverage by leaf-table runs between lazy VMAs, with the
-  first hole ending validation. A mixed native range covers eager boundaries,
-  untouched lazy pages, and strict hole rejection for unmap and protect.
-- [x] Install eager `PROT_NONE` and guard pages as non-present on the first
-  PTE write. The mapping transaction skips the second protection walk and
-  shootdowns. The native VM suite checks initial faults on both guards and
-  eager `PROT_NONE`.
-- [x] Skip PTE writes and TLB shootdowns for unchanged range permissions.
-  The AP probe checks that repeating protection preserves accessed bits and
-  sends no remote invalidation, while an actual permission edit still does.
-- [x] Update anonymous lazy VMA permissions in place, reserving capacity only
-  for newly split boundaries. The address-space probe checks that unchanged
-  permissions leave one interval and a changed middle keeps both neighbors.
-- [x] Transfer a fault's page-cache reference only when it installs the PTE.
-  A competing fault drops its own reference after releasing the task lock.
-  The address-space probe checks duplicate installation and final unmap.
-- [x] Hold the file descriptor across lazy fault I/O and revalidate the mapping
-  and file offset before publishing a PTE. The resource probe checks descriptor
-  lifetime, a valid split, and rejection of a replacement at the same address.
-- [x] Reuse resident file pages when repeating `PROT_NONE` or restoring access.
-  The file-mapping suite checks shared read access and private CoW after
-  protection is restored, including ranges with initially untouched pages.
-- [x] Release the page-cache lock after detaching each OOM reclaim victim.
-  The shrinker returns frames to PMM between scans, with no heap scratch.
-- [x] Make heap-growth reclaim skip a busy page cache. The boot probe holds
-  the cache lock and verifies that a PMM backing shortage returns promptly.
-- [x] Scan fully occupied or free PMM bitmap bytes as units during contiguous
-  allocation. Host coverage checks first-fit across mixed bytes and a
-  DMA ceiling inside the final byte.
-- [x] Return unpublished heap backing in one PMM transaction using bitmap
-  byte masks. Host and AP probes mix single-frame and contiguous release.
-- [x] Reserve free PMM runs by masking the edge bytes and filling the interior
-  bytes under one lock. Host checks cover mixed boundaries, DMA ceilings and
-  80,000 concurrent allocations and handbacks. Native PMM and heap workloads
-  passed on 1/4/8-vCPU KVM.
-- [x] Read heap statistics in constant time under the allocator lock. Host
-  tests check split, merge, rollback and concurrent allocation; the 4-vCPU
-  KVM scale/OOM suite verifies recovery and normal system statistics.
-- [x] Stop a single CPL3 task on an AP with the ordinary reschedule IPI. The
-  isolated boot probe covers remote kill, post-return parent wait, restored CR3,
-  and reclaim of a shared page after the final reader. Group cancellation and
-  the concurrent workload matrix remain open.
-- [x] Retry an outstanding reschedule ticket on a later stop notification. The
-  AP probe reserves an undelivered request and verifies acknowledgement only
-  after the stop returns through HAL.
-- [x] Revoke execute access on a live AP address space. The isolated CPL3
-  probe warms the RX translation and gets a page fault after the BSP changes
-  it to NX while the AP waits on a shared page.
-- [x] Retire the VirtIO-blk ring, metadata and data frames once the device
-  confirms reset. An unconfirmed reset keeps them quarantined. Host fault
-  tests cover both outcomes using the production transfer path.
-- [x] Keep a cancelled Ready task dispatchable for cleanup when cancellation
-  races a completed HAL handback. The execution probe checks requeue after
-  return and verifies that the next admission cannot enter HAL.
-- [x] Retire the old dispatch address-space pin after dropping the mapping
-  guard and restoring the caller's interrupt state. CR3 and the CPU-local
-  mapping pointer are published before the old root can be freed.
-- [x] Fence group exit when the main thread returns while a sibling still
-  executes on another CPU. The last handback permits one cleanup owner, with
-  status hidden through sibling cleanup and root release. Native probes run
-  joinable and detached AP siblings alongside the BSP owner. Yield and park
-  restore the caller's root before releasing the execution lease.
-- [x] Repeatedly migrate an isolated CPL3 task from AP to BSP after an
-  acknowledged reschedule. The native matrix checks shared-page handoff,
-  GPR/SIMD state, waitable exit and frame reclamation over 16 rounds.
-- [x] Detach group members one at a time without growing a retirement vector
-  under the registry lock. Remove detached members' wait registrations
-  directly and exercise the stale-registration case in the execution probe.
-- [x] Use bulk RAM copies in the validated user-copy scopes. Input remains
-  page-bounded and output completes full-range preflight before the first
-  write. Host coverage checks zero writes when the tail page is inaccessible.
-- [x] Run concurrent group exit on a shared root with up to three live AP
-  siblings. Confirm every return and shared-frame retirement before consuming
-  the owner status. The probe mixes joinable and detached siblings.
-- [x] Reject nested user entry while the outer HAL escape frame owns the
-  CPU-local syscall context. The native syscall/IPI probe tries nested
-  entry and verifies that the outer call resumes with its state intact.
-- [x] Measure outer Rust IRQ guards through a full 1920×1080 present and
-  VirtIO-GPU publication. The 4-vCPU KVM smoke recorded 18,480 ns maximum
-  and 11 PIT deliveries. See [framebuffer progress](docs/performance/framebuffer-progress.md).
-- [x] Keep software entropy generation and synchronous VirtIO-RNG request
-  polling outside their own IRQ-masking guards. The timer uses try-lock
-  and skips jitter sampling while the CSPRNG is busy. The 4-vCPU KVM native
-  descriptor suite passed with VirtIO-RNG seeding and `getrandom` checks.
-- [x] Probe readiness through the same descriptor snapshot that matched the
-  armed identity. A concurrent close/reuse can no longer redirect either
-  WaitSet probe to the replacement descriptor. Host tests count one lookup
-  per resumed interest. Native WaitSet and musl epoll passed on 4-vCPU KVM.
-- [x] Commit capability receive under the address-space pin and the verified
-  IPC head, so a second consumer or a revoked output cannot cause stale or
-  partial publication. Host tests cover both failures and the native file
-  capability suite passed on 4-vCPU KVM.
-- [x] Commit received FDs under task → address space → IPC. The 4-vCPU KVM
-  regression forces descriptor exhaustion after the first install and checks
-  rollback, untouched output and successful retry of the same packet.
-- [x] Restore IF between attempts when an IRQ-enabled caller waits for a
-  contended IRQ-safe lock. The native syscall probe waits for an AP lock owner
-  that releases only after three BSP PIT deliveries, then checks IF is
-  masked under the acquired guard and restored on release.
-- [x] Drain unread IPC attachments before normal group exit becomes visible.
-  The native FD suite leaves the last VFS reference to an unlinked file in
-  an unread packet and checks that no open descriptions survive exit.
-- [x] Keep detached capabilities owned through transfer. A refused direct
-  transfer restores the original slot, and an unaccepted IPC duplicate
-  retires after task unlock. Native checks cover a dead target and last
-  shared-frame reclamation; host checks force rejection after duplication.
-- [x] Use the original descriptor snapshot for VFS read, write, stat, seek
-  and truncate. Closed VFS descriptions cannot be reused on identifier wrap.
-  The native VFS matrix covers descriptor and backend behavior on 4-vCPU KVM.
-- [x] Publish idle intent before the last ready-queue check and wake a remote
-  idle CPU after enqueue unlock. The 4-vCPU KVM IRQ probe commits AP idle
-  with its timer masked, then verifies the AP observes the BSP's new ready
-  entry without creating an execution-stop ticket.
-- [x] Release owner task and shared signal state before selecting an unmasked
-  sibling. This removes the inverse of thread → shared signal state.
-  The native signal suite masks the owner, delivers to the sibling and checks
-  the handler runs on that thread.
-- [x] Let task and registry guards manage their own IRQ state during lookup
-  and revalidation. A contended task acquisition can now keep IRQs enabled
-  up to the successful lock attempt. Host access and retirement tests and
-  the 2/4/8-vCPU KVM execution matrix cover the changed scopes.
-- [x] Run syscall return policy with IRQs enabled. The final assembly boundary
-  checks the CPU-local reschedule generation without locks and retries when a
-  CPL0 IPI delivered a new request. Native IRQ progress and the host mailbox
-  tests cover result preservation and handback acknowledgement.
-- [x] Defer deadline and network readiness wakeups from kernel-mode hardware
-  IRQs to interruptible boundaries. Native terminal and E1000 network-service
-  checks cover timer wakeups, packet readiness and service restart on 4-vCPU KVM.
-- [x] Keep VFS namespace, backend I/O and file-backed fault fill interruptible.
-  Spawn releases the namespace before committing the child cwd. 4-vCPU
-  KVM checks cover an actual dirty DunitFS commit with IF set, lazy file
-  faults, cache invalidation, and CoW/OOM retry.
-- [x] Keep heap free-list search and growth, PMM allocation and page-cache
-  bookkeeping interruptible. The native IRQ probe receives PIT ticks while
-  holding both heap guards. Host PMM contention and native sparse VM/OOM
-  recovery checks cover allocation, rollback and reclamation.
-
-Remaining gates, in order:
-
-- [ ] Bound end-to-end IRQ-off syscall/frame-present work and complete remaining
-  driver/heap edges. The present probe measures Rust guards. Assembly syscall
-  entry/return timing and the remaining caller and device IRQ scopes still need
-  bounds.
+- [x] Bound end-to-end IRQ-off syscall/frame-present work and complete remaining
+  driver/heap edges. The assembly probe measured the fixed entry/return paths.
+  A full 1920×1080 present recorded zero Rust IRQ guards and IF enabled at
+  all 2,160 staging chunks. PIT progressed under heap guards. NIC ring
+  processing and USB polling run at interruptible boundaries.
 - [x] Verify stop acknowledgement and deferred group finalization. The native
   execution matrix stops live AP siblings and cancels a sibling parked in
   `Sleep`, covering joinable and detached records. Waitable exit follows the
   final HAL handback and cleanup. The syscall probe rejects nested entry
   while an outer HAL frame is active and verifies the outer user's state.
-- [ ] Complete lock ranking/reentry for registry/task, VFS/task snapshots, waits, IPC/handles,
-  heap/PMM/VMM and devices. Never sleep under a spinlock or wait for an ack while
-  holding a lock the receiver needs. Extend the verified syscall/IPI boundary to
-  the remaining IRQ-off sections.
+- [x] Complete lock ranking/reentry for registry/task, VFS/task snapshots, waits,
+  IPC/handles, heap/PMM/VMM and devices. Idle releases its queue locks before
+  sleeping and the TLB receiver acknowledges without sender locks. User fault
+  and IPI policy run with IF enabled. The lock order and 2/4/8-vCPU KVM results
+  are in the verification report.
 - [x] Verify software retirement order and final-reader lifetime. The heap
   requests and returns backing outside the free-list lock, and the bitmap
   lock is a leaf. Handle, mapping and device teardown release detached shared
@@ -471,8 +245,9 @@ Remaining gates, in order:
   QEMU runs install, rollback and filesystem verification on both controllers.
   Physical-controller validation is tracked in OP9.
 
-Acceptance: no stale mappings, double frees, deadlocks or capability leaks.
-General AP userspace dispatch is prohibited until these gates pass.
+Acceptance requires no stale mappings, double frees, deadlocks or capability
+leaks in the software matrix. The 2/4/8-vCPU KVM matrix passed. General AP
+userspace dispatch is the next OP4 task.
 
 ## OP4 — concurrent process/thread scheduling
 

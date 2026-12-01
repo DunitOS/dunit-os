@@ -35,11 +35,9 @@ permissions and final-reader lifetime. These are host transport tests.
 With boot-smoke-tests only, a one-shot >=1 MiB successful present reports
 `[FB-PRESENT] mapping_max_bytes=… chunks=… irq_enabled_chunks=… pit_ticks=…`.
 The interval starts after acquiring display access. PIT ticks come from the
-actual delivered interrupt counter, never HPET-derived elapsed time. The marker
-is published after display/mapping guards end and only when a PIT interrupt was
-observed. It is absent from production. Native results are recorded separately;
-byte-bounded copies do not establish a universal elapsed IRQ-off latency budget,
-KVM scaling or physical input-to-photon timing.
+actual delivered interrupt counter. The marker is published after display and
+mapping guards end. A frame can complete within a PIT period and report zero
+delivered ticks. The sample describes guest-observed latency on the tested setup.
 
 The [18 November receipts](../verification/multitrack-next-2026-11-18.json)
 record the full GUI budget on 2-vCPU TCG and a real 1280×720 presentation with

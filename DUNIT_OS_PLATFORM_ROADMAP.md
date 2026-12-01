@@ -14,7 +14,7 @@ This roadmap defines the OS-level platform work needed to graduate Dunit OS from
 
 A modern native workload requires four OS capabilities working together:
 1. **Dynamic Linking & C++20 Toolchain (`P0`)** — shared `.so` loading, dynamic TLS, `libc++`, and missing POSIX primitives.
-2. **SMP & Software Performance (`P1`)** — closing `OP3` safety gates and unlocking multi-CPU execution, cache locality, and low IPC/compositor latency via [OP0–OP9](DUNIT_OS_PERFORMANCE_ROADMAP.md).
+2. **SMP & Software Performance (`P1`)** — progressing from verified `OP3` safety gates to multi-CPU execution, cache locality, and low IPC/compositor latency via [OP0–OP9](DUNIT_OS_PERFORMANCE_ROADMAP.md).
 3. **Demand-Paged Storage & Large-Binary Execution (`P2`)** — running apps and shared libraries directly from persistent disk (`M5`) with shared read-only text pages instead of keeping everything duplicated in RAM/initrd.
 4. **GPU Display Pipeline (`P3`)** — `VirtIO-GPU` 2D DMA scanout, hardware cursor, zero-copy client promotion, and bounded acceleration on top of the mandatory software/Bochs fallback.
 
@@ -64,7 +64,7 @@ Supporting desktop/platform services (`P4` — entropy, audio, font discovery, c
 This platform track **does not duplicate** `OP0–OP9`; instead it tracks the exact dependencies required from the [Performance & SMP Roadmap](DUNIT_OS_PERFORMANCE_ROADMAP.md):
 
 1. **Telemetry & Reference Hardware Gate** — close KVM instrumentation, tail latency (`p95`/`p99`), and RSS/CPU accounting in [OP0](DUNIT_OS_PERFORMANCE_ROADMAP.md#op0--reproducible-baseline-and-instrumentation).
-2. **Pre-SMP Safety Gates** — complete IRQ-off bounds, lock ordering, remote cancellation/stop acknowledgments, and concurrent VM/DMA stress in [OP3](DUNIT_OS_PERFORMANCE_ROADMAP.md#op3--memory-ownership-and-synchronization). *(Active-CPU remote cancel metadata, group-entry revocation, wait-queue cancellation `parking::cancel_waiters`, pre-HAL dispatch cancellation in `runner.rs`, and IPI reschedule poke landed across `kernel/src/process/`; remaining OP3 gates stay tracked in `DUNIT_OS_PERFORMANCE_ROADMAP.md`.)*
+2. **Pre-SMP Safety Gates — complete.** IRQ-off bounds, lock ordering, remote stop acknowledgements, and VM/DMA stress passed the [OP3 verification matrix](docs/performance/op3-verification.md). OP4 is ready to begin.
 3. **True Multi-Core Execution** — enable AP userspace dispatch (`dispatch_cpus > 1`), per-CPU runqueues/accounting, and interactive scheduling without starving heavy workers in [OP4](DUNIT_OS_PERFORMANCE_ROADMAP.md#op4--concurrent-processthread-scheduling) and [OP5](DUNIT_OS_PERFORMANCE_ROADMAP.md#op5--scheduler-scaling-and-predictable-latency).
 4. **Pipeline Latency & Software Fast Paths** — eliminate avoidable IPC/copy stalls, optimize software blits/AVX/parallel raster tiles, and add per-CPU slab/allocator + VFS caching in [OP6](DUNIT_OS_PERFORMANCE_ROADMAP.md#op6--input-ipc-and-sdk-latency), [OP7](DUNIT_OS_PERFORMANCE_ROADMAP.md#op7--software-rendering-and-parallel-sdk-work), and [OP8](DUNIT_OS_PERFORMANCE_ROADMAP.md#op8--memory-files-and-io).
 
