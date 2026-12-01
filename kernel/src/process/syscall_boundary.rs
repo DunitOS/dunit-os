@@ -85,11 +85,13 @@ pub extern "C" fn syscall_return_boundary(result: i64, observed: u64) -> i64 {
 }
 
 /// CPL3 IPI may hand back execution; a CPL0 IPI always IRETs to its handler.
-pub(crate) fn reschedule_user_interrupt(frame: &crate::interrupts::InterruptFrame) -> bool {
+pub(crate) fn reschedule_user_interrupt(
+    frame: &crate::interrupts::InterruptFrame,
+    generation: u64,
+) -> bool {
     if frame.cs & 3 != 3 || unsafe { crate::hal::syscall_get_escape_active() } == 0 {
         return false;
     }
-    let Some(generation) = crate::cpu::reschedule::pending() else { return false; };
     if crate::cpu::runtime().exit_requested.load(Ordering::Acquire)
         || crate::cpu::runtime().yield_requested.load(Ordering::Acquire) { return false; }
     let Some(pid) = current_entity_id() else { return false; };

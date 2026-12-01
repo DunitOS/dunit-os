@@ -3,10 +3,8 @@
 extern crate alloc;
 #[path = @SYNC@] mod actual_sync;
 mod sync {
-    pub use crate::actual_sync::SpinLock as IrqSafeSpinLock;
-    pub type IrqSafeSpinLockGuard<'a,T> = crate::actual_sync::SpinLockGuard<'a,T>;
-    pub struct InterruptGuard;
-    impl InterruptGuard { pub fn new() -> Self { Self } }
+    pub use crate::actual_sync::SpinLock;
+    pub use crate::actual_sync::SpinLockGuard;
 }
 mod cpu {
     std::thread_local! { pub static CPU: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
@@ -15,7 +13,7 @@ mod cpu {
 }
 mod process {
     use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
-    use crate::sync::{InterruptGuard, IrqSafeSpinLock};
+    use crate::sync::SpinLock;
     #[derive(Clone,Copy,Debug,PartialEq,Eq)] pub struct ProcessId(pub u64);
     #[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum ProcessState { Prepared,Ready,Running,Blocked,Dead,Reaped }
     #[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum ProcessFault { Unknown }
@@ -74,7 +72,7 @@ mod process {
         process_table().push(ProcessRecord {
             pid:ProcessId(pid),owner:owner.map(ProcessId),parent:(pid!=1).then_some(ProcessId(1)),
             state:ProcessState::Ready,status:None,has_run:false,waitable:owner.is_none(),thread_auto_reap:auto,
-            process:Some(Arc::new(IrqSafeSpinLock::new(Process {pid:ProcessId(pid),is_kernel:pid==1,state:ProcessState::Ready,status:None}))),
+            process:Some(Arc::new(SpinLock::new(Process {pid:ProcessId(pid),is_kernel:pid==1,state:ProcessState::Ready,status:None}))),
             execution:execution::State::default(),
         });
     }

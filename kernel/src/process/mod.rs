@@ -84,7 +84,7 @@ use crate::memory::pmm::PhysicalAddress;
 use crate::memory::vmm::{AddressSpace, PageFlags, VirtualAddress};
 #[cfg(feature = "boot-smoke-tests")]
 use crate::memory::vmm::ActiveAddressSpace;
-use crate::sync::{InterruptGuard, IrqSafeSpinLock};
+use crate::sync::SpinLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ProcessId(pub u64);
@@ -120,7 +120,7 @@ static PREEMPTION_COUNT: AtomicU64 = AtomicU64::new(0);
 // UP round-robin is the default. A child may finish before its parent's first wait.
 static PREEMPTION_ENABLED: AtomicBool = AtomicBool::new(true);
 /// Registration and notification checkpoint share this lock; task -> queue.
-static WAIT_QUEUE: IrqSafeSpinLock<WaitQueue> = IrqSafeSpinLock::new(WaitQueue::new());
+static WAIT_QUEUE: SpinLock<WaitQueue> = SpinLock::new(WaitQueue::new());
 
 /// Foreground selection and pending line ownership are one transaction. No
 /// registry, wait-queue, console or user-copy work runs while this lock is held.
@@ -129,7 +129,7 @@ struct TerminalState {
     sink: ProcessOutputSink,
     stdin: TerminalStdin,
 }
-static TERMINAL_STATE: IrqSafeSpinLock<TerminalState> = IrqSafeSpinLock::new(TerminalState {
+static TERMINAL_STATE: SpinLock<TerminalState> = SpinLock::new(TerminalState {
     foreground: None,
     sink: ProcessOutputSink::SerialOnly,
     stdin: TerminalStdin::new(),
@@ -297,7 +297,7 @@ pub struct Process {
     pub is_kernel: bool,
     pub cwd: String,
     pub status: Option<ProcessExitStatus>,
-    address_space: Option<Arc<IrqSafeSpinLock<AddressSpace>>>,
+    address_space: Option<Arc<SpinLock<AddressSpace>>>,
     kernel_stack: Option<Arc<KernelStack>>,
     pub entry_argc: usize,
     pub entry_argv: usize,
@@ -328,7 +328,7 @@ pub struct Process {
     /// Explicit opt-in to atomic IPC handle delivery; legacy inboxes cannot drain it.
     pub(crate) ipc_handles_enabled: bool,
     pub(crate) signal_state: signal::ThreadSignalState,
-    pub(crate) shared_signals: Arc<IrqSafeSpinLock<signal::ProcessSignals>>,
+    pub(crate) shared_signals: Arc<SpinLock<signal::ProcessSignals>>,
 }
 
 const USER_MMAP_BASE: usize = 0x0000_0010_0000_0000;
@@ -401,7 +401,7 @@ impl Process {
             wait_set: None,
             ipc_handles_enabled: false,
             signal_state: signal::ThreadSignalState::new(),
-            shared_signals: Arc::new(IrqSafeSpinLock::new(signal::ProcessSignals::new())),
+            shared_signals: Arc::new(SpinLock::new(signal::ProcessSignals::new())),
         };
         process.reserve_stdio();
         process
@@ -425,7 +425,7 @@ impl Process {
             cwd: String::from("/"),
             status: None,
             address_space: Some(
-                Arc::new(IrqSafeSpinLock::new(AddressSpace::new().map_err(|_| ProcessError::AddressSpaceCreateFailed)?)),
+                Arc::new(SpinLock::new(AddressSpace::new().map_err(|_| ProcessError::AddressSpaceCreateFailed)?)),
             ),
             kernel_stack: Some(kernel_stack),
             entry_argc: 0,
@@ -451,7 +451,7 @@ impl Process {
             wait_set: None,
             ipc_handles_enabled: false,
             signal_state: signal::ThreadSignalState::new(),
-            shared_signals: Arc::new(IrqSafeSpinLock::new(signal::ProcessSignals::new())),
+            shared_signals: Arc::new(SpinLock::new(signal::ProcessSignals::new())),
         };
         process.reserve_stdio();
         Ok(process)
@@ -468,11 +468,11 @@ impl Process {
         thread
     }
 
-    pub fn address_space(&self) -> Option<crate::sync::IrqSafeSpinLockGuard<'_, AddressSpace>> {
+    pub fn address_space(&self) -> Option<crate::sync::SpinLockGuard<'_, AddressSpace>> {
         self.address_space.as_ref().map(|space| space.lock())
     }
 
-    pub fn address_space_mut(&mut self) -> Option<crate::sync::IrqSafeSpinLockGuard<'_, AddressSpace>> {
+    pub fn address_space_mut(&mut self) -> Option<crate::sync::SpinLockGuard<'_, AddressSpace>> {
         self.address_space()
     }
 

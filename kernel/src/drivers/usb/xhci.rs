@@ -3,7 +3,7 @@ use crate::memory::pmm::{get_pmm, PhysicalAddress};
 use crate::memory::vmm;
 use crate::serial::write_hex;
 use crate::serial_write;
-use crate::sync::IrqSafeSpinLock;
+use crate::sync::SpinLock;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 const XHCI_PROG_IF: u8 = 0x30;
@@ -256,7 +256,7 @@ struct XhciActiveList {
     count: usize,
 }
 
-static ACTIVE_XHCI: IrqSafeSpinLock<XhciActiveList> = IrqSafeSpinLock::new(XhciActiveList {
+static ACTIVE_XHCI: SpinLock<XhciActiveList> = SpinLock::new(XhciActiveList {
     controllers: [const { None }; MAX_CONTROLLERS],
     count: 0,
 });

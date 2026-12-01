@@ -131,7 +131,7 @@ fn check_group_cancel() -> Result<(), ProcessError> {
             has_run: false,
             waitable: false,
             path: String::from("[thread-cancel-smoke]"),
-            process: Some(Arc::new(IrqSafeSpinLock::new(thread))),
+            process: Some(Arc::new(SpinLock::new(thread))),
             execution: execution::State::default(),
             wait_generation: wait_gen,
         });

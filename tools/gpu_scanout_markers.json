@@ -30,9 +30,14 @@
       "source": "userspace/system_apps/gpu_scanout_test/src/main.rs"
     },
     {
-      "marker": "[FB-PRESENT-IRQ] rust_guards=",
-      "claim": "HPET measured outer Rust IRQ guards through frame presentation",
+      "marker": "[FB-PRESENT-IRQ] rust_guards=0 max_ns=0",
+      "claim": "HPET recorded no outer Rust IRQ guard during full frame presentation",
       "source": "kernel/src/sync/irq_off_probe.rs"
+    },
+    {
+      "marker": "[FB-PRESENT] mapping_max_bytes=4096 chunks=2160 irq_enabled_chunks=2160",
+      "claim": "Every staging chunk observed IF enabled and copied at most 4 KiB",
+      "source": "kernel/src/syscall/display.rs"
     },
     {
       "marker": "[SYSCALL-IRQ] fb_present entry_ns=",

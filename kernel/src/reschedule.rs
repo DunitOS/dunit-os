@@ -31,7 +31,10 @@ pub fn acknowledged(cpu: usize, generation: u64) -> bool {
     MAILBOXES.get(cpu).map(|m| m.acknowledged(generation)).unwrap_or(false)
 }
 #[no_mangle]
-pub extern "C" fn kernel_reschedule_ipi() { local().deliver(); }
+pub extern "C" fn kernel_reschedule_ipi() {
+    crate::process::scheduler::record_wake();
+    local().deliver();
+}
 pub(crate) fn pending() -> Option<u64> { local().pending() }
 pub(crate) fn capture(generation: u64) { local().capture(generation); }
 pub(crate) fn returned() { local().returned(); }

@@ -216,10 +216,6 @@ struct PreparedDelivery {
     frame_addr: u64,
     bytes: [u8; SIGFRAME_SIZE],
     new_context: CpuContext,
-    sig: i32,
-    payload: SignalPayload,
-    action: SignalAction,
-    from_process_queue: bool,
     new_mask: u64,
 }
 
@@ -582,36 +578,30 @@ fn prepare_delivery_locked(
     context: &mut CpuContext,
     fpu_bytes: &[u8; 512],
 ) -> Result<Option<PreparedDelivery>, i32> {
-    let (sig, from_proc) = {
-        let shared = process.shared_signals.lock();
-        let Some(found) = next_deliverable(&process.signal_state, &shared) else {
+    let (sig, action, payload) = {
+        let mut shared = process.shared_signals.lock();
+        let Some((sig, from_proc)) = next_deliverable(&process.signal_state, &shared) else {
             return Ok(None);
         };
-        found
-    };
-    let (action, payload) = {
-        let mut shared = process.shared_signals.lock();
-        let act = shared.actions[(sig - 1) as usize];
-        let info = if from_proc {
-            shared.info.get(&(sig as u8)).copied().unwrap_or_default()
+        let index = (sig - 1) as usize;
+        let action = shared.actions[index];
+        // Claim the delivery before unlocking for user copy. A sibling may
+        // claim another pending signal and a new send may set this bit again.
+        let payload = if from_proc {
+            shared.pending &= !sig_bit(sig);
+            shared.info.remove(&(sig as u8))
         } else {
-            process.signal_state.info.get(&(sig as u8)).copied().unwrap_or_default()
+            process.signal_state.pending &= !sig_bit(sig);
+            process.signal_state.info.remove(&(sig as u8))
         };
-        let _ = &mut shared;
-        (act, info)
+        if action.handler > SIG_IGN && action.restorer != 0 && action.flags & SA_RESETHAND != 0 {
+            shared.actions[index] = SignalAction::default();
+        }
+        (sig, action, payload.unwrap_or_default())
     };
     if action.handler == SIG_IGN
         || (action.handler == SIG_DFL && default_disposition(sig) == DefaultDisposition::Ignore)
     {
-        let bit = sig_bit(sig);
-        if from_proc {
-            let mut shared = process.shared_signals.lock();
-            shared.pending &= !bit;
-            shared.info.remove(&(sig as u8));
-        } else {
-            process.signal_state.pending &= !bit;
-            process.signal_state.info.remove(&(sig as u8));
-        }
         return Ok(None);
     }
     if action.handler == SIG_DFL || sig == SIGKILL {
@@ -708,33 +698,8 @@ fn prepare_delivery_locked(
         frame_addr,
         bytes,
         new_context,
-        sig,
-        payload,
-        action,
-        from_process_queue: from_proc,
         new_mask,
     }))
-}
-
-fn commit_delivery_locked(process: &mut Process, prepared: &PreparedDelivery) {
-    let bit = sig_bit(prepared.sig);
-    if prepared.from_process_queue {
-        let mut shared = process.shared_signals.lock();
-        shared.pending &= !bit;
-        shared.info.remove(&(prepared.sig as u8));
-        if prepared.action.flags & SA_RESETHAND != 0 {
-            shared.actions[(prepared.sig - 1) as usize] = SignalAction::default();
-        }
-    } else {
-        process.signal_state.pending &= !bit;
-        process.signal_state.info.remove(&(prepared.sig as u8));
-        if prepared.action.flags & SA_RESETHAND != 0 {
-            let mut shared = process.shared_signals.lock();
-            shared.actions[(prepared.sig - 1) as usize] = SignalAction::default();
-        }
-    }
-    let _ = prepared.payload;
-    process.signal_state.mask = prepared.new_mask;
 }
 
 /// Called right before `run_user_context` (with active address space mapped in CR3).
@@ -745,7 +710,6 @@ pub(super) fn deliver_before_run(
 ) -> PreRunSignal {
     let fpu_bytes = unsafe { *fpu.0.get() };
     let prepared = {
-        let _irq = InterruptGuard::new();
         let res = with_task_record(entity, |process, _| {
             let mut ctx = *frame_ctx;
             match prepare_delivery_locked(process, &mut ctx, &fpu_bytes) {
@@ -781,9 +745,8 @@ pub(super) fn deliver_before_run(
         return PreRunSignal::Terminate(SIGSEGV);
     }
 
-    let _irq = InterruptGuard::new();
     let _ = with_task_record(entity, |process, _| {
-        commit_delivery_locked(process, &prepared);
+        process.signal_state.mask = prepared.new_mask;
         process.context = prepared.new_context;
         Ok(())
     });
@@ -829,17 +792,20 @@ pub fn try_deliver_fault(
         rflags: frame.rflags,
     };
     let (action, fpu_arc, on_stack, saved_mask, alt) = {
-        let _irq = InterruptGuard::new();
         let Ok(res) = with_task_record(entity, |process, record| {
             if record.state != ProcessState::Running || process.is_kernel {
                 return Err(ProcessError::NotRunnable);
             }
             let blocked = process.signal_state.mask & !UNMASKABLE;
             let bit = sig_bit(sig);
-            let shared = process.shared_signals.lock();
-            let act = shared.actions[(sig - 1) as usize];
+            let mut shared = process.shared_signals.lock();
+            let index = (sig - 1) as usize;
+            let act = shared.actions[index];
             if act.handler <= SIG_IGN || (blocked & bit) != 0 || act.restorer == 0 {
                 return Err(ProcessError::InvalidUserContext);
+            }
+            if act.flags & SA_RESETHAND != 0 {
+                shared.actions[index] = SignalAction::default();
             }
             let on_stack = process.signal_state.on_altstack(fault_ctx.rsp);
             let cur_alt = (
@@ -924,16 +890,12 @@ pub fn try_deliver_fault(
         new_mask |= sig_bit(sig);
     }
 
-    let _irq = InterruptGuard::new();
     if with_task_record(entity, |process, record| {
         if record.state != ProcessState::Running {
             return Err(ProcessError::NotRunnable);
         }
         process.context = handler_ctx;
         process.signal_state.mask = new_mask;
-        if action.flags & SA_RESETHAND != 0 {
-            process.shared_signals.lock().actions[(sig - 1) as usize] = SignalAction::default();
-        }
         unsafe {
             (*process.fpu_state.0.get()).copy_from_slice(&FpuState::new().0.get().read());
         }
@@ -1004,7 +966,6 @@ pub fn sigreturn(user_rsp: u64) -> Result<(), ProcessError> {
         return Err(ProcessError::InvalidUserContext);
     }
 
-    let _irq = InterruptGuard::new();
     let entity = current_entity_id().ok_or(ProcessError::NoCurrentProcess)?;
     with_task_record(entity, |process, record| {
         if record.state != ProcessState::Running || process.is_kernel {

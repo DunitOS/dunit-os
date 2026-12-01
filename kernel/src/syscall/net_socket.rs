@@ -3,13 +3,13 @@
 use super::*;
 use crate::handle::RIGHT_NET_SERVICE;
 use crate::process::{self, FdEntry, FdTarget, ProcessId};
-use crate::sync::IrqSafeSpinLock;
+use crate::sync::SpinLock;
 use dunit_socket_abi::*;
 
 mod state;
 use state::{AcceptStep6, Bridge, ReadPlan, ERROR, HANGUP, MAX_UDP};
 
-static BRIDGE: IrqSafeSpinLock<Bridge> = IrqSafeSpinLock::new(Bridge::new());
+static BRIDGE: SpinLock<Bridge> = SpinLock::new(Bridge::new());
 
 fn wire_error(_: WireError) -> i64 {
     EINVAL

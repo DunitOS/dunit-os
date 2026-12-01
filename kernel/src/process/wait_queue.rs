@@ -1,6 +1,6 @@
 //! Registration storage only: task/scheduler wake callbacks run after unlocking.
 use super::ProcessId;
-use crate::sync::IrqSafeSpinLock;
+use crate::sync::SpinLock;
 use alloc::vec::Vec;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,7 +80,7 @@ impl WaitQueue {
 /// A checkpoint taken before the predicate is compared under this same lock
 /// at admission; callbacks carry the selected registration identity.
 pub(super) fn wake_matching(
-    queue: &IrqSafeSpinLock<WaitQueue>,
+    queue: &SpinLock<WaitQueue>,
     matches: impl Fn(&WaitEntry) -> bool,
     max: usize,
     mut wake: impl FnMut(WaitEntry, u64),

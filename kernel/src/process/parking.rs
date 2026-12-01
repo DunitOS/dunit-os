@@ -8,7 +8,6 @@ fn capture_block(
     wait_kind: signal::BlockedWaitKind,
     checkpoint: Option<WaitCheckpoint>,
 ) -> Result<(), ProcessError> {
-    let _irq = InterruptGuard::new();
     let entity = current_entity_id().ok_or(ProcessError::NoCurrentProcess)?;
     with_task_record(entity, |process, record| {
         if record.state != ProcessState::Running {

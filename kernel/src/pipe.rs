@@ -10,7 +10,7 @@
 
 use alloc::collections::{BTreeMap, VecDeque};
 
-use crate::sync::IrqSafeSpinLock;
+use crate::sync::SpinLock;
 
 /// Buffer high-water mark: a writer blocks (or short-writes) once this many
 /// bytes are queued. 64 KiB matches the per-syscall copy cap.
@@ -27,7 +27,7 @@ struct Registry {
     next_id: u64,
 }
 
-static REGISTRY: IrqSafeSpinLock<Registry> = IrqSafeSpinLock::new(Registry {
+static REGISTRY: SpinLock<Registry> = SpinLock::new(Registry {
     pipes: BTreeMap::new(),
     next_id: 1,
 });

@@ -4,19 +4,28 @@ use crate::sync::InterruptGuard;
 use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
 
 static IDLE_CPUS: AtomicU64 = AtomicU64::new(0);
+static POKED_CPUS: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn halt_if(no_work: impl FnOnce() -> bool) -> bool {
-    let _irq = InterruptGuard::new();
     let cpu_bit = 1 << crate::cpu::index();
+    POKED_CPUS.fetch_and(!cpu_bit, SeqCst);
     IDLE_CPUS.fetch_or(cpu_bit, SeqCst);
-    let halted = no_work();
-    if halted {
-        // STI's interrupt shadow covers HLT. A wake between the check and
-        // sleep remains pending and immediately releases the halted CPU.
-        unsafe { core::arch::asm!("sti; hlt; cli", options(nostack)); }
+    let mut halted = false;
+    if no_work() {
+        let _irq = InterruptGuard::new();
+        if POKED_CPUS.load(SeqCst) & cpu_bit == 0 && !crate::interrupts::has_deferred_work() {
+            // STI's interrupt shadow covers HLT. A wake between the check and
+            // sleep remains pending and immediately releases the halted CPU.
+            unsafe { core::arch::asm!("sti; hlt; cli", options(nostack)); }
+            halted = true;
+        }
     }
     IDLE_CPUS.fetch_and(!cpu_bit, SeqCst);
     halted
+}
+
+pub(crate) fn record_wake() {
+    POKED_CPUS.fetch_or(1 << crate::cpu::index(), SeqCst);
 }
 
 pub(super) fn notify_ready() {

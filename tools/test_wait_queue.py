@@ -14,17 +14,17 @@ class WaitQueueTest(unittest.TestCase):
         source = r'''
 extern crate alloc;
 #[allow(dead_code)] #[path=@SYNC@] mod actual_sync;
-mod sync { pub use crate::actual_sync::SpinLock as IrqSafeSpinLock; }
+mod sync { pub use crate::actual_sync::SpinLock; }
 mod process {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct ProcessId(pub u64);
     #[path=@WAIT@] mod wait_queue;
     use wait_queue::*;
-    use crate::sync::IrqSafeSpinLock;
+    use crate::sync::SpinLock;
     fn entry(n: u64, key: WaitKey, deadline: Option<u64>) -> WaitEntry {
         WaitEntry { entity: ProcessId(n), key, deadline }
     }
     pub fn run() {
-        let q = IrqSafeSpinLock::new(WaitQueue::new());
+        let q = SpinLock::new(WaitQueue::new());
         for n in 1..=4 { q.lock().push(entry(n, WaitKey::Pipe(7), None)); }
         q.lock().push(entry(5, WaitKey::Ipc(ProcessId(9)), Some(10)));
         let pipe = |e: &WaitEntry| e.key == WaitKey::Pipe(7);
@@ -61,7 +61,7 @@ mod process {
         assert_eq!(wake_matching(&q, |e| e.key == WaitKey::Poll, 0,
             |e, _generation| assert_eq!(e.entity, ProcessId(99))), 1);
         assert_eq!(wake_matching(&q, |_| true, 0, |_, _generation| panic!("queue not empty")), 0);
-        let q = IrqSafeSpinLock::new(WaitQueue::new());
+        let q = SpinLock::new(WaitQueue::new());
         for n in 1..=2 { q.lock().push(entry(n, WaitKey::Timer, None)); }
         assert_eq!(wake_matching(&q, |_| true, 0, |e, _generation| {
             assert_eq!(e.entity, ProcessId(1));
@@ -79,7 +79,7 @@ mod process {
         assert_eq!(wake_matching(&q, |_| true, 0,
             |e, _generation| assert_eq!(e.entity, ProcessId(2))), 1);
         // Concurrent registration/selection uses real kernel SpinLock storage.
-        let q = std::sync::Arc::new(IrqSafeSpinLock::new(WaitQueue::new()));
+        let q = std::sync::Arc::new(SpinLock::new(WaitQueue::new()));
         let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let threads: Vec<_> = (0..8).map(|n| {
             let q = q.clone(); let count = count.clone();

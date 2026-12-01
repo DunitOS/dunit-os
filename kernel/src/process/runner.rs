@@ -152,7 +152,6 @@ fn release_yielded_dispatch(
 }
 
 fn current_group_cancel_code(pid: ProcessId) -> Option<i32> {
-    let _irq = InterruptGuard::new();
     let table = registry::table();
     execution::group_cancel_code(&table, pid)
 }

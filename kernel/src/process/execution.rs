@@ -116,7 +116,6 @@ impl Lease {
     }
 
     pub(super) fn start(&mut self) -> Result<(), ProcessError> {
-        let _irq = InterruptGuard::new();
         let mut process = self.task.lock();
         let from = {
             let mut table = process_table();
@@ -163,7 +162,6 @@ impl Lease {
 }
 impl Drop for Lease {
     fn drop(&mut self) {
-        let _irq = InterruptGuard::new();
         let ready = {
             let mut table = process_table();
             process_record_index(&table, self.pid)

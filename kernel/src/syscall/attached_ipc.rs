@@ -217,7 +217,6 @@ pub(super) fn send_fds(
     let target_pid = crate::process::ProcessId(target);
     let mut retained_opt = Some(retained);
     let result = {
-        let _irq = crate::sync::InterruptGuard::new();
         match crate::process::with_process_mut(target_pid, |process| {
             let items = retained_opt.take().unwrap_or_default();
             match crate::ipc::send_fd_attached(sender, process, &data, items) {

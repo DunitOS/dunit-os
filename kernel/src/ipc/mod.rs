@@ -1,5 +1,5 @@
 use crate::process::ProcessId;
-use crate::sync::{IrqSafeSpinLock, IrqSafeSpinLockGuard};
+use crate::sync::{SpinLock, SpinLockGuard};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
 use core::ops::{Deref, DerefMut};
@@ -246,8 +246,8 @@ impl IpcManager {
 }
 
 // Registry ownership is bounded by an actual guard; no static mutable reference.
-static IPC_MANAGER_INSTANCE: IrqSafeSpinLock<Option<IpcManager>> = IrqSafeSpinLock::new(None);
-pub struct IpcGuard(IrqSafeSpinLockGuard<'static, Option<IpcManager>>);
+static IPC_MANAGER_INSTANCE: SpinLock<Option<IpcManager>> = SpinLock::new(None);
+pub struct IpcGuard(SpinLockGuard<'static, Option<IpcManager>>);
 impl Deref for IpcGuard {
     type Target = IpcManager;
     fn deref(&self) -> &IpcManager {

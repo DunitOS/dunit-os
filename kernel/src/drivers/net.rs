@@ -411,6 +411,10 @@ pub fn handle_irq(line: u8) -> bool {
     packet::handle_irq(line)
 }
 
+pub(crate) fn service_irqs() {
+    packet::service_irqs();
+}
+
 /// Refcounted PIC routing lifetime for shared PCI lines 10/11 across multiple NICs.
 struct SavedLine {
     refs: u32,

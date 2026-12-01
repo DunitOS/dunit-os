@@ -38,11 +38,11 @@ pub extern "C" fn kernel_irq_progress_worker(cpu: u64) {
     }
     if IDLE_PHASE.load(Ordering::Acquire) == ARM_IDLE {
         use crate::process::scheduler;
-        assert!(scheduler::halt_if(|| {
+        scheduler::halt_if(|| {
             assert!(!scheduler::has_ready_tasks(), "idle probe needs an empty queue");
             IDLE_PHASE.store(IDLE_COMMITTED, Ordering::Release);
             true
-        }));
+        });
         assert!(scheduler::has_ready_tasks(), "woken CPU must see the ready publication");
         assert_eq!(super::pending(), None, "an idle wake must not reserve a stop ticket");
         IDLE_PHASE.store(IDLE_WOKE, Ordering::Release);
@@ -113,9 +113,18 @@ pub(crate) fn debug_log() -> i64 {
                 wait_for(|| crate::clock::pit_interrupts().wrapping_sub(start) >= 3)
             });
             crate::serial_write("[IRQ-PROGRESS] PIT delivered while heap guards held\r\n");
+            let space = crate::process::active_address_space_pin().expect("active user root");
+            crate::process::with_process_mut(pid, |_| {
+                let _mapping = space.lock();
+                assert!(crate::sync::interrupts_enabled());
+                let start = crate::clock::pit_interrupts();
+                assert!(wait_for(|| crate::clock::pit_interrupts().wrapping_sub(start) >= 3));
+                Ok(())
+            }).expect("pin current task for IRQ progress");
+            crate::serial_write("[IRQ-PROGRESS] PIT delivered while task and VM guards held\r\n");
             {
                 let _lock = PROBE_LOCK.lock();
-                assert!(!crate::sync::interrupts_enabled(), "task lock must mask IRQs");
+                assert!(!crate::sync::interrupts_enabled(), "IRQ-safe lock must mask IRQs");
                 let start = crate::clock::pit_interrupts();
                 PHASE.store(1, Ordering::Release);
                 assert_ne!(unsafe { hal_mp_irq_probe() }, 0, "IRQ probe requires AP");

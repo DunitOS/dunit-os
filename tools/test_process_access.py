@@ -22,9 +22,8 @@ class Access(unittest.TestCase):
 extern crate alloc;
 #[path=@SYNC@] mod actual_sync;
 mod sync {
-    use crate::actual_sync;
+    pub use crate::actual_sync::{SpinLock, SpinLockGuard};
     use std::cell::Cell;
-    use std::ops::{Deref, DerefMut};
 
     std::thread_local! { static IRQ_DEPTH: Cell<usize> = const { Cell::new(0) }; }
     pub fn interrupts_enabled() -> bool { IRQ_DEPTH.with(|depth| depth.get() == 0) }
@@ -38,25 +37,7 @@ mod sync {
     impl Drop for InterruptGuard {
         fn drop(&mut self) { IRQ_DEPTH.with(|depth| depth.set(depth.get() - 1)); }
     }
-    pub struct IrqSafeSpinLock<T>(actual_sync::SpinLock<T>);
-    pub struct IrqSafeSpinLockGuard<'a, T> {
-        guard: actual_sync::SpinLockGuard<'a, T>,
-        _irq: InterruptGuard,
-    }
-    impl<T> IrqSafeSpinLock<T> {
-        pub const fn new(value: T) -> Self { Self(actual_sync::SpinLock::new(value)) }
-        pub fn lock(&self) -> IrqSafeSpinLockGuard<'_, T> {
-            let irq = InterruptGuard::new();
-            IrqSafeSpinLockGuard { guard: self.0.lock(), _irq: irq }
-        }
-    }
-    impl<T> Deref for IrqSafeSpinLockGuard<'_, T> {
-        type Target = T;
-        fn deref(&self) -> &T { &self.guard }
-    }
-    impl<T> DerefMut for IrqSafeSpinLockGuard<'_, T> {
-        fn deref_mut(&mut self) -> &mut T { &mut self.guard }
-    }
+
 }
 mod process {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -101,7 +82,7 @@ mod process {
     pub fn probe_registry() {
         use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
         fn object() -> registry::Task {
-            Arc::new(crate::sync::IrqSafeSpinLock::new(Process {pid:4,cwd:String::new(),
+            Arc::new(crate::sync::SpinLock::new(Process {pid:4,cwd:String::new(),
                 cap:Arc::new(4),pending:false,signals:0,retired:Vec::new()}))
         }
         registry::table().push(ProcessRecord::new(ProcessId(4),ProcessState::Ready,Some(object())));
@@ -198,7 +179,7 @@ mod process {
         assert_eq!(current_access::with_current_process(|p|p.pending),Some(false));
     }
     pub fn init() {
-        for n in 1..=2 { process_table().push(ProcessRecord::new(ProcessId(n),ProcessState::Ready,Some(std::sync::Arc::new(crate::sync::IrqSafeSpinLock::new(Process {
+        for n in 1..=2 { process_table().push(ProcessRecord::new(ProcessId(n),ProcessState::Ready,Some(std::sync::Arc::new(crate::sync::SpinLock::new(Process {
             pid:n,cwd:format!("task{n}"),cap:std::sync::Arc::new(n),pending:false,signals:0,retired:Vec::new() }))))); }
         process_table().push(ProcessRecord::new(ProcessId(3),ProcessState::Prepared,None));
     }
@@ -298,7 +279,7 @@ impl Drop for Reenter {
     }
 }
 let result:Result<(),_>=with_process_mut(ProcessId(1),|p| {
-    assert!(!interrupts_enabled());
+    assert!(interrupts_enabled());
     p.retired.push(Box::new(Reenter { expected_irq: true }));
     p.pending=true;
     Err(ProcessError::NotRunnable)

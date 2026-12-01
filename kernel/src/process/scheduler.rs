@@ -1,10 +1,10 @@
 use super::{ProcessError, ProcessId};
-use crate::sync::IrqSafeSpinLock;
+use crate::sync::SpinLock;
 use alloc::vec::Vec;
 
 #[path = "scheduler_idle.rs"]
 mod idle;
-pub(crate) use idle::halt_if;
+pub(crate) use idle::{halt_if, record_wake};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Candidate {
@@ -89,7 +89,7 @@ impl Scheduler {
     }
 }
 
-static SCHEDULER: IrqSafeSpinLock<Option<Scheduler>> = IrqSafeSpinLock::new(None);
+static SCHEDULER: SpinLock<Option<Scheduler>> = SpinLock::new(None);
 
 pub fn init() {
     *SCHEDULER.lock() = Some(Scheduler::new());

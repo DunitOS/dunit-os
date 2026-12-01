@@ -5,9 +5,13 @@ use std::sync::atomic::{AtomicU64,Ordering};
 static READY:AtomicU64=AtomicU64::new(0);
 pub fn is_pid_runnable(pid:ProcessId)->bool {READY.load(Ordering::Relaxed)&(1<<pid.0)!=0}
 mod memory {pub fn serial_write(_: &str) {}}
+mod cpu {pub fn index()->usize {0}}
+mod interrupts {pub fn has_deferred_work()->bool {false}}
 mod sync {
-    pub struct IrqSafeSpinLock<T>(std::sync::Mutex<T>);
-    impl<T> IrqSafeSpinLock<T> {
+    pub struct InterruptGuard;
+    impl InterruptGuard {pub fn new()->Self {Self}}
+    pub struct SpinLock<T>(std::sync::Mutex<T>);
+    impl<T> SpinLock<T> {
         pub const fn new(value:T)->Self {Self(std::sync::Mutex::new(value))}
         pub fn lock(&self)->std::sync::MutexGuard<'_,T>{self.0.lock().unwrap()}
     }

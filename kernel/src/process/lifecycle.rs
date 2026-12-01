@@ -6,7 +6,7 @@ pub fn allocate_pid() -> ProcessId {
 }
 
 /// Acquire the owning task independently of metadata; return only an AS owner.
-pub(super) fn process_address_space(pid: ProcessId) -> Result<Arc<IrqSafeSpinLock<AddressSpace>>, ProcessError> {
+pub(super) fn process_address_space(pid: ProcessId) -> Result<Arc<SpinLock<AddressSpace>>, ProcessError> {
     current_access::with_process(pid, |process| process.address_space.clone())?
         .ok_or(ProcessError::NoAddressSpace)
 }
@@ -45,10 +45,6 @@ pub(super) fn current_entity_id() -> Option<ProcessId> {
 }
 
 pub(super) fn owner_of(entity: ProcessId) -> Option<ProcessId> {
-    // Короткое чтение таблицы на горячем пути планировщика: маскируем IRQ, чтобы
-    // таймер (wake_expired_waiters) не взял &mut на тот же Vec во время нашего
-    // разделяемого заимствования.
-    let _irq = InterruptGuard::new();
     let table = process_table();
     let record = table.get(process_record_index(&table, entity)?)?;
     Some(record.owner.unwrap_or(entity))
@@ -211,9 +207,8 @@ pub fn insert_process_record(
 ) {
     // Object lifetime is independent of registry membership and Vec growth.
     // The retired Arc is always released after the metadata guard.
-    let process = process.map(|process| Arc::new(IrqSafeSpinLock::new(process)));
+    let process = process.map(|process| Arc::new(SpinLock::new(process)));
     let retired = {
-        let _irq = InterruptGuard::new();
         let mut table = process_table();
         if let Some(index) = process_record_index(&table, pid) {
             let record = &mut table[index];
@@ -338,7 +333,7 @@ pub fn create_user_thread(entry: u64, stack_top: u64, arg: u64) -> Result<Thread
                 has_run: false,
                 waitable: false,
                 path: String::from("[thread]"),
-                process: Some(Arc::new(IrqSafeSpinLock::new(thread))),
+                process: Some(Arc::new(SpinLock::new(thread))),
                 execution: execution::State::default(),
                 wait_generation: None,
             });
@@ -355,7 +350,6 @@ pub fn create_user_thread(entry: u64, stack_top: u64, arg: u64) -> Result<Thread
     }
     if let Err(error) = crate::process::scheduler::enqueue_ready(ProcessId(tid.0)) {
         let retired = {
-            let _irq = InterruptGuard::new();
             let mut table = process_table();
             process_record_index(&table, ProcessId(tid.0)).map(|index| table.remove(index))
         };
@@ -376,7 +370,6 @@ pub fn create_user_thread(entry: u64, stack_top: u64, arg: u64) -> Result<Thread
 /// Opt-in is only valid for an additional thread; called before ThreadExit.
 pub fn request_thread_auto_reap() -> Result<(), ProcessError> {
     let entity = current_entity_id().ok_or(ProcessError::NoCurrentProcess)?;
-    let _irq = InterruptGuard::new();
     let mut table = process_table();
     let index = process_record_index(&table, entity).ok_or(ProcessError::NoSuchProcess)?;
     if table[index].owner.is_none() { return Err(ProcessError::InvalidUserContext); }
@@ -531,8 +524,6 @@ pub fn wake_expired_waiters() {
 }
 
 pub fn is_pid_blocked(pid: ProcessId) -> bool {
-    // Короткое чтение таблицы: маскируем IRQ, чтобы таймер не мутировал Vec под нами.
-    let _irq = InterruptGuard::new();
     process_table()
         .iter()
         .any(|record| record.pid == pid && record.state == ProcessState::Blocked)
@@ -555,7 +546,6 @@ pub(crate) fn is_pid_waiting_for_dispatch(pid: ProcessId) -> bool {
 
 pub(super) fn remove_waiter(entity: ProcessId) {
     let pending = {
-        let _irq = InterruptGuard::new();
         with_task_record(entity, |process, record| {
             WAIT_QUEUE.lock().remove_entity(entity);
             record.wait_generation = None;
@@ -575,7 +565,6 @@ pub(super) fn remove_waiter(entity: ProcessId) {
 pub fn reap_process(pid: ProcessId) -> Result<(), ProcessError> {
     remove_waiter(pid);
     let (from, retired) = {
-        let _irq = InterruptGuard::new();
         let mut table = process_table();
         let index = process_record_index(&table, pid).ok_or(ProcessError::NoSuchProcess)?;
         let record = &mut table[index];
@@ -689,7 +678,6 @@ pub(crate) fn child_exit_snapshot(pid: ProcessId) -> Result<Option<WaitRecord>, 
 pub fn wait_for_child(requested_pid: ProcessId) -> Result<WaitRecord, ProcessError> {
     let parent_pid = with_current_process(|process| process.pid).ok_or(ProcessError::NoCurrentProcess)?;
     let (mut record, kind, code) = {
-        let _irq = InterruptGuard::new();
         let mut table = process_table();
         // Select a child that has already finished so a terminated child is reaped
         // even when an earlier-listed sibling is still running (POSIX wait(-1)
@@ -755,7 +743,6 @@ pub fn wait_for_child(requested_pid: ProcessId) -> Result<WaitRecord, ProcessErr
 
 pub fn cleanup_prepared_children(parent_pid: ProcessId) -> usize {
     let retired = {
-        let _irq = InterruptGuard::new();
         let mut table = process_table();
         let mut retired = Vec::new();
         let mut index = 0;
@@ -778,7 +765,6 @@ pub fn cleanup_prepared_children(parent_pid: ProcessId) -> usize {
 
 pub fn autoreap_process(pid: ProcessId, reason: &str) -> Result<(), ProcessError> {
     let record = {
-        let _irq = InterruptGuard::new();
         let mut table = process_table();
         let index = process_record_index(&table, pid).ok_or(ProcessError::NoSuchProcess)?;
         let owner = table[index].owner.unwrap_or(pid);

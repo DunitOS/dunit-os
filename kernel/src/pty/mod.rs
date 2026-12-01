@@ -2,7 +2,7 @@
 //! one lock. Slave operations borrow the owning fd endpoint. Table guards never
 //! span task lookup, readiness notification or retired-channel destruction.
 use crate::process::ProcessId;
-use crate::sync::{IrqSafeSpinLock, IrqSafeSpinLockGuard};
+use crate::sync::{SpinLock, SpinLockGuard};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
@@ -20,9 +20,9 @@ struct Pty {
     // Zero means geometry has not been supplied by the terminal/client.
     dimensions: [u8; 8],
 }
-static PTY_TABLE: IrqSafeSpinLock<BTreeMap<u32, Pty>> = IrqSafeSpinLock::new(BTreeMap::new());
+static PTY_TABLE: SpinLock<BTreeMap<u32, Pty>> = SpinLock::new(BTreeMap::new());
 static NEXT_PTY_ID: AtomicU64 = AtomicU64::new(1);
-fn table() -> IrqSafeSpinLockGuard<'static, BTreeMap<u32, Pty>> { PTY_TABLE.lock() }
+fn table() -> SpinLockGuard<'static, BTreeMap<u32, Pty>> { PTY_TABLE.lock() }
 #[cfg(any(test, feature = "boot-smoke-tests"))]
 pub(crate) fn channel_count() -> usize { table().len() }
 #[cfg(test)]

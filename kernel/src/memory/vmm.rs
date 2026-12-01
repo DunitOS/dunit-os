@@ -1,6 +1,6 @@
 use super::pmm::{get_pmm, PhysicalAddress};
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use crate::sync::IrqSafeSpinLock;
+use crate::sync::SpinLock;
 
 mod range;
 pub(crate) use range::RetiredUserFrames;
@@ -867,7 +867,7 @@ struct MmioState {
     allocation_count: usize,
 }
 
-static MMIO_STATE:IrqSafeSpinLock<MmioState>=IrqSafeSpinLock::new(MmioState {
+static MMIO_STATE:SpinLock<MmioState>=SpinLock::new(MmioState {
     free_ranges:[MmioRange::EMPTY;MAX_MMIO_RANGES],free_count:0,
     allocations:[MmioRange::EMPTY;MAX_MMIO_RANGES],allocation_count:0,
 });

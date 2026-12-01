@@ -20,12 +20,24 @@ struct Reference {
 }
 
 static REFERENCES: SpinLock<[Option<Reference>; MAX_NICS]> = SpinLock::new([None; MAX_NICS]);
-static SESSIONS: IrqSafeSpinLock<[Owner; MAX_NICS]> = IrqSafeSpinLock::new([
+static SESSIONS: SpinLock<[Owner; MAX_NICS]> = SpinLock::new([
     Owner::idle(),
     Owner::idle(),
     Owner::idle(),
     Owner::idle(),
 ]);
+
+struct IrqSource {
+    line: u8,
+    base: usize,
+    cause: u32,
+}
+
+// A mapped base is published and removed under session -> source order. The
+// hard IRQ holds only this leaf and never touches controller DMA or session
+// state. Stop masks the device and removes the source before dropping MMIO.
+static IRQ_SOURCES: IrqSafeSpinLock<[Option<IrqSource>; MAX_NICS]> =
+    IrqSafeSpinLock::new([const { None }; MAX_NICS]);
 
 struct Owner {
     generation: u64,
@@ -61,7 +73,6 @@ enum State {
 }
 
 struct Session {
-    line: u8,
     controller: e1000::Controller<MappedRegisters>,
     route: LegacyRoute,
     rx_reserved: bool,
@@ -182,9 +193,15 @@ pub(crate) fn open(index: usize) -> Result<u64, i64> {
         Ok(mut controller) => {
             let line = device.interrupt_line;
             let route = LegacyRoute::open(line);
-            controller.enable_irq();
-            owner.state = State::Active(Session {
+            let mut sources = IRQ_SOURCES.lock();
+            sources[index] = Some(IrqSource {
                 line,
+                base: controller.registers().base,
+                cause: 0,
+            });
+            controller.enable_irq();
+            drop(sources);
+            owner.state = State::Active(Session {
                 controller,
                 route,
                 rx_reserved: false,
@@ -231,7 +248,9 @@ fn stop(generation: u64) -> Result<(), i64> {
         let State::Active(mut session) = core::mem::replace(&mut owner.state, State::Closing) else {
             unreachable!();
         };
+        let mut sources = IRQ_SOURCES.lock();
         session.controller.mask_irq();
+        sources[slot] = None;
         session
     };
     crate::process::wake_poll_waiters();
@@ -270,31 +289,63 @@ pub(crate) fn ready(generation: u64) -> u32 {
 }
 
 pub(super) fn handle_irq(line: u8) -> bool {
-    let (any_handled, any_notify) = {
+    let mut handled = false;
+    let mut pending = false;
+    for source in IRQ_SOURCES.lock().iter_mut().flatten() {
+        if source.line != line || source.cause != 0 {
+            continue;
+        }
+        let cause = super::read32(source.base, e1000::ICR);
+        if cause == 0 {
+            continue;
+        }
+        if cause != u32::MAX {
+            unsafe {
+                crate::hal::mmio_write32((source.base + e1000::IMC) as *mut u32, u32::MAX);
+            }
+            // Acknowledge the PIC only after the posted mask reaches the NIC.
+            let _ = super::read32(source.base, super::E1000_STATUS);
+            handled = true;
+        }
+        source.cause = cause;
+        pending = true;
+    }
+    if pending {
+        crate::interrupts::defer_network_irq();
+    }
+    handled
+}
+
+pub(super) fn service_irqs() {
+    let notify = {
         let mut owners = SESSIONS.lock();
-        let mut any_handled = false;
-        let mut any_notify = false;
-        for owner in owners.iter_mut() {
+        let mut notify = false;
+        for (slot, owner) in owners.iter_mut().enumerate() {
             let State::Active(session) = &mut owner.state else {
                 continue;
             };
-            if session.line != line {
+            let cause = IRQ_SOURCES.lock()[slot]
+                .as_mut()
+                .map_or(0, |source| core::mem::take(&mut source.cause));
+            if cause == 0 {
                 continue;
             }
             let before = session.ready();
-            if session.controller.handle_irq() {
-                any_handled = true;
+            session.controller.service_irq(cause);
+            let sources = IRQ_SOURCES.lock();
+            if sources[slot].as_ref().is_some_and(|source| source.cause == 0)
+                && !session.controller.failed()
+            {
+                session.controller.resume_irq();
             }
-            if session.ready() & !before != 0 {
-                any_notify = true;
-            }
+            drop(sources);
+            notify |= session.ready() & !before != 0;
         }
-        (any_handled, any_notify)
+        notify
     };
-    if any_notify {
-        crate::interrupts::defer_network_readiness();
+    if notify {
+        crate::process::wake_poll_waiters();
     }
-    any_handled
 }
 
 pub(crate) fn transmit(generation: u64, records: Records<'_>) -> Result<usize, i64> {

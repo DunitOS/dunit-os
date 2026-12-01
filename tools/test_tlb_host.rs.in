@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 extern crate alloc;
 #[path=@SYNC@]mod actual_sync;
-mod sync {pub use crate::actual_sync::SpinLock as IrqSafeSpinLock;}
+mod sync {pub use crate::actual_sync::SpinLock;}
 mod cpu {
     pub const CPU_CAPACITY:usize=64;
     std::thread_local! {pub static CPU:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};}

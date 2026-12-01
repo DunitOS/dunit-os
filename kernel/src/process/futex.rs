@@ -42,8 +42,8 @@ pub fn run_clear_child_tid_on_exit() {
 
 /// Acquire process state and the mapping before WAIT_QUEUE. Keep comparison
 /// and registration under that queue lock; no task lookup or AddressSpace lock
-/// acquisition is allowed while it is held. The outer IRQ boundary still makes
-/// task state transitions UP-only; this is not an SMP block/cancel protocol.
+/// acquisition is allowed while it is held. A cancellation or expired
+/// deadline visible before registration leaves the captured task runnable.
 /// Returns Parked when the caller was blocked,
 /// ValueMismatch when the word differs from `expected` (map to EAGAIN), or an
 /// error (an unmapped word yields InvalidMemoryRange -> EFAULT at the syscall).
@@ -52,7 +52,6 @@ pub fn futex_wait(
     expected: u32,
     deadline: Option<u64>,
 ) -> Result<FutexWaitOutcome, ProcessError> {
-    let _irq = InterruptGuard::new();
     let entity = current_entity_id().ok_or(ProcessError::NoCurrentProcess)?;
     let owner = owner_of(entity).ok_or(ProcessError::NoSuchProcess)?;
     let space = process_address_space(owner)?;
@@ -82,14 +81,22 @@ pub fn futex_wait(
     unsafe {
         crate::hal::syscall_capture_user_context(&mut process.context, 0);
     }
-    process.signal_state.interrupted_wait = Some(signal::BlockedWaitKind::Futex);
-    record.state = ProcessState::Blocked;
-    process.state = ProcessState::Blocked;
-    record.wait_generation = Some(queue.push(WaitEntry {
-        entity,
-        key: WaitKey::Word { owner, addr },
-        deadline,
-    }));
+    if record.execution.pending_cancel().is_some()
+        || deadline.is_some_and(|end| crate::clock::monotonic_ticks() >= end)
+    {
+        process.signal_state.interrupted_wait = None;
+        record.state = ProcessState::Ready;
+        record.wait_generation = None;
+    } else {
+        process.signal_state.interrupted_wait = Some(signal::BlockedWaitKind::Futex);
+        record.state = ProcessState::Blocked;
+        record.wait_generation = Some(queue.push(WaitEntry {
+            entity,
+            key: WaitKey::Word { owner, addr },
+            deadline,
+        }));
+    }
+    process.state = record.state;
     crate::cpu::runtime()
         .yield_requested
         .store(true, Ordering::SeqCst);

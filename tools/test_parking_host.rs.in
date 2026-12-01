@@ -3,10 +3,8 @@
 extern crate alloc;
 #[path=@SYNC@] mod actual_sync;
 mod sync {
-    pub use crate::actual_sync::SpinLock as IrqSafeSpinLock;
-    pub type IrqSafeSpinLockGuard<'a,T> = crate::actual_sync::SpinLockGuard<'a,T>;
-    pub struct InterruptGuard;
-    impl InterruptGuard { pub fn new()->Self { Self } }
+    pub use crate::actual_sync::SpinLock;
+    pub use crate::actual_sync::SpinLockGuard;
 }
 mod cpu {
     use std::sync::atomic::{AtomicBool,AtomicU64};
@@ -24,7 +22,7 @@ mod hal {
 }
 mod process {
     use std::sync::{Arc,atomic::{AtomicUsize,Ordering}};
-    use crate::sync::{InterruptGuard,IrqSafeSpinLock};
+    use crate::sync::SpinLock;
     #[derive(Clone,Copy,Debug,PartialEq,Eq)] pub struct ProcessId(pub u64);
     #[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum ProcessState {Running,Ready,Blocked}
     #[derive(Debug,PartialEq,Eq)] pub enum ProcessError {NoCurrentProcess,NoSuchProcess,ProcessNotPrepared,NotRunnable,InvalidUserContext,Interrupted}
@@ -48,7 +46,7 @@ mod process {
     use registry::{table as process_table, with_record as with_task_record};
     #[path=@WAIT@] mod wait_queue;
     use wait_queue::{WaitEntry,WaitKey,WaitQueue,wake_matching,Checkpoint as WaitCheckpoint};
-    static WAIT_QUEUE:IrqSafeSpinLock<WaitQueue>=IrqSafeSpinLock::new(WaitQueue::new());
+    static WAIT_QUEUE:SpinLock<WaitQueue>=SpinLock::new(WaitQueue::new());
     fn wait_checkpoint()->WaitCheckpoint {WAIT_QUEUE.lock().checkpoint()}
     fn current_entity_id()->Option<ProcessId> {Some(ProcessId(1))}
     mod scheduler {
@@ -68,7 +66,7 @@ mod process {
         registry::table().push(ProcessRecord {
             pid:ProcessId(1),owner:None,state:ProcessState::Running,wait_generation:None,
             execution:Execution(None),
-            process:Some(Arc::new(IrqSafeSpinLock::new(Process {
+            process:Some(Arc::new(SpinLock::new(Process {
                 state:ProcessState::Running,is_kernel:false,context:0,signal_state:signal::State::default(),
             }))),
         });

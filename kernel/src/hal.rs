@@ -65,10 +65,17 @@ pub extern "C" fn interrupt_handler(frame: *const InterruptFrame) -> u64 {
     if frame.int_no>=240 {
         extern "C"{fn hal_mp_interrupt(vector:u64)->i32;}
         if unsafe{hal_mp_interrupt(frame.int_no)}!=0 {
-            if frame.int_no == 246 && frame.cs & 3 == 3
-                && crate::process::reschedule_user_interrupt(frame) { return 2; }
+            if frame.int_no == 246 && frame.cs & 3 == 3 {
+                crate::sync::enable_interrupts();
+                return finish_user_interrupt(frame);
+            }
             return 0;
         }
+    }
+    // Page fault handling first saves CR2. Other recoverable CPL3 exceptions
+    // already have their full context saved and may enter task/VM code with IF.
+    if frame.cs & 3 == 3 && frame.int_no < 32 && !matches!(frame.int_no, 8 | 14 | 18) {
+        crate::sync::enable_interrupts();
     }
     #[cfg(feature = "boot-smoke-tests")]
     let hard_irq = (32..=47).contains(&frame.int_no);
@@ -101,7 +108,7 @@ pub extern "C" fn interrupt_handler(frame: *const InterruptFrame) -> u64 {
         33 => handle_keyboard(frame),
         44 => handle_mouse(frame),
         irq @ 32..=47 if crate::drivers::net::handle_irq((irq - 32) as u8) => {
-            // Device causes were drained before the PIC acknowledgement.
+            // Device causes were latched before the PIC acknowledgement.
             // Continue through the common CPL3 return boundary below.
             handle_unknown_interrupt(frame);
         }
@@ -120,23 +127,49 @@ pub extern "C" fn interrupt_handler(frame: *const InterruptFrame) -> u64 {
     if frame.cs & 3 != 3 {
         return 0;
     }
+    crate::sync::enable_interrupts();
     if (32..=47).contains(&frame.int_no) {
         // The ISR has saved the incoming frame and acknowledged the source.
         // Nested CPL0 IRQs only publish device work and return to this frame.
-        crate::sync::enable_interrupts();
         service_deferred();
         if frame.int_no == 32 && unsafe { syscall_get_escape_active() } != 0 {
             crate::process::timer_preempt_save_and_schedule(frame);
         }
-        crate::sync::disable_interrupts();
     }
-    if crate::process::preempt_switch_requested() {
-        crate::process::clear_preempt_switch();
-        2
-    } else if crate::process::user_fault_escape_requested() {
-        1
-    } else {
-        0
+    finish_user_interrupt(frame)
+}
+
+fn finish_user_interrupt(frame: &InterruptFrame) -> u64 {
+    loop {
+        let observed = crate::cpu::reschedule::pending();
+        let action = if crate::process::preempt_switch_requested() {
+            crate::process::clear_preempt_switch();
+            2
+        } else if crate::process::user_fault_escape_requested() {
+            1
+        } else if observed.is_some_and(|generation| {
+            crate::process::reschedule_user_interrupt(frame, generation)
+        }) {
+            2
+        } else {
+            0
+        };
+        crate::sync::disable_interrupts();
+        let pending = crate::cpu::reschedule::pending();
+        if action != 0 {
+            // A fault or timer handback satisfies a concurrent stop delivery
+            // for this lease. Publish the ACK only after the actual HAL return.
+            if let Some(generation) = pending {
+                crate::cpu::reschedule::capture(generation);
+            }
+            return action;
+        }
+        if pending == observed {
+            return 0;
+        }
+        // A nested CPL0 IPI delivered work after the snapshot. Check it before
+        // IRET, without holding task locks across the final masked boundary.
+        crate::sync::enable_interrupts();
     }
 }
 

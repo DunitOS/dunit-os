@@ -156,7 +156,7 @@ fn exit_with_ap_siblings(count: usize, round: usize, park_first: bool) {
         let mut thread = Process::new_user_thread(ThreadId(tid.0), entry as u64,
             (stack + (cpu + 1) * USER_PAGE_SIZE) as u64, word as u64);
         thread.shared_signals = signals.clone();
-        let task = Arc::new(IrqSafeSpinLock::new(thread));
+        let task = Arc::new(SpinLock::new(thread));
         process_table().push(ProcessRecord {
             pid: tid, owner: Some(pid), parent: None, thread_auto_reap: (cpu + round) % 2 == 0,
             state: ProcessState::Ready, status: None, has_run: false, waitable: false,

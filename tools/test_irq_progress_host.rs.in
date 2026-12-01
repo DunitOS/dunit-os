@@ -119,8 +119,8 @@ fn main(){
     }
     reset();let g=m.reserve_or_outstanding();m.deliver();
     let mut irq=interrupts::InterruptFrame{cs:8,rax:42,rip:0x8765,..Default::default()};
-    assert!(!process::boundary::reschedule_user_interrupt(&irq));assert!(!m.acknowledged(g));
-    irq.cs=0x1b;assert!(process::boundary::reschedule_user_interrupt(&irq));
+    assert!(!process::boundary::reschedule_user_interrupt(&irq,g));assert!(!m.acknowledged(g));
+    irq.cs=0x1b;assert!(process::boundary::reschedule_user_interrupt(&irq,g));
     {let task=process::TASK.lock().unwrap();assert_eq!(task.0.context.rax,42);assert_eq!(task.0.context.rip,0x8765);}
     assert!(!m.acknowledged(g));m.returned();assert!(m.acknowledged(g));
     println!("actual IRQ mailbox: 8000 contended tickets; syscall result, priority, CPL0/CPL3 and delayed ACK OK");

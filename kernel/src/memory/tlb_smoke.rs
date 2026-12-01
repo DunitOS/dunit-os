@@ -1,7 +1,7 @@
 //! Isolated AP memory test: real CR3/PTE/TLB use with ordinary IRQs masked.
 //! APs allocate nothing, access no tasks/VFS and return to their parked roots.
 use super::{pmm, tlb, vmm};
-use crate::sync::IrqSafeSpinLock;
+use crate::sync::SpinLock;
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 const ROUNDS: usize = 32;
@@ -70,7 +70,7 @@ pub extern "C" fn kernel_vm_probe_worker(cpu: u64) {
         }
         let previous = unsafe { vmm::active_root_frame() };
         let space = unsafe {
-            &*(SPACE.load(Ordering::Acquire) as *const IrqSafeSpinLock<vmm::AddressSpace>)
+            &*(SPACE.load(Ordering::Acquire) as *const SpinLock<vmm::AddressSpace>)
         };
         {
             let _mapping = space.lock();
@@ -146,7 +146,7 @@ pub extern "C" fn kernel_vm_probe_worker(cpu: u64) {
         return;
     }
     let space =
-        unsafe { &*(SPACE.load(Ordering::Acquire) as *const IrqSafeSpinLock<vmm::AddressSpace>) };
+        unsafe { &*(SPACE.load(Ordering::Acquire) as *const SpinLock<vmm::AddressSpace>) };
     for round in 1..=ROUNDS {
         if round % 2 == 0 {
             if !wait_until(|| {
@@ -277,7 +277,7 @@ pub fn run_tlb_smoke() -> bool {
             .expect("TLB probe first map");
     }
     let tables = space.page_table_frame_count();
-    let space = Arc::new(IrqSafeSpinLock::new(space));
+    let space = Arc::new(SpinLock::new(space));
     KERNEL_ALIAS.store(
         vmm::map_firmware_region(first.0, 4096).expect("TLB kernel alias"),
         Ordering::Release,

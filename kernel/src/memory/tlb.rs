@@ -1,7 +1,7 @@
 //! Acknowledged invalidation. Receivers acquire no locks and run on private
 //! NMI/IST stacks, so IRQ-off lock waiters cannot deadlock shootdown senders.
 use crate::cpu::{index, CPU_CAPACITY};
-use crate::sync::IrqSafeSpinLock;
+use crate::sync::SpinLock;
 use core::sync::atomic::{fence, AtomicU64, AtomicUsize, Ordering};
 static ONLINE: AtomicUsize = AtomicUsize::new(1);
 static ROOTS: [AtomicUsize; CPU_CAPACITY] = [const { AtomicUsize::new(0) }; CPU_CAPACITY];
@@ -25,7 +25,7 @@ impl Mailbox {
 static MAILBOXES: [Mailbox; CPU_CAPACITY] = [const { Mailbox::new() }; CPU_CAPACITY];
 // One sender owns all recipient mailboxes until their exact ticket is acked.
 // Receiver never acquires this or an AddressSpace/MMIO/task/allocator lock.
-static SEND: IrqSafeSpinLock<u64> = IrqSafeSpinLock::new(0);
+static SEND: SpinLock<u64> = SpinLock::new(0);
 #[cfg(feature = "boot-smoke-tests")]
 static REMOTE_ACKS: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn online(count: usize) {

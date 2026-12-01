@@ -1011,6 +1011,7 @@ pub extern "C" fn kernel_main(
                 serial_write("[TERM-007] Starting main loop\r\n");
 
                 loop {
+                    interrupts::service_deferred();
                     let wheel_delta = input::take_mouse_scroll_delta();
                     if wheel_delta != 0 {
                         console.scroll_view(-wheel_delta * 3);

@@ -8,8 +8,8 @@ use dunit_packet_abi::{MIN_FRAME_LEN, MAX_FRAME_LEN};
 const CTRL: usize = 0x0000;
 const STATUS: usize = 0x0008;
 const MDIC: usize = 0x0020;
-const ICR: usize = 0x00c0;
-const IMC: usize = 0x00d8;
+pub(super) const ICR: usize = 0x00c0;
+pub(super) const IMC: usize = 0x00d8;
 const IMS: usize = 0x00d0;
 const ICS: usize = 0x00c8;
 const INTERRUPTS: u32 = 1 | (1 << 2) | (1 << 4) | (1 << 6) | (1 << 7); // TXDW, LSC, RXDMT0, RXO, RXT0
@@ -338,7 +338,7 @@ impl<R: Registers> Controller<R> {
         let _ = self.io.read(STATUS);
     }
 
-    fn resume_irq(&mut self) {
+    pub(super) fn resume_irq(&mut self) {
         self.io.write(IMS, INTERRUPTS);
         // Descriptor completion can arrive while causes are masked. Keep the
         // drain bounded without requiring a new wire edge for pending data.
@@ -348,27 +348,44 @@ impl<R: Registers> Controller<R> {
         let _ = self.io.read(STATUS);
     }
 
-    /// Drain at most one ring after acknowledging a shared INTx interrupt.
+    pub(super) fn registers(&self) -> &R {
+        &self.io
+    }
+
+    /// The external diagnostic services its dedicated IRQ directly.
+    #[cfg(any(feature = "boot-smoke-tests", test))]
     pub fn handle_irq(&mut self) -> bool {
-        let Some(pending) = self.pending.as_mut() else { return false; };
-        if !self.armed {
+        if !self.armed || self.pending.is_none() {
             return false;
         }
         let cause = self.io.read(ICR);
-        if cause == u32::MAX {
-            self.failed = true;
-            return false;
-        }
         if cause == 0 {
             return false;
         }
-        self.io.write(IMC, u32::MAX);
+        if cause != u32::MAX {
+            self.mask_irq();
+        }
+        self.service_irq(cause);
+        if !self.failed {
+            self.resume_irq();
+        }
+        cause != u32::MAX
+    }
+
+    /// Drain at most one ring after the source has latched the cause and
+    /// masked interrupts on the controller.
+    pub(super) fn service_irq(&mut self, cause: u32) {
+        let Some(pending) = self.pending.as_mut() else { return; };
+        if cause == u32::MAX {
+            self.failed = true;
+            return;
+        }
         #[cfg(any(feature = "boot-smoke-tests", test))]
         {
             self.irq_count += 1;
         }
         if self.failed {
-            return true;
+            return;
         }
         if cause & (1 << 6) != 0 {
             self.rx_overruns += 1;
@@ -404,10 +421,6 @@ impl<R: Registers> Controller<R> {
                 Err(_) => self.failed |= self.mode != Mode::Packet,
             }
         }
-        if !self.failed {
-            self.resume_irq();
-        }
-        true
     }
 
     pub fn mac(&self) -> [u8; 6] {

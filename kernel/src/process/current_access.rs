@@ -16,8 +16,8 @@ pub(super) fn with_process<R>(
 }
 
 /// Shared by current owner, current thread and explicit-PID mutation paths.
-/// Release retired resources and notify after the task lock restores the
-/// caller's interrupt state, including on callback errors.
+/// Release retired resources and notify after unlocking the task, including
+/// on callback errors.
 pub fn with_process_mut<R>(
     pid: ProcessId,
     write: impl for<'a> FnOnce(&'a mut Process) -> Result<R, ProcessError>,

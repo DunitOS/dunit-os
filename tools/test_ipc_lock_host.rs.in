@@ -2,8 +2,8 @@
 extern crate alloc;
 #[path=@SYNC@] mod actual_sync;
 mod sync {
-    pub use crate::actual_sync::SpinLock as IrqSafeSpinLock;
-    pub type IrqSafeSpinLockGuard<'a,T> = crate::actual_sync::SpinLockGuard<'a,T>;
+    pub use crate::actual_sync::SpinLock;
+    pub use crate::actual_sync::SpinLockGuard;
 }
 mod process {
     use std::sync::atomic::{AtomicUsize,Ordering};

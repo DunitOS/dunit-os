@@ -15,13 +15,13 @@ class Queue(unittest.TestCase):
 extern crate alloc;
 #[allow(dead_code)] #[path=@SYNC@] mod actual_sync;
 mod sync {
-    // Host-only IRQ shim: real SpinLock storage/ordering, no privileged CLI/STI.
-    pub use crate::actual_sync::SpinLock as IrqSafeSpinLock;
+    pub use crate::actual_sync::SpinLock;
     pub struct InterruptGuard;
     impl InterruptGuard { pub fn new() -> Self { Self } }
 }
 mod memory { pub fn serial_write(_: &str) {} }
 mod cpu { pub fn index() -> usize { 0 } }
+mod interrupts { pub fn has_deferred_work() -> bool { false } }
 #[no_mangle] extern "C" fn hal_mp_send_reschedule(_: u64) -> i32 {
     unreachable!("host queue test does not halt a CPU")
 }

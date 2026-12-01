@@ -1,15 +1,16 @@
 //! Registry membership and task data have separate ownership/exclusion.
 use super::{Process, ProcessError, ProcessId, ProcessRecord};
-use crate::sync::{IrqSafeSpinLock, IrqSafeSpinLockGuard};
+use crate::sync::{SpinLock, SpinLockGuard};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-pub(super) type Task = Arc<IrqSafeSpinLock<Process>>;
-static RECORDS: IrqSafeSpinLock<Vec<ProcessRecord>> = IrqSafeSpinLock::new(Vec::new());
+pub(super) type Task = Arc<SpinLock<Process>>;
+static RECORDS: SpinLock<Vec<ProcessRecord>> = SpinLock::new(Vec::new());
 
-// Metadata only. Never acquire task/AddressSpace/VFS locks or run destructors
-// under this guard. Remove/replace returns owned retired data to drop outside.
-pub(super) fn table() -> IrqSafeSpinLockGuard<'static, Vec<ProcessRecord>> {
+// CPL0 IRQs never access the registry. The metadata guard cannot acquire
+// task/AddressSpace/VFS locks or invoke resource cleanup. Remove/replace
+// returns retired ownership to drop outside.
+pub(super) fn table() -> SpinLockGuard<'static, Vec<ProcessRecord>> {
     RECORDS.lock()
 }
 

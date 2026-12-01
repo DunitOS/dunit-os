@@ -2,28 +2,28 @@
 extern crate alloc;
 #[allow(dead_code)] #[path = "../kernel/src/sync.rs"] mod actual_sync;
 mod sync {
-    use crate::actual_sync::{SpinLock, SpinLockGuard};
+    use crate::actual_sync::{SpinLock as RawSpinLock, SpinLockGuard as RawGuard};
     use std::ops::{Deref, DerefMut};
 
-    pub struct IrqSafeSpinLock<T>(SpinLock<T>);
-    pub struct IrqSafeSpinLockGuard<'a, T>(SpinLockGuard<'a, T>);
+    pub struct SpinLock<T>(RawSpinLock<T>);
+    pub struct SpinLockGuard<'a, T>(RawGuard<'a, T>);
 
-    impl<T> IrqSafeSpinLock<T> {
-        pub const fn new(value: T) -> Self { Self(SpinLock::new(value)) }
-        pub fn lock(&self) -> IrqSafeSpinLockGuard<'_, T> {
+    impl<T> SpinLock<T> {
+        pub const fn new(value: T) -> Self { Self(RawSpinLock::new(value)) }
+        pub fn lock(&self) -> SpinLockGuard<'_, T> {
             let guard = self.0.lock();
             super::GUARD_DEPTH.with(|depth| depth.set(depth.get() + 1));
-            IrqSafeSpinLockGuard(guard)
+            SpinLockGuard(guard)
         }
     }
-    impl<T> Deref for IrqSafeSpinLockGuard<'_, T> {
+    impl<T> Deref for SpinLockGuard<'_, T> {
         type Target = T;
         fn deref(&self) -> &T { &self.0 }
     }
-    impl<T> DerefMut for IrqSafeSpinLockGuard<'_, T> {
+    impl<T> DerefMut for SpinLockGuard<'_, T> {
         fn deref_mut(&mut self) -> &mut T { &mut self.0 }
     }
-    impl<T> Drop for IrqSafeSpinLockGuard<'_, T> {
+    impl<T> Drop for SpinLockGuard<'_, T> {
         fn drop(&mut self) {
             super::GUARD_DEPTH.with(|depth| depth.set(depth.get() - 1));
         }

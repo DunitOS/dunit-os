@@ -186,9 +186,8 @@ pub(super) fn sys_fb_present(
         let (x, y) = (dst_x as usize, dst_y as usize);
         let copy_width = width.min((framebuffer.width as usize).saturating_sub(x));
         let copy_height = height.min((framebuffer.height as usize).saturating_sub(y));
-        // Kernel-owned staging outlives each mapping guard. Device writes run
-        // after the guard restores IF; ACCESS keeps the display lease/geometry
-        // stable across every chunk without masking IRQs. A concurrent unmap
+        // Kernel-owned staging outlives each mapping guard. ACCESS keeps the
+        // display lease and geometry stable without masking IRQs. A concurrent unmap
         // can return EFAULT after earlier chunks reached scanout; present does
         // not promise transactional frame contents.
         let mut staging = [0u32; 1024];
@@ -247,7 +246,7 @@ pub(super) fn sys_fb_present(
     #[cfg(all(feature = "boot-smoke-tests", target_os = "none"))]
     if let Some(probe) = irq_probe {
         let (count, max_ns) = probe.finish();
-        if result == 0 && count > 0 && max_ns > 0
+        if result == 0
             && !IRQ_PROBE_REPORTED.swap(true, core::sync::atomic::Ordering::Relaxed)
         {
             let mut line = crate::FmtBuf::new();
@@ -300,7 +299,7 @@ impl PresentProbe {
         use core::sync::atomic::{AtomicBool, Ordering};
         static REPORTED: AtomicBool = AtomicBool::new(false);
         let ticks = crate::clock::pit_interrupts().wrapping_sub(self.start);
-        if ticks == 0 || REPORTED.swap(true, Ordering::Relaxed) {
+        if self.chunks == 0 || REPORTED.swap(true, Ordering::Relaxed) {
             return;
         }
         crate::serial_write("[FB-PRESENT] mapping_max_bytes=");

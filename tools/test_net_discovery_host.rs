@@ -43,6 +43,9 @@ mod hal {
 mod process {
     pub fn wake_poll_waiters() { panic!("discovery must not publish packet readiness") }
 }
+mod interrupts {
+    pub fn defer_network_irq() { panic!("discovery must not publish IRQ work") }
+}
 mod syscall {
     pub const EAGAIN: i64 = -11;
     pub const EBUSY: i64 = -16;

@@ -2,7 +2,6 @@
 use super::*;
 
 fn make_ready(pid: ProcessId, reason: &str) -> Result<(), ProcessError> {
-    let _irq = InterruptGuard::new();
     let from = with_task_record(pid, |process, record| {
         if matches!(record.state, ProcessState::Dead | ProcessState::Reaped) {
             return Err(ProcessError::ProcessNotPrepared);
@@ -30,7 +29,6 @@ pub fn mark_process_ready(pid: ProcessId) {
     let _ = make_ready(pid, "elf-ready");
 }
 pub fn save_current_user_context_for_yield(next: ProcessId) -> Result<ProcessId, ProcessError> {
-    let _irq = InterruptGuard::new();
     let pid = current_entity_id().ok_or(ProcessError::NoCurrentProcess)?;
     with_task_record(pid, |process, record| {
         if record.state != ProcessState::Running {

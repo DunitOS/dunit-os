@@ -1,7 +1,7 @@
 //! Persistent O(ready) WaitSet registry backing both native syscalls
 //! (`WaitSetCreate`/`WaitSetCtl`/`WaitSetPoll`) and POSIX `epoll`.
 use crate::process::{self, FdTarget, ProcessError, ProcessId};
-use crate::sync::IrqSafeSpinLock;
+use crate::sync::SpinLock;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
 use dunit_wait_abi::*;
@@ -125,7 +125,7 @@ impl Registry {
     }
 }
 
-static REGISTRY: IrqSafeSpinLock<Registry> = IrqSafeSpinLock::new(Registry::new());
+static REGISTRY: SpinLock<Registry> = SpinLock::new(Registry::new());
 
 pub fn create(owner: ProcessId) -> u64 {
     let mut reg = REGISTRY.lock();

@@ -6,13 +6,13 @@ use super::{
 };
 use crate::handle::{HandleObject, RIGHT_MAP, RIGHT_READ, RIGHT_TRANSFER, RIGHT_WRITE};
 use crate::memory::{pmm::{get_pmm, PhysicalAddress}, vmm};
-use crate::sync::IrqSafeSpinLock;
+use crate::sync::SpinLock;
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-static OBJECTS: IrqSafeSpinLock<BTreeMap<u64, SharedObject>> =
-    IrqSafeSpinLock::new(BTreeMap::new());
+static OBJECTS: SpinLock<BTreeMap<u64, SharedObject>> =
+    SpinLock::new(BTreeMap::new());
 
 pub(crate) struct SharedBacking {
     frames: Vec<PhysicalAddress>,

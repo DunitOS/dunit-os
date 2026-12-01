@@ -1,12 +1,11 @@
 #![allow(dead_code)]
 extern crate alloc;
 #[path=@SYNC@]mod actual_sync;
-// The production mapping implementation runs unchanged. The privileged IRQ
-// lock is replaced by the real host-safe SpinLock plus allocation tracking.
+// Run the production mapping logic with allocation tracking on its lock.
 mod sync {
     std::thread_local! {pub static HELD:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};}
-    pub struct IrqSafeSpinLock<T>(crate::actual_sync::SpinLock<T>);
-    impl<T> IrqSafeSpinLock<T> {
+    pub struct SpinLock<T>(crate::actual_sync::SpinLock<T>);
+    impl<T> SpinLock<T> {
         pub fn new(value:T)->Self {Self(crate::actual_sync::SpinLock::new(value))}
         pub fn lock(&self)->Guard<'_,T> {let inner=self.0.lock();HELD.with(|n|n.set(n.get()+1));Guard{inner}}
     }
@@ -45,13 +44,13 @@ mod memory {pub mod vmm {
     }}
 }}
 mod process {
-    use std::sync::Arc;use crate::sync::IrqSafeSpinLock;use crate::memory::vmm::AddressSpace;
-    pub static SPACE:std::sync::OnceLock<Arc<IrqSafeSpinLock<AddressSpace>>>=std::sync::OnceLock::new();
+    use std::sync::Arc;use crate::sync::SpinLock;use crate::memory::vmm::AddressSpace;
+    pub static SPACE:std::sync::OnceLock<Arc<SpinLock<AddressSpace>>>=std::sync::OnceLock::new();
     pub static PINS:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
     pub static FAULT:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
     pub static SELECTED:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(true);
     pub fn ensure_current_lazy_pages(_:u64,_:usize,_:bool)->bool { false }
-    pub fn active_address_space_pin()->Option<Arc<IrqSafeSpinLock<AddressSpace>>> {
+    pub fn active_address_space_pin()->Option<Arc<SpinLock<AddressSpace>>> {
         use std::sync::atomic::Ordering;
         assert_eq!(crate::sync::HELD.with(|n|n.get()),0);
         let pin=PINS.fetch_add(1,Ordering::SeqCst)+1;
@@ -74,7 +73,7 @@ mod syscall {
     #[path=@MEMORY@]pub mod user_memory;
     pub fn run() {
         use user_memory::*;use crate::memory::vmm::*;use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
-        let space=Arc::new(crate::sync::IrqSafeSpinLock::new(AddressSpace{buffer:Some(Buffer::new()),flags:PageFlags(7)}));
+        let space=Arc::new(crate::sync::SpinLock::new(AddressSpace{buffer:Some(Buffer::new()),flags:PageFlags(7)}));
         crate::process::SPACE.set(space.clone()).ok().unwrap();let ptr=space.lock().buffer.as_ref().unwrap().address as *mut u8;
         @NEGATIVE@
         assert_eq!(copy_buffer_from_user(ptr,64).unwrap(),(0..64u8).collect::<Vec<_>>());

@@ -26,13 +26,12 @@ pub(super) struct DispatchScope {
     previous_root: usize,
     previous_pid: u64,
     previous_stack: Option<Arc<KernelStack>>,
-    _previous_space: Option<Arc<IrqSafeSpinLock<AddressSpace>>>,
-    active: Option<Arc<IrqSafeSpinLock<AddressSpace>>>,
+    _previous_space: Option<Arc<SpinLock<AddressSpace>>>,
+    active: Option<Arc<SpinLock<AddressSpace>>>,
     _cpu_bound: core::marker::PhantomData<*mut ()>,
 }
 impl DispatchScope {
     pub(super) fn new() -> Result<Self, ProcessError> {
-        let _irq = InterruptGuard::new();
         // A live outer HAL escape frame owns the CPU-local syscall scratch,
         // kernel return stack, and user FPU pointer until it hands back.
         if unsafe { crate::hal::syscall_get_escape_active() } != 0 {
@@ -47,9 +46,8 @@ impl DispatchScope {
             _cpu_bound: core::marker::PhantomData,
         })
     }
-    unsafe fn enter(&mut self, space: &Arc<IrqSafeSpinLock<AddressSpace>>) {
+    unsafe fn enter(&mut self, space: &Arc<SpinLock<AddressSpace>>) {
         let retired = {
-            let _irq = InterruptGuard::new();
             let mapped = space.lock();
             // Refresh the canonical kernel half even when CR3 stays the same.
             crate::memory::vmm::switch_to_root_frame(mapped.root_frame().as_usize());
@@ -66,15 +64,11 @@ impl DispatchScope {
     }
 
     pub(super) fn restore_root(&mut self) {
-        let retired = {
-            let _irq = InterruptGuard::new();
-            self.restore_mapping()
-        };
-        drop(retired);
+        drop(self.restore_mapping());
     }
 
-    /// The caller keeps interrupts masked through CPU-local publication.
-    fn restore_mapping(&mut self) -> Option<Arc<IrqSafeSpinLock<AddressSpace>>> {
+    /// CPL0 hardware interrupts cannot observe or replace the dispatch scope.
+    fn restore_mapping(&mut self) -> Option<Arc<SpinLock<AddressSpace>>> {
         let _previous_guard = self._previous_space.as_ref().map(|space| space.lock());
         unsafe {
             crate::memory::vmm::switch_to_root_frame(self.previous_root);
@@ -87,7 +81,6 @@ impl DispatchScope {
 impl Drop for DispatchScope {
     fn drop(&mut self) {
         let retired = {
-            let _irq = InterruptGuard::new();
             let retired = self.restore_mapping();
             crate::cpu::runtime().current_pid.store(self.previous_pid, Ordering::SeqCst);
             unsafe {
@@ -109,12 +102,12 @@ pub(super) struct DispatchFrame {
     fs_base: u64,
     stack: Arc<KernelStack>,
     fpu: Arc<FpuState>,
-    address_space: Arc<IrqSafeSpinLock<AddressSpace>>,
+    address_space: Arc<SpinLock<AddressSpace>>,
 }
 impl DispatchFrame {
     fn new(
         process: &mut Process,
-        address_space: &Arc<IrqSafeSpinLock<AddressSpace>>,
+        address_space: &Arc<SpinLock<AddressSpace>>,
     ) -> Result<Self, ProcessError> {
         if process.is_kernel || process.context.rip == 0 || process.context.rsp == 0 {
             return Err(ProcessError::InvalidUserContext);
@@ -167,7 +160,6 @@ impl DispatchFrame {
 }
 
 pub(super) fn prepare(pid: ProcessId) -> Result<DispatchFrame, ProcessError> {
-    let _irq = InterruptGuard::new();
     let owner = owner_of(pid).ok_or(ProcessError::NoSuchProcess)?;
     let address_space = process_address_space(owner)?;
     with_task_record(pid, |process, record| {
@@ -220,8 +212,7 @@ pub fn run_dispatch_pin_smoke() -> bool {
             }
         }
         // Exercise the real root-switch/drop path on an error return, without
-        // entering synthetic user code. IRQ masking hides the temporary PID.
-        let _irq = InterruptGuard::new();
+        // entering synthetic user code.
         let previous_root = unsafe { crate::memory::vmm::active_root_frame() };
         let previous_pid = crate::cpu::runtime().current_pid.load(Ordering::SeqCst);
         let previous_space_pointer=crate::cpu::runtime().active_space.load(Ordering::Acquire);
@@ -230,7 +221,7 @@ pub fn run_dispatch_pin_smoke() -> bool {
             page:usize,
             weak_stack: &alloc::sync::Weak<KernelStack>,
             weak_fpu: &alloc::sync::Weak<FpuState>,
-            weak_space: &alloc::sync::Weak<IrqSafeSpinLock<AddressSpace>>,
+            weak_space: &alloc::sync::Weak<SpinLock<AddressSpace>>,
         ) -> Result<(), ProcessError> {
             let mut scope = DispatchScope::new()?;
             unsafe {
@@ -276,11 +267,10 @@ pub fn run_dispatch_pin_smoke() -> bool {
 }
 
 /// The CPU-bound dispatch scope owns this Arc until root/pointer restoration.
-/// IRQ masking makes selection/refcount acquisition indivisible on this CPU;
-/// no task lookup is needed, so user copy can run inside an owner task scope.
-pub(crate) fn active_address_space_pin()->Option<Arc<IrqSafeSpinLock<AddressSpace>>> {
-    let _irq=InterruptGuard::new();
-    let ptr=crate::cpu::runtime().active_space.load(Ordering::Acquire) as *const IrqSafeSpinLock<AddressSpace>;
+/// Only the running CPU accesses this pointer and CPL0 IRQs never dispatch.
+/// User copy can therefore pin it without reentering an owner task lock.
+pub(crate) fn active_address_space_pin()->Option<Arc<SpinLock<AddressSpace>>> {
+    let ptr=crate::cpu::runtime().active_space.load(Ordering::Acquire) as *const SpinLock<AddressSpace>;
     if ptr.is_null() {return None;}
     unsafe {Arc::increment_strong_count(ptr);Some(Arc::from_raw(ptr))}
 }

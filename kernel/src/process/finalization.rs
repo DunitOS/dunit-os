@@ -34,7 +34,6 @@ fn begin_inner(
 ) -> Result<(), ProcessError> {
     let from = {
         let task = registry::task(exit.pid)?;
-        let _irq = InterruptGuard::new();
         let mut process = task.lock();
         let mut records = process_table();
         let index = process_record_index(&records, exit.pid).ok_or(ProcessError::NoSuchProcess)?;

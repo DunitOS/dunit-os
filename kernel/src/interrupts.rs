@@ -4,8 +4,14 @@ const TICK_WORK: u8 = 1;
 const NETWORK_WORK: u8 = 2;
 static DEFERRED: AtomicU8 = AtomicU8::new(0);
 
-pub(crate) fn defer_network_readiness() {
+pub(crate) fn defer_network_irq() {
     DEFERRED.fetch_or(NETWORK_WORK, Ordering::Release);
+}
+
+pub(crate) fn has_deferred_work() -> bool {
+    // The PIC wakes the BSP. AP idle CPUs are notified only when draining
+    // this work actually enqueues a runnable task.
+    crate::cpu::index() == 0 && DEFERRED.load(Ordering::Acquire) != 0
 }
 
 /// Run task wakeups from an interruptible kernel boundary. An IRQ that
@@ -13,10 +19,11 @@ pub(crate) fn defer_network_readiness() {
 pub(crate) fn service_deferred() {
     let work = DEFERRED.swap(0, Ordering::AcqRel);
     if work & TICK_WORK != 0 {
+        crate::drivers::usb::xhci::poll();
         crate::process::wake_expired_waiters();
     }
     if work & NETWORK_WORK != 0 {
-        crate::process::wake_poll_waiters();
+        crate::drivers::net::service_irqs();
     }
 }
 
@@ -58,7 +65,6 @@ pub fn handle_timer() {
     }
 
     crate::clock::on_tick();
-    crate::drivers::usb::xhci::poll();
     DEFERRED.fetch_or(TICK_WORK, Ordering::Release);
 }
 
@@ -254,9 +260,7 @@ pub fn handle_page_fault(frame: &InterruptFrame) {
         // CR2 and the user register/FPU image are already saved. File-backed
         // faults can enter VFS, so let hardware interrupts run during fill.
         crate::sync::enable_interrupts();
-        let resolved = crate::process::try_handle_page_fault(cr2, frame.err_code);
-        crate::sync::disable_interrupts();
-        if resolved {
+        if crate::process::try_handle_page_fault(cr2, frame.err_code) {
             return;
         }
         let si_code = if (frame.err_code & 1) != 0 {
