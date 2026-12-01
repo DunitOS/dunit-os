@@ -5,11 +5,8 @@
 //!
 //! Spawned by `gui_terminal` through `pty_spawn`, so fd 0/1/2 are routed to the
 //! pty rings (not the console). It runs a full line editor over the raw byte
-//! stream the terminal forwards, and dispatches a command set that MIRRORS the
-//! kernel text-mode shell (`kernel/src/shell.rs`) in syntax and output — the
-//! same `ls / cd / pwd / mkdir / touch / cat / rm / tree / echo(>,>>)` FS verbs
-//! and the same `uname / whoami / date / uptime / free / ps` system verbs — so
-//! the GUI terminal behaves "just like a clean terminal". The FS verbs go
+//! stream the terminal forwards, and supports the filesystem and system
+//! commands of the kernel text-mode shell (`kernel/src/shell.rs`). The FS verbs go
 //! through the SDK filesystem APIs (resolved against this process's
 //! cwd by the kernel); the system verbs read the read-only counters exposed by
 //! `get_system_stats` (syscall 26). No kernel-internal APIs, no hardcoded
@@ -181,7 +178,7 @@ fn run_external(line: &str) {
     let words = match command_line::words(line) {
         Ok(words) if !words.is_empty() => words,
         Ok(_) => {
-            out("exec: missing operand\n");
+            out("exec: missing operand. Usage: exec program [arguments...]\n");
             return;
         }
         Err(error) => {
@@ -242,20 +239,31 @@ fn cmd_echo(rest: &str) {
 
 fn cmd_ls(rest: &str) {
     let path = if rest.is_empty() { "." } else { rest };
-    let entries = match fs::read_dir(path) {
+    let mut entries = match fs::read_dir(path) {
         Ok(entries) => entries,
         Err(error) => {
             out(&format!("ls: {}: {}\n", path, error));
             return;
         }
     };
-    for (i, entry) in entries.iter().enumerate() {
-        if i > 0 {
-            out("  ");
+    entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    let mut listing = String::new();
+    for entry in entries {
+        for ch in entry.name.chars() {
+            if ch.is_control() {
+                listing.extend(ch.escape_default());
+            } else {
+                listing.push(ch);
+            }
         }
-        out(&entry.name);
+        if entry.file_type == fs::FileType::Directory {
+            listing.push('/');
+        }
+        listing.push('\n');
     }
-    out("\n");
+    if !listing.is_empty() {
+        out(&listing);
+    }
 }
 
 fn cmd_cd(rest: &str) {

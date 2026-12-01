@@ -9,6 +9,7 @@ use dunit::{
     args::args,
     cert, env, errno, fs,
     http::{Client, Limits},
+    io::{self, Write},
     net::{query_routes, query_status, resolve_addrs_timeout, IcmpSocket, IpAddr, NetGrant, SocketAddr, TcpStream},
     time::{Duration, Instant},
     Error, Result,
@@ -279,10 +280,7 @@ fn cmd_capture(limit: usize) -> Result<()> {
     Ok(())
 }
 
-#[dunit::main]
-fn main() -> Result<()> {
-    let argv: Vec<String> = args()?;
-    let cmd = argv.get(1).map(String::as_str).unwrap_or("help");
+fn run(cmd: &str, argv: &[String]) -> Result<()> {
     match cmd {
         "status" => cmd_status(),
         "route" => cmd_route(),
@@ -324,4 +322,28 @@ fn main() -> Result<()> {
         }
         _ => dunit::println!("usage: dnet <status|route|ping [-c N] host|dns host|connect host [port]|capture [-c N]|validate path>"),
     }
+}
+
+#[dunit::main]
+fn main() -> Result<()> {
+    let argv: Vec<String> = args()?;
+    let cmd = argv.get(1).map(String::as_str).unwrap_or("help");
+    if let Err(error) = run(cmd, &argv) {
+        let context = if matches!(error.0, errno::EACCES | errno::EPERM) {
+            match cmd {
+                "ping" | "status" | "route" | "dns" | "connect" => Some("network permission denied"),
+                "capture" => Some("raw network permission denied"),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let mut stderr = io::stderr();
+        let _ = match context {
+            Some(context) => writeln!(stderr, "dnet {cmd}: {context} ({error})"),
+            None => writeln!(stderr, "dnet {cmd}: {error}"),
+        };
+        dunit::process::exit(1);
+    }
+    Ok(())
 }

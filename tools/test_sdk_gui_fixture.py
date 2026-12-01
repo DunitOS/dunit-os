@@ -182,6 +182,16 @@ def main(fixture=None):
             command[command.index('--cmd-timeout')+1]='1500'
         status = subprocess.run(command, cwd=ROOT).returncode
         run_dir = args.run_dir or ROOT / "build"
+        if not status and fixture == 'console' and args.markers_file is None:
+            serial = (run_dir / 'qemu-serial.full.log').read_text(errors='replace')
+            listing = serial.partition('[STDOUT] dsh /app $ ls\n')[2]
+            lines = listing.partition('[STDOUT] dsh /app $ exec\n')[0].splitlines()
+            expected = ['[STDOUT] console command', '[STDOUT] gui_terminal', '[STDOUT] musl_fileops']
+            displayed = [line for previous, line in zip(lines, lines[1:])
+                         if previous == '[STDOUT] [term] ' and line in expected]
+            if displayed != expected:
+                print(f'Expected separate, sorted terminal listing entries, saw {displayed}')
+                status = 1
         if not status and fixture == 'component':
             serial = (run_dir / 'qemu-serial.full.log').read_text(errors='replace')
             frames = re.findall(
