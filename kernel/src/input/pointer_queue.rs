@@ -5,10 +5,14 @@ pub const CAPACITY: usize = 64;
 struct Entry {
     event: PointerEventWithMotion,
     edge: bool,
+    #[cfg(feature = "boot-smoke-tests")]
+    queued_at: u64,
 }
 const EMPTY: Entry = Entry {
     event: PointerEventWithMotion::EMPTY,
     edge: false,
+    #[cfg(feature = "boot-smoke-tests")]
+    queued_at: 0,
 };
 pub struct PointerQueue {
     entries: [Entry; CAPACITY],
@@ -100,12 +104,19 @@ impl PointerQueue {
             }
         }
         if self.len == CAPACITY {
+            #[cfg(feature = "boot-smoke-tests")]
+            crate::process::pipeline_profile::POINTER.dropped();
             self.head = (self.head + 1) % CAPACITY;
             self.len -= 1;
             // Cancel capture BEFORE interpreting the first retained transition.
             self.entries[self.head].event.event.flags |= LOST_BEFORE;
         }
-        self.entries[(self.head + self.len) % CAPACITY] = Entry { event, edge };
+        self.entries[(self.head + self.len) % CAPACITY] = Entry {
+            event,
+            edge,
+            #[cfg(feature = "boot-smoke-tests")]
+            queued_at: crate::process::pipeline_profile::POINTER.pushed(self.len + 1),
+        };
         self.len += 1;
     }
     pub fn peek(&self) -> Option<PointerEventWithMotion> {
@@ -117,6 +128,8 @@ impl PointerQueue {
     }
     pub fn pop(&mut self) -> Option<PointerEventWithMotion> {
         let e = self.peek()?;
+        #[cfg(feature = "boot-smoke-tests")]
+        crate::process::pipeline_profile::POINTER.popped(self.entries[self.head].queued_at);
         self.head = (self.head + 1) % CAPACITY;
         self.len -= 1;
         Some(e)

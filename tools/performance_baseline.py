@@ -11,6 +11,7 @@ import statistics
 import subprocess
 import sys
 from dunit_cli import ROOT
+from scheduler_profile_report import wake_percentile
 from sdk_latency_report import parse_phases
 
 
@@ -24,7 +25,7 @@ def replace(value, old, new):
     return value
 
 
-def contract():
+def contract(pipeline=False):
     d = json.loads((ROOT / "tools/sdk_latency_markers.json").read_text())
     actions = d["run"]["command_actions"]["exec /app/gui_server"]
     blocks = {}
@@ -62,6 +63,10 @@ def contract():
         {"marker": "[USER-FAULT]", "after": "[PERF-CORE] start"},
         "tcc: error",
     ]
+    if pipeline:
+        d["run"]["pipeline_profile"] = True
+        d["required"] += [f"[PIPELINE] queue={name}" for name in ("keyboard", "pointer", "ipc")]
+        d["required"] += ["[PIPELINE] begin OK", "[PIPELINE] report OK", "[PERF-SERVER] seq=0"]
     return d
 
 
@@ -76,6 +81,43 @@ def stats(values):
         "max": max(values),
         "raw": values,
         "tails": "empirical nearest rank; five trials do not establish an event-latency SLA",
+    }
+
+
+def pipeline_stats(serial, cpus):
+    queues = {}
+    for name, depth, overflow, total, maximum, bins in re.findall(
+        r"\[PIPELINE\] queue=(\w+) depth_max=(\d+) overflow=(\d+) "
+        r"total_ns=(\d+) max_ns=(\d+) bins=([\d,]+)", serial
+    ):
+        values = [int(value) for value in bins.split(",")]
+        if len(values) != 21 or not sum(values) or name in queues:
+            raise ValueError(f"invalid {name} queue histogram")
+        queues[name] = {
+            "samples": sum(values), "peak": int(depth), "overflow": int(overflow),
+            "total_ns": int(total), "max_ns": int(maximum),
+            "p95": wake_percentile(values, 95), "p99": wake_percentile(values, 99),
+            "bins": values,
+        }
+    wake_bins = {}
+    for cpu, bins in re.findall(r"\[SCHED-PROFILE\] cpu=(\d+).* wake_bins=([\d,]+)", serial):
+        values = [int(value) for value in bins.split(",")]
+        if len(values) != 21 or int(cpu) in wake_bins:
+            raise ValueError(f"invalid CPU {cpu} wake histogram")
+        wake_bins[int(cpu)] = values
+    if set(queues) != {"keyboard", "pointer", "ipc"} or set(wake_bins) != set(range(cpus)):
+        raise ValueError("incomplete input and scheduling profiles")
+    wakes = [sum(values) for values in zip(*wake_bins.values(), strict=True)]
+    server = [
+        {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", line)}
+        for line in re.findall(r"\[PERF-SERVER\] (.+)", serial)
+    ]
+    if not sum(wakes) or not server or any(row["clock_failures"] for row in server):
+        raise ValueError("missing wake samples or compositor timings")
+    return {
+        "queues": queues, "wake_samples": sum(wakes), "wake_bins": wakes,
+        "wake_p95": wake_percentile(wakes, 95), "wake_p99": wake_percentile(wakes, 99),
+        "compositor_intervals": server,
     }
 
 
@@ -148,6 +190,12 @@ def report(folder):
         ],
         "interpretation": "UI times include injection and polling; core times are PIT elapsed, not CPU time. Thread counts are not kernel online CPUs.",
     }
+    serial_text = serial.read_text()
+    if "[PIPELINE] begin OK" in serial_text:
+        if "[PIPELINE] report OK" not in serial_text:
+            raise ValueError("unfinished pipeline profile")
+        result["pipeline"] = pipeline_stats(serial_text, metadata["guest"]["dispatch_cpus"])
+        result["unmeasured"].remove("kernel pointer queue occupancy")
     (folder / "baseline.json").write_text(json.dumps(result, indent=2) + "\n")
     return result
 
@@ -159,12 +207,13 @@ def main():
     parser.add_argument("--cpus", type=int, default=1)
     parser.add_argument("--report-only", action="store_true")
     parser.add_argument("--reuse-image", action="store_true")
+    parser.add_argument("--pipeline", action="store_true")
     args = parser.parse_args()
     folder = args.output.resolve()
     folder.mkdir(parents=True, exist_ok=True)
     if not args.report_only:
         manifest = folder / "markers.json"
-        manifest.write_text(json.dumps(contract(), indent=2) + "\n")
+        manifest.write_text(json.dumps(contract(args.pipeline), indent=2) + "\n")
         command = [
             sys.executable,
             str(ROOT / "tools/test_sdk_gui_fixture.py"),

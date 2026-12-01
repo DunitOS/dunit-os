@@ -2648,6 +2648,8 @@ fn sys_debug_log(code: u64) -> i64 {
         #[cfg(feature = "boot-smoke-tests")]
         8 => crate::process::scheduler_profile::report(),
         #[cfg(feature = "boot-smoke-tests")]
+        9 => crate::process::scheduler_profile::begin_pipeline(),
+        #[cfg(feature = "boot-smoke-tests")]
         1 => {
             syscall_log!("[SYSCALL-TEST] userspace syscall OK\r\n");
             SYSCALL_SMOKE_OK.store(true, Ordering::SeqCst);

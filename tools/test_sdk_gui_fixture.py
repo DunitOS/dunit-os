@@ -103,14 +103,22 @@ def main(fixture=None):
                             + json.dumps(str(ROOT / "userspace/dwm_settings"))
                             + " }\n"
                         )
+                source_text = TEST_ATTRIBUTES + (ROOT / f"tools/fixtures/{source}.rs").read_text()
+                if fixture == "latency":
+                    with (app_folder / "Cargo.toml").open("a") as manifest_file:
+                        manifest_file.write(
+                            "libdunit = { path = "
+                            + json.dumps(str(ROOT / "userspace/libdunit"))
+                            + " }\n"
+                        )
+                    pipeline = contract.get("run", {}).get("pipeline_profile", False)
+                    source_text += f"\nconst PIPELINE_PROFILE: bool = {str(pipeline).lower()};\n"
                 if contract.get("run", {}).get("fixture_release_profile") == "size":
                     with (app_folder / "Cargo.toml").open("a") as f:
                         f.write(
                             '\n[profile.release]\nlto = "fat"\nopt-level = "z"\ncodegen-units = 1\n'
                         )
-                (app_folder / "src/main.rs").write_text(
-                    TEST_ATTRIBUTES + (ROOT / f"tools/fixtures/{source}.rs").read_text()
-                )
+                (app_folder / "src/main.rs").write_text(source_text)
                 manifest, package, app = project(app_folder)
                 artifact = build(manifest, package, app)
                 executable = overlay / "app" / app.binary

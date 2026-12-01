@@ -13,8 +13,9 @@ use core::sync::atomic::{
 const NOT_STARTED: u8 = 0;
 const ACTIVE: u8 = 1;
 const FINISHED: u8 = 2;
+const PIPELINE_ACTIVE: u8 = 3;
 const QUEUE_SAMPLE_PERIOD: u64 = 16;
-const WAKE_BUCKETS: usize = 21;
+pub(super) const LATENCY_BUCKETS: usize = 21;
 
 static SESSION: AtomicU8 = AtomicU8::new(NOT_STARTED);
 
@@ -37,7 +38,7 @@ struct Sample {
     hold_max_tsc: u64,
     depth_max: usize,
     wake_max_ns: u64,
-    wake: [u64; WAKE_BUCKETS],
+    wake: [u64; LATENCY_BUCKETS],
 }
 
 impl Sample {
@@ -54,7 +55,7 @@ impl Sample {
             hold_max_tsc: 0,
             depth_max: 0,
             wake_max_ns: 0,
-            wake: [0; WAKE_BUCKETS],
+            wake: [0; LATENCY_BUCKETS],
         }
     }
 }
@@ -73,7 +74,17 @@ static SAMPLES: [CpuSample; cpu::CPU_CAPACITY] = [const {
 }; cpu::CPU_CAPACITY];
 
 pub(super) fn active() -> bool {
-    SESSION.load(Acquire) == ACTIVE
+    matches!(SESSION.load(Acquire), ACTIVE | PIPELINE_ACTIVE)
+}
+
+pub(super) fn pipeline_active() -> bool {
+    SESSION.load(Acquire) == PIPELINE_ACTIVE
+}
+
+// Bucket 0 is below 1 us. Each subsequent bucket doubles the bound.
+pub(super) fn latency_bucket(ns: u64) -> usize {
+    let bucket = (u64::BITS - (ns / 1_000).leading_zeros()) as usize;
+    bucket.min(LATENCY_BUCKETS - 1)
 }
 
 pub(super) fn stamp() -> Option<u64> {
@@ -143,10 +154,7 @@ impl RunSample {
             counters.migrations += u64::from(self.task.last_cpu.is_some_and(|last| last != cpu_id));
             counters.hal_tsc += finished.saturating_sub(self.started);
             if let Some(latency) = self.wake_ns {
-                // Bucket 0 is below 1 us. Subsequent buckets double, with
-                // the last bucket collecting all larger observations.
-                let bucket = (u64::BITS - (latency / 1000).leading_zeros()) as usize;
-                counters.wake[bucket.min(WAKE_BUCKETS - 1)] += 1;
+                counters.wake[latency_bucket(latency)] += 1;
                 counters.wake_max_ns = counters.wake_max_ns.max(latency);
             }
         }
@@ -154,21 +162,30 @@ impl RunSample {
 }
 
 pub(crate) fn begin() -> i64 {
+    begin_session(ACTIVE)
+}
+
+pub(crate) fn begin_pipeline() -> i64 {
+    begin_session(PIPELINE_ACTIVE)
+}
+
+fn begin_session(mode: u8) -> i64 {
     if !clock::is_high_resolution() {
         return EOPNOTSUPP;
     }
-    match SESSION.compare_exchange(NOT_STARTED, ACTIVE, AcqRel, Acquire) {
+    match SESSION.compare_exchange(NOT_STARTED, mode, AcqRel, Acquire) {
         Ok(_) => 0,
         Err(_) => EAGAIN,
     }
 }
 
 pub(crate) fn report() -> i64 {
-    if SESSION
-        .compare_exchange(ACTIVE, FINISHED, AcqRel, Acquire)
-        .is_err()
-    {
-        return EAGAIN;
+    match SESSION.fetch_update(AcqRel, Acquire, |state| {
+        matches!(state, ACTIVE | PIPELINE_ACTIVE).then_some(FINISHED)
+    }) {
+        Ok(PIPELINE_ACTIVE) => super::pipeline_profile::report(),
+        Ok(_) => {}
+        Err(_) => return EAGAIN,
     }
     for (index, cpu) in SAMPLES.iter().enumerate() {
         let sample = *cpu.counters.lock();

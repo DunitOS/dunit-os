@@ -17,6 +17,8 @@ pub mod scheduler;
 use lifecycle::runnable_preference;
 #[cfg(feature = "boot-smoke-tests")]
 pub(crate) mod scheduler_profile;
+#[cfg(feature = "boot-smoke-tests")]
+pub(crate) mod pipeline_profile;
 mod transitions;
 mod syscall_boundary;
 pub(crate) use syscall_boundary::reschedule_user_interrupt;

@@ -15,6 +15,8 @@ impl Scancode {
 }
 pub struct ScancodeQueue {
     buffer: [Scancode; CAPACITY],
+    #[cfg(feature = "boot-smoke-tests")]
+    queued_at: [u64; CAPACITY],
     read: usize,
     write: usize,
     held_modifiers: u8,
@@ -24,6 +26,8 @@ impl ScancodeQueue {
     pub const fn new() -> Self {
         Self {
             buffer: [Scancode::EMPTY; CAPACITY],
+            #[cfg(feature = "boot-smoke-tests")]
+            queued_at: [0; CAPACITY],
             read: 0,
             write: 0,
             held_modifiers: 0,
@@ -61,12 +65,20 @@ impl ScancodeQueue {
         }
         let next = (self.write + 1) % CAPACITY;
         if next != self.read {
+            #[cfg(feature = "boot-smoke-tests")]
+            {
+                let depth = (CAPACITY + next - self.read) % CAPACITY;
+                self.queued_at[self.write] = crate::process::pipeline_profile::KEYBOARD.pushed(depth);
+            }
             self.buffer[self.write] = Scancode {
                 raw,
                 modifiers: self.modifiers(),
                 extended,
             };
             self.write = next;
+        } else {
+            #[cfg(feature = "boot-smoke-tests")]
+            crate::process::pipeline_profile::KEYBOARD.dropped();
         }
     }
     pub fn pop(&mut self) -> Option<Scancode> {
@@ -74,6 +86,8 @@ impl ScancodeQueue {
             return None;
         }
         let event = self.buffer[self.read];
+        #[cfg(feature = "boot-smoke-tests")]
+        crate::process::pipeline_profile::KEYBOARD.popped(self.queued_at[self.read]);
         self.read = (self.read + 1) % CAPACITY;
         Some(event)
     }

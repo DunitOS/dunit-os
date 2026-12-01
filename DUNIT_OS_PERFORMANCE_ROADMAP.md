@@ -296,8 +296,8 @@ profile passed. See [OP5 verification](docs/performance/scheduler-profile.md).
 - [x] Wake an idle desktop frame for a visible window's accepted commit once the last
   presenting frame's interval has elapsed. Retain FrameDone after composition
   and record [the TCG comparison](docs/performance/idle-commit-wake-2026-11-21.json).
-- [ ] Measure queue→scheduling→IPC→client update/render→commit/composition,
-  queue depth and burst recovery.
+- [x] Measure queue→scheduling→IPC→client update/render→commit/composition,
+  queue depth and burst recovery. [KVM pipeline profile](docs/performance/op6.md).
 - [ ] Remove unnecessary wakes/copies/syscalls and batch bounded updates while
   preserving key/button ordering, wheel detents, LOST_BEFORE recovery, cursor
   modes and transfers.

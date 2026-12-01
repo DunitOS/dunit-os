@@ -76,6 +76,8 @@ pub fn release_transferred_fds(fds: Vec<TransferredFd>) {
 #[derive(Clone)]
 pub struct Message {
     sequence: u64,
+    #[cfg(feature = "boot-smoke-tests")]
+    queued_at: u64,
     pub sender: ProcessId,
     pub attachment: u32,
     pub fd_attachments: Vec<TransferredFd>,
@@ -88,6 +90,8 @@ impl Message {
     pub fn new(sender: ProcessId, msg_type: MessageType) -> Self {
         Self {
             sequence: 0,
+            #[cfg(feature = "boot-smoke-tests")]
+            queued_at: 0,
             sender,
             attachment: 0,
             fd_attachments: Vec::new(),
@@ -200,6 +204,8 @@ impl IpcManager {
             .entry(target)
             .or_insert_with(VecDeque::new);
         if queue.len() >= MAX_QUEUE_MESSAGES {
+            #[cfg(feature = "boot-smoke-tests")]
+            crate::process::pipeline_profile::IPC.dropped();
             return Err(IpcError::QueueFull);
         }
         self.next_message_sequence = self
@@ -207,17 +213,16 @@ impl IpcManager {
             .checked_add(1)
             .expect("IPC sequence exhausted");
         msg.sequence = self.next_message_sequence;
+        #[cfg(feature = "boot-smoke-tests")]
+        {
+            msg.queued_at = crate::process::pipeline_profile::IPC.pushed(queue.len() + 1);
+        }
         queue.push_back(msg);
         Ok(())
     }
 
     pub fn receive_message(&mut self, pid: ProcessId) -> Option<Message> {
-        let queue = self.message_queues.get_mut(&pid)?;
-        if queue.is_empty() {
-            None
-        } else {
-            queue.pop_front()
-        }
+        take_message(self.message_queues.get_mut(&pid)?)
     }
 
     pub fn has_messages(&self, pid: ProcessId) -> bool {
@@ -243,6 +248,13 @@ impl IpcManager {
             max_queue_messages: MAX_QUEUE_MESSAGES as u64,
         }
     }
+}
+
+fn take_message(queue: &mut VecDeque<Message>) -> Option<Message> {
+    let message = queue.pop_front()?;
+    #[cfg(feature = "boot-smoke-tests")]
+    crate::process::pipeline_profile::IPC.popped(message.queued_at);
+    Some(message)
 }
 
 // Registry ownership is bounded by an actual guard; no static mutable reference.
@@ -338,7 +350,7 @@ pub fn recv_bytes_with_sender(
     if out.len() < len {
         return Err(IpcError::MessageTooLarge);
     }
-    let message = queue.pop_front().expect("checked nonempty queue");
+    let message = take_message(queue).expect("checked nonempty queue");
     out[..len].copy_from_slice(&message.data[..len]);
     Ok((message.sender, len))
 }
@@ -451,7 +463,7 @@ pub(crate) fn commit_attached<E>(
     {
         return Err(IpcError::NoMessage);
     }
-    Ok(publish().map(|()| queue.pop_front().expect("verified IPC head")))
+    Ok(publish().map(|()| take_message(queue).expect("verified IPC head")))
 }
 
 #[cfg(feature = "boot-smoke-tests")]

@@ -191,6 +191,10 @@ fn main() -> dunit::Result<()> {
         },
     )?;
     ui.enable_metrics(true);
+    if PIPELINE_PROFILE {
+        assert_eq!(libdunit::debug_log(9), 0);
+        dunit::println!("[PIPELINE] begin OK")?;
+    }
     marker("ready")?;
     let mut label = String::new();
     let mut recording = false;
@@ -315,6 +319,10 @@ fn main() -> dunit::Result<()> {
         }
     }
     ui.close()?;
+    if PIPELINE_PROFILE {
+        assert_eq!(libdunit::debug_log(8), 0);
+        dunit::println!("[PIPELINE] report OK")?;
+    }
     marker("ok")?;
     Ok(())
 }
