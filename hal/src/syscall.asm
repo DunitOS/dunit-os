@@ -6,6 +6,25 @@ extern syscall_handler
 extern syscall_return_boundary
 extern syscall_pending_reschedule
 
+%ifdef SYSCALL_IRQ_PROBE
+extern syscall_irq_probe_counter
+extern syscall_irq_probe_number
+
+; Call while the resumed RAX is saved. Use the current entry marker to
+; recognize measured syscalls even after updating the start counter.
+%macro record_irq_return 0
+    cmp qword [gs:CPU_SYSCALL_IRQ_ENTRY], 0
+    je %%done
+    mov rax, [rel syscall_irq_probe_counter]
+    mov rax, [rax]
+    sub rax, [gs:CPU_SYSCALL_IRQ_START]
+    mov [gs:CPU_SYSCALL_IRQ_LAST_RETURN], rax
+    mov rax, [gs:CPU_SYSCALL_IRQ_ENTRY]
+    mov [gs:CPU_SYSCALL_IRQ_LAST_ENTRY], rax
+%%done:
+%endmacro
+%endif
+
 %define USER_CODE_SELECTOR 0x1B
 %define USER_DATA_SELECTOR 0x23
 
@@ -18,8 +37,20 @@ syscall_entry:
     ; the kernel has installed one, otherwise fall back to a private bootstrap
     ; syscall stack. Entry scratch and selected/escape stacks are CPU-local;
     ; this mechanism does not itself enable parallel task dispatch.
-    mov [gs:CPU_SYSCALL_USER_RSP], rsp
     mov [gs:CPU_SYSCALL_SAVED_RAX], rax
+%ifdef SYSCALL_IRQ_PROBE
+    mov qword [gs:CPU_SYSCALL_IRQ_ENTRY], 0
+    mov qword [gs:CPU_SYSCALL_IRQ_START], 0
+    cmp rax, [rel syscall_irq_probe_number]
+    jne .entry_started
+    mov rax, [rel syscall_irq_probe_counter]
+    test rax, rax
+    jz .entry_started
+    mov rax, [rax]
+    mov [gs:CPU_SYSCALL_IRQ_START], rax
+.entry_started:
+%endif
+    mov [gs:CPU_SYSCALL_USER_RSP], rsp
     mov [gs:CPU_SYSCALL_SAVED_RBX], rbx
     mov [gs:CPU_SYSCALL_SAVED_RCX], rcx
     mov [gs:CPU_SYSCALL_SAVED_RDX], rdx
@@ -75,6 +106,15 @@ syscall_entry:
 
     ; All entry scratch, user FPU state and the private kernel stack are ready.
     ; IRQ handlers may observe progress but never escape a CPL0 frame.
+%ifdef SYSCALL_IRQ_PROBE
+    cmp qword [gs:CPU_SYSCALL_IRQ_START], 0
+    je .entry_sampled
+    mov rax, [rel syscall_irq_probe_counter]
+    mov rax, [rax]
+    sub rax, [gs:CPU_SYSCALL_IRQ_START]
+    mov [gs:CPU_SYSCALL_IRQ_ENTRY], rax
+.entry_sampled:
+%endif
     sti
     call syscall_handler
     mov [rsp + 8], rax
@@ -90,6 +130,14 @@ syscall_entry:
     call syscall_return_boundary
     cli
     mov [rsp + 8], rax
+%ifdef SYSCALL_IRQ_PROBE
+    cmp qword [gs:CPU_SYSCALL_IRQ_ENTRY], 0
+    je .return_started
+    mov rax, [rel syscall_irq_probe_counter]
+    mov rax, [rax]
+    mov [gs:CPU_SYSCALL_IRQ_START], rax
+.return_started:
+%endif
     ; This final boundary only reads CPU-local state. An IRQ that becomes
     ; pending from here on is delivered after IRET or the HAL handback.
     call syscall_pending_reschedule
@@ -120,6 +168,11 @@ syscall_entry:
     pop r12
     pop rbp
     pop rbx
+%ifdef SYSCALL_IRQ_PROBE
+    push rax
+    record_irq_return
+    pop rax
+%endif
     sti
     ret
 
@@ -138,9 +191,23 @@ syscall_entry:
     jz .fpu_restored
     fxrstor [rax]
 .fpu_restored:
+%ifdef SYSCALL_IRQ_PROBE
+    record_irq_return
+%endif
     pop rax
     swapgs
     iretq
+
+%ifdef SYSCALL_IRQ_PROBE
+global hal_take_syscall_irq_sample
+hal_take_syscall_irq_sample:
+    mov rax, [gs:CPU_SYSCALL_IRQ_LAST_ENTRY]
+    mov [rdi], rax
+    mov rax, [gs:CPU_SYSCALL_IRQ_LAST_RETURN]
+    mov [rdi + 8], rax
+    mov qword [gs:CPU_SYSCALL_IRQ_LAST_RETURN], 0
+    ret
+%endif
 
 global set_user_fpu_state
 set_user_fpu_state:

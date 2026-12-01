@@ -62,3 +62,17 @@ All 2,160 staging chunks observed IF enabled after the mapping pin ended and
 11 PIT interrupts arrived during presentation. The same run verified cursor
 commands, shared scanout fences, slot eviction and reattachment. This single
 scene establishes an observed maximum for the sampled path.
+
+The smoke build also samples a real `FbPresent` at the HAL boundary with the
+validated HPET counter. The entry sample begins after `SWAPGS` and the initial
+RAX save and ends just before `STI`. The return sample starts after `CLI` on the
+last pass through the CPU-local reschedule check. The normal return samples
+after FPU restore and before `POP RAX`, `SWAPGS` and `IRETQ`. The escape path
+samples before its final `STI; RET`. These samples include the instrumentation
+between counter reads and reflect the guest-observed timing of these spans.
+
+The 4-vCPU KVM scanout suite observed 11,580 ns at entry and 6,690 ns on the
+final return. The first full frame recorded 8,373 Rust guards with a maximum
+of 26,130 ns, 2,160 of 2,160 interruptible chunk boundaries and 11 delivered
+PIT interrupts. The suite exited successfully and reclaimed the final DMA
+backing after the scanout lease ended.

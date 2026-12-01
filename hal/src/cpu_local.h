@@ -28,8 +28,12 @@ typedef struct {
     uint64_t syscall_saved_r13;
     uint64_t syscall_saved_r14;
     uint64_t syscall_saved_r15;
+    uint64_t syscall_irq_start;
+    uint64_t syscall_irq_entry;
+    uint64_t syscall_irq_last_entry;
+    uint64_t syscall_irq_last_return;
 } __attribute__((aligned(64))) hal_cpu_local_t;
-_Static_assert(sizeof(hal_cpu_local_t)==192,"CPU stride");
+_Static_assert(sizeof(hal_cpu_local_t)==256,"CPU stride");
 _Static_assert(offsetof(hal_cpu_local_t,self_ptr)==0,"CPU self_ptr");
 _Static_assert(offsetof(hal_cpu_local_t,index)==8,"CPU index");
 _Static_assert(offsetof(hal_cpu_local_t,bootstrap_stack_top)==16,"CPU bootstrap_stack_top");
@@ -53,6 +57,10 @@ _Static_assert(offsetof(hal_cpu_local_t,syscall_saved_r12)==152,"CPU syscall_sav
 _Static_assert(offsetof(hal_cpu_local_t,syscall_saved_r13)==160,"CPU syscall_saved_r13");
 _Static_assert(offsetof(hal_cpu_local_t,syscall_saved_r14)==168,"CPU syscall_saved_r14");
 _Static_assert(offsetof(hal_cpu_local_t,syscall_saved_r15)==176,"CPU syscall_saved_r15");
+_Static_assert(offsetof(hal_cpu_local_t,syscall_irq_start)==184,"CPU syscall_irq_start");
+_Static_assert(offsetof(hal_cpu_local_t,syscall_irq_entry)==192,"CPU syscall_irq_entry");
+_Static_assert(offsetof(hal_cpu_local_t,syscall_irq_last_entry)==200,"CPU syscall_irq_last_entry");
+_Static_assert(offsetof(hal_cpu_local_t,syscall_irq_last_return)==208,"CPU syscall_irq_last_return");
 void hal_cpu_local_init(uint64_t index);
 uint64_t hal_cpu_index(void);
 #endif

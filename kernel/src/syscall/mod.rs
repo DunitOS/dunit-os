@@ -8,6 +8,8 @@ mod packet;
 pub(crate) mod net_socket;
 mod pointer_input;
 mod file_cap;
+#[cfg(feature = "boot-smoke-tests")]
+mod irq_probe;
 mod attached_ipc;
 pub(crate) mod wait_set;
 mod terminal_ioctl;
@@ -522,7 +524,10 @@ pub extern "C" fn syscall_handler(
     arg5: u64,
 ) -> i64 {
     #[cfg(feature = "boot-smoke-tests")]
-    crate::hal::assert_kernel_direction_flag();
+    {
+        crate::hal::assert_kernel_direction_flag();
+        irq_probe::report_completed();
+    }
     let syscall = match Syscall::from_u64(syscall_num) {
         Some(s) => s,
         None => {

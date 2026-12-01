@@ -77,8 +77,10 @@ USERSPACE_CARGO_FLAGS = --release --target ../../../userspace/x86_64-unknown-non
 	-Z build-std=core,alloc -Z build-std-features=compiler-builtins-mem -Z json-target-spec
 
 KERNEL_FEATURES =
+SYSCALL_HAL = $(BUILD_DIR)/syscall.o
 ifneq ($(filter limine_test_terminal.conf limine_test_gui.conf,$(notdir $(LIMINE_CONFIG))),)
 KERNEL_FEATURES = --features boot-smoke-tests
+SYSCALL_HAL = $(BUILD_DIR)/syscall-smoke.o
 endif
 # `boot-smoke-tests` is enabled ONLY for the two smoke ISOs above; it switches on
 # the in-kernel smoke assertions. The DWM config that ships as default.toml is NO
@@ -93,7 +95,7 @@ endif
 HAL_OBJS = $(BUILD_DIR)/boot.o $(BUILD_DIR)/boot_main.o $(BUILD_DIR)/limine.o $(BUILD_DIR)/hal.o $(BUILD_DIR)/ports.o \
            $(BUILD_DIR)/gdt.o $(BUILD_DIR)/gdt_asm.o \
            $(BUILD_DIR)/idt.o $(BUILD_DIR)/idt_asm.o $(BUILD_DIR)/interrupts.o \
-           $(BUILD_DIR)/context_switch.o $(BUILD_DIR)/syscall.o \
+           $(BUILD_DIR)/context_switch.o $(SYSCALL_HAL) \
            $(BUILD_DIR)/hal_test.o $(BUILD_DIR)/cpu_local.o $(BUILD_DIR)/mp.o $(BUILD_DIR)/mp_asm.o
 
 CFLAGS = -ffreestanding -fno-stack-protector -fno-pic -mno-red-zone \
@@ -140,6 +142,9 @@ $(BUILD_DIR)/context_switch.o: $(HAL_DIR)/src/context_switch.asm | $(BUILD_DIR)
 
 $(BUILD_DIR)/syscall.o: $(HAL_DIR)/src/syscall.asm $(HAL_DIR)/src/cpu_local.inc | $(BUILD_DIR)
 	$(AS) $(ASFLAGS) $< -o $@
+
+$(BUILD_DIR)/syscall-smoke.o: $(HAL_DIR)/src/syscall.asm $(HAL_DIR)/src/cpu_local.inc | $(BUILD_DIR)
+	$(AS) $(ASFLAGS) -DSYSCALL_IRQ_PROBE $< -o $@
 
 $(BUILD_DIR)/mp.o: $(HAL_DIR)/src/mp.c $(HAL_DIR)/src/mp.h $(HAL_DIR)/src/cpu_local.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@

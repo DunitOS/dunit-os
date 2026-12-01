@@ -35,6 +35,11 @@
       "source": "kernel/src/sync/irq_off_probe.rs"
     },
     {
+      "marker": "[SYSCALL-IRQ] fb_present entry_ns=",
+      "claim": "HPET measured the masked HAL entry and final return for a completed frame present",
+      "source": "hal/src/syscall.asm"
+    },
+    {
       "marker": "[GPU-SCANOUT] shared_flip OK",
       "claim": "zero-copy SharedFrames page-flip with WaitSet fence completion and unpin cleanup succeeded",
       "source": "kernel/src/drivers/display/virtio_gpu.rs"

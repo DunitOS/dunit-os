@@ -10,6 +10,13 @@ struct Hpet {
 }
 static CLOCK: OnceCell<Hpet> = OnceCell::new();
 const COUNTER: usize = 0xf0;
+
+// Published once after validation, before AP startup. The smoke HAL reads
+// this address directly so the masked spans contain no probe calls.
+#[cfg(feature = "boot-smoke-tests")]
+#[no_mangle]
+pub static syscall_irq_probe_counter: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
 unsafe fn read(mapped: usize, offset: usize) -> u64 {
     core::ptr::read_volatile((mapped + offset) as *const u64)
 }
@@ -88,6 +95,8 @@ pub(super) fn init(base_ns: u64) -> bool {
         return false;
     }
     assert!(CLOCK.set(clock).is_ok(), "clock initialized twice");
+    #[cfg(feature = "boot-smoke-tests")]
+    syscall_irq_probe_counter.store(mapped + COUNTER, core::sync::atomic::Ordering::Release);
     true
 }
 pub(super) fn now() -> Option<u64> {
@@ -102,4 +111,9 @@ pub(super) fn resolution_ns() -> Option<u64> {
 
 pub(super) fn counter_to_ns(delta: u64, period_fs: u64) -> u64 {
     (delta as u128 * period_fs as u128 / 1_000_000).min(u64::MAX as u128) as u64
+}
+
+#[cfg(feature = "boot-smoke-tests")]
+pub(crate) fn probe_ticks_to_ns(ticks: u64) -> Option<u64> {
+    Some(counter_to_ns(ticks, CLOCK.get()?.period_fs))
 }

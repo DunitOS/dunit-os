@@ -5,6 +5,8 @@
 mod acpi;
 #[path = "clock/hpet.rs"]
 mod hpet;
+#[cfg(feature = "boot-smoke-tests")]
+pub(crate) use hpet::probe_ticks_to_ns;
 use core::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 pub const TICKS_PER_SECOND: u64 = 100;

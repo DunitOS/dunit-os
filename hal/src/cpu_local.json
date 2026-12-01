@@ -23,6 +23,10 @@
     "syscall_saved_r12",
     "syscall_saved_r13",
     "syscall_saved_r14",
-    "syscall_saved_r15"
+    "syscall_saved_r15",
+    "syscall_irq_start",
+    "syscall_irq_entry",
+    "syscall_irq_last_entry",
+    "syscall_irq_last_return"
   ]
 }
