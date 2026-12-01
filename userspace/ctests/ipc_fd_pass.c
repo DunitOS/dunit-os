@@ -115,9 +115,32 @@ int main(int argc, char **argv)
 	uint8_t tmp[16];
 	CHECK(raw_syscall6(SYS_RECEIVE_MESSAGE, (long)(uintptr_t)tmp, sizeof tmp, 0, 0, 0, 0) == -EOPNOTSUPP);
 	uint32_t sender = 0, out_fds[4], cnt = 4;
+
+	/* Leave one slot for a two-fd packet and force rollback after the first install. */
+	int held[1024];
+	size_t held_count = 0;
+	while (held_count < sizeof held / sizeof held[0]) {
+		int fd = dup(vfd);
+		if (fd < 0)
+			break;
+		held[held_count++] = fd;
+	}
+	CHECK(held_count >= 2 && errno == ENFILE);
+	const int free_slot = held[--held_count];
+	CHECK(close(free_slot) == 0);
+	memset(tmp, 0xaa, sizeof tmp);
+	out_fds[0] = UINT32_MAX;
+	CHECK(ipc_recv_fd(tmp, sizeof tmp, &sender, out_fds, &cnt, 0) == -ENFILE);
+	CHECK(tmp[0] == 0xaa && sender == 0 && cnt == 4 && out_fds[0] == UINT32_MAX);
+	CHECK(dup(vfd) == free_slot);
+	CHECK(close(free_slot) == 0);
+	CHECK(close(held[--held_count]) == 0);
 	CHECK(ipc_recv_fd(tmp, sizeof tmp, &sender, out_fds, &cnt, 0) == 4);
-	CHECK(cnt == 2 && sender == (uint32_t)getpid());
+	CHECK(cnt == 2 && sender == (uint32_t)getpid() && memcmp(tmp, "self", 4) == 0);
 	CHECK(close((int)out_fds[0]) == 0 && close((int)out_fds[1]) == 0);
+	while (held_count > 0)
+		CHECK(close(held[--held_count]) == 0);
+	printf("[IPC-FD] descriptor exhaustion rollback and retry PASS\n");
 
 	/* 4. Spawn child with clean isolated fd table (close parent's test fds across spawn). */
 	posix_spawn_file_actions_t fa;

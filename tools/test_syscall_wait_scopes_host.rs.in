@@ -95,12 +95,13 @@ mod ipc {
         if SEND_FAIL.load(Ordering::SeqCst) {Err(-11)} else {Ok(())}
     }
     pub fn peek_attached(_:process::ProcessId)->Result<Message,i64> {Ok(Message{data:[5;256],len:256,sender:process::ProcessId(3),attachment:9,fd_attachments:Vec::new()})}
-    pub fn commit_attached(_:process::ProcessId,_:&Message,publish:impl FnOnce())->Result<(),i64> {
+    pub fn commit_attached<E>(_:process::ProcessId,packet:&Message,publish:impl FnOnce()->Result<(),E>)->Result<Result<Message,E>,i64> {
         assert!(irq()>0,"receive commit requires a mapping pin");
         if STALE_PACKET.load(Ordering::SeqCst) {return Err(-11)}
-        publish();
-        CONSUMED.fetch_add(1,Ordering::SeqCst);
-        Ok(())
+        Ok(publish().map(|()| {
+            CONSUMED.fetch_add(1,Ordering::SeqCst);
+            packet.clone()
+        }))
     }
     pub struct Manager;
     impl Manager {pub fn has_messages(&self,_:process::ProcessId)->bool {false}}

@@ -211,6 +211,24 @@ fn validated_mappings<'a, const N: usize>(
     Ok(mappings)
 }
 
+/// Revalidate already prefaulted ranges without reentering task lookup.
+pub(super) fn with_resident_mappings<R, const N: usize>(
+    ranges: [(u64, usize, bool); N],
+    op: impl for<'a> FnOnce([UserMapping<'a>; N]) -> Result<R, i64>,
+) -> Result<R, i64> {
+    validate_ranges(ranges)?;
+    let space = crate::process::active_address_space_pin().ok_or(EFAULT)?;
+    let guard = space.lock();
+    op(validated_mappings(ranges, Backing::User(&guard))?)
+}
+
+fn validate_ranges<const N: usize>(ranges: [(u64, usize, bool); N]) -> Result<(), i64> {
+    if ranges.iter().any(|&(ptr, len, _)| len != 0 && !is_valid_user_pointer(ptr, len)) {
+        return Err(EFAULT);
+    }
+    Ok(())
+}
+
 /// Pin and preflight every range before the callback writes any of them.
 /// The callback may only acquire locks ordered after the mapping lock.
 pub(super) fn with_mappings<R, const N: usize>(
@@ -220,9 +238,7 @@ pub(super) fn with_mappings<R, const N: usize>(
     if ranges.iter().all(|&(_, len, _)| len == 0) {
         return op(validated_mappings(ranges, Backing::Empty)?);
     }
-    if ranges.iter().any(|&(ptr, len, _)| len != 0 && !is_valid_user_pointer(ptr, len)) {
-        return Err(EFAULT);
-    }
+    validate_ranges(ranges)?;
     if let Some(space) = crate::process::active_address_space_pin() {
         let guard = space.lock();
         if let Ok(mappings) = validated_mappings(ranges, Backing::User(&guard)) {

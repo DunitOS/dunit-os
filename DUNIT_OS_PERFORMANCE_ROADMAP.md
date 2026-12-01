@@ -389,6 +389,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   IPC head, so a second consumer or a revoked output cannot cause stale or
   partial publication. Host tests cover both failures and the native file
   capability suite passed on 4-vCPU KVM.
+- [x] Commit received FDs under task → address space → IPC. The 4-vCPU KVM
+  regression forces descriptor exhaustion after the first install and checks
+  rollback, untouched output and successful retry of the same packet.
 
 Remaining gates, in order:
 

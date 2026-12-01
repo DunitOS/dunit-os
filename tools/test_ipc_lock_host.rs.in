@@ -73,10 +73,14 @@ fn main() {
     let mut target=Process {pid:ProcessId(100),state:ProcessState::Ready};
     send_attached(ProcessId(1),&mut target,b"first",7).unwrap();send_attached(ProcessId(2),&mut target,b"second",8).unwrap();
     assert_eq!(recv_bytes(ProcessId(100),&mut [0;32]),Err(IpcError::AttachmentRequired));
-    let first=peek_attached(ProcessId(100)).unwrap();consume_attached(ProcessId(100),&first).unwrap();
-    assert_eq!(commit_attached(ProcessId(100),&first,||panic!("published a stale packet")),Err(IpcError::NoMessage));
+    let first=peek_attached(ProcessId(100)).unwrap();
+    assert_eq!(commit_attached(ProcessId(100),&first,||Err(-24)).unwrap().err(),Some(-24));
+    let received=commit_attached(ProcessId(100),&first,||Ok::<(),()>(())).unwrap().unwrap();
+    assert_eq!(&received.data[..received.len],b"first");
+    let stale=commit_attached::<()>(ProcessId(100),&first,||panic!("published a stale packet"));
+    assert_eq!(stale.err(),Some(IpcError::NoMessage));
     let second=peek_attached(ProcessId(100)).unwrap();assert_eq!(second.attachment,8);assert_eq!(&second.data[..second.len],b"second");
-    consume_attached(ProcessId(100),&second).unwrap();
+    commit_attached(ProcessId(100),&second,||Ok::<(),()>(())).unwrap().unwrap();
     for _ in 0..MAX_QUEUE_MESSAGES {send_bytes(ProcessId(1),ProcessId(100),b"x").unwrap();}
     assert_eq!(send_bytes(ProcessId(1),ProcessId(100),b"x"),Err(IpcError::QueueFull));
     get_ipc_manager().unwrap().clear_messages(ProcessId(100));assert_eq!(ipc_stats().queued_messages,0);

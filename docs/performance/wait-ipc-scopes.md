@@ -16,6 +16,14 @@ copies and consumes only while the IPC lock still identifies the same head.
 This caps the copy to 264 bytes and prevents a stale receiver from changing
 output. Poll retains atomic output mapping and copy for up to 8 KiB.
 
+FD receive prefaults output, then takes task → address space → IPC. The task
+lock hides the new descriptors until the exact head has been checked and
+all destinations have been written. Failure rolls back allocated descriptor
+slots while leaving the packet live. Redundant VFS references and the retired
+packet are released after the commit guards end. A native test leaves one
+free descriptor slot for a two-descriptor packet, observes `ENFILE` with
+unchanged output, and successfully retries the same packet after freeing space.
+
 The host regression harness compiles the actual syscall source against test
 fixtures and checks guard placement, notification races, descriptor reuse,
 receive faults and publication rollback. See

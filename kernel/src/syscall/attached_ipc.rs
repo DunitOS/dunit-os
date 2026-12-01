@@ -138,7 +138,8 @@ pub(super) fn receive(message: u64, len: u64, sender: u64, handle: u64) -> i64 {
                 message.copy_from(&packet.data[..packet.len]);
                 sender.copy_from(&(packet.sender.0 as u32).to_le_bytes());
                 handle.copy_from(&packet.attachment.to_le_bytes());
-            }).map_err(ipc_error_to_errno)?;
+                Ok::<(), i64>(())
+            }).map_err(ipc_error_to_errno)??;
             Ok(packet.len as i64)
         },
     ).unwrap_or_else(|error| error)
@@ -290,106 +291,70 @@ pub(super) fn receive_fds(
         }
     }
 
-    let cloexec = (flags & IPC_FD_CLOEXEC) != 0;
-    let mut installed_fds = Vec::new();
-    let mut extra_vfs_closes = Vec::new();
-    let packet_len = {
-        let _irq = crate::sync::InterruptGuard::new();
-        let pid = match crate::process::with_current_process(|p| p.pid) {
-            Some(p) => p,
-            None => return EINVAL,
-        };
-        let packet = match crate::ipc::peek_attached(pid) {
-            Ok(p) => p,
-            Err(e) => return ipc_error_to_errno(e),
-        };
-        if packet.attachment != 0 {
-            return EOPNOTSUPP;
-        }
-        if packet.len > len as usize || packet.fd_attachments.len() > fd_cap {
-            return EMSGSIZE;
-        }
-        let att_count = packet.fd_attachments.len();
-        if att_count > 0 {
-            if let Err(e) = validate_user_mapping(fds_out, att_count * 4, true) {
-                return e;
-            }
-            let install_res = crate::process::with_current_process_mut(|process| {
-                for item in &packet.fd_attachments {
-                    let entry = crate::process::FdEntry::from_transferred(
-                        item.target,
-                        item.status.clone(),
-                        item.terminal.clone(),
-                        cloexec,
-                    );
-                    match process.install_transferred_fd(entry) {
-                        Ok((fd, extra)) => {
-                            installed_fds.push(fd);
-                            if let Some(vfs_fd) = extra {
-                                extra_vfs_closes.push(vfs_fd);
-                            }
-                        }
-                        Err(err) => {
-                            for &fd in &installed_fds {
-                                process.rollback_transferred_fd(fd);
-                            }
-                            return Err(process_error_to_errno(err));
-                        }
-                    }
-                }
-                Ok(())
-            });
-            match install_res {
-                Some(Ok(())) => {}
-                Some(Err(e)) => return e,
-                None => return EINVAL,
-            }
-        }
-
-        let mut fd_out_bytes = Vec::with_capacity(att_count * 4);
-        for &fd in &installed_fds {
-            fd_out_bytes.extend_from_slice(&fd.to_le_bytes());
-        }
-        let copy_ok = copy_buffer_to_user(message as *mut u8, &packet.data[..packet.len])
-            .and_then(|()| copy_buffer_to_user(sender as *mut u8, &(packet.sender.0 as u32).to_le_bytes()))
-            .and_then(|()| copy_buffer_to_user(fd_count_inout as *mut u8, &(att_count as u32).to_le_bytes()))
-            .and_then(|()| {
-                if att_count > 0 {
-                    copy_buffer_to_user(fds_out as *mut u8, &fd_out_bytes)
-                } else {
-                    Ok(())
-                }
-            });
-        if let Err(e) = copy_ok {
-            if !installed_fds.is_empty() {
-                crate::process::with_current_process_mut(|process| {
-                    for &fd in &installed_fds {
-                        process.rollback_transferred_fd(fd);
-                    }
-                });
-            }
-            return e;
-        }
-        if let Err(e) = crate::ipc::consume_attached(pid, &packet) {
-            if !installed_fds.is_empty() {
-                crate::process::with_current_process_mut(|process| {
-                    for &fd in &installed_fds {
-                        process.rollback_transferred_fd(fd);
-                    }
-                });
-            }
-            return ipc_error_to_errno(e);
-        }
-        packet.len as i64
+    let pid = match crate::process::with_current_process(|process| process.pid) {
+        Some(pid) => pid,
+        None => return EINVAL,
     };
+    let packet = match crate::ipc::peek_attached(pid) {
+        Ok(packet) => packet,
+        Err(error) => return ipc_error_to_errno(error),
+    };
+    if packet.attachment != 0 {
+        return EOPNOTSUPP;
+    }
+    let count = packet.fd_attachments.len();
+    if packet.len > len as usize || count > fd_cap || count > MAX_TRANSFER_FDS {
+        return EMSGSIZE;
+    }
+    let cloexec = flags & IPC_FD_CLOEXEC != 0;
+    let mut extra_closes = [None; MAX_TRANSFER_FDS];
+    let result = crate::process::with_current_process_mut(|process| {
+        // Keep the new descriptor numbers private until the mapping and IPC
+        // commit succeeds. Prefaulting above keeps task lookup out of this pin.
+        user_memory::with_resident_mappings(
+            [(message, packet.len, true), (sender, 4, true),
+             (fd_count_inout, 4, true), (fds_out, count * 4, true)],
+            |[message, sender, fd_count, fds]| {
+                crate::ipc::commit_attached(pid, &packet, || {
+                    let mut installed = [0; MAX_TRANSFER_FDS];
+                    let mut fd_bytes = [0; MAX_TRANSFER_FDS * 4];
+                    for (index, item) in packet.fd_attachments.iter().enumerate() {
+                        let entry = crate::process::FdEntry::from_transferred(
+                            item.target, item.status.clone(), item.terminal.clone(), cloexec,
+                        );
+                        match process.install_transferred_fd(entry) {
+                            Ok((fd, extra)) => {
+                                installed[index] = fd;
+                                extra_closes[index] = extra;
+                                fd_bytes[index * 4..][..4].copy_from_slice(&fd.to_le_bytes());
+                            }
+                            Err(error) => {
+                                for &fd in &installed[..index] {
+                                    process.rollback_transferred_fd(fd);
+                                }
+                                return Err(process_error_to_errno(error));
+                            }
+                        }
+                    }
+                    message.copy_from(&packet.data[..packet.len]);
+                    sender.copy_from(&(packet.sender.0 as u32).to_le_bytes());
+                    fd_count.copy_from(&(count as u32).to_le_bytes());
+                    fds.copy_from(&fd_bytes[..count * 4]);
+                    Ok(())
+                }).map_err(ipc_error_to_errno)?
+            },
+        )
+    });
 
-    for vfs_fd in extra_vfs_closes {
+    match result {
+        Some(Ok(retired)) => drop(retired),
+        Some(Err(error)) => return error,
+        None => return EINVAL,
+    }
+    for vfs_fd in extra_closes.into_iter().flatten() {
         if let Some(mut vfs) = crate::fs::vfs::get_vfs() {
             let _ = vfs.close(vfs_fd);
         }
     }
-    if !installed_fds.is_empty() {
-        crate::process::wake_poll_waiters();
-    }
-    packet_len
+    packet.len as i64
 }
