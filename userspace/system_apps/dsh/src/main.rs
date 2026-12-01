@@ -18,6 +18,7 @@
 
 extern crate alloc;
 mod command_line;
+mod line_editor;
 
 use alloc::format;
 use alloc::string::String;
@@ -33,15 +34,26 @@ use dunit::{
     Error, Result,
 };
 
-/// Fallback shell prompt when no `PROMPT` is present in the environment. The
-/// terminal passes its configured `[terminal] prompt` (default "dsh") via the
-/// pty-spawn env, so this only applies when dsh is launched without one.
-const PROMPT_DEFAULT: &str = "dsh";
+const PROMPT_DEFAULT: &str = "dsh {cwd} $";
+static AT_LINE_START: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+
+fn write_output(data: &[u8]) -> Result<()> {
+    io::stdout().write_all(data)?;
+    if let Some(&last) = data.last() {
+        AT_LINE_START.store(last == b'\n', core::sync::atomic::Ordering::Relaxed);
+    }
+    Ok(())
+}
 
 fn out(s: &str) {
-    if io::stdout().write_all(s.as_bytes()).is_err() {
-        // A disconnected or failed terminal cannot display further errors.
+    if write_output(s.as_bytes()).is_err() {
         process::exit(1);
+    }
+}
+
+fn ensure_line_start() {
+    if !AT_LINE_START.load(core::sync::atomic::Ordering::Relaxed) {
+        out("\n");
     }
 }
 
@@ -123,7 +135,10 @@ fn run(line: &str) {
         "cat" => builtin_paths(rest, cmd_cat, true),
         "rm" => builtin_paths(rest, cmd_rm, true),
         "tree" => builtin_paths(rest, cmd_tree, true),
-        "clear" => out("\x1b[2J\x1b[H"),
+        "clear" => {
+            out("\x1b[2J\x1b[H");
+            AT_LINE_START.store(true, core::sync::atomic::Ordering::Relaxed);
+        }
         "uname" => cmd_uname(rest),
         "whoami" => out("root\n"),
         "date" => out("date: RTC unavailable\n"),
@@ -151,13 +166,14 @@ fn run(line: &str) {
 }
 
 fn cmd_help() {
-    out("dsh — Dunit userspace shell (full parity with text-mode terminal)\n");
+    out("DSH — Dunit shell\n");
+    out("editing:    Left/Right  Home/End  Up/Down history  Ctrl+C cancel  Ctrl+D exit  Ctrl+L clear\n");
     out("filesystem: ls [path]  cd [path]  pwd  mkdir <dir>  touch <file>  cat <file>  rm <path>  tree [path]\n");
     out("text:       echo <text> [> file | >> file]\n");
     out("system:     uname [-a]  whoami  date  uptime  free  ps  top  dufetch\n");
     out("hardware:   lspci  usb  devs  blk  lsblk  ahci  blkread  blkwrite\n");
     out("disk/fs:    mkfs.dunit  mount.dunit  install.dunit\n");
-    out("control:    clear  help  exit  poweroff  shutdown\n");
+    out("control:    clear  help  exit\n");
     out("external: name [args] or exec name [args]; PATH search, explicit paths, quoted arguments\n");
 }
 
@@ -290,10 +306,11 @@ fn cmd_cat(rest: &str) {
     loop {
         match file.read(&mut buf) {
             Ok(0) => break,
-            Ok(n) => match core::str::from_utf8(&buf[..n]) {
-                Ok(text) => out(text),
-                Err(_) => out("<binary>"),
-            },
+            Ok(n) => {
+                if write_output(&buf[..n]).is_err() {
+                    process::exit(1);
+                }
+            }
             Err(error) => {
                 out(&format!("cat: {}: {}\n", rest, error));
                 break;
@@ -301,9 +318,9 @@ fn cmd_cat(rest: &str) {
         }
     }
     if let Err(error) = file.close() {
+        ensure_line_start();
         out(&format!("cat: {}: {}\n", rest, error));
     }
-    out("\n");
 }
 
 fn cmd_rm(rest: &str) {
@@ -529,7 +546,6 @@ fn spawn_external(path: &str, argv: &[&str]) -> Result<()> {
 }
 
 fn bridge(inner: &mut Pty, child: &mut process::Child, raw: bool) -> Result<()> {
-    let mut output = io::stdout();
     let mut input = io::stdin();
     let mut out_buf = [0u8; 512];
     let mut in_buf = [0u8; 64];
@@ -547,7 +563,7 @@ fn bridge(inner: &mut Pty, child: &mut process::Child, raw: bool) -> Result<()> 
             match inner.read(&mut out_buf) {
                 Ok(0) => break,
                 Ok(n) => {
-                    output.write_all(&out_buf[..n])?;
+                    write_output(&out_buf[..n])?;
                     progressed = true;
                 }
                 Err(Error(dunit::errno::EPIPE)) => return Ok(()),
@@ -602,17 +618,17 @@ fn bridge(inner: &mut Pty, child: &mut process::Child, raw: bool) -> Result<()> 
                         match line.feed(b) {
                             dunit_shell::CookedEvent::Echo(ch) => {
                                 let mut bytes = [0; 4];
-                                output.write_all(ch.encode_utf8(&mut bytes).as_bytes())?;
+                                write_output(ch.encode_utf8(&mut bytes).as_bytes())?;
                             }
-                            dunit_shell::CookedEvent::Erase => output.write_all(b"\x08 \x08")?,
+                            dunit_shell::CookedEvent::Erase => write_output(b"\x08 \x08")?,
                             dunit_shell::CookedEvent::Submit(bytes) => {
-                                output.write_all(b"\n")?;
+                                write_output(b"\n")?;
                                 if !pending.push(&bytes) {
-                                    output.write_all(b"input queue full; line discarded\n")?;
+                                    write_output(b"input queue full; line discarded\n")?;
                                 }
                             }
                             dunit_shell::CookedEvent::Rejected => {
-                                output.write_all(b"\ninput line too long; discarded\n")?
+                                write_output(b"\ninput line too long; discarded\n")?
                             }
                             dunit_shell::CookedEvent::Interrupt => {
                                 pending.clear();
@@ -636,225 +652,11 @@ fn bridge(inner: &mut Pty, child: &mut process::Child, raw: bool) -> Result<()> 
     }
 }
 
-/// ANSI escape-parser state for the line editor: bytes arriving from the
-/// terminal may be raw ASCII or `ESC [ … final` control sequences (arrows,
-/// Home/End/Delete) synthesized by `gui_terminal::encode_key`.
-enum EscState {
-    Normal,
-    Esc,
-    Csi,
-}
-
-/// A one-line editor with history and a real caret. It reprints the whole line
-/// on every edit (`\r` + prompt + text + `ESC[K`, then `ESC[nD` to place the
-/// caret), so the terminal only needs CR / EL / CUB — no absolute addressing.
-struct Ed {
-    line: String,
-    cursor: usize,
-    prompt: String,
-    history: Vec<String>,
-    hist_pos: usize,
-    esc: EscState,
-    csi_param: usize,
-    utf8: dunit_shell::Utf8Decoder,
-}
-
-impl Ed {
-    fn new(prompt_word: &str) -> Self {
-        Ed {
-            line: String::new(),
-            cursor: 0,
-            prompt: format!("{} ", prompt_word),
-            history: Vec::new(),
-            hist_pos: 0,
-            esc: EscState::Normal,
-            csi_param: 0,
-            utf8: dunit_shell::Utf8Decoder::default(),
-        }
-    }
-
-    fn start(&self) {
-        out(&self.prompt);
-    }
-
-    fn feed(&mut self, b: u8) {
-        match self.esc {
-            EscState::Normal => self.feed_normal(b),
-            EscState::Esc => {
-                if b == b'[' {
-                    self.esc = EscState::Csi;
-                    self.csi_param = 0;
-                } else {
-                    self.esc = EscState::Normal;
-                }
-            }
-            EscState::Csi => self.feed_csi(b),
-        }
-    }
-
-    fn feed_normal(&mut self, byte: u8) {
-        let Some(ch) = self.utf8.push(byte) else {
-            return;
-        };
-        if !ch.is_ascii() {
-            if !ch.is_control() {
-                self.insert(ch);
-            }
-            return;
-        }
-        let b = ch as u8;
-        match b {
-            0x1B => self.esc = EscState::Esc,
-            b'\r' | b'\n' => self.submit(),
-            0x08 | 0x7F => self.backspace(),
-            0x03 => self.cancel(),       // Ctrl-C
-            0x0C => self.clear_screen(), // Ctrl-L
-            0x01 => self.move_home(),    // Ctrl-A
-            0x05 => self.move_end(),     // Ctrl-E
-            0x15 => {
-                // Ctrl-U: kill the whole line
-                self.line.clear();
-                self.cursor = 0;
-                self.redraw();
-            }
-            0x20..=0x7E => self.insert(b as char),
-            _ => {}
-        }
-    }
-
-    fn feed_csi(&mut self, b: u8) {
-        if b.is_ascii_digit() {
-            self.csi_param = self.csi_param.saturating_mul(10) + (b - b'0') as usize;
-            return;
-        }
-        match b {
-            b'A' => self.history_prev(),
-            b'B' => self.history_next(),
-            b'C' => self.move_right(),
-            b'D' => self.move_left(),
-            b'H' => self.move_home(),
-            b'F' => self.move_end(),
-            b'~' => match self.csi_param {
-                1 | 7 => self.move_home(),
-                4 | 8 => self.move_end(),
-                3 => self.delete_forward(),
-                _ => {}
-            },
-            _ => {}
-        }
-        self.esc = EscState::Normal;
-    }
-
-    fn insert(&mut self, c: char) {
-        self.line.insert(self.cursor, c);
-        self.cursor += c.len_utf8();
-        self.redraw();
-    }
-
-    fn backspace(&mut self) {
-        if self.cursor > 0 {
-            self.cursor = dunit_shell::previous_boundary(&self.line, self.cursor);
-            self.line.remove(self.cursor);
-            self.redraw();
-        }
-    }
-
-    fn delete_forward(&mut self) {
-        if self.cursor < self.line.len() {
-            self.line.remove(self.cursor);
-            self.redraw();
-        }
-    }
-
-    fn move_left(&mut self) {
-        if self.cursor > 0 {
-            self.cursor = dunit_shell::previous_boundary(&self.line, self.cursor);
-            self.redraw();
-        }
-    }
-
-    fn move_right(&mut self) {
-        if self.cursor < self.line.len() {
-            self.cursor = dunit_shell::next_boundary(&self.line, self.cursor);
-            self.redraw();
-        }
-    }
-
-    fn move_home(&mut self) {
-        self.cursor = 0;
-        self.redraw();
-    }
-
-    fn move_end(&mut self) {
-        self.cursor = self.line.len();
-        self.redraw();
-    }
-
-    fn history_prev(&mut self) {
-        if self.hist_pos > 0 {
-            self.hist_pos -= 1;
-            self.line = self.history[self.hist_pos].clone();
-            self.cursor = self.line.len();
-            self.redraw();
-        }
-    }
-
-    fn history_next(&mut self) {
-        if self.hist_pos < self.history.len() {
-            self.hist_pos += 1;
-            if self.hist_pos == self.history.len() {
-                self.line.clear();
-            } else {
-                self.line = self.history[self.hist_pos].clone();
-            }
-            self.cursor = self.line.len();
-            self.redraw();
-        }
-    }
-
-    fn cancel(&mut self) {
-        out("\n");
-        self.line.clear();
-        self.cursor = 0;
-        self.hist_pos = self.history.len();
-        out(&self.prompt);
-    }
-
-    fn clear_screen(&mut self) {
-        out("\x1b[2J\x1b[H");
-        self.redraw();
-    }
-
-    fn submit(&mut self) {
-        out("\n");
-        let entered = core::mem::take(&mut self.line);
-        self.cursor = 0;
-        let trimmed = entered.trim();
-        if !trimmed.is_empty() && self.history.last().map(|s| s.as_str()) != Some(entered.as_str())
-        {
-            self.history.push(entered.clone());
-        }
-        self.hist_pos = self.history.len();
-        run(&entered);
-        out(&self.prompt);
-    }
-
-    fn redraw(&self) {
-        out("\r");
-        out(&self.prompt);
-        out(&self.line);
-        out("\x1b[K");
-        let back = self.line[self.cursor..].chars().count();
-        if back > 0 {
-            out(&format!("\x1b[{}D", back));
-        }
-    }
-}
-
 #[dunit::main]
 fn main() -> Result<()> {
     let prompt_word = env::var("PROMPT")?;
-    let mut ed = Ed::new(prompt_word.as_deref().unwrap_or(PROMPT_DEFAULT));
+    let columns = env::var("COLUMNS")?.and_then(|value| value.parse().ok()).unwrap_or(80);
+    let mut ed = line_editor::Editor::new(prompt_word.as_deref().unwrap_or(PROMPT_DEFAULT), columns);
     ed.start();
 
     // Submission can hand stdin to a synchronous child. Do not prefetch the
@@ -864,7 +666,8 @@ fn main() -> Result<()> {
     loop {
         match input.read(&mut buf)? {
             0 => return Ok(()),
-            _ => ed.feed(buf[0]),
+            _ if ed.feed(buf[0]) => return Ok(()),
+            _ => {}
         }
     }
 }

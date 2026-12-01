@@ -63,6 +63,36 @@ fn reflows_history_and_keeps_cursor_visible() {
     assert_eq!(line(&t, 0), "abcdefghijkl");
     assert_eq!((t.crow, t.ccol), (0, 12));
 }
+
+#[test]
+fn reflow_keeps_colored_blank_cells_and_scrollback_anchor() {
+    let mut t = term(8, 3);
+    t.feed(b"line1\nline2\nline3\nline4\n");
+    t.scroll_by(1, true);
+    let first = t.visible_start();
+    t.feed(b"\x1b[41m   \x1b[0m\n");
+    assert_eq!(t.visible_start(), first);
+    let bg = t.palette.ansi[1] | 0xff00_0000;
+    t.resize(6, 3);
+    assert!(t.grid.iter().flatten().any(|cell| cell.ch == ' ' && cell.bg == bg));
+    assert!(t.scroll > 0);
+    t.follow_output();
+    assert_eq!(t.scroll, 0);
+}
+
+#[test]
+fn private_csi_controls_caret_and_keeps_paste_frames_atomic() {
+    let mut t = term(32, 4);
+    t.feed(b"\x1b[?25;2004l");
+    assert!(!t.cursor_visible);
+    assert_eq!(t.prepare_paste("one\ntwo"), b"one\ntwo");
+    t.feed(b"\x1b[?25;2004h");
+    assert!(t.cursor_visible);
+    assert_eq!(t.prepare_paste("one\x1b\ntwo"), b"\x1b[200~one\ntwo\x1b[201~");
+    t.notice("Process exited with code 2.");
+    assert_eq!(line(&t, 0).trim_end(), "Process exited with code 2.");
+    assert_eq!(t.prepare_paste("line"), b"line");
+}
 #[test]
 fn resize_candidate_does_not_change_live_grid_on_failure() {
     let mut live = term(8, 3);

@@ -53,16 +53,14 @@ fn checked<T>(result: dunit::Result<T>, why: &str) -> T {
 /// Fixed layout metric: the point size the scrollback renders at, paired with
 /// `ROW_PX`. This is a rendering invariant (not user palette), so it stays a
 /// const; the *colors* below are config-driven via `TerminalCfg`.
-const FONT_PX: f32 = 13.0;
-const ROW_PX: i32 = 16;
+const FONT_PX: f32 = 14.0;
+const ROW_PX: i32 = 18;
 /// Padding from the surface edge to the first cell (both axes).
 const PAD_X: i32 = 8;
 const PAD_Y: i32 = 8;
 
-/// Visible text rows that fit in a surface `h` px tall: an 8px top pad, then one
-/// `ROW_PX`-tall row each. At least one row so a tiny surface still paints.
 fn visible_rows_for(h: u32) -> usize {
-    (((h as i32 - PAD_Y) / ROW_PX).max(1)) as usize
+    (((h as i32 - 2 * PAD_Y) / ROW_PX).max(1)) as usize
 }
 
 /// Columns that fit in a surface `w` px wide at the monospace `cell_w`.
@@ -100,12 +98,11 @@ fn col(argb: u32) -> Color {
 /// `clear` — NOT `fill_rect`, which would blend over the previous frame and drift
 /// the alpha toward opaque. Glyphs draw opaque on top, so text stays crisp while
 /// the background lets the desktop show through when `bg_alpha < 255`.
-fn render(pixels: &mut [u32], font: &Font, term: &Term, w: u32, h: u32, bg: u32) {
+fn render(pixels: &mut [u32], font: &Font, term: &Term, w: u32, h: u32, bg: u32, show_cursor: bool) {
     let mut surf = Surface::new(pixels, w as usize, h as usize);
     surf.clear(col(bg));
 
     let ascent = font.line_metrics(FONT_PX).ascent;
-    let has_selection = term.selection.is_some();
     let default_bg_opaque = bg | 0xFF00_0000;
     // The document is `scrollback` (evicted rows) followed by the live `grid`.
     // `scroll` counts how many rows the view is lifted above the live bottom
@@ -119,34 +116,19 @@ fn render(pixels: &mut [u32], font: &Font, term: &Term, w: u32, h: u32, bg: u32)
         } else {
             &term.grid[idx - sb]
         };
-        if has_selection {
-            for column in 0..term.cols {
-                if term.selected(idx, column) {
-                    surf.fill_rect(
-                        (PAD_X + column as i32 * term.cell_w) as f32,
-                        y as f32,
-                        term.cell_w as f32,
-                        ROW_PX as f32,
-                        col(term.palette.ansi[4]),
-                    );
-                }
-            }
-        }
-        draw_row(&mut surf, font, term.cell_w, y, ascent, row, default_bg_opaque);
+        draw_row(&mut surf, font, term, idx, y, ascent, row, default_bg_opaque);
     }
 
-    // Block caret: only when pinned to the bottom (scroll == 0), drawn as a
-    // translucent overlay so it reads as a cursor without re-rendering a glyph.
-    if term.scroll == 0 {
+    // A thin caret keeps the character under it legible during editing.
+    if show_cursor && term.cursor_visible && term.scroll == 0 {
         let cx = PAD_X + term.ccol.min(term.cols - 1) as i32 * term.cell_w;
         let cy = PAD_Y + term.crow as i32 * ROW_PX;
-        let c = col(term.fg);
         surf.fill_rect(
             cx as f32,
             cy as f32,
-            term.cell_w as f32,
+            2.0,
             ROW_PX as f32,
-            Color::rgba(c.r, c.g, c.b, 150),
+            col(term.palette.fg),
         );
     }
 }
@@ -161,7 +143,7 @@ fn dim_argb(argb: u32) -> u32 {
 
 /// Draw each character at its cell origin, independent of foreground changes
 /// and fractional advances in the configured font.
-fn draw_row(surf: &mut Surface, font: &Font, cell_w: i32, y: i32, ascent: f32, row: &[Cell], default_bg_opaque: u32) {
+fn draw_row(surf: &mut Surface, font: &Font, term: &Term, row_index: usize, y: i32, ascent: f32, row: &[Cell], default_bg_opaque: u32) {
     let baseline = y as f32 + ascent;
     for (column, cell) in row.iter().enumerate() {
         let mut fg = if (cell.attrs & ATTR_DIM) != 0 {
@@ -175,9 +157,13 @@ fn draw_row(surf: &mut Surface, font: &Font, cell_w: i32, y: i32, ascent: f32, r
             fg = if cell_bg != 0 { cell_bg } else { default_bg_opaque };
             cell_bg = old_fg;
         }
-        let x = PAD_X + column as i32 * cell_w;
+        if term.selected(row_index, column) {
+            fg = default_bg_opaque;
+            cell_bg = term.palette.fg;
+        }
+        let x = PAD_X + column as i32 * term.cell_w;
         if cell_bg != 0 {
-            surf.fill_rect(x as f32, y as f32, cell_w as f32, ROW_PX as f32, col(cell_bg));
+            surf.fill_rect(x as f32, y as f32, term.cell_w as f32, ROW_PX as f32, col(cell_bg));
         }
         if cell.ch != ' ' {
             if let Some(bitmap) = font.rasterize(font.glyph_index(cell.ch), FONT_PX) {
@@ -193,7 +179,7 @@ fn draw_row(surf: &mut Surface, font: &Font, cell_w: i32, y: i32, ascent: f32, r
             surf.fill_rect(
                 x as f32,
                 (y + ROW_PX - 2) as f32,
-                cell_w as f32,
+                term.cell_w as f32,
                 1.0,
                 col(fg),
             );
@@ -201,7 +187,7 @@ fn draw_row(surf: &mut Surface, font: &Font, cell_w: i32, y: i32, ascent: f32, r
     }
 }
 
-fn paint(window: &mut Window, term: &mut Term, font: &Font, bg: u32) {
+fn paint(window: &mut Window, term: &mut Term, font: &Font, bg: u32, show_cursor: bool) {
     let mut resized = None;
     checked(
         window.draw(|frame| {
@@ -211,10 +197,10 @@ fn paint(window: &mut Window, term: &mut Term, font: &Font, bg: u32) {
             if cols != term.cols || rows != term.rows {
                 let mut candidate = term.clone();
                 candidate.resize(cols, rows);
-                render(frame.pixels_mut(), font, &candidate, w, h, bg);
+                render(frame.pixels_mut(), font, &candidate, w, h, bg, show_cursor);
                 resized = Some(candidate);
             } else {
-                render(frame.pixels_mut(), font, term, w, h, bg);
+                render(frame.pixels_mut(), font, term, w, h, bg, show_cursor);
                 resized = None;
             }
         }),
@@ -230,7 +216,8 @@ fn paint(window: &mut Window, term: &mut Term, font: &Font, bg: u32) {
 fn main() -> dunit::Result<()> {
     let owned_arguments = dunit::args::args()?;
     let arguments: Vec<&str> = owned_arguments.iter().map(|s| s.as_str()).collect();
-    let command = if arguments.len() == 1 {
+    let interactive = arguments.len() == 1;
+    let command = if interactive {
         alloc::vec!["dsh"]
     } else if arguments.len() >= 3 && arguments[1] == "--execute" && !arguments[2].is_empty() {
         arguments[2..].to_vec()
@@ -290,7 +277,7 @@ fn main() -> dunit::Result<()> {
         visible_rows_for(height),
         cell_w,
     );
-    paint(&mut window, &mut term, &font, bg);
+    paint(&mut window, &mut term, &font, bg, false);
     log("gui_terminal: surface presented OK");
     let mut transfers = terminal_transfer::Transfers::start(&mut window);
 
@@ -301,10 +288,19 @@ fn main() -> dunit::Result<()> {
     let prompt_env = alloc::format!("PROMPT={}", tcfg.prompt.as_str());
     let lines_env = alloc::format!("LINES={}", term.rows);
     let cols_env = alloc::format!("COLUMNS={}", term.cols);
-    let mut child = Some(pty.spawn(command[0], &command, &[&prompt_env, &lines_env, &cols_env])?);
+    let mut child = match pty.spawn(command[0], &command, &[&prompt_env, &lines_env, &cols_env]) {
+        Ok(process) => Some(process),
+        Err(error) => {
+            term.notice(&alloc::format!("Could not start {}: {error}", command[0]));
+            checked(transfers.read_only(&mut window), "read-only terminal");
+            None
+        }
+    };
 
     let mut sbuf = [0u8; 256];
     let mut input = PendingInput::new(dunit::transfer::MAX_BODY_BYTES);
+    let mut focused = true;
+    let mut child_status = None;
     loop {
         let mut closing = false;
         for batch in 0..64 {
@@ -332,12 +328,14 @@ fn main() -> dunit::Result<()> {
                     log("gui_terminal: reconfigured OK");
                 }
                 Some(WindowEvent::Transfer(event)) => checked(
-                    transfers.event(&mut window, event, &mut input),
+                    transfers.event(&mut window, event, &mut input, &mut term),
                     "transfer event",
                 ),
                 Some(WindowEvent::Input(event)) => match event.kind {
                     IN_FOCUS_IN | IN_FOCUS_OUT => {
-                        transfers.focus(event.kind == IN_FOCUS_IN, &mut term)
+                        focused = event.kind == IN_FOCUS_IN;
+                        transfers.focus(focused, &mut term);
+                        term.dirty = true;
                     }
                     IN_DOWN | IN_UP | IN_MOVE | IN_LEAVE => checked(
                         transfers.pointer(&mut window, &mut term, &event),
@@ -347,16 +345,19 @@ fn main() -> dunit::Result<()> {
                     IN_KEY => {
                         if !checked(transfers.key(&mut window, &term, &event), "clipboard key") {
                             let scan = event.x as u8;
-                            if scan == SC_PGUP {
-                                term.scroll_by(term.rows.saturating_sub(1), true);
-                            } else if scan == SC_PGDN {
-                                term.scroll_by(term.rows.saturating_sub(1), false);
+                            let shift = event.y as u8 == dunit::window::KEYMOD_SHIFT;
+                            if shift && matches!(scan, SC_PGUP | SC_PGDN) {
+                                term.scroll_by(term.rows.saturating_sub(1).max(1), scan == SC_PGUP);
                             } else if child.is_some() {
                                 let mut seq = [0; 4];
                                 let len =
                                     encode_key(scan, event.y as u8, event.value as u8, &mut seq);
-                                if len != 0 && !input.push(&seq[..len]) {
-                                    log("gui_terminal: input queue full");
+                                if len != 0 {
+                                    if input.push(&seq[..len]) {
+                                        term.follow_output();
+                                    } else {
+                                        log("gui_terminal: input queue full");
+                                    }
                                 }
                             }
                         }
@@ -377,19 +378,29 @@ fn main() -> dunit::Result<()> {
                 fatal("PTY input", error.0);
             }
         }
-        // Drain whatever the child has produced since the last tick.
-        loop {
+        // Observe exit before draining so a final write racing with exit cannot
+        // land between an empty read and closing the window.
+        if let Some(process) = child.as_mut().filter(|_| child_status.is_none()) {
+            child_status = process.try_wait()?;
+        }
+        // Keep processing window events even under a continuous output stream.
+        let mut output_drained = false;
+        for _ in 0..32 {
             match pty.read(&mut sbuf) {
-                Ok(0) => break,
+                Ok(0) => {
+                    output_drained = true;
+                    break;
+                }
                 Ok(n) => term.feed(&sbuf[..n]),
                 Err(error) if matches!(error.0, dunit::errno::EAGAIN | dunit::errno::EPIPE) => {
+                    output_drained = true;
                     break
                 }
                 Err(error) => return Err(error),
             }
         }
-        if let Some(process) = child.as_mut() {
-            if let Some(status) = process.try_wait()? {
+        if output_drained {
+            if let Some(status) = child_status.take() {
                 child = None;
                 input.clear();
                 checked(transfers.read_only(&mut window), "read-only terminal");
@@ -399,10 +410,19 @@ fn main() -> dunit::Result<()> {
                     status.kind(),
                     status.raw_code()
                 ));
+                if interactive && status.success() {
+                    break;
+                }
+                let message = if let Some(code) = status.code() {
+                    alloc::format!("Process exited with code {code}.")
+                } else {
+                    alloc::format!("Process stopped ({}, {}).", status.kind(), status.raw_code())
+                };
+                term.notice(&message);
             }
         }
         if term.dirty {
-            paint(&mut window, &mut term, &font, bg);
+            paint(&mut window, &mut term, &font, bg, focused && child.is_some());
         }
     }
 

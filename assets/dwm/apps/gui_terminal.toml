@@ -8,8 +8,8 @@
 # Colors are #RRGGBB or #AARRGGBB (alpha defaults to opaque).
 
 [terminal]
-# Shell prompt handed to `dsh` via the PROMPT env var.
-prompt      = "dsh"
+# Shell prompt handed to `dsh`. {cwd} shows the current directory.
+prompt      = "dsh {cwd} $"
 # TrueType font path; empty inherits the desktop `[desktop] font`. The terminal
 # renders a monospace CELL GRID, so it defaults to a monospace face (the desktop
 # font stays proportional for panel/title text).

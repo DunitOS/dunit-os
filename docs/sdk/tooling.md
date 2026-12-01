@@ -219,9 +219,17 @@ without an icon use the existing derived-label fallback. Settings-only saves
 preserve the independent launcher table.
 
 `gui_terminal --execute executable [arguments...]` runs that command on its PTY;
-running it without arguments still opens `dsh` with the configured prompt. Each
-argument is forwarded separately, including paths with spaces. A completed child
-is reaped once and its final output remains visible until the window closes.
+running it without arguments opens `dsh`. The default prompt displays the
+current directory. Set `[terminal] prompt` in `gui_terminal.toml` to a literal
+prompt or use `{cwd}` to include the directory. Up and Down browse history,
+preserving the draft. Ctrl+C cancels the input and Ctrl+D on an empty prompt
+exits and closes the shell window. Clipboard text pasted at the shell prompt
+stays in the editable line until Enter. Shift+Page Up and Shift+Page Down move
+through scrollback. Plain page keys go to the foreground program.
+
+Each explicit command argument is forwarded separately, including paths with
+spaces. A completed explicit command is reaped once. Its output and exit status
+remain visible until the window closes.
 Closing a terminal with a running child terminates and reaps that owned child.
 The existing SpawnArgs syscall creates the adapter unprivileged; PTY spawn and
 manifest discovery grant no additional rights. No ABI, manifest-schema or gui-v1

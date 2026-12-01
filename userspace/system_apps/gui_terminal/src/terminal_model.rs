@@ -2,6 +2,7 @@
 extern crate alloc;
 use alloc::{string::String, vec::Vec};
 const SCROLL_CAP: usize = 200;
+const ECHO_LIMIT: usize = 8192;
 /// Reserve a whole pixel cell for the font's fractional advance.
 pub(super) fn cell_pitch(advance: f32) -> i32 {
     let whole = advance as i32;
@@ -35,6 +36,10 @@ pub(super) struct Cell {
 }
 
 impl Cell {
+    fn is_padding(&self) -> bool {
+        self.ch == ' ' && self.bg == 0 && self.attrs & (ATTR_UNDERLINE | ATTR_INVERSE) == 0
+    }
+
     pub(super) fn blank(fg: u32) -> Self {
         Cell {
             ch: ' ',
@@ -126,6 +131,10 @@ pub(super) struct Term {
     pub(super) selection:Option<Selection>,
     pub(super) selecting:bool,
     esc: Esc,
+    saved_cursor: Option<Point>,
+    private_csi: bool,
+    bracketed_paste: bool,
+    pub(super) cursor_visible: bool,
     pub(super) params: [u32; 16],
     pub(super) nparams: usize,
     pub(super) param: u32,
@@ -164,6 +173,10 @@ impl Term {
             selection:None,
             selecting:false,
             esc: Esc::Normal,
+            saved_cursor: None,
+            private_csi: false,
+            bracketed_paste: false,
+            cursor_visible: true,
             params: [0; 16],
             nparams: 0,
             param: 0,
@@ -232,9 +245,64 @@ impl Term {
         }
     }
 
+    pub(super) fn follow_output(&mut self) {
+        if self.scroll != 0 {
+            self.scroll = 0;
+            self.dirty = true;
+        }
+    }
+
+    pub(super) fn notice(&mut self, text: &str) {
+        self.esc = Esc::Normal;
+        self.nparams = 0;
+        self.param = 0;
+        self.has_param = false;
+        self.private_csi = false;
+        self.bracketed_paste = false;
+        self.fg = self.palette.fg;
+        self.bg = 0;
+        self.attrs = 0;
+        self.follow_output();
+        if self.ccol != 0 {
+            self.newline(true);
+        }
+        for ch in text.chars().filter(|ch| !ch.is_control()) {
+            self.put_char(ch);
+        }
+        self.newline(true);
+        self.dirty = true;
+    }
+
+    pub(super) fn prepare_paste(&self, text: &str) -> Vec<u8> {
+        if !self.bracketed_paste {
+            return text.as_bytes().to_vec();
+        }
+        let mut payload = String::from("\x1b[200~");
+        payload.extend(text.chars().filter(|ch| {
+            !ch.is_control() || matches!(ch, '\n' | '\r' | '\t')
+        }));
+        payload.push_str("\x1b[201~");
+        payload.into_bytes()
+    }
+
+    fn save_cursor(&mut self) {
+        self.saved_cursor = Some(Point { row: self.scrollback.len() + self.crow, col: self.ccol });
+    }
+
+    fn restore_cursor(&mut self) {
+        if let Some(position) = self.saved_cursor {
+            self.crow = position.row.saturating_sub(self.scrollback.len()).min(self.rows - 1);
+            self.ccol = position.col.min(self.cols);
+            self.echo.clear();
+        }
+    }
+
     /// Push the top grid row into scrollback and open a fresh blank bottom row —
     /// the screen scrolled up by one line.
     pub(super) fn scroll_up(&mut self) {
+        if self.scroll != 0 {
+            self.scroll += 1;
+        }
         let row = self.grid.remove(0);
         self.scrollback.push(row);
         self.scroll_wrap.push(self.grid_wrap.remove(0));
@@ -243,10 +311,13 @@ impl Term {
             self.scrollback.drain(0..excess);
             self.scroll_wrap.drain(0..excess);
             self.trim_selection(excess);
+            if let Some(cursor) = &mut self.saved_cursor {
+                cursor.row = cursor.row.saturating_sub(excess);
+            }
         }
         self.grid.push(blank_row(self.cols, self.palette.fg));
         self.grid_wrap.push(false);
-        self.scroll = 0; // new output snaps the view back to the live bottom
+        self.scroll = self.scroll.min(self.scrollback.len());
     }
 
     /// Advance to the next row (scrolling at the bottom) and return to column 0.
@@ -290,7 +361,9 @@ impl Term {
             attrs: self.attrs,
         };
         self.ccol += 1;
-        self.echo.push(c);
+        if self.echo.len() + c.len_utf8() <= ECHO_LIMIT {
+            self.echo.push(c);
+        }
     }
 
     /// Move the cursor one column left (non-destructive, like a raw terminal BS).
@@ -305,7 +378,9 @@ impl Term {
     pub(super) fn tab(&mut self) {
         let next = ((self.ccol / 8) + 1) * 8;
         self.ccol = next.min(self.cols.saturating_sub(1));
-        self.echo.push(' ');
+        if self.echo.len() < ECHO_LIMIT {
+            self.echo.push(' ');
+        }
     }
 
     /// Blank every cell and home the cursor (`\f` / `ESC[2J`+`ESC[H`).
@@ -390,36 +465,44 @@ impl Term {
         }
         self.cancel_selection();
         let cursor_row = self.scrollback.len() + self.crow;
+        let points = [
+            Some(Point { row: cursor_row, col: self.ccol }),
+            self.saved_cursor,
+            (self.scroll > 0).then(|| Point { row: self.visible_start(), col: 0 }),
+        ];
+        let last_point = points.iter().flatten().map(|point| point.row).max().unwrap_or(cursor_row);
         let mut source = self.scrollback.clone();
         source.extend(self.grid.iter().cloned());
         let mut wraps = self.scroll_wrap.clone();
         wraps.extend(self.grid_wrap.iter().copied());
         // Empty screen padding below the cursor is not terminal output.
-        while source.len() > cursor_row + 1
-            && source.last().unwrap().iter().all(|cell| cell.ch == ' ')
+        while source.len() > last_point + 1
+            && source.last().unwrap().iter().all(Cell::is_padding)
         {
             source.pop();
             wraps.pop();
         }
         let mut output = Vec::new();
         let mut output_wrap = Vec::new();
-        let mut cursor = (0usize, 0usize);
+        let mut mapped = [None; 3];
         let mut index = 0;
         while index < source.len() {
             let mut logical = Vec::new();
-            let mut cursor_offset = None;
+            let mut offsets = [None; 3];
             loop {
                 let row = &source[index];
                 let mut length = if wraps[index] {
                     row.len()
                 } else {
                     row.iter()
-                        .rposition(|cell| cell.ch != ' ')
+                        .rposition(|cell| !cell.is_padding())
                         .map_or(0, |last| last + 1)
                 };
-                if index == cursor_row {
-                    cursor_offset = Some(logical.len() + self.ccol);
-                    length = length.max(self.ccol);
+                for (offset, point) in offsets.iter_mut().zip(points) {
+                    if let Some(point) = point.filter(|point| point.row == index) {
+                        *offset = Some(logical.len() + point.col);
+                        length = length.max(point.col);
+                    }
                 }
                 logical.extend_from_slice(&row[..length.min(row.len())]);
                 let continued = wraps[index];
@@ -429,10 +512,12 @@ impl Term {
                 }
             }
             let count = ((logical.len() + cols - 1) / cols).max(1);
-            if let Some(offset) = cursor_offset {
-                // Preserve the pending-wrap cursor at the end of a full row.
-                let local_row = (offset / cols).min(count - 1);
-                cursor = (output.len() + local_row, offset - local_row * cols);
+            for (point, offset) in mapped.iter_mut().zip(offsets) {
+                if let Some(offset) = offset {
+                    // Preserve the pending-wrap cursor at the end of a full row.
+                    let local_row = (offset / cols).min(count - 1);
+                    *point = Some(Point { row: output.len() + local_row, col: offset - local_row * cols });
+                }
             }
             for part in 0..count {
                 let mut row = blank_row(cols, self.palette.fg);
@@ -454,13 +539,19 @@ impl Term {
         self.grid_wrap = output_wrap.split_off(split);
         self.scrollback = output;
         self.scroll_wrap = output_wrap;
-        self.crow = cursor.0.saturating_sub(split).min(rows - 1);
-        self.ccol = cursor.1.min(cols);
+        let cursor = mapped[0].expect("the live cursor belongs to a source row");
+        self.crow = cursor.row.saturating_sub(split).min(rows - 1);
+        self.ccol = cursor.col.min(cols);
+        self.saved_cursor = mapped[1];
+        self.scroll = mapped[2].map_or(0, |anchor| split.saturating_sub(anchor.row));
         if self.scrollback.len() > SCROLL_CAP {
             let excess = self.scrollback.len() - SCROLL_CAP;
             self.scrollback.drain(0..excess);
             self.scroll_wrap.drain(0..excess);
             self.trim_selection(excess);
+            if let Some(cursor) = &mut self.saved_cursor {
+                cursor.row = cursor.row.saturating_sub(excess);
+            }
         }
         self.cols = cols;
         self.rows = rows;
@@ -567,8 +658,23 @@ impl Term {
 
     /// Handle a CSI final byte: SGR color, cursor motion, and erase.
     pub(super) fn dispatch_csi(&mut self, final_byte: u8) {
+        if self.private_csi {
+            if matches!(final_byte, b'h' | b'l') {
+                let enabled = final_byte == b'h';
+                for &mode in &self.params[..self.nparams] {
+                    match mode {
+                        25 => self.cursor_visible = enabled,
+                        2004 => self.bracketed_paste = enabled,
+                        _ => {}
+                    }
+                }
+            }
+            return;
+        }
         match final_byte {
             b'm' => self.apply_sgr(),
+            b's' => self.save_cursor(),
+            b'u' => self.restore_cursor(),
             b'A' => self.crow = self.crow.saturating_sub(self.param_or(0, 1) as usize),
             b'B' => self.crow = (self.crow + self.param_or(0, 1) as usize).min(self.rows - 1),
             b'C' => self.ccol = (self.ccol + self.param_or(0, 1) as usize).min(self.cols - 1),
@@ -593,6 +699,14 @@ impl Term {
                     self.esc = match b {
                         b'[' => Esc::Csi,
                         b']' => Esc::Osc,
+                        b'7' => {
+                            self.save_cursor();
+                            Esc::Normal
+                        }
+                        b'8' => {
+                            self.restore_cursor();
+                            Esc::Normal
+                        }
                         _ => Esc::Normal,
                     };
                     continue;
@@ -607,6 +721,7 @@ impl Term {
                             self.has_param = true;
                         }
                         b';' => self.push_param(),
+                        b'?' if self.nparams == 0 && !self.has_param => self.private_csi = true,
                         0x40..=0x7e => {
                             if self.has_param || self.nparams > 0 {
                                 self.push_param();
@@ -615,6 +730,7 @@ impl Term {
                             self.nparams = 0;
                             self.param = 0;
                             self.has_param = false;
+                            self.private_csi = false;
                             self.esc = Esc::Normal;
                         }
                         _ => {} // '?' prefix and intermediates: keep scanning

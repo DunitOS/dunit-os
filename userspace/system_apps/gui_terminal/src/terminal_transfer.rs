@@ -154,6 +154,7 @@ impl Transfers {
         window: &mut Window,
         event: transfer::Event,
         input: &mut PendingInput,
+        term: &mut Term,
     ) -> dunit::Result<()> {
         let m = event.message;
         match m.kind {
@@ -198,12 +199,15 @@ impl Transfers {
                         let paths = PathList::decode(uri).ok()?;
                         dunit_shell::quote_paths(paths.paths.iter().map(String::as_str))
                             .ok()
-                            .map(String::into_bytes)
+                            .map(|text| term.prepare_paste(&text))
                     } else {
-                        payload.text_value().map(|s| s.as_bytes().to_vec())
+                        payload.text_value().map(|text| term.prepare_paste(text))
                     }
                 });
                 let accepted = allowed && bytes.is_some_and(|bytes| input.push(&bytes));
+                if accepted {
+                    term.follow_output();
+                }
                 window
                     .transfers()?
                     .complete(

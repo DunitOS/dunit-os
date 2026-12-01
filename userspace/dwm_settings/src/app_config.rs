@@ -59,7 +59,7 @@ impl TerminalCfg {
         // historical hardcoded baseline, so an unset `theme` is a visual no-op.
         let d = term_theme::DEFAULT;
         TerminalCfg {
-            prompt: ConfigStr::new("dsh"),
+            prompt: ConfigStr::new(""),
             font: ConfigStr::new(""),
             theme: ConfigStr::new(d.name),
             fg: d.fg,
@@ -118,7 +118,11 @@ impl TerminalCfg {
         candidate.apply_theme(text);
         validation::table(text, "terminal", |key, input| {
             match key {
-                "prompt" => { candidate.prompt.set(validation::config_string(input)?); }
+                "prompt" => {
+                    let prompt = validation::config_string(input)?;
+                    if prompt.chars().any(char::is_control) { return Err("prompt contains a control character"); }
+                    candidate.prompt.set(prompt);
+                }
                 "font" => { candidate.font.set(validation::config_string(input)?); }
                 "fg" => { candidate.fg = validation::color(input)?; }
                 "bg" => { candidate.bg = validation::color(input)?; }

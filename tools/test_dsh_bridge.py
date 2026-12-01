@@ -24,11 +24,14 @@ def main():
     # Extract complete production items verbatim, without copying their logic
     # into a test implementation. HAL/process scheduling alone is scripted.
     app = (ROOT / 'userspace/system_apps/dsh/src/main.rs').read_text()
-    bridge = app[app.index('fn bridge('):app.index('/// ANSI escape-parser')]
+    bridge = (app[app.index('static AT_LINE_START:'):app.index('fn out(s:')]
+              + app[app.index('fn bridge('):app.index('#[dunit::main]')])
     sdk = (ROOT / 'runtime/dunit/src/pty.rs').read_text()
     queue = sdk[sdk.index('pub struct PendingInput'):sdk.index('#[cfg(test)]')]
     source += '\n' + (ROOT / 'tools/test_dsh_bridge_host.rs.in').read_text()
     source = source.replace('PRODUCTION_QUEUE', queue).replace('PRODUCTION_BRIDGE', bridge)
+    source = source.replace('DSH_EDITOR_PATH', json.dumps(str(ROOT / 'userspace/system_apps/dsh/src/line_editor.rs')))
+    source = source.replace('TERMINAL_MODEL_PATH', json.dumps(str(ROOT / 'userspace/system_apps/gui_terminal/src/terminal_model.rs')))
     env = dict(os.environ)
     env.setdefault('RUSTUP_TOOLCHAIN', 'stable')
     with tempfile.TemporaryDirectory(prefix='dunit-dsh-bridge-') as folder:

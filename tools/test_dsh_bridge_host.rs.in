@@ -18,6 +18,9 @@ pub mod time {
 pub mod process {
     #[derive(Default)] pub struct Child;
     impl Child {
+        pub fn try_wait(&mut self) -> crate::Result<Option<()>> {
+            Ok(super::PTY.with(|p| p.borrow().dead.then_some(())))
+        }
         pub fn terminate_and_wait(&mut self) -> crate::Result<()> {
             super::PTY.with(|p| { let mut p = p.borrow_mut(); p.kills += 1; p.dead = true; });
             Ok(())
@@ -88,7 +91,7 @@ fn full_ring_zero_and_eagain_still_service_ctrl_c_inside_csi_and_drain_output() 
             n.input.extend(full_ring_input());
             n.input.extend(b"\x1b[\x03next shell command\n");
         });
-        bridge(&mut Pty, &mut process::Child).unwrap();
+        bridge(&mut Pty, &mut process::Child, false).unwrap();
         PTY.with(|p| {
             let p = p.borrow();
             assert_eq!(p.input.len(), 8192);
@@ -110,6 +113,73 @@ fn full_ring_zero_and_eagain_still_service_ctrl_c_inside_csi_and_drain_output() 
 #[test]
 fn full_ring_does_not_hide_outer_stdin_eof() {
     NATIVE.with(|n| n.borrow_mut().input.extend(full_ring_input()));
-    assert_eq!(bridge(&mut Pty, &mut process::Child), Err(Error(EPIPE)));
+    assert_eq!(bridge(&mut Pty, &mut process::Child, false), Err(Error(EPIPE)));
     PTY.with(|p| assert!(p.borrow().blocked > 0));
+}
+
+#[path = DSH_EDITOR_PATH]
+mod line_editor;
+#[allow(dead_code)]
+#[path = TERMINAL_MODEL_PATH]
+mod terminal_model;
+
+const PROMPT_DEFAULT: &str = "dsh {cwd} $";
+thread_local! {
+    static CWD: RefCell<String> = RefCell::new(String::from("/"));
+    static COMMANDS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+fn cwd() -> Result<String> { Ok(CWD.with(|value| value.borrow().clone())) }
+fn out(text: &str) { write_output(text.as_bytes()).unwrap(); }
+fn ensure_line_start() {}
+fn run(text: &str) {
+    COMMANDS.with(|values| values.borrow_mut().push(text.into()));
+    if text == "cd /tmp" {
+        CWD.with(|value| *value.borrow_mut() = "/tmp".into());
+    }
+}
+
+#[test]
+fn prompt_history_wrapping_and_literal_paste_agree_with_the_gui_model() {
+    use terminal_model::{Palette, Term};
+    let mut editor = line_editor::Editor::new(PROMPT_DEFAULT, 24);
+    let mut term = Term::new(Palette { fg: 7, ansi: [0; 8], ansi_bright: [0; 8] }, 24, 8, 1);
+    let update = |term: &mut Term| {
+        let bytes = NATIVE.with(|state| std::mem::take(&mut state.borrow_mut().output));
+        term.feed(&bytes);
+    };
+    let feed = |shell: &mut line_editor::Editor, bytes: &[u8]| {
+        for &b in bytes {
+            assert!(!shell.feed(b));
+        }
+    };
+    let row = |term: &Term, index: usize| {
+        term.grid[index].iter().map(|cell| cell.ch).collect::<String>()
+    };
+    editor.start();
+    update(&mut term);
+    assert_eq!(row(&term, 0).trim_end(), "dsh / $");
+    feed(&mut editor, b"cd /tmp\n");
+    update(&mut term);
+    assert_eq!(row(&term, 1).trim_end(), "dsh /tmp $");
+
+    feed(&mut editor, b"echo ab\x1b[D\x1b[A\x1b[B");
+    term.resize(8, 8);
+    update(&mut term);
+    // The saved prompt origin and caret survive editing across physical rows.
+    assert_eq!(row(&term, 2), "dsh /tmp");
+    assert_eq!(row(&term, 3), " $ echo ");
+    assert_eq!(row(&term, 4).trim_end(), "ab");
+    assert_eq!((term.crow, term.ccol), (4, 1));
+    let paste = term.prepare_paste("é\r\nline\u{1b}\t");
+    feed(&mut editor, &paste);
+    update(&mut term);
+    COMMANDS.with(|commands| assert_eq!(*commands.borrow(), ["cd /tmp"]));
+    feed(&mut editor, b"\n");
+    update(&mut term);
+    COMMANDS.with(|commands| {
+        assert_eq!(*commands.borrow(), ["cd /tmp", "echo aé line b"]);
+    });
+    feed(&mut editor, b"echo discarded\x1b[\x03");
+    assert!(editor.feed(0x04));
+    COMMANDS.with(|commands| assert_eq!(commands.borrow().len(), 2));
 }

@@ -166,10 +166,12 @@ const SC_ESCAPE: u8 = 0x01;
 const SC_BACKSPACE: u8 = 0x0E;
 const SC_HOME: u8 = 0x47;
 const SC_UP: u8 = 0x48;
+const SC_PAGE_UP: u8 = 0x49;
 const SC_LEFT: u8 = 0x4B;
 const SC_RIGHT: u8 = 0x4D;
 const SC_END: u8 = 0x4F;
 const SC_DOWN: u8 = 0x50;
+const SC_PAGE_DOWN: u8 = 0x51;
 const SC_DELETE: u8 = 0x53;
 /// Translate a widened IN_KEY event (scancode + mods + cooked ASCII) into the
 /// byte sequence to feed the pty. Returns the number of bytes written to `out`.
@@ -178,7 +180,7 @@ const SC_DELETE: u8 = 0x53;
 ///   Ctrl-L=0x0C, etc.
 /// - Any other cooked byte (printable, Enter `\n`, Tab `\t`) -> itself.
 /// - Backspace (no ASCII) -> 0x08.
-/// - Arrows / Home / End / Delete (no ASCII) -> the usual xterm ESC sequences,
+/// - Arrows / Home / End / Page Up / Page Down / Delete (no ASCII) -> xterm ESC sequences,
 ///   which `dsh` parses for line editing and history.
 pub fn encode_key(scancode: u8, mods: u8, ascii: u8, out: &mut [u8; 4]) -> usize {
     if mods & KEYMOD_CTRL != 0 && ascii.is_ascii_alphabetic() {
@@ -195,6 +197,8 @@ pub fn encode_key(scancode: u8, mods: u8, ascii: u8, out: &mut [u8; 4]) -> usize
         SC_BACKSPACE => &[0x08],
         SC_UP => &[0x1B, b'[', b'A'],
         SC_DOWN => &[0x1B, b'[', b'B'],
+        SC_PAGE_UP => &[0x1B, b'[', b'5', b'~'],
+        SC_PAGE_DOWN => &[0x1B, b'[', b'6', b'~'],
         SC_RIGHT => &[0x1B, b'[', b'C'],
         SC_LEFT => &[0x1B, b'[', b'D'],
         SC_HOME => &[0x1B, b'[', b'H'],
