@@ -161,7 +161,17 @@ impl DispatchFrame {
 
 pub(super) fn prepare(pid: ProcessId) -> Result<DispatchFrame, ProcessError> {
     let owner = owner_of(pid).ok_or(ProcessError::NoSuchProcess)?;
-    let address_space = process_address_space(owner)?;
+    let address_space = current_access::with_process(owner, |process| {
+        process.address_space.clone().ok_or_else(|| {
+            // Remote retirement may have detached the backing since the
+            // scheduler observed Ready. A live owner must still have a root.
+            if matches!(process.state, ProcessState::Dead | ProcessState::Reaped) {
+                ProcessError::NotRunnable
+            } else {
+                ProcessError::NoAddressSpace
+            }
+        })
+    })??;
     with_task_record(pid, |process, record| {
         if record.state != ProcessState::Ready { return Err(ProcessError::NotRunnable); }
         let mut frame = DispatchFrame::new(process, &address_space)?;

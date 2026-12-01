@@ -6,11 +6,6 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use core::fmt::{self, Write};
 
 static PORT: crate::sync::SpinLock<()> = crate::sync::SpinLock::new(());
-static PANICKING: AtomicBool = AtomicBool::new(false);
-
-pub(crate) fn enter_panic() {
-    PANICKING.store(true, Ordering::Relaxed);
-}
 
 struct Writer;
 impl Write for Writer {
@@ -23,9 +18,16 @@ impl Write for Writer {
 }
 
 pub(crate) fn write_record(write: impl FnOnce(&mut dyn Write)) {
-    // A panic may have interrupted the owner of the UART.
-    let _guard = (!PANICKING.load(Ordering::Relaxed)).then(|| PORT.lock());
+    let _guard = PORT.lock();
     write(&mut Writer);
+}
+
+#[cfg(not(test))]
+pub(crate) fn write_panic(info: &core::panic::PanicInfo<'_>) {
+    // A panic may have interrupted the owner of the UART. Keep the fallback
+    // local to this writer so ongoing records on other CPUs stay serialized.
+    let _guard = PORT.try_lock();
+    let _ = write!(Writer, "\r\n[PANIC] {}\r\n", info);
 }
 
 /// When false (default), high-frequency debug traces on hot paths

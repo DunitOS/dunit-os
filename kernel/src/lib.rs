@@ -43,25 +43,11 @@ use core::panic::PanicInfo;
 #[cfg(not(test))]
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    use core::fmt::Write;
-
-    struct SerialPanicWriter;
-
-    impl core::fmt::Write for SerialPanicWriter {
-        fn write_str(&mut self, s: &str) -> core::fmt::Result {
-            serial_write(s);
-            Ok(())
-        }
-    }
-
     unsafe {
         hal::hal_disable_interrupts();
     }
 
-    serial::enter_panic();
-    serial_write("\r\n[PANIC] ");
-    let _ = write!(SerialPanicWriter, "{}", info);
-    serial_write("\r\n");
+    serial::write_panic(info);
 
     loop {
         unsafe {

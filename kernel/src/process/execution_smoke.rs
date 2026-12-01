@@ -77,6 +77,17 @@ pub fn run_execution_ownership_smoke() -> bool {
             return Err(ProcessError::NotRunnable);
         }
         autoreap_process(pid, "execution-smoke-done")?;
+
+        let retiring = allocate_pid();
+        ready(retiring)?;
+        if !is_pid_runnable(retiring) || kill_process(retiring, -9) != Ok(false) {
+            return Err(ProcessError::InvalidUserContext);
+        }
+        // The scheduler chose this task before kill detached its address space.
+        if !matches!(dispatch::prepare(retiring), Err(ProcessError::NotRunnable)) {
+            return Err(ProcessError::InvalidUserContext);
+        }
+        autoreap_process(retiring, "retired-candidate-smoke-done")?;
         Ok(())
     }
     let result = check().map_err(|error| ("admission", error))
