@@ -98,10 +98,14 @@ fn finalize_dispatched_task(
         finalization::release_group_dispatch(owner);
     } else {
         finalization::begin_dispatched(exit, from_hal_return)?;
-        release_finished_thread(next_pid, from_hal_return)?;
+        let clear_tid = release_finished_thread(next_pid, from_hal_return)?;
         scope.restore_root();
         drop(frame);
-        finalization::publish(exit)?;
+        if clear_tid == 0 {
+            finalization::publish(exit)?;
+        } else {
+            futex::publish_thread_exit(exit, owner, clear_tid)?;
+        }
     }
     finish_group_exit(owner)
 }

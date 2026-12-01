@@ -131,24 +131,29 @@ fn close_admission(
     Ok(from)
 }
 
-pub(super) fn publish(exit: ProcessExit) -> Result<(), ProcessError> {
-    let retired = {
-        let mut records = process_table();
-        let index = process_record_index(&records, exit.pid).ok_or(ProcessError::NoSuchProcess)?;
-        let record = &mut records[index];
-        if record.state != ProcessState::Dead || !record.execution.complete_finalization() {
-            return Err(ProcessError::NotRunnable);
-        }
-        record.status = Some(exit.status);
-        if record.owner.is_some() && record.thread_auto_reap {
-            Some(records.remove(index))
-        } else {
-            None
-        }
-    };
+pub(super) fn publish_record(
+    exit: ProcessExit,
+    before_unlock: impl FnOnce(),
+) -> Result<Option<ProcessRecord>, ProcessError> {
+    let mut records = process_table();
+    let index = process_record_index(&records, exit.pid).ok_or(ProcessError::NoSuchProcess)?;
+    let record = &mut records[index];
+    if record.state != ProcessState::Dead || !record.execution.complete_finalization() {
+        return Err(ProcessError::NotRunnable);
+    }
+    record.status = Some(exit.status);
+    before_unlock();
+    Ok((record.owner.is_some() && record.thread_auto_reap).then(|| records.remove(index)))
+}
+
+pub(super) fn notify_exit(retired: Option<ProcessRecord>) {
     // Detached status storage and any final task owner retire outside metadata.
     drop(retired);
     wake_wait_set_waiters();
     scheduler::notify_ready();
+}
+
+pub(super) fn publish(exit: ProcessExit) -> Result<(), ProcessError> {
+    notify_exit(publish_record(exit, || {})?);
     Ok(())
 }

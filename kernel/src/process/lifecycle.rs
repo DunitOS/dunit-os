@@ -382,13 +382,15 @@ pub fn request_thread_auto_reap() -> Result<(), ProcessError> {
 pub(super) fn release_finished_thread(
     entity: ProcessId,
     returned: bool,
-) -> Result<(), ProcessError> {
+) -> Result<u64, ProcessError> {
     let owner = {
         let table = process_table();
         let index = process_record_index(&table, entity).ok_or(ProcessError::NoSuchProcess)?;
         table[index].owner.ok_or(ProcessError::InvalidUserContext)?
     };
-    let tls = with_process_mut(entity, |thread| Ok(thread.tls_allocation))?;
+    let (tls, clear_tid) = with_process_mut(entity, |thread| {
+        Ok((thread.tls_allocation, thread.clear_child_tid))
+    })?;
     if let Some((base, length)) = tls {
         with_process_mut(owner, |process| process.release_tls_allocation(base, length))?;
         with_process_mut(entity, |thread| {
@@ -411,7 +413,7 @@ pub(super) fn release_finished_thread(
         table[index].process.take()
     };
     drop(finished);
-    Ok(())
+    Ok(clear_tid)
 }
 
 pub fn wait_thread(tid: ThreadId) -> Result<ProcessExitStatus, ProcessError> {

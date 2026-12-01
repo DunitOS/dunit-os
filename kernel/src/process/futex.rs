@@ -16,9 +16,7 @@ pub fn set_current_clear_child_tid(addr: u64) {
     with_current_thread_mut(|thread| thread.clear_child_tid = addr);
 }
 
-/// On thread exit: if a clear-child-tid word was registered, zero it in the
-/// owner's address space and wake futex waiters on it. Called from sys_exit
-/// before teardown while the exiting thread is still current.
+/// Process-owner exit can clear its word before destroying the whole group.
 pub fn run_clear_child_tid_on_exit() {
     let addr = match with_current_thread(|thread| thread.clear_child_tid) {
         Some(addr) => addr,
@@ -38,6 +36,28 @@ pub fn run_clear_child_tid_on_exit() {
     if cleared {
         futex_wake(addr, 0); // wake all waiters on the word
     }
+}
+
+/// A joiner can observe the clear directly, without sleeping in futex. Publish
+/// the native join record under the same registry guard as the Release store.
+pub(super) fn publish_thread_exit(
+    exit: ProcessExit,
+    owner: ProcessId,
+    addr: u64,
+) -> Result<(), ProcessError> {
+    let space = process_address_space(owner)?;
+    let mut cleared = false;
+    let retired = {
+        let mapping = space.lock();
+        finalization::publish_record(exit, || {
+            cleared = UserWord::clear(&mapping, addr);
+        })?
+    };
+    if cleared {
+        wake_word(owner, addr, 0);
+    }
+    finalization::notify_exit(retired);
+    Ok(())
 }
 
 /// Acquire process state and the mapping before WAIT_QUEUE. Keep comparison
@@ -112,6 +132,10 @@ pub fn futex_wake(addr: u64, max: usize) -> usize {
     let Some(owner) = current_pid() else {
         return 0;
     };
+    wake_word(owner, addr, max)
+}
+
+fn wake_word(owner: ProcessId, addr: u64, max: usize) -> usize {
     let target = WaitKey::Word { owner, addr };
     wake_matching(&WAIT_QUEUE, |entry| entry.key == target, max, wake_entry)
 }

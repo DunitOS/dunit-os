@@ -890,13 +890,10 @@ fn sys_handle_transfer(handle: u32, target_pid: u64) -> i64 {
 }
 
 fn sys_exit(code: i32) -> i64 {
-    // clear-child-tid: if this thread registered a word via SetTidAddress, zero
-    // it and wake futex waiters before teardown. musl relies on this (Linux
-    // CLONE_CHILD_CLEARTID) to release __thread_list_lock when a thread dies.
-    crate::process::run_clear_child_tid_on_exit();
     if let Some(pid) = crate::process::request_current_user_exit(code) {
         let tid = crate::process::current_tid().map(|id| id.0).unwrap_or(pid.0);
         if tid == pid.0 {
+            crate::process::run_clear_child_tid_on_exit();
             syscall_log!("[PROCESS-RUN] exited pid={} code={}\r\n", pid.0, code);
         } else {
             syscall_log!("[THREAD] exited tid={} pid={} code={}\r\n", tid, pid.0, code);
@@ -2644,6 +2641,8 @@ fn sys_debug_log(code: u64) -> i64 {
     match code {
         #[cfg(feature = "boot-smoke-tests")]
         5 => crate::cpu::reschedule::debug_log(),
+        #[cfg(feature = "boot-smoke-tests")]
+        6 => crate::cpu::index() as i64,
         #[cfg(feature = "boot-smoke-tests")]
         1 => {
             syscall_log!("[SYSCALL-TEST] userspace syscall OK\r\n");

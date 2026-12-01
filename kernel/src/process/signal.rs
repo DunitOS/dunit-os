@@ -486,6 +486,16 @@ fn wake_signal_waiter(target: ProcessId) {
         1,
         parking::wake_signal_entry,
     );
+    let active_cpu = {
+        let records = process_table();
+        process_record_index(&records, target)
+            .and_then(|index| records[index].execution.active_cpu())
+    };
+    // A runnable peer is not required for signal delivery. A CPU-bound task
+    // can remain in userspace on its own CPU until it gets a reschedule IPI.
+    if let Some(cpu) = active_cpu.filter(|&cpu| cpu != crate::cpu::index()) {
+        let _ = crate::cpu::reschedule::request(cpu);
+    }
 }
 
 fn adjust_context_for_interrupt(

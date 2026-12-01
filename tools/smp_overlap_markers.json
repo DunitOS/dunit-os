@@ -1,0 +1,26 @@
+{
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": [
+      "exec /system/bin/tcc /assets/tcc/smp_overlap.c -o /tmp/smp-overlap",
+      "exec /tmp/smp-overlap",
+      "exec /system/bin/tcc /assets/tcc/smp_stop.c -o /tmp/smp-stop",
+      "exec /tmp/smp-stop"
+    ]
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[SMP-DISPATCH] dispatch_cpus=",
+    "[SMP-OVERLAP] checked work overlapped on different CPUs OK",
+    "[SMP-CONTEXT] migrations=",
+    "GPR SIMD TLS OK",
+    "[EXEC] /tmp/smp-overlap returned code=0",
+    "kill/wait and fd retirement OK",
+    "[EXEC] /tmp/smp-stop returned code=0"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[PROCESS-RUN] VFS handles leaked",
+    { "marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop" }
+  ]
+}
