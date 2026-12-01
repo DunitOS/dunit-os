@@ -103,9 +103,11 @@ fn apply(pid: crate::process::ProcessId, actions: &[Action]) -> Result<(), i64> 
             }
             Action::Chdir(path) => {
                 let cwd = crate::process::with_process_mut(pid, |child| Ok(child.cwd.clone())).map_err(process_error_to_errno)?;
-                let mut vfs = crate::fs::vfs::get_vfs().ok_or(EIO)?;
-                if vfs.stat_at(&cwd, path).map_err(vfs_error_to_errno)?.file_type != crate::fs::vfs::FileType::Directory { return Err(ENOTDIR); }
-                let normalized = vfs.normalize_at(&cwd, path).map_err(vfs_error_to_errno)?;
+                let normalized = {
+                    let mut vfs = crate::fs::vfs::get_vfs().ok_or(EIO)?;
+                    if vfs.stat_at(&cwd, path).map_err(vfs_error_to_errno)?.file_type != crate::fs::vfs::FileType::Directory { return Err(ENOTDIR); }
+                    vfs.normalize_at(&cwd, path).map_err(vfs_error_to_errno)?
+                };
                 crate::process::with_process_mut(pid, |child| { child.cwd = normalized; Ok(()) }).map_err(process_error_to_errno)?;
             }
         }

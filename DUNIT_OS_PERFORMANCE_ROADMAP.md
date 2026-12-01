@@ -429,13 +429,16 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Defer deadline and network readiness wakeups from kernel-mode hardware
   IRQs to interruptible boundaries. Native terminal and E1000 network-service
   checks cover timer wakeups, packet readiness and service restart on 4-vCPU KVM.
+- [x] Keep VFS namespace, backend I/O and file-backed fault fill interruptible.
+  Spawn releases the namespace before committing the child cwd. 4-vCPU
+  KVM checks cover an actual dirty DunitFS commit with IF set, lazy file
+  faults, cache invalidation, and CoW/OOM retry.
 
 Remaining gates, in order:
 
 - [ ] Bound end-to-end IRQ-off syscall/frame-present work and complete remaining
   driver/heap edges. The present probe measures Rust guards. Assembly syscall
-  entry/return timing, VFS backend I/O under IRQ-safe guards, and heap
-  free-list search and growth still need bounds.
+  entry/return timing and heap free-list search and growth still need bounds.
 - [x] Verify stop acknowledgement and deferred group finalization. The native
   execution matrix stops live AP siblings and cancels a sibling parked in
   `Sleep`, covering joinable and detached records. Waitable exit follows the

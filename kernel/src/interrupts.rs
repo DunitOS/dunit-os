@@ -251,7 +251,12 @@ pub fn handle_page_fault(frame: &InterruptFrame) {
     let is_user_mode = (frame.cs & 0x3) == 3;
 
     if is_user_mode {
-        if crate::process::try_handle_page_fault(cr2, frame.err_code) {
+        // CR2 and the user register/FPU image are already saved. File-backed
+        // faults can enter VFS, so let hardware interrupts run during fill.
+        crate::sync::enable_interrupts();
+        let resolved = crate::process::try_handle_page_fault(cr2, frame.err_code);
+        crate::sync::disable_interrupts();
+        if resolved {
             return;
         }
         let si_code = if (frame.err_code & 1) != 0 {

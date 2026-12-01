@@ -2,8 +2,8 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 use alloc::sync::Arc;
-use crate::sync::{IrqSafeSpinLock, OnceCell};
-pub type Backend = Arc<IrqSafeSpinLock<dyn FileSystem>>;
+use crate::sync::{OnceCell, SpinLock};
+pub type Backend = Arc<SpinLock<dyn FileSystem>>;
 use core::ops::{Deref, DerefMut};
 use core::fmt;
 
@@ -637,11 +637,11 @@ fn pop_path_component(out: &[u8; 256], len: &mut usize) {
     *len = if idx == 0 { 1 } else { idx };
 }
 
-// Lock order: registry -> backend. Direct root/capability operations take only
-// the backend lock and never re-enter the registry. Process-table lock ordering
-// must be resolved before any AP enters these shared syscall paths.
-static VFS_INSTANCE: IrqSafeSpinLock<Option<VirtualFileSystem>> = IrqSafeSpinLock::new(None);
-pub struct VfsGuard(crate::sync::IrqSafeSpinLockGuard<'static, Option<VirtualFileSystem>>);
+// Namespace -> backend. Direct root/capability operations acquire only the
+// backend. VFS callers finish task snapshots before either acquisition, and
+// hard IRQs defer task callbacks so they cannot reenter a filesystem.
+static VFS_INSTANCE: SpinLock<Option<VirtualFileSystem>> = SpinLock::new(None);
+pub struct VfsGuard(crate::sync::SpinLockGuard<'static, Option<VirtualFileSystem>>);
 impl Deref for VfsGuard {
     type Target = VirtualFileSystem;
     fn deref(&self) -> &Self::Target { self.0.as_ref().expect("initialized VFS") }
@@ -650,7 +650,7 @@ impl DerefMut for VfsGuard {
     fn deref_mut(&mut self) -> &mut Self::Target { self.0.as_mut().expect("initialized VFS") }
 }
 
-static ROOT_MEMFS: OnceCell<Arc<IrqSafeSpinLock<MemFs>>> = OnceCell::new();
+static ROOT_MEMFS: OnceCell<Arc<SpinLock<MemFs>>> = OnceCell::new();
 
 fn serial_log(msg: &str) {
     crate::serial::serial_write(msg);
@@ -681,7 +681,7 @@ pub fn init() -> Result<()> {
         let mut registry = VFS_INSTANCE.lock();
         if registry.is_some() { return Err(VfsError::AlreadyExists); }
         let mut vfs = VirtualFileSystem::new();
-        let root = Arc::new(IrqSafeSpinLock::new(MemFs::empty()));
+        let root = Arc::new(SpinLock::new(MemFs::empty()));
         let mut memfs = root.lock();
 
         // Populate /app and /assets entirely from the Limine-loaded initrd
@@ -710,7 +710,7 @@ pub fn init() -> Result<()> {
 
         drop(memfs);
         vfs.mount("/", root.clone())?;
-        vfs.mount("/dev", Arc::new(IrqSafeSpinLock::new(super::devfs::DevFs::new())))?;
+        vfs.mount("/dev", Arc::new(SpinLock::new(super::devfs::DevFs::new())))?;
         ROOT_MEMFS.set(root).map_err(|_| VfsError::AlreadyExists)?;
         serial_log("[MEMFS] mounted as /\r\n");
         serial_log("[DEVFS] mounted as /dev\r\n");
@@ -840,7 +840,7 @@ fn run_backend_ownership_smoke() -> Result<()> {
     fn require_shared<T: Send + Sync>() {}
     require_shared::<super::file_cap::FileCapability>();
     require_shared::<VirtualFileSystem>();
-    let root = Arc::new(IrqSafeSpinLock::new(MemFs::empty()));
+    let root = Arc::new(SpinLock::new(MemFs::empty()));
     root.lock().add_file("/tmp/owned", alloc::vec![1, 2, 3, 4]);
     let weak = Arc::downgrade(&root);
     let mut namespace = VirtualFileSystem::new();

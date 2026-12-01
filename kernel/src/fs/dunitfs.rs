@@ -58,7 +58,7 @@ const SB_CRC_OFFSET: usize = 508;
 const NODE_CRC_OFFSET: usize = 252;
 
 /// Boot-published owned backend; VFS and open descriptions retain the same lock.
-static MOUNTED_FS: crate::sync::OnceCell<alloc::sync::Arc<crate::sync::IrqSafeSpinLock<DunitFs>>> = crate::sync::OnceCell::new();
+static MOUNTED_FS: crate::sync::OnceCell<alloc::sync::Arc<crate::sync::SpinLock<DunitFs>>> = crate::sync::OnceCell::new();
 
 pub fn is_mounted() -> bool { MOUNTED_FS.get().is_some() }
 
@@ -294,7 +294,7 @@ pub fn mount_global(
     partition_blocks: u64,
 ) -> core::result::Result<(), DunitFsError> {
     if MOUNTED_FS.get().is_some() { return Err(DunitFsError::AlreadyMounted); }
-    let fs = alloc::sync::Arc::new(crate::sync::IrqSafeSpinLock::new(
+    let fs = alloc::sync::Arc::new(crate::sync::SpinLock::new(
         DunitFs::load(device, partition_start, partition_blocks)?));
     vfs.mount(path, fs.clone()).map_err(DunitFsError::Vfs)?;
     MOUNTED_FS.set(fs).map_err(|_| DunitFsError::AlreadyMounted)?;
@@ -1073,7 +1073,22 @@ impl FileSystem for DunitFs {
 
     fn fsync(&mut self, handle: FileHandle) -> Result<()> {
         self.handle_index(handle).ok_or(VfsError::InvalidDescriptor)?;
-        self.commit()
+        #[cfg(feature = "boot-smoke-tests")]
+        let runtime_commit = self.dirty && unsafe { crate::hal::syscall_get_escape_active() } != 0;
+        #[cfg(feature = "boot-smoke-tests")]
+        if runtime_commit {
+            assert!(crate::sync::interrupts_enabled(), "runtime DunitFS commit must allow IRQs");
+        }
+        self.commit()?;
+        #[cfg(feature = "boot-smoke-tests")]
+        if runtime_commit {
+            use core::sync::atomic::{AtomicBool, Ordering};
+            static REPORTED: AtomicBool = AtomicBool::new(false);
+            if !REPORTED.swap(true, Ordering::Relaxed) {
+                crate::serial_write("[VFS-IRQ] dirty DunitFS fsync completed with IF enabled\r\n");
+            }
+        }
+        Ok(())
     }
 
     fn ftruncate_handle(&mut self, handle: FileHandle, len: u64) -> Result<()> {

@@ -1,17 +1,9 @@
-//! Exercises the real VFS, MemFS and open-description capabilities. Only the
-//! platform interrupt guard, initrd source and serial sink are replaced.
+//! Exercises the actual VFS, MemFS and open-description capabilities.
 extern crate alloc;
 #[path = "../kernel/src/sync.rs"]
 mod actual_sync;
 mod sync {
-    pub use crate::actual_sync::{OnceCell, SpinLock as IrqSafeSpinLock};
-    pub type IrqSafeSpinLockGuard<'a, T> = crate::actual_sync::SpinLockGuard<'a, T>;
-    pub struct InterruptGuard;
-    impl InterruptGuard {
-        pub fn new() -> Self {
-            Self
-        }
-    }
+    pub use crate::actual_sync::{OnceCell, SpinLock, SpinLockGuard};
 }
 mod serial {
     pub fn serial_write(_: &str) {}
@@ -37,6 +29,15 @@ pub mod file_cap;
 pub mod memfs;
 #[path = "../kernel/src/fs/vfs.rs"]
 pub mod vfs;
+#[path = "../kernel/src/fs/devfs.rs"]
+mod devfs;
+mod entropy {
+    pub fn fill_bytes(_: &mut [u8]) { unreachable!("host capability fixture uses MemFS") }
+    pub fn mix_hardware_bytes(_: &[u8]) { unreachable!("host capability fixture uses MemFS") }
+}
+mod page_cache {
+    pub fn invalidate_file(_: usize, _: u64) {}
+}
 mod fs {
     pub use crate::memfs;
 }
@@ -49,7 +50,7 @@ fn tree() -> vfs::VirtualFileSystem {
     backend.mkdir("/tmp/dest").unwrap();
     backend.add_file("/tmp/source/old", b"original".to_vec());
     let mut vfs = vfs::VirtualFileSystem::new();
-    vfs.mount("/", std::sync::Arc::new(sync::IrqSafeSpinLock::new(backend))).unwrap();
+    vfs.mount("/", std::sync::Arc::new(sync::SpinLock::new(backend))).unwrap();
     vfs
 }
 #[test]
