@@ -7,6 +7,9 @@ const RESULT: i64 = 0x1357_2468;
 
 #[no_mangle]
 pub extern "C" fn kernel_irq_progress_worker(cpu: u64) {
+    if crate::process::remote_stop_smoke::run_on_ap(cpu) {
+        return;
+    }
     if cpu != 1 || PHASE.load(Ordering::Acquire) != 1 { return; }
     let generation = super::request(0).expect("BSP reschedule request admission");
     GENERATION.store(generation, Ordering::Release);

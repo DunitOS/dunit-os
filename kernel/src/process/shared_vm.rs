@@ -147,6 +147,15 @@ pub(crate) fn create_current(length: usize, destination: Destination) -> Result<
 }
 
 #[cfg(feature = "boot-smoke-tests")]
+pub(super) fn map_probe_page(process: &mut super::Process) -> (usize, Arc<SharedBacking>) {
+    let backing = prepare(USER_PAGE_SIZE).unwrap();
+    let id = publish(Arc::clone(&backing));
+    let address = process.map_shared_vm(id, 0, true).unwrap();
+    release(id, 1);
+    (address, backing)
+}
+
+#[cfg(feature = "boot-smoke-tests")]
 pub(crate) fn run_lifetime_smoke() {
     let count = 129;
     let pmm = get_pmm().unwrap();

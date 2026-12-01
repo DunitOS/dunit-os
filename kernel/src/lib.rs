@@ -882,6 +882,8 @@ pub extern "C" fn kernel_main(
     #[cfg(feature = "boot-smoke-tests")]
     assert!(memory::run_tlb_smoke(), "cross-CPU mapping invalidation and reclaim");
     #[cfg(feature = "boot-smoke-tests")]
+    process::remote_stop_smoke::run();
+    #[cfg(feature = "boot-smoke-tests")]
     assert!(drivers::net::run_packet_smoke(), "E1000 packet DMA diagnostic");
     #[cfg(feature = "boot-smoke-tests")]
     unsafe {

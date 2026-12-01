@@ -2,6 +2,8 @@ mod fd;
 mod packet;
 pub(crate) use packet::{bootstrap_net_root, grant_net_connect, grant_net_device};
 mod runner;
+#[cfg(feature = "boot-smoke-tests")]
+pub(crate) mod remote_stop_smoke;
 pub use runner::{exit_current_process, request_current_user_exit, request_current_user_fault, user_fault_escape_requested, preempt_switch_requested, clear_preempt_switch, set_preemption_enabled, preemption_enabled, preemption_count, reset_preemption_count, enter_user_process};
 mod lifecycle;
 mod finalization;

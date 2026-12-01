@@ -331,6 +331,10 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   DMA ceiling inside the final byte.
 - [x] Return unpublished heap backing in one PMM transaction using bitmap
   byte masks. Host and AP probes mix single-frame and contiguous release.
+- [x] Stop a single CPL3 task on an AP with the ordinary reschedule IPI. The
+  isolated boot probe covers remote kill, post-return parent wait, restored CR3,
+  and reclaim of a shared page after the final reader. Group cancellation and
+  the concurrent workload matrix remain open.
 
 Remaining gates, in order:
 

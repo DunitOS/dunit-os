@@ -139,6 +139,16 @@ fn current_group_cancel_code(pid: ProcessId) -> Option<i32> {
     execution::group_cancel_code(&table, pid)
 }
 
+#[cfg(feature = "boot-smoke-tests")]
+pub(super) fn run_remote_stop_probe(pid: ProcessId) -> Result<(), ProcessError> {
+    let mut scope = dispatch::DispatchScope::new();
+    let mut frame = dispatch::prepare(pid)?;
+    crate::cpu::runtime().current_pid.store(pid.0, Ordering::Release);
+    unsafe { frame.run(&mut scope)? };
+    let (_, status) = take_process_exit_request().ok_or(ProcessError::NotRunnable)?;
+    finalize_dispatched_task(pid, ProcessExit { pid, status }, true, &mut scope, frame)
+}
+
 pub fn enter_user_process(pid: ProcessId) -> Result<ProcessExit, ProcessError> {
     let mut scope = dispatch::DispatchScope::new();
     let root_pid = pid;

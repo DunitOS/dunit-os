@@ -13,6 +13,8 @@ def manifest(cpus):
     result['forbidden'].append('[PARKING] FAIL')
     result['required'].append('[IPC-LOCK] bounded FIFO, attachment identity and cleanup OK')
     result['forbidden'].append('[IPC-LOCK] FAIL')
+    if cpus > 1:
+        result['required'].append('[REMOTE-STOP] AP CPL3 IPI stop, root restore and wait publication OK')
     return result
 
 
