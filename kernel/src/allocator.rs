@@ -30,6 +30,8 @@ struct AllocationHeader {
 struct HeapInner {
     free_list: usize,
     total_bytes: usize,
+    free_bytes: usize,
+    free_blocks: usize,
 }
 
 impl HeapInner {
@@ -37,6 +39,8 @@ impl HeapInner {
         Self {
             free_list: 0,
             total_bytes: 0,
+            free_bytes: 0,
+            free_blocks: 0,
         }
     }
 
@@ -48,10 +52,14 @@ impl HeapInner {
         }
         self.free_list = initial_block as usize;
         self.total_bytes = heap_size;
+        self.free_bytes = heap_size;
+        self.free_blocks = 1;
     }
 
     /// Insert by address and coalesce adjacent free regions.
     unsafe fn add_free_region(&mut self, start: usize, size: usize) {
+        self.free_bytes += size;
+        self.free_blocks += 1;
         let block = start as *mut FreeBlock;
         (*block).size = size;
 
@@ -72,10 +80,12 @@ impl HeapInner {
         // Merge the following region before checking the preceding region.
         let next = (*block).next;
         if !next.is_null() && start + size == next as usize {
+            self.free_blocks -= 1;
             (*block).size += (*next).size;
             (*block).next = (*next).next;
         }
         if !previous.is_null() && (previous as usize) + (*previous).size == block as usize {
+            self.free_blocks -= 1;
             (*previous).size += (*block).size;
             (*previous).next = (*block).next;
         }
@@ -115,6 +125,7 @@ impl HeapInner {
                     (requested_end, next)
                 } else {
                     // A tail too small for FreeBlock belongs to this allocation.
+                    self.free_blocks -= 1;
                     (block_end, current.next)
                 };
 
@@ -125,8 +136,10 @@ impl HeapInner {
                 }
 
                 let header = (user_addr - header_size) as *mut AllocationHeader;
+                let block_size = allocated_end - block_start;
+                self.free_bytes -= block_size;
                 (*header).block_start = block_start;
-                (*header).block_size = allocated_end - block_start;
+                (*header).block_size = block_size;
                 return user_addr as *mut u8;
             }
 
@@ -146,22 +159,11 @@ impl HeapInner {
     }
 
     fn stats(&self) -> KernelHeapStats {
-        let total = self.total_bytes;
-        let mut free = 0usize;
-        let mut blocks = 0usize;
-        let mut current_ptr = self.free_list as *const FreeBlock;
-        unsafe {
-            while !current_ptr.is_null() {
-                free = free.saturating_add((*current_ptr).size);
-                blocks += 1;
-                current_ptr = (*current_ptr).next as *const FreeBlock;
-            }
-        }
         KernelHeapStats {
-            total_bytes: total as u64,
-            free_bytes: free as u64,
-            used_bytes: total.saturating_sub(free) as u64,
-            free_blocks: blocks as u64,
+            total_bytes: self.total_bytes as u64,
+            free_bytes: self.free_bytes as u64,
+            used_bytes: (self.total_bytes - self.free_bytes) as u64,
+            free_blocks: self.free_blocks as u64,
         }
     }
 }

@@ -336,6 +336,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   bytes under one lock. Host checks cover mixed boundaries, DMA ceilings and
   80,000 concurrent allocations and handbacks. Native PMM and heap workloads
   passed on 1/4/8-vCPU KVM.
+- [x] Read heap statistics in constant time under the allocator lock. Host
+  tests check split, merge, rollback and concurrent allocation; the 4-vCPU
+  KVM scale/OOM suite verifies recovery and normal system statistics.
 - [x] Stop a single CPL3 task on an AP with the ordinary reschedule IPI. The
   isolated boot probe covers remote kill, post-return parent wait, restored CR3,
   and reclaim of a shared page after the final reader. Group cancellation and
