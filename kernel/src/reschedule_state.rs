@@ -17,6 +17,18 @@ impl Mailbox {
         self.requested.compare_exchange(ack, next, Ordering::AcqRel, Ordering::Acquire)
             .ok().map(|_| next)
     }
+    pub fn reserve_or_outstanding(&self) -> u64 {
+        loop {
+            if let Some(generation) = self.reserve() {
+                return generation;
+            }
+            let generation = self.requested.load(Ordering::Acquire);
+            if self.outstanding(generation) {
+                return generation;
+            }
+            // The CPU returned while we inspected the outstanding ticket.
+        }
+    }
     pub fn outstanding(&self, generation: u64) -> bool {
         generation != 0 && self.requested.load(Ordering::Acquire) == generation
             && !self.acknowledged(generation)

@@ -67,8 +67,11 @@ pub(crate) fn run() {
     let word = crate::memory::vmm::phys_to_virt(progress.as_usize()) as *const AtomicU32;
     wait_until("AP did not reach CPL3", || unsafe { (*word).load(Ordering::Acquire) == 1 });
     assert!(lifecycle::child_exit_snapshot(pid).unwrap().is_none());
+    let generation = crate::cpu::reschedule::reserve_undelivered_for_probe(1);
+    assert!(!crate::cpu::reschedule::acknowledged(1, generation));
     assert_eq!(kill_process(pid, 37), Err(ProcessError::NotRunnable));
     wait_until("CPL3 stop did not return through HAL", || COMPLETED.load(Ordering::Acquire));
+    assert!(crate::cpu::reschedule::acknowledged(1, generation));
     let exit = wait_for_child(pid).expect("remote exit published after cleanup");
     assert_eq!(exit.code, 37);
     assert_eq!(exit.kind, ProcessExitStatus::Exited(37).kind_code());

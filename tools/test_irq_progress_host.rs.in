@@ -1,10 +1,16 @@
 #![allow(dead_code)]
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 #[path = @MAILBOX@] mod mailbox;
 mod cpu {
     use super::*;
-    pub struct Runtime {pub exit_requested:AtomicBool,pub yield_requested:AtomicBool}
-    static RUNTIME:Runtime=Runtime{exit_requested:AtomicBool::new(false),yield_requested:AtomicBool::new(false)};
+    pub struct Runtime {
+        pub exit_requested:AtomicBool,pub yield_requested:AtomicBool,
+        pub exit_code:AtomicI32,pub exit_kind:AtomicI32,pub schedule_hint:AtomicU64,
+    }
+    static RUNTIME:Runtime=Runtime{
+        exit_requested:AtomicBool::new(false),yield_requested:AtomicBool::new(false),
+        exit_code:AtomicI32::new(0),exit_kind:AtomicI32::new(0),schedule_hint:AtomicU64::new(0),
+    };
     pub fn runtime()->&'static Runtime {&RUNTIME}
     pub mod reschedule {
         pub static BOX:crate::mailbox::Mailbox=crate::mailbox::Mailbox::new();
@@ -25,8 +31,17 @@ mod process {
     #[derive(Debug)] pub enum ProcessError{NotRunnable}
     pub static TASK:std::sync::Mutex<(Process,Record)>=std::sync::Mutex::new((
         Process{state:ProcessState::Running,is_kernel:false,context:CpuContext{rax:0,rbx:0,rcx:0,rdx:0,rsi:0,rdi:0,rbp:0,rsp:0,r8:0,r9:0,r10:0,r11:0,r12:0,r13:0,r14:0,r15:0,rip:0,rflags:0}},Record{state:ProcessState::Running}));
-    pub fn current_entity_id()->Option<u64>{Some(1)}
-    pub fn with_task_record<T>(_:u64,f:impl FnOnce(&mut Process,&mut Record)->Result<T,ProcessError>)->Result<T,ProcessError>{
+    #[derive(Clone,Copy)] pub struct ProcessId(pub u64);
+    pub struct InterruptGuard;
+    impl InterruptGuard {pub fn new()->Self {Self}}
+    pub mod registry { pub fn table() {} }
+    pub mod execution {
+        pub fn group_cancel_code(_: &(), _: super::ProcessId)->Option<i32> {None}
+    }
+    pub mod signal { pub fn current_has_deliverable()->bool {false} }
+    pub mod scheduler { pub fn enqueue_ready(_: super::ProcessId)->Result<(), super::ProcessError> {Ok(())} }
+    pub fn current_entity_id()->Option<ProcessId>{Some(ProcessId(1))}
+    pub fn with_task_record<T>(_:ProcessId,f:impl FnOnce(&mut Process,&mut Record)->Result<T,ProcessError>)->Result<T,ProcessError>{
         let mut task=TASK.lock().unwrap();let (p,r)=&mut *task;f(p,r)
     }
     #[path = @BOUNDARY@] pub mod boundary;
@@ -75,6 +90,7 @@ fn main(){
     assert_eq!(process::boundary::syscall_return_boundary(-14),-14);
     // A returned unrelated dispatch cannot ACK an undelivered or uncaptured IPI.
     let g=m.reserve().unwrap();m.returned();assert!(!m.acknowledged(g));
+    assert_eq!(m.reserve_or_outstanding(),g);
     m.deliver();m.returned();assert!(!m.acknowledged(g));
     assert_eq!(process::boundary::syscall_return_boundary(-14),0x0051595343414c4c);
     {let task=process::TASK.lock().unwrap();assert_eq!(task.0.context.rax,(-14i64) as u64);
@@ -90,7 +106,7 @@ fn main(){
         assert_eq!(process::TASK.lock().unwrap().0.context.rip,0);
         assert!(!m.acknowledged(g));m.returned();assert!(m.acknowledged(g));
     }
-    reset();let g=m.reserve().unwrap();m.deliver();
+    reset();let g=m.reserve_or_outstanding();m.deliver();
     let mut irq=interrupts::InterruptFrame{cs:8,rax:42,rip:0x8765,..Default::default()};
     assert!(!process::boundary::reschedule_user_interrupt(&irq));assert!(!m.acknowledged(g));
     irq.cs=0x1b;assert!(process::boundary::reschedule_user_interrupt(&irq));

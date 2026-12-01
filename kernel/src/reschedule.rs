@@ -8,15 +8,19 @@ static MAILBOXES: [Mailbox; super::CPU_CAPACITY] =
     [const { Mailbox::new() }; super::CPU_CAPACITY];
 fn local() -> &'static Mailbox { &MAILBOXES[super::index()] }
 
-/// Concurrent senders serialize by admission rather than holding a lock while
-/// waiting. Failed transport leaves an outstanding ticket: retry that ticket,
-/// never invent a return acknowledgement for an undelivered request.
+/// Concurrent notifications share an outstanding ticket. Later senders retry
+/// delivery even if the original attempt never reached the target.
 pub fn request(cpu: usize) -> Option<u64> {
     extern "C" { fn hal_mp_count() -> u64; }
     if cpu >= unsafe { hal_mp_count() } as usize { return None; }
-    let generation = MAILBOXES.get(cpu)?.reserve()?;
+    let generation = MAILBOXES.get(cpu)?.reserve_or_outstanding();
     retry(cpu, generation);
     Some(generation)
+}
+
+#[cfg(feature = "boot-smoke-tests")]
+pub(crate) fn reserve_undelivered_for_probe(cpu: usize) -> u64 {
+    MAILBOXES[cpu].reserve().expect("probe needs an idle reschedule mailbox")
 }
 pub fn retry(cpu: usize, generation: u64) -> bool {
     extern "C" { fn hal_mp_send_reschedule(cpu: u64) -> i32; }

@@ -335,6 +335,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   isolated boot probe covers remote kill, post-return parent wait, restored CR3,
   and reclaim of a shared page after the final reader. Group cancellation and
   the concurrent workload matrix remain open.
+- [x] Retry an outstanding reschedule ticket on a later stop notification. The
+  AP probe reserves an undelivered request and verifies acknowledgement only
+  after the stop returns through HAL.
 
 Remaining gates, in order:
 
