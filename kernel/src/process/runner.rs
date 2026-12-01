@@ -89,48 +89,47 @@ fn finalize_dispatched_task(
     scope: &mut dispatch::DispatchScope,
     frame: dispatch::DispatchFrame,
 ) -> Result<(), ProcessError> {
-    let is_thread = owner_of(next_pid) != Some(next_pid);
-    if !is_thread {
-        execution::cancel_group_and_notify(next_pid, exit.status.exit_code());
-    }
-    finalization::begin_dispatched(exit, from_hal_return)?;
-    let detached_fds = if is_thread {
-        None
+    let owner = owner_of(next_pid).ok_or(ProcessError::NoSuchProcess)?;
+    if owner == next_pid {
+        finalization::begin_group_exit(exit, from_hal_return)?;
+        execution::cancel_group_and_notify(owner, exit.status.exit_code());
+        scope.restore_root();
+        drop(frame);
+        finalization::release_group_dispatch(owner);
     } else {
-        Some(with_process_mut(next_pid, |finished| {
-            Ok(finished.take_fd_resources())
-        })?)
-    };
-    let closed = detached_fds.map(|fds| fds.release()).unwrap_or(0);
+        finalization::begin_dispatched(exit, from_hal_return)?;
+        release_finished_thread(next_pid, from_hal_return)?;
+        scope.restore_root();
+        drop(frame);
+        finalization::publish(exit)?;
+    }
+    finish_group_exit(owner)
+}
+
+fn finish_group_exit(owner: ProcessId) -> Result<(), ProcessError> {
+    if !finalization::claim_group_cleanup(owner) {
+        return Ok(());
+    }
+    let (status, fds) = with_process_mut(owner, |finished| {
+        let status = finished.status.expect("group exit status staged before cleanup");
+        Ok((status, finished.take_fd_resources()))
+    })?;
+    let closed = fds.release();
     if closed > 0 {
         crate::memory::serial_write("[PROCESS-RUN] cleaned fds=");
         serial_write_usize(closed);
         crate::memory::serial_write("\r\n");
     }
-    if is_thread {
-        release_finished_thread(next_pid, from_hal_return)?;
-    } else {
-        cleanup_owned_threads(next_pid)?;
-        scope.restore_root();
-        let resources =
-            with_process_mut(next_pid, |finished| Ok(finished.take_vm_resources()))?;
-        drop(resources);
-    }
-    let reaped_children = if is_thread {
-        0
-    } else {
-        cleanup_prepared_children(next_pid)
-    };
+    cleanup_owned_threads(owner)?;
+    let resources = with_process_mut(owner, |finished| Ok(finished.take_vm_resources()))?;
+    drop(resources);
+    let reaped_children = cleanup_prepared_children(owner);
     if reaped_children > 0 {
         crate::memory::serial_write("[PROCESS-RUN] reaped prepared children=");
         serial_write_usize(reaped_children);
         crate::memory::serial_write("\r\n");
     }
-    // Release stack/FPU/AS/task pins as well as the execution ticket.
-    // The cleanup fence remains busy until status publication below.
-    drop(frame);
-    finalization::publish(exit)?;
-    Ok(())
+    finalization::publish(ProcessExit { pid: owner, status })
 }
 
 fn current_group_cancel_code(pid: ProcessId) -> Option<i32> {
@@ -154,11 +153,27 @@ pub fn enter_user_process(pid: ProcessId) -> Result<ProcessExit, ProcessError> {
     let root_pid = pid;
     let mut next_pid = pid;
     loop {
-        if is_pid_blocked(next_pid) {
-            next_pid = crate::process::scheduler::pick_next_candidate()
-                .ok_or(ProcessError::SchedulerUnavailable)?;
+        if let Some(exit) = finalization::published_exit(root_pid) {
+            return Ok(exit);
         }
-        let mut frame = dispatch::prepare(next_pid)?;
+        if is_pid_blocked(next_pid) || finalization::pending_exit(next_pid) {
+            let Some(candidate) = scheduler::pick_next_candidate() else {
+                return finalization::published_exit(root_pid).ok_or(ProcessError::SchedulerUnavailable);
+            };
+            next_pid = candidate;
+        }
+        let mut frame = match dispatch::prepare(next_pid) {
+            Ok(frame) => frame,
+            Err(error) => {
+                if finalization::pending_exit(next_pid) {
+                    return Err(ProcessError::SchedulerUnavailable);
+                }
+                if let Some(exit) = finalization::published_exit(root_pid) {
+                    return Ok(exit);
+                }
+                return Err(error);
+            }
+        };
         crate::cpu::runtime().current_pid.store(next_pid.0, Ordering::SeqCst);
 
         if let Some(cancel_code) = current_group_cancel_code(next_pid) {
@@ -167,9 +182,6 @@ pub fn enter_user_process(pid: ProcessId) -> Result<ProcessExit, ProcessError> {
                 status: ProcessExitStatus::Exited(cancel_code),
             };
             finalize_dispatched_task(next_pid, exit, false, &mut scope, frame)?;
-            if next_pid == root_pid {
-                return Ok(exit);
-            }
         } else {
             match unsafe { frame.run(&mut scope) } {
                 Ok(()) => {
@@ -177,7 +189,14 @@ pub fn enter_user_process(pid: ProcessId) -> Result<ProcessExit, ProcessError> {
                     fault_irq_smoke::verify();
 
                     if take_process_yield_request() {
-                        drop(frame); // HAL/FPU return precedes Ready readmission.
+                        let owner = owner_of(next_pid);
+                        // A concurrent finalizer can claim this group as soon
+                        // as the returned lease drops, including on a park.
+                        scope.restore_root();
+                        drop(frame);
+                        if let Some(owner) = owner {
+                            finish_group_exit(owner)?;
+                        }
                     } else {
                         let status = match take_process_exit_request() {
                             Some((_, status)) => status,
@@ -189,9 +208,6 @@ pub fn enter_user_process(pid: ProcessId) -> Result<ProcessExit, ProcessError> {
                         };
                         let exit = ProcessExit { pid: next_pid, status };
                         finalize_dispatched_task(next_pid, exit, true, &mut scope, frame)?;
-                        if next_pid == root_pid {
-                            return Ok(exit);
-                        }
                     }
                 }
                 Err(ProcessError::NotRunnable | ProcessError::ProcessNotPrepared) => {
@@ -201,12 +217,12 @@ pub fn enter_user_process(pid: ProcessId) -> Result<ProcessExit, ProcessError> {
                             status: ProcessExitStatus::Exited(cancel_code),
                         };
                         finalize_dispatched_task(next_pid, exit, false, &mut scope, frame)?;
-                        if next_pid == root_pid {
-                            return Ok(exit);
-                        }
                     } else {
                         drop(frame);
                         if next_pid == root_pid {
+                            if finalization::pending_exit(root_pid) {
+                                return Err(ProcessError::SchedulerUnavailable);
+                            }
                             let status = with_process_mut(next_pid, |finished| Ok(finished.status))
                                 .ok()
                                 .flatten()
@@ -219,6 +235,9 @@ pub fn enter_user_process(pid: ProcessId) -> Result<ProcessExit, ProcessError> {
             }
         }
 
+        if let Some(exit) = finalization::published_exit(root_pid) {
+            return Ok(exit);
+        }
         let hinted = take_schedule_hint()
             .filter(|candidate| *candidate != next_pid && is_pid_runnable(*candidate));
         let preferred_root =
@@ -232,7 +251,7 @@ pub fn enter_user_process(pid: ProcessId) -> Result<ProcessExit, ProcessError> {
                 next_pid = candidate;
             }
             None => {
-                if next_pid == root_pid || is_pid_blocked(root_pid) {
+                if next_pid == root_pid || is_pid_blocked(root_pid) || finalization::pending_exit(root_pid) {
                     return Err(ProcessError::SchedulerUnavailable);
                 }
                 next_pid = root_pid;

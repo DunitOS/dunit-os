@@ -45,8 +45,15 @@ fn map_code(task: &mut Process, program: &[u8]) -> usize {
     code
 }
 
-fn start(program: &[u8], call_target: Option<&[u8]>) -> (ProcessId, Arc<shared_vm::SharedBacking>, Option<usize>) {
+fn launch(pid: ProcessId, shared: &shared_vm::SharedBacking) {
     extern "C" { fn hal_mp_irq_probe() -> i32; }
+    COMPLETED.store(false, Ordering::Release);
+    PROBE_PID.store(pid.0, Ordering::Release);
+    assert_ne!(unsafe { hal_mp_irq_probe() }, 0, "remote CPL3 test IPI");
+    wait_until("AP did not reach CPL3", || progress(shared).load(Ordering::Acquire) == 1);
+}
+
+fn start(program: &[u8], call_target: Option<&[u8]>) -> (ProcessId, Arc<shared_vm::SharedBacking>, Option<usize>) {
     let pid = allocate_pid();
     let mut task = Process::new_user(pid).expect("remote CPL3 task");
     let code = map_code(&mut task, program);
@@ -59,10 +66,7 @@ fn start(program: &[u8], call_target: Option<&[u8]>) -> (ProcessId, Arc<shared_v
     task.context.rsi = target.unwrap_or(0) as u64;
     task.context.rflags = 0x202;
     insert_process_record(pid, current_pid(), String::new(), ProcessState::Ready, true, false, Some(task));
-    COMPLETED.store(false, Ordering::Release);
-    PROBE_PID.store(pid.0, Ordering::Release);
-    assert_ne!(unsafe { hal_mp_irq_probe() }, 0, "remote CPL3 test IPI");
-    wait_until("AP did not reach CPL3", || progress(&shared).load(Ordering::Acquire) == 1);
+    launch(pid, &shared);
     (pid, shared, target)
 }
 
@@ -115,10 +119,51 @@ fn revoke_execute_on_ap() {
     crate::memory::serial_write("[REMOTE-VM] AP CPL3 executes RX then faults after remote NX change OK\r\n");
 }
 
+fn exit_with_ap_sibling(detached: bool) {
+    let pid = allocate_pid();
+    let tid = allocate_pid();
+    let mut owner = Process::new_user(pid).unwrap();
+    // mov edi, 47; xor eax, eax; syscall (Exit); ud2
+    let exit = map_code(&mut owner, &[0xbf, 47, 0, 0, 0, 0x31, 0xc0, 0x0f, 0x05, 0x0f, 0x0b]);
+    let spin = map_code(&mut owner, &[0xc7, 0x07, 1, 0, 0, 0, 0xf3, 0x90, 0xeb, 0xfc]);
+    let stack = owner.map_anonymous(0, 2 * USER_PAGE_SIZE, true, false, false, true).unwrap();
+    let (data, shared) = shared_vm::map_probe_page(&mut owner);
+    owner.context.rip = exit as u64;
+    owner.context.rsp = (stack + USER_PAGE_SIZE) as u64;
+    owner.context.rflags = 0x202;
+    let mut thread = Process::new_user_thread(ThreadId(tid.0), spin as u64,
+        (stack + 2 * USER_PAGE_SIZE) as u64, data as u64);
+    thread.shared_signals = owner.shared_signals.clone();
+    let parent = current_pid();
+    insert_process_record(pid, parent, String::new(), ProcessState::Ready, true, false, Some(owner));
+    process_table().push(ProcessRecord {
+        pid: tid, owner: Some(pid), parent: None, thread_auto_reap: detached,
+        state: ProcessState::Ready, status: None, has_run: false, waitable: false,
+        path: String::new(), process: Some(Arc::new(IrqSafeSpinLock::new(thread))),
+        execution: execution::State::default(), wait_generation: None,
+    });
+    launch(tid, &shared);
+    assert!(lifecycle::child_exit_snapshot(pid).unwrap().is_none());
+    let exit = enter_user_process(pid);
+    assert!(matches!(exit, Ok(_) | Err(ProcessError::SchedulerUnavailable)));
+    wait_until("owner exit did not stop its AP sibling", || COMPLETED.load(Ordering::Acquire));
+    assert_eq!(enter_user_process(pid).expect("owner status after sibling cleanup").status.exit_code(), 47);
+    assert_eq!(wait_for_child(pid).unwrap().code, 47);
+    assert!(registry::task(tid).is_err());
+    let pmm = crate::memory::pmm::get_pmm().unwrap();
+    let available = pmm.available_memory();
+    drop(shared);
+    assert_eq!(pmm.available_memory(), available + USER_PAGE_SIZE);
+}
+
 pub(crate) fn run() {
     extern "C" { fn hal_mp_count() -> u64; }
     if unsafe { hal_mp_count() } >= 2 {
         stop_ap();
         revoke_execute_on_ap();
+        for round in 0..8 {
+            exit_with_ap_sibling(round % 2 == 0);
+        }
+        crate::memory::serial_write("[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK\r\n");
     }
 }

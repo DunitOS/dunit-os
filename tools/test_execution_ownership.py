@@ -87,6 +87,19 @@ fn main() {
     assert!(state.retire_cancelled());
     assert!(state.complete_finalization());
 
+    let owner = state.reserve(0).unwrap();
+    assert!(state.start(owner,0));
+    state.returned(owner);
+    assert!(state.begin_finalization(Some(0)));
+    state.defer_group_cleanup();
+    assert!(!state.claim_group_cleanup());
+    assert!(state.release(owner));
+    assert!(!state.complete_finalization());
+    state.release_group_dispatch();
+    assert!(state.claim_group_cleanup());
+    assert!(!state.claim_group_cleanup());
+    assert!(state.complete_finalization());
+
     let state=Arc::new(Mutex::new(State::default()));
     let in_hal=Arc::new(AtomicUsize::new(0));let completed=Arc::new(AtomicUsize::new(0));
     let barrier=Arc::new(Barrier::new(8));

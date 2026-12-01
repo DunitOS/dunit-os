@@ -350,6 +350,11 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Retire the old dispatch address-space pin after dropping the mapping
   guard and restoring the caller's interrupt state. CR3 and the CPU-local
   mapping pointer are published before the old root can be freed.
+- [x] Fence group exit when the main thread returns while a sibling still
+  executes on another CPU. The last handback permits one cleanup owner, with
+  status hidden through sibling cleanup and root release. Native probes run
+  joinable and detached AP siblings alongside the BSP owner. Yield and park
+  restore the caller's root before releasing the execution lease.
 
 Remaining gates, in order:
 

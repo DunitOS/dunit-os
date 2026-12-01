@@ -20,8 +20,8 @@ impl KernelStack {
     }
 }
 
-/// Own the active root between dispatches without an extra kernel CR3 roundtrip
-/// on each yield. Drop restores the caller on every return/error path.
+/// Own the active root through HAL and restore the caller before releasing the
+/// dispatch lease. Drop also restores the caller on error paths.
 pub(super) struct DispatchScope {
     previous_root: usize,
     previous_pid: u64,

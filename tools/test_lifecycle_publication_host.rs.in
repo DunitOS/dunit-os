@@ -134,6 +134,26 @@ mod process {
         assert!(registry::task(ProcessId(6)).is_err());assert_eq!(TASK_DROPS.load(Ordering::SeqCst),before+1);
         finalization::begin(exit(5),false).unwrap();finalization::publish(exit(5)).unwrap();detach(5);
 
+        // The owner and last sibling may hand back in either order. Cleanup
+        // admission starts after both returned leases and sibling cleanup end.
+        insert(7,None,false);insert(8,Some(7),true);
+        let mut owner=reserve(7);owner.start().unwrap();
+        let mut sibling=reserve(8);sibling.start().unwrap();
+        owner.returned();finalization::begin_group_exit(exit(7),true).unwrap();
+        assert!(!finalization::claim_group_cleanup(ProcessId(7)));
+        drop(owner);
+        assert_eq!(finalization::publish(exit(7)),Err(ProcessError::NotRunnable));
+        finalization::release_group_dispatch(ProcessId(7));
+        assert!(!finalization::claim_group_cleanup(ProcessId(7)));
+        sibling.returned();finalization::begin_dispatched(exit(8),true).unwrap();drop(sibling);
+        assert!(!finalization::claim_group_cleanup(ProcessId(7)));
+        assert_eq!(child_exit_snapshot(ProcessId(7)),Ok(None));
+        finalization::publish(exit(8)).unwrap();
+        assert!(finalization::claim_group_cleanup(ProcessId(7)));
+        assert!(!finalization::claim_group_cleanup(ProcessId(7)));
+        assert_eq!(child_exit_snapshot(ProcessId(7)),Ok(None));
+        finalization::publish(exit(7)).unwrap();detach(7);
+
         // Contended finalization admission has exactly one cleanup owner.
         for id in 10..1010 {
             insert(id,None,false);let owners=Arc::new(AtomicUsize::new(0));

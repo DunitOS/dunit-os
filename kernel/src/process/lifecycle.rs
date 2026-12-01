@@ -544,7 +544,9 @@ pub(crate) fn is_pid_waiting_for_dispatch(pid: ProcessId) -> bool {
         .map(|index| {
             let record = &table[index];
             record.process.is_some()
-                && matches!(record.state, ProcessState::Ready | ProcessState::Blocked)
+                && (matches!(record.state, ProcessState::Ready | ProcessState::Blocked)
+                    || record.execution.finalizing()
+                    || (record.state == ProcessState::Dead && record.status.is_some()))
         })
         .unwrap_or(false)
 }

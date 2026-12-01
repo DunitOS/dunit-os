@@ -11,6 +11,12 @@ enum Phase {
     Returned,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GroupCleanup {
+    Unwinding,
+    Waiting,
+}
+
 /// Metadata protected by the registry lock, independent of lifecycle state.
 /// Ready/Blocked can be published while the previous CPU still owns HAL/FPU.
 #[derive(Default)]
@@ -18,6 +24,7 @@ pub(crate) struct State {
     generation: u64,
     held: Option<(Ticket, Phase)>,
     finalizing: bool,
+    group_cleanup: Option<GroupCleanup>,
     pending_cancel: Option<i32>,
 }
 impl State {
@@ -80,6 +87,24 @@ impl State {
     pub(crate) fn finalizing(&self) -> bool {
         self.finalizing
     }
+    pub(crate) fn defer_group_cleanup(&mut self) {
+        assert!(self.finalizing && self.group_cleanup.is_none());
+        self.group_cleanup = Some(GroupCleanup::Unwinding);
+    }
+    pub(crate) fn group_cleanup_pending(&self) -> bool {
+        self.group_cleanup.is_some()
+    }
+    pub(crate) fn release_group_dispatch(&mut self) {
+        assert!(self.group_cleanup == Some(GroupCleanup::Unwinding) && self.held.is_none());
+        self.group_cleanup = Some(GroupCleanup::Waiting);
+    }
+    pub(crate) fn claim_group_cleanup(&mut self) -> bool {
+        if self.group_cleanup != Some(GroupCleanup::Waiting) {
+            return false;
+        }
+        self.group_cleanup = None;
+        true
+    }
     /// Cleanup is a separate ownership interval after hardware return. An
     /// external finalizer may revoke Reserved admission, never Active/Returned.
     pub(crate) fn begin_finalization(&mut self, returned_cpu: Option<usize>) -> bool {
@@ -100,7 +125,7 @@ impl State {
     /// Publishing a waitable result requires all dispatch backing to have been
     /// released. Lease drop clears held, but cannot clear the cleanup fence.
     pub(crate) fn complete_finalization(&mut self) -> bool {
-        if !self.finalizing || self.held.is_some() {
+        if !self.finalizing || self.held.is_some() || self.group_cleanup_pending() {
             return false;
         }
         self.finalizing = false;
