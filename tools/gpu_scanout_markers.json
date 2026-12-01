@@ -25,6 +25,16 @@
       "source": "kernel/src/drivers/display/virtio_gpu.rs"
     },
     {
+      "marker": "[GPU-SCANOUT] full frame copy OK",
+      "claim": "a non-shared presentation completed using a full-frame source",
+      "source": "userspace/system_apps/gpu_scanout_test/src/main.rs"
+    },
+    {
+      "marker": "[FB-PRESENT-IRQ] rust_guards=",
+      "claim": "HPET measured outer Rust IRQ guards through frame presentation",
+      "source": "kernel/src/sync/irq_off_probe.rs"
+    },
+    {
       "marker": "[GPU-SCANOUT] shared_flip OK",
       "claim": "zero-copy SharedFrames page-flip with WaitSet fence completion and unpin cleanup succeeded",
       "source": "kernel/src/drivers/display/virtio_gpu.rs"

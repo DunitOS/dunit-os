@@ -370,6 +370,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Reject nested user entry while the outer HAL escape frame owns the
   CPU-local syscall context. The native syscall/IPI probe tries nested
   entry and verifies that the outer call resumes with its state intact.
+- [x] Measure outer Rust IRQ guards through a full 1920×1080 present and
+  VirtIO-GPU publication. The 4-vCPU KVM smoke recorded 18,480 ns maximum
+  and 11 PIT deliveries. See [framebuffer progress](docs/performance/framebuffer-progress.md).
 
 Remaining gates, in order:
 

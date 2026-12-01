@@ -47,3 +47,18 @@ record the full GUI budget on 2-vCPU TCG and a real 1280×720 presentation with
 4096 copied bytes per pin and one delivered PIT interrupt during the presentation.
 The old full-frame code and new native evidence establish shorter memory scopes;
 these scene runs do not provide a comparable before/after FPS benchmark.
+
+The smoke kernel also measures outer Rust `InterruptGuard` intervals on the
+presenting CPU from syscall adapter entry through backend publication. Each
+interval includes IRQ-safe lock acquisition, nested guards and unlock until
+the final IF restore. The HPET reads are inside the measured guard boundaries.
+The measurement excludes the assembly entry and return boundary and time in
+interrupt handlers. It requires a validated HPET and reports the first
+successful frame of at least 1 MiB.
+
+On 1 December, the 4-vCPU KVM VirtIO-GPU scanout suite measured 8,371 outer
+guards during a 1920×1080 present with an observed maximum of 18,480 ns.
+All 2,160 staging chunks observed IF enabled after the mapping pin ended and
+11 PIT interrupts arrived during presentation. The same run verified cursor
+commands, shared scanout fences, slot eviction and reattachment. This single
+scene establishes an observed maximum for the sampled path.

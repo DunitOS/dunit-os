@@ -139,6 +139,11 @@ pub(super) fn sys_fb_present(
     dst_x: u32,
     dst_y: u32,
 ) -> i64 {
+    #[cfg(all(feature = "boot-smoke-tests", target_os = "none"))]
+    let irq_probe = (u64::from(width) * u64::from(height) >= 256 * 1024
+        && !IRQ_PROBE_REPORTED.load(core::sync::atomic::Ordering::Relaxed))
+        .then(crate::sync::irq_off_probe::Probe::begin)
+        .flatten();
     let pid = match caller_pid() {
         Ok(pid) => pid,
         Err(error) => return error,
@@ -239,12 +244,31 @@ pub(super) fn sys_fb_present(
     .and_then(|result| result)
     .map(|()| 0)
     .unwrap_or_else(|error| error);
+    #[cfg(all(feature = "boot-smoke-tests", target_os = "none"))]
+    if let Some(probe) = irq_probe {
+        let (count, max_ns) = probe.finish();
+        if result == 0 && count > 0 && max_ns > 0
+            && !IRQ_PROBE_REPORTED.swap(true, core::sync::atomic::Ordering::Relaxed)
+        {
+            let mut line = crate::FmtBuf::new();
+            line.push_str("[FB-PRESENT-IRQ] rust_guards=");
+            line.push_u64(count);
+            line.push_str(" max_ns=");
+            line.push_u64(max_ns);
+            line.push_str("\r\n");
+            crate::serial_write(line.as_str());
+        }
+    }
     #[cfg(feature = "boot-smoke-tests")]
     if result == 0 && bytes >= 1024 * 1024 {
         probe.report();
     }
     result
 }
+
+#[cfg(all(feature = "boot-smoke-tests", target_os = "none"))]
+static IRQ_PROBE_REPORTED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
 
 // Private feature-only evidence from real presents; no public ABI or hot-path
 // output in production. Report only after all source/device guards have ended.

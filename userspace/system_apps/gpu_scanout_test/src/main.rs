@@ -115,6 +115,10 @@ pub extern "C" fn _start(argc: usize, argv: *const *const u8, envp: *const *cons
         slice_b.fill(0xff20_4060);
     }
 
+    let source = unsafe { core::slice::from_raw_parts(addr_a as *const u8, bytes) };
+    require(libdunit::fb_present(source, fb.width, fb.height, 0, 0) == 0, "fb_present");
+    libdunit::println("[GPU-SCANOUT] full frame copy OK");
+
     let mut fence_a = 0u32;
     let present_a = libdunit::display_present_shared(
         h_a,

@@ -7,6 +7,9 @@ use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(all(feature = "boot-smoke-tests", target_os = "none"))]
+pub(crate) mod irq_off_probe;
+
 /// Возвращает `true`, если прерывания сейчас разрешены (RFLAGS.IF установлен).
 #[inline]
 pub fn interrupts_enabled() -> bool {
@@ -39,6 +42,8 @@ pub fn enable_interrupts() {
 /// не включит прерывания раньше внешнего.
 pub struct InterruptGuard {
     were_enabled: bool,
+    #[cfg(all(feature = "boot-smoke-tests", target_os = "none"))]
+    started_ns: Option<u64>,
     // IF belongs to the acquiring CPU; this guard must never migrate.
     _cpu_bound: PhantomData<*mut ()>,
 }
@@ -50,6 +55,8 @@ impl InterruptGuard {
         disable_interrupts();
         Self {
             were_enabled,
+            #[cfg(all(feature = "boot-smoke-tests", target_os = "none"))]
+            started_ns: if were_enabled { irq_off_probe::start_guard() } else { None },
             _cpu_bound: PhantomData,
         }
     }
@@ -66,6 +73,10 @@ impl Drop for InterruptGuard {
     #[inline]
     fn drop(&mut self) {
         if self.were_enabled {
+            #[cfg(all(feature = "boot-smoke-tests", target_os = "none"))]
+            if let Some(started_ns) = self.started_ns {
+                irq_off_probe::finish_guard(started_ns);
+            }
             enable_interrupts();
         }
     }
