@@ -63,7 +63,7 @@ mod process {
         pub fn handle_dup(&mut self,_:u32,_:u32)->Result<u32,i64> {assert!(irq()>0);Ok(7)}
         pub fn handle_take_for_transfer(&mut self,_:u32)->Result<(handle::HandleObject,u32),i64> {Ok((handle::HandleObject,255))}
         pub fn handle_receive(&mut self,_:handle::HandleObject,_:u32)->u32 {assert!(irq()>0);9}
-        pub fn handle_close(&mut self,_:u32)->Result<(),i64> {CLOSED.fetch_add(1,Ordering::SeqCst);Ok(())}
+        pub fn handle_close(&mut self,_:u32)->Result<Option<ProcessId>,i64> {CLOSED.fetch_add(1,Ordering::SeqCst);Ok(None)}
     }
     pub struct Fd {pub identity:u64}
     pub fn get_fd(_:u32)->Option<Fd> {Some(Fd{identity:FD_ID.load(Ordering::SeqCst)})}
@@ -84,12 +84,12 @@ mod process {
 mod ipc {
     use super::*;
     pub const MAX_MESSAGE_SIZE:usize=256;
-    #[derive(Clone)]pub struct Message {pub data:[u8;256],pub len:usize,pub sender:process::ProcessId,pub attachment:u32}
+    #[derive(Clone)]pub struct Message {pub data:[u8;256],pub len:usize,pub sender:process::ProcessId,pub attachment:u32,pub fd_attachments:Vec<()>}
     pub fn send_attached(_:process::ProcessId,_:&mut process::Process,b:&[u8],h:u32)->Result<(),i64> {
         assert!(irq()>0);assert_eq!(u32::from_le_bytes(b[..4].try_into().unwrap()),h);
         if SEND_FAIL.load(Ordering::SeqCst) {Err(-11)} else {Ok(())}
     }
-    pub fn peek_attached(_:process::ProcessId)->Result<Message,i64> {assert!(irq()>0);Ok(Message{data:[5;256],len:256,sender:process::ProcessId(3),attachment:9})}
+    pub fn peek_attached(_:process::ProcessId)->Result<Message,i64> {assert!(irq()>0);Ok(Message{data:[5;256],len:256,sender:process::ProcessId(3),attachment:9,fd_attachments:Vec::new()})}
     pub fn consume_attached(_:process::ProcessId,_:&Message)->Result<(),i64> {assert!(irq()>0);CONSUMED.fetch_add(1,Ordering::SeqCst);Ok(())}
     pub struct Manager;
     impl Manager {pub fn has_messages(&self,_:process::ProcessId)->bool {false}}
@@ -125,8 +125,8 @@ mod syscall {
         }
         @POLL@
     }
-    #[path=@WAIT@]pub mod wait_set;
-    #[path=@ATTACHED@]mod attached_ipc;
+    pub mod wait_set { @WAIT@ }
+    mod attached_ipc { @ATTACHED@ }
     pub fn run() {
         let mut records=vec![0u8;1024*8];for r in records.chunks_exact_mut(8) {r[4]=1;}
         NOTIFY.store(true,Ordering::SeqCst);

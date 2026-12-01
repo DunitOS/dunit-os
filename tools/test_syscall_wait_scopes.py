@@ -13,12 +13,19 @@ class SyscallWaitScopes(unittest.TestCase):
     def test_transactions_faults_and_remote_probe_gap(self):
         source = (ROOT / 'tools/test_syscall_wait_scopes_host.rs.in').read_text()
         native = (ROOT / 'kernel/src/syscall/native_fd.rs').read_text()
-        poll = native[native.index('pub(super) fn poll('):native.index('/// Eager private file snapshot')]
+        start = native.index('pub(super) fn poll(')
+        end = native.index('pub(super) fn map_file(', start)
+        poll = native[start:native.rfind('\n}', start, end) + 2]
         source = source.replace('@POLL@', poll)
-        for key, path in [('WAIT', 'kernel/src/syscall/wait_set.rs'),
-                          ('ATTACHED', 'kernel/src/syscall/attached_ipc.rs'),
-                          ('ABI', 'abi/wait-set/src/lib.rs')]:
-            source = source.replace('@' + key + '@', json.dumps(str(ROOT / path)))
+        # Only the call-scoped WaitSet and capability-packet operations belong
+        # to this fixture. Persistent wait sets and fd packets use other paths.
+        wait = (ROOT / 'kernel/src/syscall/wait_set.rs').read_text()
+        attached = (ROOT / 'kernel/src/syscall/attached_ipc.rs').read_text()
+        source = source.replace('@WAIT@', wait[wait.index('use super::*;'):wait.index(
+            'pub(super) fn create_persistent(')])
+        source = source.replace('@ATTACHED@', attached[attached.index('use super::*;'):attached.index(
+            'const MAX_TRANSFER_FDS:')])
+        source = source.replace('@ABI@', json.dumps(str(ROOT / 'abi/wait-set/src/lib.rs')))
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'scopes.rs'
             path.write_text(source)
