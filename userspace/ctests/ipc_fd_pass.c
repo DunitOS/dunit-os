@@ -180,8 +180,12 @@ int main(int argc, char **argv)
 	CHECK(lseek(vfd, 0, SEEK_SET) == 0);
 	char full[16] = { 0 };
 	CHECK(read(vfd, full, 9) == 9 && memcmp(full, "ABCDEFXYZ", 9) == 0);
+	const uint32_t unread_fd = (uint32_t)vfd;
+	CHECK(ipc_send_fd((uint32_t)getpid(), &unread_fd, 1, "unread", 6, 0) == 6);
 	CHECK(close(vfd) == 0);
-	unlink("/tmp/fdpass_test.txt");
+	CHECK(unlink("/tmp/fdpass_test.txt") == 0);
+	/* The unopened packet now holds the final VFS reference. Exec checks that
+	   exit released it before reporting completion to the shell. */
 
 	printf("[IPC-FD] Multi-process FD passing over IPC PASS\n");
 	return 0;

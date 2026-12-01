@@ -120,6 +120,9 @@ fn finish_group_exit(owner: ProcessId) -> Result<(), ProcessError> {
         serial_write_usize(closed);
         crate::memory::serial_write("\r\n");
     }
+    // Pending fd packets can own VFS descriptions or pipe ends independently
+    // of the group's descriptor table. Retire them before reporting exit.
+    crate::ipc::clear_messages_for_process(owner);
     cleanup_owned_threads(owner)?;
     let resources = with_process_mut(owner, |finished| Ok(finished.take_vm_resources()))?;
     drop(resources);

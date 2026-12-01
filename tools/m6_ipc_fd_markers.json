@@ -13,6 +13,7 @@
   "forbidden": [
     "[PANIC]",
     "FAIL ",
+    "[PROCESS-RUN] VFS handles leaked",
     "Kernel panic"
   ]
 }

@@ -396,6 +396,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   contended IRQ-safe lock. The native syscall probe waits for an AP lock owner
   that releases only after three BSP PIT deliveries, then checks IF is
   masked under the acquired guard and restored on release.
+- [x] Drain unread IPC attachments before normal group exit becomes visible.
+  The native FD suite leaves the last VFS reference to an unlinked file in
+  an unread packet and checks that no open descriptions survive exit.
 
 Remaining gates, in order:
 
