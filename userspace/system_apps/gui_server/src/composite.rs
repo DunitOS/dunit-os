@@ -25,9 +25,103 @@ pub fn blend(dst:u32,src:u32)->u32 {
     }
     out
 }
+
+/// Blend a clipped row of straight-alpha pixels. The vector path handles
+/// opaque destinations and the scalar path also handles detached surfaces.
+pub fn blend_span(dst: &mut [u32], src: &[u32]) {
+    assert_eq!(dst.len(), src.len());
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    {
+        // SAFETY: the compilation target guarantees SSE2. Each call gets four
+        // elements of both rows; unaligned loads and stores are intentional.
+        let mut destinations = dst.chunks_exact_mut(4);
+        let mut sources = src.chunks_exact(4);
+        for (dst, src) in destinations.by_ref().zip(sources.by_ref()) {
+            if !unsafe { sse2::blend_four(dst, src) } {
+                blend_scalar(dst, src);
+            }
+        }
+        return blend_scalar(destinations.into_remainder(), sources.remainder());
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
+    blend_scalar(dst, src);
+}
+
+fn blend_scalar(dst: &mut [u32], src: &[u32]) {
+    for (dst, &src) in dst.iter_mut().zip(src) {
+        *dst = blend(*dst, src);
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+mod sse2 {
+    use core::arch::x86_64::*;
+
+    #[inline]
+    pub(super) unsafe fn blend_four(dst: &mut [u32], src: &[u32]) -> bool {
+        let source = _mm_loadu_si128(src.as_ptr().cast());
+        let zero = _mm_setzero_si128();
+        let alpha = _mm_srli_epi32::<24>(source);
+        let opaque = _mm_set1_epi32(255);
+        if _mm_movemask_epi8(_mm_cmpeq_epi32(alpha, zero)) == 0xffff {
+            return true;
+        }
+        if _mm_movemask_epi8(_mm_cmpeq_epi32(alpha, opaque)) == 0xffff {
+            _mm_storeu_si128(dst.as_mut_ptr().cast(), source);
+            return true;
+        }
+        let backdrop = _mm_loadu_si128(dst.as_ptr().cast());
+        if _mm_movemask_epi8(_mm_cmpeq_epi32(_mm_srli_epi32::<24>(backdrop), opaque)) != 0xffff {
+            return false;
+        }
+        let low = mix(_mm_unpacklo_epi8(source, zero), _mm_unpacklo_epi8(backdrop, zero));
+        let high = mix(_mm_unpackhi_epi8(source, zero), _mm_unpackhi_epi8(backdrop, zero));
+        let result = _mm_or_si128(_mm_packus_epi16(low, high), _mm_set1_epi32(0xff000000u32 as i32));
+        _mm_storeu_si128(dst.as_mut_ptr().cast(), result);
+        true
+    }
+
+    #[inline]
+    unsafe fn mix(source: __m128i, backdrop: __m128i) -> __m128i {
+        let alpha = _mm_shufflehi_epi16::<255>(_mm_shufflelo_epi16::<255>(source));
+        let inverse = _mm_sub_epi16(_mm_set1_epi16(255), alpha);
+        let sum = _mm_add_epi16(_mm_mullo_epi16(source, alpha), _mm_mullo_epi16(backdrop, inverse));
+        // The largest weighted sum is 255². Both additions fit in 16 bits.
+        let biased = _mm_add_epi16(sum, _mm_set1_epi16(128));
+        _mm_srli_epi16::<8>(_mm_add_epi16(biased, _mm_srli_epi16::<8>(biased)))
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn blend_span_matches_scalar_for_all_alphas_and_preserves_surrounding_pixels() {
+        let src: Vec<_> = (0u32..256)
+            .map(|alpha| (alpha << 24) | (alpha.wrapping_mul(0x79a51) & 0xffffff))
+            .collect();
+        let start: Vec<_> = (0u32..259)
+            .map(|n| 0xff000000 | (n.wrapping_mul(0x513e7) & 0xffffff))
+            .collect();
+        for len in 0..=src.len() {
+            let mut result = start.clone();
+            let mut expected = start.clone();
+            if len % 2 == 0 {
+                result[2] = 0x40345678;
+                expected[2] = result[2];
+            }
+            blend_span(&mut result[1..1 + len], &src[..len]);
+            blend_scalar(&mut expected[1..1 + len], &src[..len]);
+            assert_eq!(result, expected, "row length {len}");
+        }
+        for alpha in [0, 255u32] {
+            let src = [alpha << 24 | 0x123456; 9];
+            let mut result = start[..9].to_vec();
+            let mut expected = result.clone();
+            blend_span(&mut result, &src);
+            blend_scalar(&mut expected, &src);
+            assert_eq!(result, expected);
+        }
+    }
     #[test]
     fn detached_surfaces_keep_straight_alpha_without_black_halo(){
         assert_eq!(blend(0,0x8040a0ff),0x8040a0ff);

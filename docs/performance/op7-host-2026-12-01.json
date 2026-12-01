@@ -1,0 +1,472 @@
+{
+  "host": "AMD Ryzen 5 5500, x86_64, Rust nightly 1.102.0 (6181cc4f0)",
+  "layout_before": [
+    {
+      "case": "wheel",
+      "clock": "host_monotonic_wall",
+      "viewport": [
+        640,
+        360
+      ],
+      "events": 24,
+      "warmups": 1,
+      "trials": 5,
+      "median_wall_us": 4022,
+      "median_render_us": 4012,
+      "median_update_us": 8,
+      "damaged_frames": 24,
+      "damaged_pixels": 4494336,
+      "wall_samples_us": [
+        4065,
+        4253,
+        4020,
+        4022,
+        3995
+      ],
+      "render_samples_us": [
+        4055,
+        4241,
+        4010,
+        4012,
+        3985
+      ],
+      "update_samples_us": [
+        8,
+        10,
+        8,
+        8,
+        7
+      ],
+      "render_allocs": [
+        13405,
+        13405,
+        13405,
+        13405,
+        13405
+      ],
+      "pixels_checksum": 9357064080515682503
+    },
+    {
+      "case": "short",
+      "clock": "host_monotonic_wall",
+      "viewport": [
+        640,
+        360
+      ],
+      "events": 24,
+      "warmups": 1,
+      "trials": 5,
+      "median_wall_us": 2526,
+      "median_render_us": 2428,
+      "median_update_us": 97,
+      "damaged_frames": 24,
+      "damaged_pixels": 691200,
+      "wall_samples_us": [
+        2529,
+        2518,
+        2551,
+        2526,
+        2519
+      ],
+      "render_samples_us": [
+        2431,
+        2419,
+        2447,
+        2428,
+        2421
+      ],
+      "update_samples_us": [
+        97,
+        96,
+        102,
+        97,
+        96
+      ],
+      "render_allocs": [
+        3886,
+        3886,
+        3886,
+        3886,
+        3886
+      ],
+      "pixels_checksum": 12330859454540737113
+    },
+    {
+      "case": "long",
+      "clock": "host_monotonic_wall",
+      "viewport": [
+        640,
+        360
+      ],
+      "events": 24,
+      "warmups": 1,
+      "trials": 5,
+      "median_wall_us": 11495,
+      "median_render_us": 6176,
+      "median_update_us": 5319,
+      "damaged_frames": 24,
+      "damaged_pixels": 3168000,
+      "wall_samples_us": [
+        11483,
+        11549,
+        11505,
+        11493,
+        11495
+      ],
+      "render_samples_us": [
+        6155,
+        6194,
+        6180,
+        6172,
+        6176
+      ],
+      "update_samples_us": [
+        5326,
+        5353,
+        5319,
+        5319,
+        5317
+      ],
+      "render_allocs": [
+        4391,
+        4391,
+        4391,
+        4391,
+        4391
+      ],
+      "pixels_checksum": 15871009865977018462
+    },
+    {
+      "case": "selection",
+      "clock": "host_monotonic_wall",
+      "viewport": [
+        640,
+        360
+      ],
+      "events": 24,
+      "warmups": 1,
+      "trials": 5,
+      "median_wall_us": 15454,
+      "median_render_us": 5948,
+      "median_update_us": 9487,
+      "damaged_frames": 24,
+      "damaged_pixels": 3168000,
+      "wall_samples_us": [
+        15437,
+        15456,
+        15461,
+        15377,
+        15454
+      ],
+      "render_samples_us": [
+        5948,
+        5971,
+        5953,
+        5928,
+        5939
+      ],
+      "update_samples_us": [
+        9487,
+        9483,
+        9506,
+        9447,
+        9513
+      ],
+      "render_allocs": [
+        4224,
+        4224,
+        4224,
+        4224,
+        4224
+      ],
+      "pixels_checksum": 18382720318863384882
+    }
+  ],
+  "layout_after": [
+    {
+      "case": "wheel",
+      "clock": "host_monotonic_wall",
+      "viewport": [
+        640,
+        360
+      ],
+      "events": 24,
+      "warmups": 1,
+      "trials": 5,
+      "median_wall_us": 4056,
+      "median_render_us": 4046,
+      "median_update_us": 8,
+      "damaged_frames": 24,
+      "damaged_pixels": 4494336,
+      "wall_samples_us": [
+        4015,
+        4073,
+        4056,
+        4062,
+        4050
+      ],
+      "render_samples_us": [
+        4006,
+        4063,
+        4046,
+        4052,
+        4040
+      ],
+      "update_samples_us": [
+        8,
+        8,
+        8,
+        8,
+        8
+      ],
+      "render_allocs": [
+        13117,
+        13117,
+        13117,
+        13117,
+        13117
+      ],
+      "pixels_checksum": 9357064080515682503
+    },
+    {
+      "case": "short",
+      "clock": "host_monotonic_wall",
+      "viewport": [
+        640,
+        360
+      ],
+      "events": 24,
+      "warmups": 1,
+      "trials": 5,
+      "median_wall_us": 2516,
+      "median_render_us": 2419,
+      "median_update_us": 94,
+      "damaged_frames": 24,
+      "damaged_pixels": 691200,
+      "wall_samples_us": [
+        2516,
+        2538,
+        2505,
+        2510,
+        2528
+      ],
+      "render_samples_us": [
+        2419,
+        2442,
+        2411,
+        2415,
+        2426
+      ],
+      "update_samples_us": [
+        95,
+        94,
+        92,
+        93,
+        100
+      ],
+      "render_allocs": [
+        3574,
+        3574,
+        3574,
+        3574,
+        3574
+      ],
+      "pixels_checksum": 12330859454540737113
+    },
+    {
+      "case": "long",
+      "clock": "host_monotonic_wall",
+      "viewport": [
+        640,
+        360
+      ],
+      "events": 24,
+      "warmups": 1,
+      "trials": 5,
+      "median_wall_us": 11471,
+      "median_render_us": 6176,
+      "median_update_us": 5287,
+      "damaged_frames": 24,
+      "damaged_pixels": 3168000,
+      "wall_samples_us": [
+        11485,
+        11471,
+        11462,
+        11457,
+        11488
+      ],
+      "render_samples_us": [
+        6212,
+        6176,
+        6176,
+        6167,
+        6183
+      ],
+      "update_samples_us": [
+        5270,
+        5293,
+        5283,
+        5287,
+        5303
+      ],
+      "render_allocs": [
+        4079,
+        4079,
+        4079,
+        4079,
+        4079
+      ],
+      "pixels_checksum": 15871009865977018462
+    },
+    {
+      "case": "selection",
+      "clock": "host_monotonic_wall",
+      "viewport": [
+        640,
+        360
+      ],
+      "events": 24,
+      "warmups": 1,
+      "trials": 5,
+      "median_wall_us": 15311,
+      "median_render_us": 5993,
+      "median_update_us": 9336,
+      "damaged_frames": 24,
+      "damaged_pixels": 3168000,
+      "wall_samples_us": [
+        15431,
+        15294,
+        15343,
+        15311,
+        15291
+      ],
+      "render_samples_us": [
+        6048,
+        5943,
+        6006,
+        5993,
+        5977
+      ],
+      "update_samples_us": [
+        9381,
+        9349,
+        9336,
+        9316,
+        9312
+      ],
+      "render_allocs": [
+        3912,
+        3912,
+        3912,
+        3912,
+        3912
+      ],
+      "pixels_checksum": 18382720318863384882
+    }
+  ],
+  "raster": [
+    {
+      "case": "damage-uncovered",
+      "iterations": 10000,
+      "samples_ns": [
+        1469500,
+        1455635,
+        1469320,
+        1460744,
+        1466615
+      ]
+    },
+    {
+      "case": "damage-occluded",
+      "iterations": 10000,
+      "samples_ns": [
+        78667,
+        78698,
+        79649,
+        79128,
+        78697
+      ]
+    },
+    {
+      "case": "glyphs-rasterize",
+      "iterations": 128,
+      "samples_ns": [
+        10035853,
+        10008852,
+        10005617,
+        10002260,
+        9986672
+      ]
+    },
+    {
+      "case": "glyphs-warm-cache",
+      "iterations": 128,
+      "samples_ns": [
+        26220,
+        26219,
+        26149,
+        26209,
+        26159
+      ]
+    },
+    {
+      "glyph_cache_entries": 16,
+      "glyph_cache_bytes": 2415
+    },
+    {
+      "case": "svg-icon-64",
+      "iterations": 64,
+      "samples_ns": [
+        10346374,
+        10376140,
+        10332408,
+        10353819,
+        10305428
+      ]
+    },
+    {
+      "case": "argb-scalar-1080p",
+      "iterations": 16,
+      "samples_ns": [
+        88633428,
+        88674875,
+        88622778,
+        88586719,
+        88901710
+      ]
+    },
+    {
+      "case": "argb-dispatch-1080p",
+      "iterations": 16,
+      "samples_ns": [
+        20671649,
+        20491212,
+        20814247,
+        20638528,
+        20736160
+      ]
+    },
+    {
+      "case": "copy-1080p",
+      "iterations": 32,
+      "samples_ns": [
+        11911003,
+        11321128,
+        8754705,
+        11967428,
+        12033813
+      ]
+    },
+    {
+      "case": "blur-1080p-radius-12",
+      "iterations": 4,
+      "samples_ns": [
+        32732202,
+        32945001,
+        32946563,
+        32790902,
+        32885569
+      ]
+    }
+  ]
+}

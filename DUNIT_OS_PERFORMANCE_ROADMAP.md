@@ -335,12 +335,13 @@ Public protocol changes require an approved contract first.
 - [x] Paint horizontally clipped labels without building a glyph run. Skip
   clipped ink while preserving overhang and advances.
   [Prepared scene and label measurements](docs/performance/label-clip-2026-11-21.json)
-- [ ] Profile damage/occlusion, layout/diff, glyph/text caches, SVG/icons,
-  ARGB/blur and memory bandwidth.
-- [ ] Remove repeated layout/allocations/repaints with proven pixels and bounded caches.
+- [x] Profile damage/occlusion, layout/diff, glyph/text caches, SVG/icons,
+  ARGB/blur and memory bandwidth. [Host raster profile](docs/performance/op7.md#raster-and-damage-profile).
+- [x] Remove repeated layout/allocations/repaints with proven pixels and bounded caches.
+  [Layout allocation comparison](docs/performance/op7.md#renderer-layout-preparation).
 - [ ] Compare release/LTO/codegen speed, size and reproducibility within image/ESP limits.
-- [ ] Add checked SIMD/blits with scalar fallback; AVX requires CPUID/OSXSAVE and
-  scheduler extended-state preservation first.
+- [x] Add checked SIMD/blits with scalar fallback; AVX requires CPUID/OSXSAVE and
+  scheduler extended-state preservation first. The verified compositor path uses SSE2.
 - [ ] After OP4 and SDK thread/sync ownership, use bounded workers for independent
   jobs/tiles. UI state/inbox/publication retain one owner; use immutable snapshots,
   correct dirty regions/blur halos and blending order.

@@ -382,17 +382,7 @@ pub(super) fn blit_surface(
         let drow = &mut buf[(dy0 + ry) * bw + dx0..(dy0 + ry) * bw + dx0 + cw];
         let srow = &src[(sy0 + ry) * sw + sx0..(sy0 + ry) * sw + sx0 + cw];
         if argb {
-            for (dst, &pixel) in drow.iter_mut().zip(srow.iter()) {
-                let sa = pixel >> 24;
-                if sa == 0 {
-                    continue;
-                }
-                if sa == 255 {
-                    *dst = pixel;
-                } else {
-                    *dst = blend(*dst, pixel);
-                }
-            }
+            crate::composite::blend_span(drow, srow);
         } else {
             for (dst, &pixel) in drow.iter_mut().zip(srow.iter()) {
                 *dst = 0xff00_0000 | pixel;

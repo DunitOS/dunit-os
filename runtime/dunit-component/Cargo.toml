@@ -9,3 +9,6 @@ dunit_style = { path = "../dunit-style" }
 dunit_text = { path = "../dunit-text" }
 dunit_render = { path = "../dunit-render" }
 dunit_widgets = { path = "../dunit-widgets" }
+
+[dev-dependencies]
+dunit_svg = { path = "../dunit-svg" }

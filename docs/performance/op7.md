@@ -20,3 +20,36 @@ before and after. The same allocator counters were enabled in both builds.
 
 The result is a repeatable allocation reduction. The timing ranges overlap.
 Reproduce with `cargo run --locked --release --manifest-path runtime/dunit-component/Cargo.toml --example input_render_bench`.
+
+## Raster and damage profile
+
+Host release measurements use the Ryzen 5 5500, Rust nightly 1.102.0
+(`6181cc4f0`) and one warmup plus five trials. Each line below reports the
+median per operation. The benchmark calls the same damage planner, glyph
+cache, SVG renderer, blend and blur routines used by the desktop or SDK.
+
+| Work | Median |
+| --- | ---: |
+| Plan twelve non-overlapped 64×32 updates | 0.147 µs |
+| Reject a partially covered update | 0.008 µs |
+| Rasterize the fixed glyph sequence | 78.2 µs |
+| Fetch the same warm glyph sequence | 0.205 µs |
+| Decode and rasterize the 64×64 Files SVG | 161.7 µs |
+| Scalar 1920×1080 ARGB blend | 5.540 ms |
+| SSE2 1920×1080 ARGB span blend | 1.292 ms |
+| Copy one packed 1920×1080 frame | 0.372 ms |
+| 1920×1080 horizontal and vertical blur, radius 12 | 8.221 ms |
+
+The copy corresponds to roughly 22 GB/s of payload on this host. These buffers
+fit in the host cache, so the result describes this copy workload. The glyph
+profile retains 16 cache entries with 2,415 bytes of coverage. The input
+benchmark above includes layout, diff and paint and the layout comparison
+isolates the removed allocations by keeping the same input and damage.
+
+`cargo run --locked --release --manifest-path runtime/dunit-component/Cargo.toml --example raster_bench`
+replays these host timings. The exact-pixel test covers all source alpha values,
+unaligned rows, tails, both alpha endpoints and translucent destinations. The
+native 4-vCPU KVM fixture reached the compositor's ARGB span path. The backdrop
+fixture matched all four framebuffer goldens and the retained-canvas damage
+checks. The native userspace target includes SSE2 and the HAL preserves its
+state through FXSAVE/FXRSTOR. AVX remains gated on XSAVE state management.
