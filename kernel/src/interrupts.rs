@@ -77,6 +77,7 @@ pub fn handle_keyboard(_frame: &InterruptFrame) {
             let scancode: u8;
             core::arch::asm!("in al, dx", out("al") scancode, in("dx") 0x60u16, options(nomem, nostack));
             crate::drivers::keyboard::push_scancode(scancode);
+            crate::process::scheduler::record_wake();
         }
 
         core::arch::asm!("out dx, al", in("dx") 0x20u16, in("al") 0x20u8, options(nomem, nostack));
@@ -102,6 +103,7 @@ pub fn handle_mouse(_frame: &InterruptFrame) {
             }
         }
 
+        crate::process::scheduler::record_wake();
         core::arch::asm!("out dx, al", in("dx") 0xA0u16, in("al") 0x20u8, options(nomem, nostack));
         core::arch::asm!("out dx, al", in("dx") 0x20u16, in("al") 0x20u8, options(nomem, nostack));
     }

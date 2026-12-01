@@ -70,12 +70,15 @@ impl ScancodeQueue {
         }
     }
     pub fn pop(&mut self) -> Option<Scancode> {
-        if self.read == self.write {
+        if self.is_empty() {
             return None;
         }
         let event = self.buffer[self.read];
         self.read = (self.read + 1) % CAPACITY;
         Some(event)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.read == self.write
     }
     pub fn pop_event(&mut self) -> Option<Scancode> {
         while let Some(event) = self.pop() {

@@ -11,6 +11,9 @@ static KEYBOARD: IrqSafeSpinLock<ScancodeQueue> = IrqSafeSpinLock::new(ScancodeQ
 pub fn read_scancode() -> Option<u8> {
     KEYBOARD.lock().pop().map(|event| event.raw)
 }
+pub(crate) fn scancode_pending() -> bool {
+    !KEYBOARD.lock().is_empty()
+}
 pub fn read_key_event() -> Option<Scancode> {
     KEYBOARD.lock().pop_event()
 }

@@ -158,6 +158,9 @@ pub fn mouse_buttons() -> u8 {
 pub fn take_mouse_scroll_delta() -> i32 {
     core::mem::take(&mut STATE.lock().wheel)
 }
+pub(crate) fn mouse_scroll_pending() -> bool {
+    STATE.lock().wheel != 0
+}
 
 /// Compatibility snapshot: preserve its existing access policy, but publish
 /// one coherent packet and drain wheel only after the pinned copy succeeds.

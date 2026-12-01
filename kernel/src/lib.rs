@@ -1218,9 +1218,9 @@ pub extern "C" fn kernel_main(
                         }
                     }
 
-                    unsafe {
-                        core::arch::asm!("pause");
-                    }
+                    process::scheduler::halt_if(|| {
+                        !drivers::keyboard::scancode_pending() && !input::mouse_scroll_pending()
+                    });
                 }
             } else {
                 serial_write("[TERM-ERROR] Failed to get console\r\n");

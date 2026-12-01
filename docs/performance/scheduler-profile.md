@@ -89,3 +89,11 @@ user registers with `smp=off`. The 4-vCPU desktop test passed resize, reload and
 client recycle at 512 MiB. The 4-vCPU scheduler benchmark passed the 32 deadline
 checks and measured wake p99 in the 32–64 µs bucket. The three results and
 scheduler samples are under `build/op5-regression/` and `build/op5-idle/4/`.
+
+The kernel terminal now enters the same idle handoff after checking both input
+queues. PS/2 interrupts record a wake if they race that check. In a five-second
+idle sample on four KVM vCPUs, the BSP vCPU consumed 20 ms of host CPU time,
+down from 4,990 ms with the polling loop. Each AP stayed below the 10 ms host
+counter granularity in both runs. Injecting `help` after the final sample woke
+the terminal and printed its command list. The host task-stat deltas, serial
+and command lines are under `build/op5-idle/quiet{,-final}/`.
