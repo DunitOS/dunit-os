@@ -11,8 +11,16 @@ from dunit_cli import ROOT
 SOURCE = r'''
 #[allow(dead_code)] #[path=@SYNC@] mod actual_sync;
 mod sync { pub use crate::actual_sync::{SpinLock as IrqSafeSpinLock,OnceCell}; }
+mod fs { pub mod page_cache {
+    pub enum ReclaimMode { Wait, Try }
+    pub fn shrink_frames(_: usize, _: ReclaimMode) -> usize { 0 }
+} }
 #[allow(dead_code)] mod memory {
     pub fn serial_write(_: &str) {}
+    pub mod vmm {
+        pub fn get_hhdm_offset() -> usize { 0 }
+        pub fn phys_to_virt(phys: usize) -> usize { phys }
+    }
     #[path=@PMM@] pub mod pmm;
 }
 use memory::pmm::{PhysicalMemoryManager as Pmm, PhysicalAddress as Phys, MemRegion};

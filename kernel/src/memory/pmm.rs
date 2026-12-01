@@ -1,6 +1,7 @@
 use core::cell::UnsafeCell;
 
 use super::serial_write;
+use crate::fs::page_cache::{self, ReclaimMode};
 
 const PAGE_SIZE: usize = 4096;
 const MEMMAP_USABLE: u32 = 0;
@@ -203,7 +204,7 @@ impl PhysicalMemoryManager {
             return Some(frame);
         }
         for _ in 0..8 {
-            if crate::fs::page_cache::shrink_frames(64) == 0 {
+            if page_cache::shrink_frames(64, ReclaimMode::Wait) == 0 {
                 break;
             }
             if let Some(frame) = self.alloc_frame() {
@@ -253,13 +254,15 @@ impl PhysicalMemoryManager {
         None
     }
 
-    /// Allocates a contiguous run, shrinking unpinned page-cache entries if needed.
+    /// Allocates heap backing, shrinking unpinned page-cache entries if available.
     pub fn alloc_contiguous_reclaim(&self, count: usize) -> Option<PhysicalAddress> {
         if let Some(frame) = self.alloc_contiguous(count) {
             return Some(frame);
         }
         for _ in 0..16 {
-            if crate::fs::page_cache::shrink_frames(64) == 0 {
+            // Cache metadata allocation may already hold the cache lock or be
+            // waiting for heap growth. Never wait for that lock under growth.
+            if page_cache::shrink_frames(64, ReclaimMode::Try) == 0 {
                 break;
             }
             if let Some(frame) = self.alloc_contiguous(count) {

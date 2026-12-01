@@ -878,6 +878,8 @@ pub extern "C" fn kernel_main(
     #[cfg(feature = "boot-smoke-tests")]
     assert!(memory::pmm::run_concurrent_smoke(), "concurrent PMM allocation/reclaim");
     #[cfg(feature = "boot-smoke-tests")]
+    fs::page_cache::verify_heap_reclaim_with_busy_cache();
+    #[cfg(feature = "boot-smoke-tests")]
     assert!(memory::run_tlb_smoke(), "cross-CPU mapping invalidation and reclaim");
     #[cfg(feature = "boot-smoke-tests")]
     assert!(drivers::net::run_packet_smoke(), "E1000 packet DMA diagnostic");

@@ -90,22 +90,39 @@ pub(crate) fn stats() -> CacheStats {
     }
 }
 
+pub(crate) enum ReclaimMode {
+    Wait,
+    Try,
+}
+
 /// Shrinks up to `target` unpinned cached frames without allocating scratch.
 /// Each victim uses one cache lock scope. Return its frame to PMM after unlock.
-pub(crate) fn shrink_frames(target: usize) -> usize {
+pub(crate) fn shrink_frames(target: usize, mode: ReclaimMode) -> usize {
     const MAX_BATCH: usize = 64;
     let Some(pmm) = get_pmm() else {
         return 0;
     };
     let limit = target.min(MAX_BATCH);
     for count in 0..limit {
-        let victim = PAGE_CACHE.lock().evict_one_unpinned();
+        let victim = match mode {
+            ReclaimMode::Wait => PAGE_CACHE.lock().evict_one_unpinned(),
+            ReclaimMode::Try => PAGE_CACHE.try_lock().and_then(|mut cache| cache.evict_one_unpinned()),
+        };
         let Some(frame) = victim else {
             return count;
         };
         pmm.free_frame(frame);
     }
     limit
+}
+
+#[cfg(feature = "boot-smoke-tests")]
+pub(crate) fn verify_heap_reclaim_with_busy_cache() {
+    let pmm = get_pmm().expect("heap reclaim probe PMM");
+    let count = pmm.available_memory() / PAGE_SIZE + 1;
+    assert!(count <= pmm.total_memory() / PAGE_SIZE);
+    let _cache = PAGE_CACHE.lock();
+    assert!(pmm.alloc_contiguous_reclaim(count).is_none());
 }
 
 /// Look up a cached 4 KiB page or populate it using `fill` outside any cache lock.

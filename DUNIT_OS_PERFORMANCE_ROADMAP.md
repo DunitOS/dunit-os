@@ -324,6 +324,8 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   protection is restored, including ranges with initially untouched pages.
 - [x] Release the page-cache lock after detaching each OOM reclaim victim.
   The shrinker returns frames to PMM between scans, with no heap scratch.
+- [x] Make heap-growth reclaim skip a busy page cache. The boot probe holds
+  the cache lock and verifies that a PMM backing shortage returns promptly.
 
 Remaining gates, in order:
 
