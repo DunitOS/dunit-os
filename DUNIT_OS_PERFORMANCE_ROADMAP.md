@@ -376,10 +376,11 @@ Remaining gates, in order:
 - [ ] Bound end-to-end IRQ-off syscall/frame-present work and complete remaining
   driver/heap edges. Interruptible handler entry alone does not bound every
   IRQ-safe critical section.
-- [ ] Remote cancellation/stop acknowledgements and group finalization. Publish
-  waitable exit only after executors stop and cleanup completes; cover nested
-  dispatch, join/detach and cancelling waits. Check/register identity alone
-  does not stop a running CPU.
+- [x] Verify stop acknowledgement and deferred group finalization. The native
+  execution matrix stops live AP siblings and cancels a sibling parked in
+  `Sleep`, covering joinable and detached records. Waitable exit follows the
+  final HAL handback and cleanup. The syscall probe rejects nested entry
+  while an outer HAL frame is active and verifies the outer user's state.
 - [ ] Complete lock ranking/reentry for registry/task, VFS/task snapshots, waits, IPC/handles,
   heap/PMM/VMM and devices. Never sleep under a spinlock or wait for an ack while
   holding a lock the receiver needs. Extend the verified syscall/IPI boundary to

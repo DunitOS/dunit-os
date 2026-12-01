@@ -128,12 +128,18 @@ fn revoke_execute_on_ap() {
     crate::memory::serial_write("[REMOTE-VM] AP CPL3 executes RX then faults after remote NX change OK\r\n");
 }
 
-fn exit_with_ap_siblings(count: usize, round: usize) {
+fn exit_with_ap_siblings(count: usize, round: usize, park_first: bool) {
     let pid = allocate_pid();
     let mut owner = Process::new_user(pid).unwrap();
     // mov edi, 47; xor eax, eax; syscall (Exit); ud2
     let exit = map_code(&mut owner, &[0xbf, 47, 0, 0, 0, 0x31, 0xc0, 0x0f, 0x05, 0x0f, 0x0b]);
     let spin = map_code(&mut owner, &[0xc7, 0x07, 1, 0, 0, 0, 0xf3, 0x90, 0xeb, 0xfc]);
+    let sleep = park_first.then(|| map_code(&mut owner, &[
+        0xc7, 0x07, 1, 0, 0, 0,            // mov dword [rdi], 1
+        0xbf, 0x60, 0xea, 0, 0,           // mov edi, 60000
+        0xb8, 19, 0, 0, 0,                // mov eax, Sleep
+        0x0f, 0x05, 0x0f, 0x0b,           // syscall; ud2
+    ]));
     let stack = owner.map_anonymous(0, (count + 1) * USER_PAGE_SIZE, true, false, false, true).unwrap();
     let (data, shared) = shared_vm::map_probe_page(&mut owner);
     owner.context.rip = exit as u64;
@@ -146,7 +152,8 @@ fn exit_with_ap_siblings(count: usize, round: usize) {
     for cpu in 1..=count {
         let tid = allocate_pid();
         let word = data + cpu * core::mem::size_of::<AtomicU32>();
-        let mut thread = Process::new_user_thread(ThreadId(tid.0), spin as u64,
+        let entry = if cpu == 1 { sleep.unwrap_or(spin) } else { spin };
+        let mut thread = Process::new_user_thread(ThreadId(tid.0), entry as u64,
             (stack + (cpu + 1) * USER_PAGE_SIZE) as u64, word as u64);
         thread.shared_signals = signals.clone();
         let task = Arc::new(IrqSafeSpinLock::new(thread));
@@ -158,6 +165,10 @@ fn exit_with_ap_siblings(count: usize, round: usize) {
         });
         tids.push(tid);
         launch(cpu, tid, progress(&shared, cpu));
+        if park_first && cpu == 1 {
+            wait_until("AP sibling did not finish Sleep handback", || PROBES[cpu].completed.load(Ordering::Acquire));
+            assert!(is_pid_blocked(tid));
+        }
     }
     assert!(lifecycle::child_exit_snapshot(pid).unwrap().is_none());
     let exit = enter_user_process(pid);
@@ -167,7 +178,9 @@ fn exit_with_ap_siblings(count: usize, round: usize) {
     });
     assert_eq!(enter_user_process(pid).expect("owner status after sibling cleanup").status.exit_code(), 47);
     assert_eq!(wait_for_child(pid).unwrap().code, 47);
-    assert!(tids.into_iter().all(|tid| registry::task(tid).is_err()));
+    assert!(tids.iter().all(|&tid| registry::task(tid).is_err()));
+    let stale = wait_queue::wake_matching(&WAIT_QUEUE, |entry| tids.contains(&entry.entity), 1, |_, _| {});
+    assert_eq!(stale, 0, "group exit must unlink all wait generations");
     let pmm = crate::memory::pmm::get_pmm().unwrap();
     let available = pmm.available_memory();
     drop(shared);
@@ -208,12 +221,16 @@ pub(crate) fn run() {
         revoke_execute_on_ap();
         let participants = (cpus - 1).min(3);
         for round in 0..8 {
-            exit_with_ap_siblings(participants, round);
+            exit_with_ap_siblings(participants, round, false);
         }
         crate::memory::serial_write("[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK\r\n");
         if participants > 1 {
             crate::memory::serial_write("[REMOTE-GROUP] multiple live AP siblings stopped and retired OK\r\n");
         }
+        for round in 0..4 {
+            exit_with_ap_siblings(participants, round, true);
+        }
+        crate::memory::serial_write("[REMOTE-GROUP] owner exit cancelled a parked AP sibling and cleared its wait OK\r\n");
         for _ in 0..16 {
             migrate_to_bsp();
         }
