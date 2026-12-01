@@ -194,7 +194,7 @@ fn run_foreground(
                     }
                 }
                 process::scheduler::halt_if(|| {
-                    process::is_pid_blocked(pid) && !process::scheduler::has_ready_tasks()
+                    process::is_pid_blocked(pid) && process::scheduler::ready_len() == 0
                 });
             }
             Err(_) => break Err(ExecRunError::ElfLaunch),

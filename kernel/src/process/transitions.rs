@@ -60,7 +60,6 @@ pub fn timer_preempt_save_and_schedule(frame: &crate::interrupts::InterruptFrame
     if !PREEMPTION_ENABLED.load(Ordering::SeqCst) {
         return;
     }
-    let _irq = InterruptGuard::new();
     let Some(current) = current_entity_id() else {
         return;
     };
@@ -112,7 +111,7 @@ pub fn timer_preempt_save_and_schedule(frame: &crate::interrupts::InterruptFrame
         ProcessState::Ready,
         "preempt",
     );
-    let _ = scheduler::enqueue_ready(current);
+    // The lease requeues after the interrupt frame hands back to HAL.
     PREEMPTION_COUNT.fetch_add(1, Ordering::SeqCst);
     crate::cpu::runtime()
         .yield_requested

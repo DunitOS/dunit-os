@@ -1,5 +1,5 @@
 use super::{ProcessError, ProcessId};
-use crate::sync::{InterruptGuard, IrqSafeSpinLock};
+use crate::sync::IrqSafeSpinLock;
 use alloc::vec::Vec;
 
 #[path = "scheduler_idle.rs"]
@@ -107,7 +107,6 @@ fn with_scheduler<R>(f: impl FnOnce(&Scheduler) -> R) -> Option<R> {
 }
 
 pub fn enqueue_ready(pid: ProcessId) -> Result<(), ProcessError> {
-    let irq = InterruptGuard::new();
     // Queue -> process-table acquisition is forbidden. Ready state may become
     // stale later; dispatch validates it again before using a queue candidate.
     if !super::is_pid_runnable(pid) {
@@ -115,7 +114,6 @@ pub fn enqueue_ready(pid: ProcessId) -> Result<(), ProcessError> {
     }
     with_scheduler_mut(|scheduler| scheduler.enqueue(pid))
         .ok_or(ProcessError::SchedulerUnavailable)?;
-    drop(irq);
     idle::notify_ready();
     Ok(())
 }
@@ -125,9 +123,8 @@ pub fn remove(pid: ProcessId) {
 }
 
 fn pick_next(excluded: Option<ProcessId>) -> Option<ProcessId> {
-    let _irq = InterruptGuard::new();
-    // Bounded, allocation-free traversal. The IRQ guard preserves the current
-    // UP transaction; generations protect queue identity across unlocked checks.
+    // Bounded, allocation-free traversal. Generations protect queue identity
+    // across unlocked checks.
     let budget = ready_len();
     for _ in 0..budget {
         let candidate = with_scheduler_mut(|scheduler| scheduler.next_candidate()).flatten()?;
@@ -156,8 +153,8 @@ pub fn ready_len() -> usize {
 }
 
 /// A readiness observation, not an atomic SMP Ready -> Running claim.
+#[cfg(any(feature = "boot-smoke-tests", test))]
 pub fn has_ready_tasks() -> bool {
-    let _irq = InterruptGuard::new();
     let Some((len, generation)) = with_scheduler(|scheduler| (scheduler.len(), scheduler.generation)) else {
         return false;
     };

@@ -24,6 +24,7 @@ pub extern "C" fn syscall_pending_reschedule() -> u64 {
 
 #[no_mangle]
 pub extern "C" fn syscall_return_boundary(result: i64, observed: u64) -> i64 {
+    crate::interrupts::service_deferred();
     let pending_reschedule = (observed != 0).then_some(observed);
     if unsafe { crate::hal::syscall_get_escape_active() } == 0 {
         return result;

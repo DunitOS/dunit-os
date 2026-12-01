@@ -91,7 +91,7 @@ fn main() { process::run(); }
             path = Path(folder) / 'queue.rs'
             binary = Path(folder) / 'queue'
             path.write_text(source)
-            subprocess.run([os.environ.get('RUSTC', 'rustc'), '--edition=2021', '-O', str(path), '-o', str(binary)], check=True, capture_output=True)
+            subprocess.run([os.environ.get('RUSTC', 'rustc'), '--edition=2021', '--cfg', 'test', '-O', str(path), '-o', str(binary)], check=True, capture_output=True)
             subprocess.run([str(binary)], check=True, timeout=30)
 
 

@@ -292,7 +292,7 @@ pub(super) fn handle_irq(line: u8) -> bool {
         (any_handled, any_notify)
     };
     if any_notify {
-        crate::process::wake_poll_waiters();
+        crate::interrupts::defer_network_readiness();
     }
     any_handled
 }

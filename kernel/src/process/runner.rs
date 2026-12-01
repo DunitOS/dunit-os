@@ -175,6 +175,7 @@ pub fn enter_user_process(pid: ProcessId) -> Result<ProcessExit, ProcessError> {
     let root_pid = pid;
     let mut next_pid = pid;
     loop {
+        crate::interrupts::service_deferred();
         if let Some(exit) = finalization::published_exit(root_pid) {
             return Ok(exit);
         }

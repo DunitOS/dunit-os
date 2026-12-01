@@ -426,6 +426,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   checks the CPU-local reschedule generation without locks and retries when a
   CPL0 IPI delivered a new request. Native IRQ progress and the host mailbox
   tests cover result preservation and handback acknowledgement.
+- [x] Defer deadline and network readiness wakeups from kernel-mode hardware
+  IRQs to interruptible boundaries. Native terminal and E1000 network-service
+  checks cover timer wakeups, packet readiness and service restart on 4-vCPU KVM.
 
 Remaining gates, in order:
 

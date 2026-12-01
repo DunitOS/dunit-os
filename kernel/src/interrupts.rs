@@ -1,3 +1,25 @@
+use core::sync::atomic::{AtomicU8, Ordering};
+
+const TICK_WORK: u8 = 1;
+const NETWORK_WORK: u8 = 2;
+static DEFERRED: AtomicU8 = AtomicU8::new(0);
+
+pub(crate) fn defer_network_readiness() {
+    DEFERRED.fetch_or(NETWORK_WORK, Ordering::Release);
+}
+
+/// Run task wakeups from an interruptible kernel boundary. An IRQ that
+/// interrupted kernel code cannot reenter filesystem or task teardown.
+pub(crate) fn service_deferred() {
+    let work = DEFERRED.swap(0, Ordering::AcqRel);
+    if work & TICK_WORK != 0 {
+        crate::process::wake_expired_waiters();
+    }
+    if work & NETWORK_WORK != 0 {
+        crate::process::wake_poll_waiters();
+    }
+}
+
 #[repr(C)]
 pub struct InterruptFrame {
     pub r15: u64,
@@ -30,24 +52,14 @@ pub fn timer_ticks() -> u64 {
     crate::clock::monotonic_ticks()
 }
 
-pub fn handle_timer(frame: &InterruptFrame) {
+pub fn handle_timer() {
     unsafe {
         core::arch::asm!("out dx, al", in("dx") 0x20u16, in("al") 0x20u8, options(nomem, nostack));
     }
 
     crate::clock::on_tick();
     crate::drivers::usb::xhci::poll();
-    crate::process::wake_expired_waiters();
-
-    // Only preempt user mode while the run_user_context escape frame is active.
-    if (frame.cs & 3) != 3 {
-        return;
-    }
-    if unsafe { crate::hal::syscall_get_escape_active() } == 0 {
-        return;
-    }
-
-    crate::process::timer_preempt_save_and_schedule(frame);
+    DEFERRED.fetch_or(TICK_WORK, Ordering::Release);
 }
 
 pub fn handle_keyboard(_frame: &InterruptFrame) {

@@ -91,7 +91,7 @@ pub extern "C" fn interrupt_handler(frame: *const InterruptFrame) -> u64 {
         19 => handle_simd_floating_point(frame),
         20 => handle_virtualization(frame),
         30 => handle_security_exception(frame),
-        32 => handle_timer(frame),
+        32 => handle_timer(),
         33 => handle_keyboard(frame),
         44 => handle_mouse(frame),
         irq @ 32..=47 if crate::drivers::net::handle_irq((irq - 32) as u8) => {
@@ -109,6 +109,16 @@ pub extern "C" fn interrupt_handler(frame: *const InterruptFrame) -> u64 {
     // second time would enter the trampoline's inactive-frame halt path.
     if frame.cs & 3 != 3 {
         return 0;
+    }
+    if (32..=47).contains(&frame.int_no) {
+        // The ISR has saved the incoming frame and acknowledged the source.
+        // Nested CPL0 IRQs only publish device work and return to this frame.
+        crate::sync::enable_interrupts();
+        service_deferred();
+        if frame.int_no == 32 && unsafe { syscall_get_escape_active() } != 0 {
+            crate::process::timer_preempt_save_and_schedule(frame);
+        }
+        crate::sync::disable_interrupts();
     }
     if crate::process::preempt_switch_requested() {
         crate::process::clear_preempt_switch();
