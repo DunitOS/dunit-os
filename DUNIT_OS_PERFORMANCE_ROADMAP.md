@@ -1,6 +1,6 @@
 # Dunit OS performance and SMP roadmap
 
-Updated 1 December 2026. OP3 through OP6 are complete.
+Updated 1 December 2026. OP3 through OP7 are complete.
 This track complements the
 [technical roadmap](DUNIT_OS_TECHNICAL_ROADMAP.md); it does not close M7.
 Implementation details and evidence are in [SMP](docs/performance/smp.md),
@@ -35,7 +35,8 @@ measurements do not establish per-event tails or input-to-photon latency.
 | OP4 | Complete | [Concurrent dispatch verification](docs/performance/smp.md#op4-verification) |
 | OP5 | Complete | [Scheduler and loaded GUI verification](docs/performance/scheduler-profile.md#loaded-gui-acceptance) |
 | OP6 | Complete | [Input, IPC and frame verification](docs/performance/op6.md) |
-| OP7–OP8 | Open | Profile-driven rendering, memory and I/O work |
+| OP7 | Complete | [Software rendering and native raster verification](docs/performance/op7.md) |
+| OP8 | Open | Profile-driven memory and I/O work |
 | OP9 | Open | Final correctness/scaling/performance and regression matrix |
 
 A completed subtask below is a narrow implementation with evidence. It does
@@ -339,7 +340,8 @@ Public protocol changes require an approved contract first.
   ARGB/blur and memory bandwidth. [Host raster profile](docs/performance/op7.md#raster-and-damage-profile).
 - [x] Remove repeated layout/allocations/repaints with proven pixels and bounded caches.
   [Layout allocation comparison](docs/performance/op7.md#renderer-layout-preparation).
-- [ ] Compare release/LTO/codegen speed, size and reproducibility within image/ESP limits.
+- [x] Compare release/LTO/codegen speed, size and reproducibility within image/ESP limits.
+  [Release profile comparison](docs/performance/op7.md#release-profile-and-image-budget).
 - [x] Add checked SIMD/blits with scalar fallback; AVX requires CPUID/OSXSAVE and
   scheduler extended-state preservation first. The verified compositor path uses SSE2.
 - [x] After OP4 and SDK thread/sync ownership, use bounded workers for independent
@@ -351,7 +353,8 @@ Public protocol changes require an approved contract first.
 
 Acceptance: scalar/optimized and serial/parallel paths agree on pixels, memory
 stays bounded and fixed scenes improve. Keep small jobs serial when coordination
-cost exceeds useful work.
+cost exceeds useful work. The compositor's checked SSE2 span blend and the
+native two-lane raster benchmark met the fixed-work goals. [Verification](docs/performance/op7.md)
 
 ## OP8 — memory, files and I/O
 

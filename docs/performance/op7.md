@@ -47,11 +47,15 @@ benchmark above includes layout, diff and paint and the layout comparison
 isolates the removed allocations by keeping the same input and damage.
 
 `cargo run --locked --release --manifest-path runtime/dunit-component/Cargo.toml --example raster_bench`
-replays these host timings. The exact-pixel test covers all source alpha values,
+replays these host timings. [Raw host trials](op7-host-2026-12-01.json)
+
+The exact-pixel test covers all source alpha values,
 unaligned rows, tails, both alpha endpoints and translucent destinations. The
 native 4-vCPU KVM fixture reached the compositor's ARGB span path. The backdrop
-fixture matched all four framebuffer goldens and the retained-canvas damage
-checks. The native userspace target includes SSE2 and the HAL preserves its
+fixture and the effects fixture each matched four framebuffer goldens. In the
+component fixture both partial commits composed, copied and presented exactly
+15,360 pixels on a 2,073,600-pixel display. The native userspace target includes
+SSE2 and the HAL preserves its
 state through FXSAVE/FXRSTOR. AVX remains gated on XSAVE state management.
 
 ## Fixed game and native raster workers
@@ -86,3 +90,23 @@ intervals record compose and present time. The 4-vCPU two-lane raster stage
 was 1.93× faster. Total simulation, raster and publication stayed near 300 ms
 because the compositor's frame cadence bounded this scene. The UP run showed
 no benefit from worker coordination.
+
+## Release profile and image budget
+
+The native DWM fixture was built with default Cargo release settings and with
+`opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`. Set
+`run.fixture_release_profile` to `"size"` in a copy of the fixture markers and
+pass it using `--markers-file` to reproduce the second profile. Both profiles
+used the same kernel, compositor and fixed native input. The change applied
+to the fixture ELF and its linked libraries.
+
+| Profile | Fixture ELF (bytes) | ISO (bytes) | Free space on 128 MiB installer ESP (bytes) | 4-vCPU raster median, one / two lanes (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Release | 239,032 | 261,767,168 | 7,990,784 | 210.404 / 108.999 |
+| Size, fat LTO, one codegen unit | 186,976 | 261,715,968 | 8,042,496 | 222.200 / 114.231 |
+
+The size build reduced the fixture ELF by 21.8%. Its repeated build reproduced
+the ELF and initrd byte for byte. The two complete ISO hashes differ. In each
+build the installer ESP's initrd matched the Live initrd exactly and fit the
+configured image budget. The default release profile gives faster fixed raster
+work in these trials. [Native trials and image hashes](op7-kvm-2026-12-01.json)
