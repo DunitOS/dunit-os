@@ -5,6 +5,20 @@ before joining the shared ready queue. `smp=off` retains BSP-only dispatch for
 diagnostic runs. The `[SMP]` report describes bring-up and `[SMP-DISPATCH]`
 reports CPUs that entered the application scheduler.
 
+BSP and APs use the same dispatch lease, with CPU-local HAL state and one
+shared ready queue. A renewed ready entry receives a fresh generation so an
+older CPU's stale removal leaves the new entry available. An AP masks its
+local timer before idle. Ready publication wakes idle targets through the
+APIC, and signal delivery also reschedules a CPU-bound remote task.
+
+Thread creation has two publication points. The native dispatcher claims the
+kernel reservation under the registry. The musl trampoline waits for its
+parent to publish the native thread identity before entering the pthread
+start routine. At thread exit, HAL returns and releases its context. The
+kernel publishes the waitable status and clears the registered futex word
+under one registry guard with the mapping pinned. Futex and wait-set wake
+callbacks run after both guards end.
+
 This document describes the current invariants. Linked JSON receipts retain the
 tested source/image versions, commands, failures and historical boundaries.
 Older receipts can list prerequisites that subsequent changes implemented.
@@ -38,8 +52,8 @@ fabricated CPU identities/progress. These are hardware checks.
 
 ## Task ownership
 
-Registry metadata belongs to `IrqSafeSpinLock<Vec<ProcessRecord>>`. Each record
-owns an independent `Arc<IrqSafeSpinLock<Process>>`. Lookup clones the Arc under
+Registry metadata belongs to `SpinLock<Vec<ProcessRecord>>`. Each record
+owns an independent `Arc<SpinLock<Process>>`. Lookup clones the Arc under
 metadata, unlocks metadata, acquires the task lock, then revalidates membership
 and Arc identity. A waiting old lookup cannot mutate a replacement PID. A
 callback already admitted to a retired object may finish on its pin without
@@ -66,17 +80,22 @@ HAL return resets TLS/FPU/syscall-stack policy before Returned; exit/fault/TLS
 cleanup completes before releasing admission. Release retries Ready admission
 after guards end. Stale tickets cannot start or release replacement tasks.
 
-Group kill checks all owner/thread execution slots in one metadata transaction.
-Reserved siblings cannot enter after death. Entered siblings cause the existing
-NotRunnable/EAGAIN refusal rather than active backing reclamation. Owner exit,
-reap and join similarly respect outstanding ownership. Remote stop/cancel
-acknowledgements remain open; refusal does not implement them.
+Group kill closes admission immediately for a quiescent group. For an executing
+group it publishes cancellation to members, wakes parked siblings and requests
+reschedule IPIs for active remote members. An IPI can request HAL handback from
+CPL3. During a CPL0 syscall, return policy observes the request after the
+handler unwinds. An acknowledgement follows HAL handback. Exit status becomes
+waitable after the final executing sibling releases its lease and group cleanup
+completes. A dispatcher that encounters an already retired owner drops the stale
+candidate and preserves the missing-address-space invariant for live owners.
 
 The ready queue owns only PID/generation records and its cursor. Validation and
 scheduler callbacks happen outside its lock. Bounded traversal allocates no
 snapshot; stale removal/confirmation cannot affect a newer same-PID entry or
 skip its successor. Queue observations are rechecked by execution admission.
-Remote idle/check-sleep/reschedule ordering is still absent.
+An idle CPU publishes itself before checking the ready queue again. A concurrent
+enqueue records an IPI wake, and the final atomic wake check and `STI; HLT`
+handoff cover arrivals during the transition to sleep.
 
 ## Dispatch lifetime
 
@@ -319,6 +338,49 @@ The [OP3 verification report](op3-verification.md) records the current lock
 order, interrupt boundaries, remote stop and DMA retirement results. OP4 covers
 general AP dispatch and correctness under overlapping application execution.
 Physical controller recovery is tracked in OP9.
+
+## OP4 verification
+
+Run `python3 tools/test_smp_dispatch.py` to build one terminal smoke ISO and
+exercise it on 1, 2, 4 and 8 vCPUs under KVM. The runner keeps the serial log,
+marker contract and performance metadata for each topology under
+`build/performance/smp-dispatch/` by default. The results below used QEMU 11.1.2,
+BIOS/q35, 512 MiB and an AMD Ryzen 5 5500 host. All four guests booted the same
+image and reported the requested number of dispatch CPUs.
+
+Two pthreads split 4,194,304 iterations and checked the combined checksum
+`9007160971231232`. On every SMP topology they executed across distinct CPUs
+with overlapping work intervals. The elapsed span runs from the first worker's
+start to the last worker's finish. The table shows five trials after one warmup.
+
+| vCPUs | Median span | Min–max span | Relative to 1 vCPU | Checked GPR/SIMD/TLS migrations |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 9.578 ms | 8.736–10.104 ms | 1.00× | 0 |
+| 2 | 3.999 ms | 3.983–4.007 ms | 2.39× | 125 |
+| 4 | 4.065 ms | 3.994–4.301 ms | 2.36× | 337 |
+| 8 | 4.044 ms | 4.016–4.304 ms | 2.37× | 384 |
+
+All runs passed the futex, mutex, condition variable, join/detach (1,000 of each),
+IPC descriptor transfer/rollback/retry, and WaitSet contracts. On four vCPUs the
+parent confirmed SIGUSR1 delivery to a child, then issued a stop from CPU 2 to a
+group whose threads started on CPUs 1 and 0. Wait returned the completed stop
+status and the pipe reached EOF. The logs contained only the expected boot-probe
+faults and showed clean VFS handles. Full results are in `build/op4-final/matrix/`.
+
+The 512 MiB desktop smoke test passed on 1, 4 and 8 vCPUs, including a live mode
+change to 1600×900, overlapping client resizes and close/reopen. The desktop
+fixture loads the initrd alone, leaving the installer modules to the terminal
+installer fixture. The 144 MiB installer image had consumed the headroom needed
+for simultaneous resizes. The boot execution test also covers a task
+selected just before another CPU retires its address space, the cause of an AP
+panic in an earlier desktop run.
+
+On four hardware vCPUs, the `smp=off` IRQ and isolated execution suites passed
+with one dispatch CPU. The production terminal passed core, IPC and musl time
+checks with four dispatch CPUs and no boot-only probe markers. The terminal
+installer fixture passed rollback, install verification and DunitFS mount on the
+emulated VirtIO disk. Host checks passed for execution ownership, the ready
+queue, parking, lifecycle publication, IRQ mailboxes and generated ABI/layouts.
 
 ## Verification
 

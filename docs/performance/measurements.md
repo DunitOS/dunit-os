@@ -128,10 +128,11 @@ python3 tools/performance_baseline.py --output build/performance/up-baseline --a
 python3 tools/test_smp_boot.py
 python3 tools/test_pmm_smp.py --cpus 1 4 8 --accel tcg
 python3 tools/test_process_resources.py --cpus 4 --accel tcg
-python3 tools/test_process_registry.py --reuse-image --cpus 1 4 8 --accel tcg
+python3 tools/test_process_registry.py --cpus 1 4 8 --accel tcg
 python3 tools/test_execution_native.py --reuse-image --cpus 1 2 4 8 --accel tcg
 python3 tools/test_clock_native.py --reuse-image --cpus 1 4 8 --accel tcg
 python3 tools/test_tlb_native.py --reuse-image --cpus 1 4 8 --accel tcg
+python3 tools/test_smp_dispatch.py
 python3 tools/ipc_performance_report.py build/qemu-serial.full.log
 ```
 

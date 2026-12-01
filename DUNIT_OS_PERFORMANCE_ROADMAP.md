@@ -1,6 +1,6 @@
 # Dunit OS performance and SMP roadmap
 
-Updated 1 December 2026. The OP3 safety gates are complete and OP4 is in progress.
+Updated 1 December 2026. The OP3 safety gates and OP4 scheduling are complete.
 This track complements the
 [technical roadmap](DUNIT_OS_TECHNICAL_ROADMAP.md); it does not close M7.
 Implementation details and evidence are in [SMP](docs/performance/smp.md),
@@ -19,10 +19,9 @@ and hard real-time guarantees are outside this first pass.
 
 The pre-dispatch matrix verifies hardware startup on up to eight CPUs. After
 boot-only probes finish, the application scheduler enables AP dispatch and
-reports `[SMP-DISPATCH] dispatch_cpus=`. The 4-vCPU KVM terminal regression
-passed with this mode. The checked workload matrix is tracked in OP4.
-KVM runs verify native correctness on this runner. The calibrated KVM
-performance baseline is still open. q35 uses validated HPET with a 10 ns
+reports `[SMP-DISPATCH] dispatch_cpus=`. The OP4 KVM workload matrix passed on
+1, 2, 4 and 8 vCPUs. The calibrated desktop performance baseline is still
+open. q35 uses validated HPET with a 10 ns
 counter step and PIT fallback; timer events are still PIT 100 Hz. Counter
 resolution is not wakeup latency. Historical PIT elapsed and host/QMP stream
 measurements do not establish per-event tails or input-to-photon latency.
@@ -33,7 +32,7 @@ measurements do not establish per-event tails or input-to-photon latency.
 | OP1 | Partial | Remote lifecycle/cancellation and IRQ/preemption/idle model |
 | OP2 | Partial | Timer event model, x2APIC/KVM/hardware platform coverage |
 | OP3 | Complete | [Verification report](docs/performance/op3-verification.md) |
-| OP4 | In progress | Remote stop, wakeups, migration and checked overlapping execution |
+| OP4 | Complete | [Concurrent dispatch verification](docs/performance/smp.md#op4-verification) |
 | OP5 | Not started | Scheduler scaling, accounting and latency |
 | OP6–OP8 | Open | New profile-driven input, rendering, memory and I/O work |
 | OP9 | Open | Final correctness/scaling/performance and regression matrix |
@@ -247,8 +246,8 @@ Implementation history, lock order and native test results are in the
   Physical-controller validation is tracked in OP9.
 
 Acceptance requires no stale mappings, double frees, deadlocks or capability
-leaks in the software matrix. The 2/4/8-vCPU KVM matrix passed. General AP
-userspace dispatch is the next OP4 task.
+leaks in the software matrix. The 2/4/8-vCPU KVM matrix passed before OP4 enabled
+general AP userspace dispatch.
 
 ## OP4 — concurrent process/thread scheduling
 
@@ -259,10 +258,10 @@ userspace dispatch is the next OP4 task.
 - [x] Enable AP application dispatch only after every OP3 safety gate passes,
   retaining the exclusive Ready→Running(cpu) claim. The 4-vCPU KVM terminal
   suite passed with four dispatch CPUs and one shared ready queue.
-- [ ] Add remote cancellation and stop acknowledgements for concurrent executors.
-- [ ] Implement remote wakeup/reschedule IPIs and race-safe block/wake/deadlines.
-- [ ] Provide CPU-local idle and preserve GPR/FPU/TLS across preemption/migration.
-- [ ] Demonstrate checked useful application overlap on different CPUs.
+- [x] Add remote cancellation and stop acknowledgements for concurrent executors.
+- [x] Implement remote wakeup/reschedule IPIs and race-safe block/wake/deadlines.
+- [x] Provide CPU-local idle and preserve GPR/FPU/TLS across preemption/migration.
+- [x] Demonstrate checked useful application overlap on different CPUs.
 
 One ready queue is acceptable for the first correct scheduler; a kernel-wide
 lock serializing all syscalls/runtime is not the performance goal.
@@ -270,6 +269,8 @@ lock serializing all syscalls/runtime is not the performance goal.
 Acceptance: workers/pthreads overlap on different CPUs and produce checked useful
 results. On 1/2/4/8 CPUs stress shared memory, mutex/condvar/futex, IPC,
 join/detach, kill/exit and FPU/TLS. Show KVM scaling against one CPU separately.
+All four topologies passed. The two-worker benchmark and migration counts are in
+the [OP4 verification](docs/performance/smp.md#op4-verification).
 
 ## OP5 — scheduler scaling and predictable latency
 

@@ -29,8 +29,9 @@ Apps keep separate address spaces and crash isolation. The kernel must not know
 application names, IDs, paths, icons, themes, panels, docks or launcher entries.
 Apps/assets come from initrd/filesystem, never kernel `include_bytes!`.
 
-The application scheduler is still UP: AP probes and parked CPUs do not imply
-simultaneous application execution. Root is MemFS; DunitFS mounts at `/persist`.
+AP application dispatch starts after boot hardware probes. Use the OP4
+workload matrix for concurrency claims. Root is MemFS and DunitFS mounts at
+`/persist`.
 Signals, process-image exec/fork, dynamic linking/TLS, networking, audio,
 complete USB and advanced power services have open gates. Check the
 [technical roadmap](../../DUNIT_OS_TECHNICAL_ROADMAP.md) and
