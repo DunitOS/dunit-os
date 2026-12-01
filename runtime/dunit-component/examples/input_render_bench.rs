@@ -5,7 +5,34 @@ use dunit_component::{
     Application, Attrs, Component, EditCommand, Font, InputOptions, Key, ListItem, ListSelection,
     PointerEvent, RenderStats, Renderer, SelectionMode, Sizing, Theme, View,
 };
-use std::{hint::black_box, time::Instant};
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    hint::black_box,
+    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+    time::Instant,
+};
+
+struct CountAlloc;
+static ALLOCS: AtomicUsize = AtomicUsize::new(0);
+
+// The benchmark is single-threaded. Count allocations throughout the render
+// stage, including those made by the platform allocator through realloc.
+unsafe impl GlobalAlloc for CountAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCS.fetch_add(1, Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        ALLOCS.fetch_add(1, Relaxed);
+        unsafe { System.realloc(ptr, layout, size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: CountAlloc = CountAlloc;
 
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 360;
@@ -120,6 +147,8 @@ struct Trial {
     update_us: u128,
     damaged_pixels: u64,
     damaged_frames: usize,
+    render_allocs: usize,
+    pixels_checksum: u64,
 }
 fn render(renderer: &mut Renderer, app: &Application<Demo>) -> RenderStats {
     // Fixed animation time keeps this an event/render benchmark, independent of
@@ -171,6 +200,8 @@ fn trial(scene: Scene) -> Trial {
         update_us: 0,
         damaged_pixels: 0,
         damaged_frames: 0,
+        render_allocs: 0,
+        pixels_checksum: 0,
     };
     let mut render_ns = 0;
     let mut update_ns = 0;
@@ -188,16 +219,23 @@ fn trial(scene: Scene) -> Trial {
             _ => assert!(app.key(Key::plain('a')).unwrap()),
         }
         update_ns += update.elapsed().as_nanos();
+        let allocs = ALLOCS.load(Relaxed);
         let paint = Instant::now();
         let stats = render(&mut renderer, &app);
         render_ns += paint.elapsed().as_nanos();
+        result.render_allocs += ALLOCS.load(Relaxed) - allocs;
         result.damaged_pixels += stats.damaged_pixels;
         result.damaged_frames += usize::from(stats.damage.is_some());
     }
     result.wall_us = wall.elapsed().as_micros();
     result.render_us = render_ns / 1000;
     result.update_us = update_ns / 1000;
-    black_box(renderer.pixels());
+    result.pixels_checksum = renderer
+        .pixels()
+        .iter()
+        .fold(0xcbf29ce484222325u64, |hash, pixel| {
+            (hash ^ u64::from(*pixel)).wrapping_mul(0x100000001b3)
+        });
     assert_eq!(result.damaged_frames, EVENTS);
     match scene {
         Scene::Wheel => {
@@ -227,15 +265,18 @@ fn main() {
         let samples: Vec<_> = (0..TRIALS).map(|_| trial(scene)).collect();
         assert!(samples
             .iter()
-            .all(|s| s.damaged_pixels == samples[0].damaged_pixels));
+            .all(|s| s.damaged_pixels == samples[0].damaged_pixels
+                && s.pixels_checksum == samples[0].pixels_checksum));
         let wall: Vec<_> = samples.iter().map(|s| s.wall_us).collect();
         let render: Vec<_> = samples.iter().map(|s| s.render_us).collect();
         let update: Vec<_> = samples.iter().map(|s| s.update_us).collect();
         println!(
-            "{{\"case\":\"{}\",\"clock\":\"host_monotonic_wall\",\"viewport\":[{},{}],\"events\":{},\"warmups\":1,\"trials\":{},\"median_wall_us\":{},\"median_render_us\":{},\"median_update_us\":{},\"damaged_frames\":{},\"damaged_pixels\":{},\"wall_samples_us\":{:?},\"render_samples_us\":{:?},\"update_samples_us\":{:?}}}",
+            "{{\"case\":\"{}\",\"clock\":\"host_monotonic_wall\",\"viewport\":[{},{}],\"events\":{},\"warmups\":1,\"trials\":{},\"median_wall_us\":{},\"median_render_us\":{},\"median_update_us\":{},\"damaged_frames\":{},\"damaged_pixels\":{},\"wall_samples_us\":{:?},\"render_samples_us\":{:?},\"update_samples_us\":{:?},\"render_allocs\":{:?},\"pixels_checksum\":{}}}",
             scene.name(), WIDTH, HEIGHT, EVENTS, TRIALS,
             median(wall.clone()),median(render.clone()),median(update.clone()),
-            samples[0].damaged_frames,samples[0].damaged_pixels,wall,render,update
+            samples[0].damaged_frames,samples[0].damaged_pixels,wall,render,update,
+            samples.iter().map(|sample| sample.render_allocs).collect::<Vec<_>>(),
+            samples[0].pixels_checksum
         );
     }
 }

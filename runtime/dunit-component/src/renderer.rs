@@ -25,7 +25,7 @@ mod scroll_visibility;
 mod workspace_layout;
 use dunit_style::{cascade::NodeStyle, Cascade, Style};
 use dunit_text::Font;
-use dunit_ui::{layout_measured, tree::TreeBuilder, Edges, Layout, Rect, Tree};
+use dunit_ui::{layout_measured, Edges, Layout, Rect, Tree};
 use dunit_widgets::{intrinsic_size, FontMeasure, Widget};
 
 /// Integer surface-space CPU invalidation. Wire/compositor damage is separate.
@@ -354,7 +354,7 @@ impl Renderer {
         if width == 0 || height == 0 {
             return Err(UiError::InvalidSize);
         }
-        let tree = view.tree()?;
+        let mut tree = view.tree()?;
         let mut views = Vec::new();
         view.flatten(&mut views);
         let modal_owner = views
@@ -407,7 +407,7 @@ impl Renderer {
         let styles = self
             .motion
             .styles(&tree, &targets, old, now, self.motion_enabled);
-        let tree = container_padding(&tree, &styles, &views)?;
+        apply_layout_styles(&mut tree, &styles, &views)?;
         let measure = |id| measure_widget(&self.font, &tree, &styles, &views, id);
         let mut layout = layout_measured(&tree, width as f32, height as f32, &measure);
         self.layout_splitters(&tree, &mut layout, &styles, &views, &measure)?;
@@ -741,36 +741,28 @@ fn touches_backdrop(snapshot: &Snapshot, dirty: Damage) -> bool {
     })
 }
 
-fn container_padding<M>(tree: &Tree, styles: &[Style], views: &[&View<M>]) -> Result<Tree> {
-    let mut builder = TreeBuilder::new();
-    for n in tree.iter() {
-        let mut attrs = n.attrs.clone();
-        crate::layout_style::apply(&mut attrs, &styles[n.id.0 as usize])?;
-        if n.kind.tag() == "ToolbarSeparator" {
-            attrs.width = dunit_ui::Sizing::Px(
-                styles[n.id.0 as usize]
-                    .number("separator-thickness")
-                    .unwrap_or(0.),
-            );
+fn apply_layout_styles<M>(tree: &mut Tree, styles: &[Style], views: &[&View<M>]) -> Result<()> {
+    for (id, kind, attrs, text) in tree.iter_content_mut() {
+        let style = &styles[id.0 as usize];
+        let view = views[id.0 as usize];
+        crate::layout_style::apply(attrs, style)?;
+        if kind.tag() == "ToolbarSeparator" {
+            attrs.width = dunit_ui::Sizing::Px(style.number("separator-thickness").unwrap_or(0.));
             attrs.height = dunit_ui::Sizing::Grow(1.);
         }
-        if views[n.id.0 as usize]
-            .classes
-            .iter()
-            .any(|c| c == "message-body")
-        {
-            if let Some(height) = styles[n.id.0 as usize].number("message-body-height") {
+        if view.classes.iter().any(|c| c == "message-body") {
+            if let Some(height) = style.number("message-body-height") {
                 attrs.height = dunit_ui::Sizing::Px(height);
             }
         }
-        if views[n.id.0 as usize].dialog.is_some() && attrs.width == dunit_ui::Sizing::Auto {
-            if let Some(width) = styles[n.id.0 as usize].number("dialog-width") {
+        if view.dialog.is_some() && attrs.width == dunit_ui::Sizing::Auto {
+            if let Some(width) = style.number("dialog-width") {
                 attrs.width = dunit_ui::Sizing::Px(width);
             }
         }
 
-        if n.kind.is_container() {
-            if let Some([top, right, bottom, left]) = styles[n.id.0 as usize].padding() {
+        if kind.is_container() {
+            if let Some([top, right, bottom, left]) = style.padding() {
                 if [top, right, bottom, left]
                     .iter()
                     .any(|n| !n.is_finite() || *n < 0.0)
@@ -785,13 +777,12 @@ fn container_padding<M>(tree: &Tree, styles: &[Style], views: &[&View<M>]) -> Re
                 };
             }
         }
-        if views[n.id.0 as usize].list.is_some() {
-            let style = &styles[n.id.0 as usize];
+        if view.list.is_some() {
             let border = style.number("border-width").unwrap_or(0.);
             attrs.padding = Edges {
                 top: border,
                 bottom: border
-                    + if views[n.id.0 as usize].scroll_axes.horizontal() {
+                    + if view.scroll_axes.horizontal() {
                         style.number("scrollbar-width").unwrap_or(0.)
                     } else {
                         0.
@@ -800,38 +791,27 @@ fn container_padding<M>(tree: &Tree, styles: &[Style], views: &[&View<M>]) -> Re
                 right: border + style.number("scrollbar-width").unwrap_or(0.),
             };
         }
-        if views[n.id.0 as usize].table.is_some() {
-            attrs.padding.top += styles[n.id.0 as usize]
+        if view.table.is_some() {
+            attrs.padding.top += style
                 .number("table-header-height")
                 .ok_or(UiError::InvalidLayout)?;
         }
-        if n.kind == dunit_ui::Kind::Scroll {
-            let style = &styles[n.id.0 as usize];
+        if *kind == dunit_ui::Kind::Scroll {
             let border = style.number("border-width").unwrap_or(0.);
             attrs.padding.top += border;
             attrs.padding.bottom += border;
             attrs.padding.left += border;
-            let axes = views[n.id.0 as usize].scroll_axes;
+            let axes = view.scroll_axes;
             let width = style.number("scrollbar-width").unwrap_or(0.);
             attrs.padding.right += border + if axes.vertical() { width } else { 0. };
             attrs.padding.bottom += if axes.horizontal() { width } else { 0. };
         }
-        let id = builder.push(
-            n.name.clone(),
-            n.kind.clone(),
-            attrs,
-            if let Some(suffix) = styles[n.id.0 as usize].keyword("control-suffix") {
-                n.text.as_ref().map(|t| alloc::format!("{} {}", t, suffix))
-            } else {
-                n.text.clone()
-            },
-            n.parent,
-        );
-        if let Some(parent) = n.parent {
-            builder.add_child(parent, id);
+        if let (Some(text), Some(suffix)) = (text, style.keyword("control-suffix")) {
+            text.push(' ');
+            text.push_str(suffix);
         }
     }
-    Ok(builder.finish(tree.root()))
+    Ok(())
 }
 
 fn diff(old: &Snapshot, new: &Snapshot, width: u32, height: u32) -> Option<Damage> {

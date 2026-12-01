@@ -111,6 +111,16 @@ impl Tree {
     pub fn iter(&self) -> impl Iterator<Item = &Node> {
         self.nodes.iter()
     }
+
+    /// Update layout attributes and display text without rebuilding the arena
+    /// or invalidating node IDs, parent links and the name index.
+    pub fn iter_content_mut(
+        &mut self,
+    ) -> impl Iterator<Item = (NodeId, &Kind, &mut Attrs, &mut Option<String>)> {
+        self.nodes
+            .iter_mut()
+            .map(|node| (node.id, &node.kind, &mut node.attrs, &mut node.text))
+    }
 }
 
 /// A mutable builder used by the parser to assemble a [`Tree`] before it is
