@@ -109,8 +109,9 @@ fn check_group_cancel() -> Result<(), ProcessError> {
 
     let tid_ready = ProcessId(allocate_pid().0);
     let tid_blocked = ProcessId(allocate_pid().0);
+    let tid_returned = allocate_pid();
     let unrelated = allocate_pid();
-    for (tid, blocked) in [(tid_ready, false), (tid_blocked, true)] {
+    for (tid, blocked) in [(tid_ready, false), (tid_blocked, true), (tid_returned, false)] {
         let mut thread = Process::new_user_thread(ThreadId(tid.0), 0x200000, 0x7fffffffe000, 0);
         thread.state = if blocked { ProcessState::Blocked } else { ProcessState::Ready };
         let wait_gen = blocked.then(|| {
@@ -159,9 +160,28 @@ fn check_group_cancel() -> Result<(), ProcessError> {
 
     let mut owner_lease = with_task_record(owner, |_, record| Lease::reserve(owner, record))?;
     owner_lease.start()?;
+    let mut returned_lease = with_task_record(tid_returned, |_, record| Lease::reserve(tid_returned, record))?;
+    returned_lease.start()?;
+    with_task_record(tid_returned, |process, record| {
+        process.state = ProcessState::Ready;
+        record.state = ProcessState::Ready;
+        Ok(())
+    })?;
+    returned_lease.returned();
     if kill_process(owner, -9) != Err(ProcessError::NotRunnable) {
         return Err(ProcessError::InvalidUserContext);
     }
+    let ready_before = scheduler::ready_len();
+    drop(returned_lease);
+    if scheduler::ready_len() != ready_before + 1 {
+        return Err(ProcessError::NotRunnable);
+    }
+    // The queued dispatcher must see cancellation before it can enter HAL.
+    let mut cancelled_return = with_task_record(tid_returned, |_, record| Lease::reserve(tid_returned, record))?;
+    if cancelled_return.start() != Err(ProcessError::NotRunnable) {
+        return Err(ProcessError::InvalidUserContext);
+    }
+    drop(cancelled_return);
 
     // Blocked sibling must be woken cleanly while unrelated stays parked.
     let blocked_woke = with_task_record(tid_blocked, |_, record| {

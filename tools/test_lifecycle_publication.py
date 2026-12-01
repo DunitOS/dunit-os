@@ -32,7 +32,7 @@ if __name__ == '__main__':
     end = resources.index('    pub(super) fn take_fd_resources(', start)
     cleanup = resources[start:end]
     process = (ROOT / 'kernel/src/process/mod.rs').read_text()
-    start = process.index('fn vm_range_end(')
+    start = process.index('fn vm_range_bounds(')
     end = process.index('\nimpl Process {', start)
     source = (ROOT / 'tools/test_tls_cleanup_host.rs.in').read_text()
     source = source.replace('@RANGE@', process[start:end]).replace('@TLS_CLEANUP@', cleanup)

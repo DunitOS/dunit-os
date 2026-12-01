@@ -344,6 +344,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Retire the VirtIO-blk ring, metadata and data frames once the device
   confirms reset. An unconfirmed reset keeps them quarantined. Host fault
   tests cover both outcomes using the production transfer path.
+- [x] Keep a cancelled Ready task dispatchable for cleanup when cancellation
+  races a completed HAL handback. The execution probe checks requeue after
+  return and verifies that the next admission cannot enter HAL.
 
 Remaining gates, in order:
 

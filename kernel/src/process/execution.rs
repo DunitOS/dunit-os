@@ -170,10 +170,14 @@ impl Drop for Lease {
                 .map(|index| {
                     let cancelled = group_cancel_code(&table, self.pid).is_some();
                     let record = &mut table[index];
+                    // A task that returned Ready from HAL still needs a
+                    // dispatcher to consume a cancellation that raced the
+                    // return. An abandoned reservation has never entered.
+                    let had_entered = record.execution.entered();
                     registry::verify(record, &self.task).is_ok()
                         && record.execution.release(self.ticket)
                         && record.state == ProcessState::Ready
-                        && !cancelled
+                        && (had_entered || !cancelled)
                 })
                 .unwrap_or(false)
         };
