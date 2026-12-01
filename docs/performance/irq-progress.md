@@ -6,9 +6,10 @@ not authorize AP application dispatch, remote group kill, cancellation or backin
 reclamation. The execution lease and finalization fence retain their contracts.
 
 `syscall_entry` saves the user GPR scratch and FXSAVE image, selects its CPU-local
-kernel stack, then enables interrupts only around `syscall_handler`. It disables
-interrupts before calling a separate return boundary, after all handler scopes
-have unwound, and before restoring user state. CPL0 IRQs always IRET. NMIs always
+kernel stack, then enables interrupts for `syscall_handler` and the return policy.
+The policy runs after the handler scopes unwind. Under CLI, HAL confirms that
+the observed delivery generation stayed current before restoring user state.
+A delivery during the interruptible policy forces a retry. CPL0 IRQs always IRET. NMIs always
 IRET, including when there is no TLB mailbox request, so an unsolicited NMI cannot
 escape an interrupted handler through a pending user fault/preemption flag.
 

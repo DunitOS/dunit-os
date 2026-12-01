@@ -422,6 +422,10 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   and revalidation. A contended task acquisition can now keep IRQs enabled
   up to the successful lock attempt. Host access and retirement tests and
   the 2/4/8-vCPU KVM execution matrix cover the changed scopes.
+- [x] Run syscall return policy with IRQs enabled. The final assembly boundary
+  checks the CPU-local reschedule generation without locks and retries when a
+  CPL0 IPI delivered a new request. Native IRQ progress and the host mailbox
+  tests cover result preservation and handback acknowledgement.
 
 Remaining gates, in order:
 

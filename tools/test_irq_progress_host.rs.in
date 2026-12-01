@@ -65,6 +65,9 @@ fn reset() {
     let mut task=process::TASK.lock().unwrap();task.0.state=process::ProcessState::Running;
     task.1.state=process::ProcessState::Running;task.0.context=process::CpuContext::default();
 }
+fn boundary(result:i64)->i64 {
+    process::boundary::syscall_return_boundary(result, process::boundary::syscall_pending_reschedule())
+}
 fn main(){
     let mailbox=std::sync::Arc::new(mailbox::Mailbox::new());
     let total=std::sync::Arc::new(AtomicU64::new(0));
@@ -87,12 +90,19 @@ fn main(){
     for worker in workers {worker.join().unwrap();}stop.store(true,Ordering::Release);receiver.join().unwrap();
     assert_eq!(total.load(Ordering::Relaxed),8000);
     let m=&cpu::reschedule::BOX;
-    assert_eq!(process::boundary::syscall_return_boundary(-14),-14);
+    assert_eq!(boundary(-14),-14);
     // A returned unrelated dispatch cannot ACK an undelivered or uncaptured IPI.
     let g=m.reserve().unwrap();m.returned();assert!(!m.acknowledged(g));
     assert_eq!(m.reserve_or_outstanding(),g);
     m.deliver();m.returned();assert!(!m.acknowledged(g));
-    assert_eq!(process::boundary::syscall_return_boundary(-14),0x0051595343414c4c);
+    // Deliver after the first policy snapshot. HAL's final masked read
+    // detects the difference and retries with the newly observed generation.
+    let observed=process::boundary::syscall_pending_reschedule();
+    assert_eq!(observed,g);
+    m.returned();
+    assert_eq!(process::boundary::syscall_return_boundary(-14,0),-14);
+    assert_ne!(process::boundary::syscall_pending_reschedule(),0);
+    assert_eq!(boundary(-14),0x0051595343414c4c);
     {let task=process::TASK.lock().unwrap();assert_eq!(task.0.context.rax,(-14i64) as u64);
         assert_eq!(task.0.context.rip,0x1234);assert_eq!(task.1.state,process::ProcessState::Ready);}
     assert!(!m.acknowledged(g));m.returned();assert!(m.acknowledged(g));
@@ -102,7 +112,7 @@ fn main(){
         if priority==0 {cpu::runtime().exit_requested.store(true,Ordering::Release);}
         if priority==1 {cpu::runtime().yield_requested.store(true,Ordering::Release);}
         let result=if priority==2 {0x0051595343414c4c}else{77};
-        assert_eq!(process::boundary::syscall_return_boundary(result),0x0051595343414c4c);
+        assert_eq!(boundary(result),0x0051595343414c4c);
         assert_eq!(process::TASK.lock().unwrap().0.context.rip,0);
         assert!(!m.acknowledged(g));m.returned();assert!(m.acknowledged(g));
     }

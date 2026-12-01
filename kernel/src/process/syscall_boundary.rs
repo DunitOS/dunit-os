@@ -1,10 +1,9 @@
-//! The handler has completely unwound before this boundary is called with IF=0.
+//! The handler and its guards have unwound before interruptible return policy.
 use super::*;
 const RETURN_TO_HAL: i64 = 0x0051_5953_4341_4C4C;
 
 fn try_arm_pending_cancel(pid: ProcessId, generation: u64) -> bool {
     let cancel_code = {
-        let _irq = InterruptGuard::new();
         let table = registry::table();
         execution::group_cancel_code(&table, pid)
     };
@@ -19,8 +18,13 @@ fn try_arm_pending_cancel(pid: ProcessId, generation: u64) -> bool {
 }
 
 #[no_mangle]
-pub extern "C" fn syscall_return_boundary(result: i64) -> i64 {
-    let pending_reschedule = crate::cpu::reschedule::pending();
+pub extern "C" fn syscall_pending_reschedule() -> u64 {
+    crate::cpu::reschedule::pending().unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "C" fn syscall_return_boundary(result: i64, observed: u64) -> i64 {
+    let pending_reschedule = (observed != 0).then_some(observed);
     if unsafe { crate::hal::syscall_get_escape_active() } == 0 {
         return result;
     }
@@ -43,7 +47,7 @@ pub extern "C" fn syscall_return_boundary(result: i64) -> i64 {
             })
             .is_ok()
             {
-                let _ = scheduler::enqueue_ready(pid);
+                // The execution lease enqueues after the HAL handback.
                 crate::cpu::runtime().yield_requested.store(true, Ordering::Release);
                 crate::cpu::runtime().schedule_hint.store(pid.0, Ordering::Release);
                 if let Some(generation) = pending_reschedule {

@@ -4,6 +4,7 @@ bits 64
 
 extern syscall_handler
 extern syscall_return_boundary
+extern syscall_pending_reschedule
 
 %define USER_CODE_SELECTOR 0x1B
 %define USER_DATA_SELECTOR 0x23
@@ -76,10 +77,25 @@ syscall_entry:
     ; IRQ handlers may observe progress but never escape a CPL0 frame.
     sti
     call syscall_handler
-    cli
-    ; Every Rust handler guard has ended before this separate boundary.
-    mov rdi, rax
+    mov [rsp + 8], rax
+.retry_return:
+    ; Give the return policy an epoch to process with IF enabled. An
+    ; ordinary IPI in this CPL0 window can publish a later epoch, but it
+    ; cannot replace the active syscall frame.
+    call syscall_pending_reschedule
+    mov [rsp], rax
+    mov rsi, rax
+    mov rdi, [rsp + 8]
+    sti
     call syscall_return_boundary
+    cli
+    mov [rsp + 8], rax
+    ; This final boundary only reads CPU-local state. An IRQ that becomes
+    ; pending from here on is delivered after IRET or the HAL handback.
+    call syscall_pending_reschedule
+    cmp rax, [rsp]
+    jne .retry_return
+    mov rax, [rsp + 8]
 
     add rsp, 16
 
