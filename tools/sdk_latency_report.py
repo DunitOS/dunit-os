@@ -37,10 +37,12 @@ def parse_phases(timing, serial):
         if not label.startswith('drag-') and int(accepted) != 24:
             raise ValueError(f'{label}: input was lost')
         phases[label].update(accepted=int(accepted), render_ms=duration(text, 'render'),
-            redraw_ms=duration(text, 'redraw_total'), import_attach_ms=duration(text, 'import_attach'),
+            redraw_ms=duration(text, 'redraw_total'), copy_ms=duration(text, 'copy'),
+            import_attach_ms=duration(text, 'import_attach'),
             commit_result_ms=duration(text, 'commit_result'), frame_done_ms=duration(text, 'frame_done'),
             retire_ms=duration(text, 'retire'), redraws=field(text, 'redraw_calls'),
-            commits=field(text, 'commits'), input_qmax=field(text, 'input_queue_high_water'))
+            commits=field(text, 'commits'), completed_frames=field(text, 'completed_frames'),
+            input_qmax=field(text, 'input_queue_high_water'))
     return phases
 
 

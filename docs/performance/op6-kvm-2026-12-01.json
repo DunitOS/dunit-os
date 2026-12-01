@@ -1,0 +1,863 @@
+{
+  "schema_version": 1,
+  "scene": "sdk_latency, 1920x1080 software scanout, 640x360 client, KVM, animations/widgets/notifications off",
+  "runs": [
+    {
+      "name": "profile-base-1",
+      "started_utc": "2026-12-01T15:28:13.107220+00:00",
+      "git_commit_before_build_or_launch": "b9cb1057aab6a4ab138474d67e4b4390906f3809",
+      "tracked_diff_sha256": "7233db71b7c3b0d62f100dfcb8cebb82231dfd379bb9b5456d61d065f79cab03",
+      "iso_sha256": "80d14bcbe35c8cdd87ae6165a2cd41701a9a5ce75a9746d3b94c09e538c18357",
+      "image_profile": "full",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:/home/core/repos/dunit-os/build/op6/profile-base-1/qemu-serial.log",
+          "-qmp",
+          "unix:/home/core/repos/dunit-os/build/op6/profile-base-1/qemu-qmp.sock,server,nowait",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "/home/core/repos/dunit-os/build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-smp",
+          "1"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 1,
+        "emulator_vcpus": 1,
+        "kernel_online_cpus": 1,
+        "kernel_scheduler": "up",
+        "dispatch_cpus": 1
+      },
+      "host": {
+        "system": "Linux",
+        "release": "7.2.15-4-omarchy",
+        "cpu_model": "AMD Ryzen 5 5500",
+        "logical_cpus": 12,
+        "affinity": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+        "cgroup": {
+          "cpu.max": null,
+          "cpuset.cpus.effective": "0-11",
+          "memory.max": null
+        },
+        "kvm_accessible": true
+      },
+      "tools": {
+        "qemu": "QEMU emulator version 11.1.2\nCopyright (c) 2003-2026 Fabrice Bellard and the QEMU Project developers",
+        "rustc": "rustc 1.102.0-nightly (6181cc4f0 2026-11-28)\nbinary: rustc\ncommit-hash: 6181cc4f077f1a16ce605e297173b01c6ddff553\ncommit-date: 2026-11-28\nhost: x86_64-unknown-linux-gnu\nrelease: 1.102.0-nightly\nLLVM version: 23.1.6",
+        "cc": "cc (GCC) 16.2.1 20260810\nCopyright (C) 2026 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+      },
+      "clock": {
+        "guest_source": "hpet",
+        "guest_resolution_ns": 10,
+        "guest_timer_event": "pit-100hz",
+        "host": "time.monotonic",
+        "physical_scanout_measured": false
+      },
+      "ui": {
+        "wheel": {
+          "wall_ms": [702.886259, 722.625572, 724.326287, 722.252693, 722.354434, 724.076449],
+          "accepted": [24, 24, 24, 24, 24, 24],
+          "input_qmax": [22, 23, 23, 22, 22, 23],
+          "commits": [24, 24, 24, 24, 24, 24],
+          "completed_frames": [24, 24, 24, 24, 24, 24],
+          "render_ms": [16.33043, 16.19465, 16.94696, 17.20858, 16.36989, 16.57178],
+          "redraw_ms": [686.4961, 686.37449, 695.52657, 686.3516, 686.29396, 687.238],
+          "copy_ms": [1.35213, 1.35196, 1.34406, 1.3691, 1.35635, 1.37888],
+          "import_attach_ms": [11.58163, 11.79662, 11.53893, 11.81708, 11.64631, 11.29254],
+          "commit_result_ms": [0.72894, 0.75088, 0.74804, 0.73012, 0.72354, 0.71134],
+          "frame_done_ms": [647.30051, 647.01301, 655.87013, 645.79113, 647.17663, 648.32203],
+          "retire_ms": [6.91341, 6.9333, 6.8104, 7.0869, 6.82297, 6.74556]
+        },
+        "short": {
+          "wall_ms": [710.321866, 731.189301, 731.826034, 730.958929, 710.874882, 730.771118],
+          "accepted": [24, 24, 24, 24, 24, 24],
+          "input_qmax": [37, 37, 37, 39, 37, 39],
+          "commits": [24, 24, 24, 24, 24, 24],
+          "completed_frames": [24, 24, 24, 24, 24, 24],
+          "render_ms": [6.75685, 6.94125, 6.86354, 7.02961, 6.58333, 6.67956],
+          "redraw_ms": [683.10469, 683.30806, 683.25305, 682.77994, 656.23637, 683.17646],
+          "copy_ms": [0.34997, 0.34755, 0.35113, 0.35762, 0.33838, 0.35335],
+          "import_attach_ms": [10.76944, 10.60858, 10.76738, 10.66006, 10.64382, 10.78624],
+          "commit_result_ms": [0.73764, 0.73099, 0.76376, 0.76525, 0.744, 0.7441],
+          "frame_done_ms": [654.87877, 654.83124, 654.99541, 654.42399, 628.76079, 655.1183],
+          "retire_ms": [7.26422, 7.53026, 7.10726, 7.13769, 6.90108, 7.18597]
+        },
+        "long": {
+          "wall_ms": [730.828966, 710.887365, 732.775582, 750.517673, 730.456959, 730.68173],
+          "accepted": [24, 24, 24, 24, 24, 24],
+          "input_qmax": [39, 37, 39, 39, 37, 39],
+          "commits": [24, 24, 24, 24, 24, 24],
+          "completed_frames": [24, 24, 24, 24, 24, 24],
+          "render_ms": [16.79849, 15.9301, 17.29795, 15.69693, 15.66601, 15.93862],
+          "redraw_ms": [680.82308, 672.30601, 670.20585, 682.04677, 671.71822, 672.02342],
+          "copy_ms": [1.02693, 0.99178, 1.08434, 1.03857, 1.03436, 1.01304],
+          "import_attach_ms": [10.95077, 10.97868, 11.73166, 11.0281, 10.86639, 11.07915],
+          "commit_result_ms": [0.72725, 0.73424, 0.75691, 0.72598, 0.71442, 0.7326],
+          "frame_done_ms": [642.16856, 634.49834, 630.15318, 644.26164, 634.34172, 633.84436],
+          "retire_ms": [6.91926, 6.97514, 6.92708, 7.0704, 6.90775, 7.09165]
+        },
+        "drag": {
+          "wall_ms": [175.512308, 195.798184, 195.466372, 195.750565, 216.291317, 195.825394],
+          "accepted": [0, 0, 0, 0, 0, 0],
+          "input_qmax": [2, 3, 3, 3, 3, 3],
+          "commits": [5, 5, 6, 6, 6, 5],
+          "completed_frames": [5, 5, 6, 6, 6, 5],
+          "render_ms": [1.74929, 1.56288, 1.94047, 1.97537, 2.1629, 1.91188],
+          "redraw_ms": [149.7316, 149.68827, 179.77134, 178.7817, 178.37549, 148.83526],
+          "copy_ms": [0.06901, 0.07245, 0.08264, 0.0844, 0.08587, 0.07261],
+          "import_attach_ms": [2.24215, 2.13208, 2.47103, 2.54276, 2.55342, 2.10173],
+          "commit_result_ms": [0.14916, 0.14974, 0.17578, 0.17972, 0.17745, 0.14933],
+          "frame_done_ms": [143.5022, 143.66358, 172.65392, 171.45678, 170.88872, 142.44122],
+          "retire_ms": [1.48704, 1.57023, 1.80715, 1.8854, 1.87362, 1.60268]
+        },
+        "wheel-burst": {
+          "wall_ms": 53.584975,
+          "accepted": 24,
+          "render_ms": 0.66388,
+          "redraw_ms": 2.03566,
+          "copy_ms": 0.08166,
+          "import_attach_ms": 0.8596,
+          "commit_result_ms": 0.02987,
+          "frame_done_ms": 0.06424,
+          "retire_ms": 0.24836,
+          "redraws": 1,
+          "commits": 1,
+          "completed_frames": 1,
+          "input_qmax": 1
+        }
+      },
+      "pipeline": {
+        "queues": {
+          "keyboard": {
+            "samples": 876,
+            "peak": 10,
+            "overflow": 0,
+            "total_ns": 12361284970,
+            "max_ns": 35484420,
+            "p95": {
+              "from_us": 16384,
+              "below_us": 32768
+            },
+            "p99": {
+              "from_us": 16384,
+              "below_us": 32768
+            },
+            "bins": [0, 0, 0, 0, 0, 0, 0, 0, 9, 16, 21, 42, 65, 109, 258, 354, 2, 0, 0, 0, 0]
+          },
+          "pointer": {
+            "samples": 262,
+            "peak": 24,
+            "overflow": 0,
+            "total_ns": 4433079960,
+            "max_ns": 29841310,
+            "p95": {
+              "from_us": 16384,
+              "below_us": 32768
+            },
+            "p99": {
+              "from_us": 16384,
+              "below_us": 32768
+            },
+            "bins": [0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 7, 14, 19, 30, 51, 139, 0, 0, 0, 0, 0]
+          },
+          "ipc": {
+            "samples": 6543,
+            "peak": 24,
+            "overflow": 0,
+            "total_ns": 1751666570,
+            "max_ns": 3505040,
+            "p95": {
+              "from_us": 512,
+              "below_us": 1024
+            },
+            "p99": {
+              "from_us": 1024,
+              "below_us": 2048
+            },
+            "bins": [0, 0, 0, 0, 0, 0, 0, 1648, 3600, 562, 551, 142, 40, 0, 0, 0, 0, 0, 0, 0, 0]
+          }
+        },
+        "wake_samples": 3430,
+        "wake_bins": [0, 0, 0, 0, 767, 13, 442, 1450, 570, 81, 62, 34, 11, 0, 0, 0, 0, 0, 0, 0, 0],
+        "wake_p95": {
+          "from_us": 256,
+          "below_us": 512
+        },
+        "wake_p99": {
+          "from_us": 1024,
+          "below_us": 2048
+        },
+        "compositor_intervals": {
+          "frames": [128, 128, 128, 128, 128, 128, 128],
+          "pump_ms": [2, 9, 12, 21, 15, 39, 9],
+          "input_ms": [4, 2, 0, 14, 7, 0, 1],
+          "compose_ms": [32, 4, 0, 2, 25, 3, 2],
+          "present_ms": [50, 4, 0, 0, 40, 7, 1],
+          "done_ms": [1, 5, 0, 3, 2, 9, 1],
+          "ipc_rx": [381, 391, 390, 414, 420, 371, 181],
+          "ipc_qmax": [4, 5, 4, 4, 4, 4, 4],
+          "ready_max": [1, 1, 1, 1, 1, 1, 1],
+          "lost": [1, 0, 0, 0, 0, 0, 0]
+        }
+      }
+    },
+    {
+      "name": "profile-base-4",
+      "started_utc": "2026-12-01T15:27:23.391199+00:00",
+      "git_commit_before_build_or_launch": "b9cb1057aab6a4ab138474d67e4b4390906f3809",
+      "tracked_diff_sha256": "7233db71b7c3b0d62f100dfcb8cebb82231dfd379bb9b5456d61d065f79cab03",
+      "iso_sha256": "80d14bcbe35c8cdd87ae6165a2cd41701a9a5ce75a9746d3b94c09e538c18357",
+      "image_profile": "full",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:/home/core/repos/dunit-os/build/op6/profile-base-4/qemu-serial.log",
+          "-qmp",
+          "unix:/home/core/repos/dunit-os/build/op6/profile-base-4/qemu-qmp.sock,server,nowait",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "/home/core/repos/dunit-os/build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-smp",
+          "4"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "host": {
+        "system": "Linux",
+        "release": "7.2.15-4-omarchy",
+        "cpu_model": "AMD Ryzen 5 5500",
+        "logical_cpus": 12,
+        "affinity": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+        "cgroup": {
+          "cpu.max": null,
+          "cpuset.cpus.effective": "0-11",
+          "memory.max": null
+        },
+        "kvm_accessible": true
+      },
+      "tools": {
+        "qemu": "QEMU emulator version 11.1.2\nCopyright (c) 2003-2026 Fabrice Bellard and the QEMU Project developers",
+        "rustc": "rustc 1.102.0-nightly (6181cc4f0 2026-11-28)\nbinary: rustc\ncommit-hash: 6181cc4f077f1a16ce605e297173b01c6ddff553\ncommit-date: 2026-11-28\nhost: x86_64-unknown-linux-gnu\nrelease: 1.102.0-nightly\nLLVM version: 23.1.6",
+        "cc": "cc (GCC) 16.2.1 20260810\nCopyright (C) 2026 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+      },
+      "clock": {
+        "guest_source": "hpet",
+        "guest_resolution_ns": 10,
+        "guest_timer_event": "pit-100hz",
+        "host": "time.monotonic",
+        "physical_scanout_measured": false
+      },
+      "ui": {
+        "wheel": {
+          "wall_ms": [722.586351, 722.269237, 722.268015, 722.502443, 722.797115, 722.752983],
+          "accepted": [24, 24, 24, 24, 24, 24],
+          "input_qmax": [23, 23, 23, 23, 23, 23],
+          "commits": [24, 24, 24, 24, 24, 24],
+          "completed_frames": [24, 24, 24, 24, 24, 24],
+          "render_ms": [17.25314, 17.49121, 17.31483, 17.65375, 17.9034, 17.51953],
+          "redraw_ms": [686.10838, 686.13461, 685.74917, 686.47949, 685.76629, 687.46408],
+          "copy_ms": [1.41561, 1.40891, 1.40058, 1.25097, 1.40385, 1.45191],
+          "import_attach_ms": [7.1333, 6.93612, 7.03999, 6.72938, 7.00244, 6.77331],
+          "commit_result_ms": [1.15903, 1.34536, 1.21582, 1.31351, 1.17268, 1.24441],
+          "frame_done_ms": [650.80231, 650.63533, 650.45214, 651.28692, 649.65895, 652.2478],
+          "retire_ms": [5.71924, 5.75724, 5.80123, 5.73226, 6.02168, 5.73916]
+        },
+        "short": {
+          "wall_ms": [711.180387, 711.497441, 731.135953, 750.95736, 730.976675, 731.587639],
+          "accepted": [24, 24, 24, 24, 24, 24],
+          "input_qmax": [37, 37, 39, 39, 37, 37],
+          "commits": [24, 24, 24, 24, 24, 24],
+          "completed_frames": [24, 24, 24, 24, 24, 24],
+          "render_ms": [7.09795, 6.71144, 6.75923, 6.98349, 7.00646, 6.96467],
+          "redraw_ms": [683.00493, 683.15715, 682.65458, 691.19116, 682.71241, 682.72002],
+          "copy_ms": [0.37164, 0.35527, 0.35053, 0.3646, 0.35655, 0.35992],
+          "import_attach_ms": [7.04766, 7.14024, 6.8382, 6.96, 6.7737, 6.77131],
+          "commit_result_ms": [0.81304, 0.86431, 0.83547, 1.01914, 0.81409, 0.79378],
+          "frame_done_ms": [659.10055, 659.67343, 659.45858, 667.48539, 659.52009, 659.48562],
+          "retire_ms": [5.92539, 5.93206, 5.88875, 5.74176, 5.64864, 5.66997]
+        },
+        "long": {
+          "wall_ms": [731.404426, 710.299216, 730.555657, 750.303254, 730.839549, 730.84583],
+          "accepted": [24, 24, 24, 24, 24, 24],
+          "input_qmax": [39, 37, 39, 39, 37, 39],
+          "commits": [24, 24, 24, 24, 24, 24],
+          "completed_frames": [24, 24, 24, 24, 24, 24],
+          "render_ms": [16.24632, 16.04164, 16.23432, 15.69991, 16.24655, 15.78711],
+          "redraw_ms": [680.35889, 645.01191, 669.9205, 680.97878, 670.34016, 670.56537],
+          "copy_ms": [1.02953, 1.01794, 1.01693, 1.05268, 1.05093, 1.06311],
+          "import_attach_ms": [6.90255, 7.0079, 7.1476, 6.73782, 7.07647, 6.80668],
+          "commit_result_ms": [1.36132, 1.24278, 1.04726, 1.16145, 1.36052, 1.29013],
+          "frame_done_ms": [646.58883, 611.54857, 636.03603, 648.3809, 636.24102, 637.23755],
+          "retire_ms": [5.76057, 5.72305, 5.94678, 5.5794, 5.90039, 5.94338]
+        },
+        "drag": {
+          "wall_ms": [195.249647, 195.850953, 215.559648, 195.519873, 195.464018, 195.835314],
+          "accepted": [0, 0, 0, 0, 0, 0],
+          "input_qmax": [3, 3, 3, 3, 3, 3],
+          "commits": [6, 5, 6, 6, 5, 6],
+          "completed_frames": [6, 5, 6, 6, 5, 6],
+          "render_ms": [2.10994, 1.92891, 2.03795, 1.96381, 1.72348, 2.02176],
+          "redraw_ms": [179.84742, 159.95465, 178.82503, 178.79216, 148.84767, 178.68525],
+          "copy_ms": [0.08878, 0.08103, 0.08822, 0.08536, 0.07268, 0.08432],
+          "import_attach_ms": [1.72092, 1.57534, 1.6122, 1.6378, 1.49898, 1.57464],
+          "commit_result_ms": [0.21804, 0.17671, 0.2056, 0.21699, 0.21469, 0.20107],
+          "frame_done_ms": [173.63064, 154.34483, 172.84522, 172.76835, 143.40518, 172.54145],
+          "retire_ms": [1.37168, 1.20074, 1.36967, 1.46482, 1.25195, 1.51194]
+        },
+        "wheel-burst": {
+          "wall_ms": 33.814776,
+          "accepted": 24,
+          "render_ms": 0.81271,
+          "redraw_ms": 10.12717,
+          "copy_ms": 0.08048,
+          "import_attach_ms": 0.27725,
+          "commit_result_ms": 0.0679,
+          "frame_done_ms": 8.5541,
+          "retire_ms": 0.23393,
+          "redraws": 1,
+          "commits": 1,
+          "completed_frames": 1,
+          "input_qmax": 1
+        }
+      },
+      "pipeline": {
+        "queues": {
+          "keyboard": {
+            "samples": 876,
+            "peak": 12,
+            "overflow": 0,
+            "total_ns": 12587479230,
+            "max_ns": 35583380,
+            "p95": {
+              "from_us": 16384,
+              "below_us": 32768
+            },
+            "p99": {
+              "from_us": 16384,
+              "below_us": 32768
+            },
+            "bins": [0, 0, 0, 0, 0, 0, 0, 6, 4, 4, 16, 49, 57, 124, 250, 364, 2, 0, 0, 0, 0]
+          },
+          "pointer": {
+            "samples": 262,
+            "peak": 24,
+            "overflow": 0,
+            "total_ns": 4301305330,
+            "max_ns": 36925640,
+            "p95": {
+              "from_us": 16384,
+              "below_us": 32768
+            },
+            "p99": {
+              "from_us": 16384,
+              "below_us": 32768
+            },
+            "bins": [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 4, 3, 18, 35, 77, 123, 1, 0, 0, 0, 0]
+          },
+          "ipc": {
+            "samples": 6556,
+            "peak": 24,
+            "overflow": 0,
+            "total_ns": 990289790,
+            "max_ns": 4912530,
+            "p95": {
+              "from_us": 256,
+              "below_us": 512
+            },
+            "p99": {
+              "from_us": 1024,
+              "below_us": 2048
+            },
+            "bins": [0, 0, 0, 1, 95, 591, 1004, 3302, 1193, 61, 87, 165, 56, 1, 0, 0, 0, 0, 0, 0, 0]
+          }
+        },
+        "wake_samples": 3617,
+        "wake_bins": [0, 0, 0, 0, 1, 1302, 2311, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        "wake_p95": {
+          "from_us": 32,
+          "below_us": 64
+        },
+        "wake_p99": {
+          "from_us": 32,
+          "below_us": 64
+        },
+        "compositor_intervals": {
+          "frames": [128, 128, 128, 128, 128, 128, 128],
+          "pump_ms": [13, 6, 9, 14, 18, 47, 1],
+          "input_ms": [5, 2, 0, 13, 11, 1, 0],
+          "compose_ms": [33, 2, 0, 3, 36, 6, 2],
+          "present_ms": [49, 9, 3, 1, 31, 6, 6],
+          "done_ms": [1, 17, 0, 1, 5, 13, 0],
+          "ipc_rx": [385, 387, 404, 415, 415, 370, 177],
+          "ipc_qmax": [17, 16, 5, 3, 4, 1, 1],
+          "ready_max": [0, 0, 0, 0, 0, 0, 0],
+          "lost": [1, 0, 0, 0, 0, 0, 0]
+        }
+      }
+    },
+    {
+      "name": "batch-1",
+      "started_utc": "2026-12-01T15:35:34.795234+00:00",
+      "git_commit_before_build_or_launch": "14ffd84efe4701c784d53f1f0bdfc47b50613587",
+      "tracked_diff_sha256": "bf0a7d68269268b12024e714641ec7f76defa750e287f92af38ceb895a1c6597",
+      "iso_sha256": "4c96521e6cf86418e821d38520e93a2b9e5cbe54f6721e303de4f3a652c86af3",
+      "image_profile": "full",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:/home/core/repos/dunit-os/build/op6/batch-1/qemu-serial.log",
+          "-qmp",
+          "unix:/home/core/repos/dunit-os/build/op6/batch-1/qemu-qmp.sock,server,nowait",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "/home/core/repos/dunit-os/build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-smp",
+          "1"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 1,
+        "emulator_vcpus": 1,
+        "kernel_online_cpus": 1,
+        "kernel_scheduler": "up",
+        "dispatch_cpus": 1
+      },
+      "host": {
+        "system": "Linux",
+        "release": "7.2.15-4-omarchy",
+        "cpu_model": "AMD Ryzen 5 5500",
+        "logical_cpus": 12,
+        "affinity": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+        "cgroup": {
+          "cpu.max": null,
+          "cpuset.cpus.effective": "0-11",
+          "memory.max": null
+        },
+        "kvm_accessible": true
+      },
+      "tools": {
+        "qemu": "QEMU emulator version 11.1.2\nCopyright (c) 2003-2026 Fabrice Bellard and the QEMU Project developers",
+        "rustc": "rustc 1.102.0-nightly (6181cc4f0 2026-11-28)\nbinary: rustc\ncommit-hash: 6181cc4f077f1a16ce605e297173b01c6ddff553\ncommit-date: 2026-11-28\nhost: x86_64-unknown-linux-gnu\nrelease: 1.102.0-nightly\nLLVM version: 23.1.6",
+        "cc": "cc (GCC) 16.2.1 20260810\nCopyright (C) 2026 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+      },
+      "clock": {
+        "guest_source": "hpet",
+        "guest_resolution_ns": 10,
+        "guest_timer_event": "pit-100hz",
+        "host": "time.monotonic",
+        "physical_scanout_measured": false
+      },
+      "ui": {
+        "wheel": {
+          "wall_ms": [722.146294, 723.309995, 722.301515, 722.625708, 723.876431, 722.261298],
+          "accepted": [24, 24, 24, 24, 24, 24],
+          "input_qmax": [23, 22, 22, 23, 23, 23],
+          "commits": [24, 24, 24, 24, 24, 24],
+          "completed_frames": [24, 24, 24, 24, 24, 24],
+          "render_ms": [15.97964, 16.44302, 16.91664, 16.18411, 16.36567, 16.69403],
+          "redraw_ms": [686.16919, 686.40886, 686.13301, 686.29802, 686.43398, 687.34087],
+          "copy_ms": [1.3753, 1.37581, 1.36471, 1.40084, 1.40215, 1.38215],
+          "import_attach_ms": [11.73946, 11.73349, 11.84227, 11.62431, 11.38243, 11.51303],
+          "commit_result_ms": [0.72764, 0.72337, 0.75237, 0.74392, 0.75223, 0.72452],
+          "frame_done_ms": [647.11563, 646.83659, 645.89448, 647.10169, 647.39451, 647.54738],
+          "retire_ms": [6.91309, 7.01967, 7.07967, 6.96975, 6.88143, 7.16474]
+        },
+        "short": {
+          "wall_ms": [228.306854, 228.36815, 248.403142, 228.415991, 227.862418, 228.609916],
+          "accepted": [24, 24, 24, 24, 24, 24],
+          "input_qmax": [14, 13, 16, 16, 16, 15],
+          "commits": [8, 8, 8, 8, 8, 7],
+          "completed_frames": [8, 8, 8, 8, 8, 7],
+          "render_ms": [2.29134, 2.22896, 2.26133, 2.22031, 2.16733, 1.92989],
+          "redraw_ms": [206.58823, 180.01643, 205.79247, 205.41314, 206.82591, 186.71567],
+          "copy_ms": [0.12967, 0.11318, 0.11381, 0.11411, 0.1142, 0.10523],
+          "import_attach_ms": [3.69618, 3.99925, 3.63316, 3.77584, 3.7278, 11.29339],
+          "commit_result_ms": [0.24136, 0.23547, 0.24148, 0.24142, 0.24882, 0.2183],
+          "frame_done_ms": [197.06879, 170.5215, 196.29791, 195.9377, 197.59042, 170.48088],
+          "retire_ms": [2.39148, 2.1857, 2.4698, 2.37591, 2.24892, 2.03354]
+        },
+        "long": {
+          "wall_ms": [208.256591, 228.431043, 228.807288, 248.373052, 228.676014, 228.982808],
+          "accepted": [24, 24, 24, 24, 24, 24],
+          "input_qmax": [15, 14, 13, 16, 13, 14],
+          "commits": [7, 8, 8, 8, 8, 8],
+          "completed_frames": [7, 8, 8, 8, 8, 8],
+          "render_ms": [4.58673, 5.23092, 5.3483, 5.39104, 5.31524, 5.47107],
+          "redraw_ms": [163.93479, 194.90293, 169.7115, 196.01436, 179.76099, 194.64314],
+          "copy_ms": [0.29855, 0.33902, 0.33585, 0.3441, 0.34471, 0.3454],
+          "import_attach_ms": [3.57694, 3.87359, 4.36851, 4.15918, 4.49331, 3.97848],
+          "commit_result_ms": [0.21599, 0.24206, 0.2525, 0.24128, 0.25241, 0.33629],
+          "frame_done_ms": [152.57686, 182.22551, 156.37013, 182.85343, 166.29532, 181.51082],
+          "retire_ms": [2.0322, 2.26191, 2.30545, 2.28844, 2.32223, 2.26999]
+        },
+        "drag": {
+          "wall_ms": [195.086634, 215.578281, 215.847073, 195.3394, 195.151768, 195.855505],
+          "accepted": [0, 0, 0, 0, 0, 0],
+          "input_qmax": [3, 3, 3, 3, 3, 3],
+          "commits": [6, 6, 6, 6, 6, 5],
+          "completed_frames": [6, 6, 6, 6, 6, 5],
+          "render_ms": [2.06973, 2.05513, 2.12414, 2.15806, 2.08733, 2.00991],
+          "redraw_ms": [178.87144, 178.81365, 179.71119, 179.6366, 179.69742, 149.71704],
+          "copy_ms": [0.08846, 0.09407, 0.08941, 0.08492, 0.08631, 0.07359],
+          "import_attach_ms": [2.55823, 2.53072, 2.78293, 2.51034, 2.43691, 2.09684],
+          "commit_result_ms": [0.18204, 0.18397, 0.1822, 0.17953, 0.17508, 0.15004],
+          "frame_done_ms": [171.64933, 171.62036, 172.18546, 172.26918, 172.30022, 143.33143],
+          "retire_ms": [1.7, 1.70862, 1.7063, 1.8006, 1.98032, 1.48623]
+        },
+        "wheel-burst": {
+          "wall_ms": 33.259011,
+          "accepted": 24,
+          "render_ms": 0.66602,
+          "redraw_ms": 10.10784,
+          "copy_ms": 0.06668,
+          "import_attach_ms": 8.94848,
+          "commit_result_ms": 0.03002,
+          "frame_done_ms": 0.04572,
+          "retire_ms": 0.26245,
+          "redraws": 1,
+          "commits": 1,
+          "completed_frames": 1,
+          "input_qmax": 1
+        }
+      },
+      "pipeline": {
+        "queues": {
+          "keyboard": {
+            "samples": 876,
+            "peak": 10,
+            "overflow": 0,
+            "total_ns": 12710417640,
+            "max_ns": 34609170,
+            "p95": {
+              "from_us": 16384,
+              "below_us": 32768
+            },
+            "p99": {
+              "from_us": 16384,
+              "below_us": 32768
+            },
+            "bins": [0, 0, 0, 0, 0, 0, 0, 3, 8, 10, 10, 49, 50, 130, 240, 374, 2, 0, 0, 0, 0]
+          },
+          "pointer": {
+            "samples": 264,
+            "peak": 24,
+            "overflow": 0,
+            "total_ns": 4074529190,
+            "max_ns": 29825330,
+            "p95": {
+              "from_us": 16384,
+              "below_us": 32768
+            },
+            "p99": {
+              "from_us": 16384,
+              "below_us": 32768
+            },
+            "bins": [0, 0, 0, 0, 0, 0, 2, 0, 1, 3, 5, 11, 20, 38, 68, 116, 0, 0, 0, 0, 0]
+          },
+          "ipc": {
+            "samples": 4432,
+            "peak": 24,
+            "overflow": 0,
+            "total_ns": 1471429650,
+            "max_ns": 8672980,
+            "p95": {
+              "from_us": 512,
+              "below_us": 1024
+            },
+            "p99": {
+              "from_us": 2048,
+              "below_us": 4096
+            },
+            "bins": [0, 0, 0, 0, 0, 0, 0, 974, 2233, 530, 482, 156, 48, 1, 8, 0, 0, 0, 0, 0, 0]
+          }
+        },
+        "wake_samples": 2275,
+        "wake_bins": [0, 0, 0, 0, 566, 15, 303, 836, 385, 78, 55, 29, 6, 0, 2, 0, 0, 0, 0, 0, 0],
+        "wake_p95": {
+          "from_us": 256,
+          "below_us": 512
+        },
+        "wake_p99": {
+          "from_us": 1024,
+          "below_us": 2048
+        },
+        "compositor_intervals": {
+          "frames": [128, 128, 128, 128, 128],
+          "pump_ms": [5, 3, 12, 30, 20],
+          "input_ms": [2, 2, 1, 10, 12],
+          "compose_ms": [37, 2, 0, 2, 10],
+          "present_ms": [49, 2, 0, 3, 16],
+          "done_ms": [1, 10, 0, 0, 11],
+          "ipc_rx": [385, 387, 254, 265, 261],
+          "ipc_qmax": [4, 5, 4, 4, 4],
+          "ready_max": [1, 1, 1, 1, 1],
+          "lost": [1, 0, 0, 0, 0]
+        }
+      }
+    },
+    {
+      "name": "batch-4",
+      "started_utc": "2026-12-01T15:34:52.454462+00:00",
+      "git_commit_before_build_or_launch": "14ffd84efe4701c784d53f1f0bdfc47b50613587",
+      "tracked_diff_sha256": "bf0a7d68269268b12024e714641ec7f76defa750e287f92af38ceb895a1c6597",
+      "iso_sha256": "4c96521e6cf86418e821d38520e93a2b9e5cbe54f6721e303de4f3a652c86af3",
+      "image_profile": "full",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:/home/core/repos/dunit-os/build/op6/batch-4/qemu-serial.log",
+          "-qmp",
+          "unix:/home/core/repos/dunit-os/build/op6/batch-4/qemu-qmp.sock,server,nowait",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "/home/core/repos/dunit-os/build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-smp",
+          "4"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "host": {
+        "system": "Linux",
+        "release": "7.2.15-4-omarchy",
+        "cpu_model": "AMD Ryzen 5 5500",
+        "logical_cpus": 12,
+        "affinity": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+        "cgroup": {
+          "cpu.max": null,
+          "cpuset.cpus.effective": "0-11",
+          "memory.max": null
+        },
+        "kvm_accessible": true
+      },
+      "tools": {
+        "qemu": "QEMU emulator version 11.1.2\nCopyright (c) 2003-2026 Fabrice Bellard and the QEMU Project developers",
+        "rustc": "rustc 1.102.0-nightly (6181cc4f0 2026-11-28)\nbinary: rustc\ncommit-hash: 6181cc4f077f1a16ce605e297173b01c6ddff553\ncommit-date: 2026-11-28\nhost: x86_64-unknown-linux-gnu\nrelease: 1.102.0-nightly\nLLVM version: 23.1.6",
+        "cc": "cc (GCC) 16.2.1 20260810\nCopyright (C) 2026 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+      },
+      "clock": {
+        "guest_source": "hpet",
+        "guest_resolution_ns": 10,
+        "guest_timer_event": "pit-100hz",
+        "host": "time.monotonic",
+        "physical_scanout_measured": false
+      },
+      "ui": {
+        "wheel": {
+          "wall_ms": [722.574934, 723.161783, 722.998937, 722.662778, 722.404004, 723.020648],
+          "accepted": [24, 24, 24, 24, 24, 24],
+          "input_qmax": [23, 23, 22, 23, 23, 22],
+          "commits": [24, 24, 24, 24, 24, 24],
+          "completed_frames": [24, 24, 24, 24, 24, 24],
+          "render_ms": [17.32686, 17.84974, 17.14362, 17.26718, 17.67939, 17.63798],
+          "redraw_ms": [686.34949, 686.1381, 686.14677, 685.87988, 686.20681, 687.2024],
+          "copy_ms": [1.59742, 1.61476, 1.64801, 1.60571, 1.58471, 1.61251],
+          "import_attach_ms": [7.00528, 7.22573, 7.08392, 7.14347, 6.95463, 6.86875],
+          "commit_result_ms": [1.40452, 1.34807, 1.44123, 1.20365, 1.36538, 1.44532],
+          "frame_done_ms": [650.51983, 649.44022, 650.13402, 650.19449, 650.14779, 651.3492],
+          "retire_ms": [5.98663, 6.14588, 6.13065, 5.95835, 5.88709, 5.72258]
+        },
+        "short": {
+          "wall_ms": [228.610618, 228.002979, 228.143063, 228.53157, 227.880601, 228.589709],
+          "accepted": [24, 24, 24, 24, 24, 24],
+          "input_qmax": [14, 15, 14, 16, 15, 17],
+          "commits": [8, 7, 8, 8, 8, 7],
+          "completed_frames": [8, 7, 8, 8, 8, 7],
+          "render_ms": [2.33054, 2.03859, 2.31644, 2.29032, 2.37253, 2.03993],
+          "redraw_ms": [206.626, 176.86789, 205.88589, 205.55483, 179.75769, 186.87631],
+          "copy_ms": [0.1232, 0.10266, 0.11322, 0.11616, 0.12889, 0.11061],
+          "import_attach_ms": [2.36511, 2.02949, 2.22565, 2.16157, 2.49332, 2.18393],
+          "commit_result_ms": [0.27606, 0.24261, 0.25684, 0.27736, 0.28157, 0.26842],
+          "frame_done_ms": [198.80476, 170.2514, 198.33482, 198.06457, 171.83164, 179.92383],
+          "retire_ms": [1.87006, 1.48087, 1.85272, 1.81485, 1.79699, 1.63528]
+        },
+        "long": {
+          "wall_ms": [229.451843, 208.455427, 229.602726, 229.285622, 228.388703, 208.335123],
+          "accepted": [24, 24, 24, 24, 24, 24],
+          "input_qmax": [13, 15, 12, 13, 16, 14],
+          "commits": [8, 7, 8, 8, 8, 7],
+          "completed_frames": [8, 7, 8, 8, 8, 7],
+          "render_ms": [5.61747, 4.69462, 5.22781, 5.29782, 5.27956, 4.62942],
+          "redraw_ms": [170.06585, 164.97907, 194.60944, 169.62527, 195.9254, 164.92083],
+          "copy_ms": [0.33966, 0.29914, 0.33187, 0.35367, 0.34322, 0.2988],
+          "import_attach_ms": [2.4341, 2.17691, 2.41743, 2.47599, 2.48749, 2.0239],
+          "commit_result_ms": [0.48971, 0.45115, 0.53068, 0.61488, 0.49684, 0.43911],
+          "frame_done_ms": [158.63743, 155.02873, 183.58436, 158.41422, 184.7151, 155.19614],
+          "retire_ms": [1.80207, 1.65642, 1.76929, 1.71314, 1.84795, 1.65059]
+        },
+        "drag": {
+          "wall_ms": [175.242107, 195.494549, 195.559331, 175.511612, 195.189993, 195.353147],
+          "accepted": [0, 0, 0, 0, 0, 0],
+          "input_qmax": [2, 3, 3, 2, 3, 3],
+          "commits": [5, 5, 6, 5, 5, 6],
+          "completed_frames": [5, 5, 6, 5, 5, 6],
+          "render_ms": [1.81855, 1.85509, 2.12144, 1.99226, 1.89206, 2.17506],
+          "redraw_ms": [148.8788, 148.8152, 178.75352, 148.82351, 149.90648, 179.81223],
+          "copy_ms": [0.07239, 0.07637, 0.08903, 0.08446, 0.07875, 0.09479],
+          "import_attach_ms": [1.35543, 1.35863, 1.6318, 1.57401, 1.44584, 1.64763],
+          "commit_result_ms": [0.17377, 0.15796, 0.1977, 0.16872, 0.16761, 0.35386],
+          "frame_done_ms": [143.59432, 143.47798, 172.66686, 143.2343, 144.53941, 173.36404],
+          "retire_ms": [1.19729, 1.30384, 1.36711, 1.19064, 1.14194, 1.43685]
+        },
+        "wheel-burst": {
+          "wall_ms": 33.846564,
+          "accepted": 24,
+          "render_ms": 0.67955,
+          "redraw_ms": 9.88955,
+          "copy_ms": 0.08202,
+          "import_attach_ms": 0.29142,
+          "commit_result_ms": 0.06785,
+          "frame_done_ms": 8.3964,
+          "retire_ms": 0.27798,
+          "redraws": 1,
+          "commits": 1,
+          "completed_frames": 1,
+          "input_qmax": 1
+        }
+      },
+      "pipeline": {
+        "queues": {
+          "keyboard": {
+            "samples": 876,
+            "peak": 12,
+            "overflow": 0,
+            "total_ns": 13127398290,
+            "max_ns": 34359150,
+            "p95": {
+              "from_us": 16384,
+              "below_us": 32768
+            },
+            "p99": {
+              "from_us": 16384,
+              "below_us": 32768
+            },
+            "bins": [0, 0, 0, 0, 0, 0, 2, 4, 7, 13, 16, 27, 61, 106, 247, 387, 6, 0, 0, 0, 0]
+          },
+          "pointer": {
+            "samples": 260,
+            "peak": 24,
+            "overflow": 0,
+            "total_ns": 4036837260,
+            "max_ns": 32370520,
+            "p95": {
+              "from_us": 16384,
+              "below_us": 32768
+            },
+            "p99": {
+              "from_us": 16384,
+              "below_us": 32768
+            },
+            "bins": [0, 0, 0, 0, 0, 0, 0, 2, 0, 4, 6, 10, 21, 35, 67, 115, 0, 0, 0, 0, 0]
+          },
+          "ipc": {
+            "samples": 4374,
+            "peak": 24,
+            "overflow": 0,
+            "total_ns": 797288110,
+            "max_ns": 5008490,
+            "p95": {
+              "from_us": 1024,
+              "below_us": 2048
+            },
+            "p99": {
+              "from_us": 2048,
+              "below_us": 4096
+            },
+            "bins": [0, 0, 0, 2, 70, 384, 676, 2055, 828, 57, 81, 163, 57, 1, 0, 0, 0, 0, 0, 0, 0]
+          }
+        },
+        "wake_samples": 2394,
+        "wake_bins": [0, 0, 0, 0, 0, 850, 1542, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        "wake_p95": {
+          "from_us": 32,
+          "below_us": 64
+        },
+        "wake_p99": {
+          "from_us": 32,
+          "below_us": 64
+        },
+        "compositor_intervals": {
+          "frames": [128, 128, 128, 128, 128],
+          "pump_ms": [10, 9, 23, 37, 14],
+          "input_ms": [6, 3, 0, 7, 15],
+          "compose_ms": [40, 4, 1, 1, 23],
+          "present_ms": [44, 3, 3, 5, 12],
+          "done_ms": [4, 17, 1, 0, 10],
+          "ipc_rx": [385, 387, 259, 266, 230],
+          "ipc_qmax": [16, 18, 5, 4, 1],
+          "ready_max": [0, 0, 0, 0, 0],
+          "lost": [1, 0, 0, 0, 0]
+        }
+      }
+    }
+  ],
+  "ui_arrays": "First value is warmup, followed by five measured trials"
+}

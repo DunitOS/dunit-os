@@ -113,6 +113,8 @@ def main(fixture=None):
                         )
                     pipeline = contract.get("run", {}).get("pipeline_profile", False)
                     source_text += f"\nconst PIPELINE_PROFILE: bool = {str(pipeline).lower()};\n"
+                    batch = contract.get("run", {}).get("batch_input", False)
+                    source_text += f"const BATCH_INPUT: bool = {str(batch).lower()};\n"
                 if contract.get("run", {}).get("fixture_release_profile") == "size":
                     with (app_folder / "Cargo.toml").open("a") as f:
                         f.write(

@@ -25,7 +25,7 @@ def replace(value, old, new):
     return value
 
 
-def contract(pipeline=False):
+def contract(pipeline=False, batch_input=False):
     d = json.loads((ROOT / "tools/sdk_latency_markers.json").read_text())
     actions = d["run"]["command_actions"]["exec /app/gui_server"]
     blocks = {}
@@ -53,6 +53,7 @@ def contract(pipeline=False):
     expanded += copy.deepcopy(actions[burst_end + 1 :])
     d["run"]["image_profile"] = "full"
     d["run"]["fixture_release_profile"] = "size"
+    d["run"]["batch_input"] = batch_input
     d["run"]["command_actions"]["exec /app/gui_server"] = expanded
     d["run"]["cmd"][:0] = [
         "exec /system/bin/tcc /assets/tcc/performance.c -o /tmp/performance",
@@ -188,12 +189,17 @@ def report(folder):
             "kernel pointer queue occupancy",
             "IPC microbenchmark",
         ],
-        "interpretation": "UI times include injection and polling; core times are PIT elapsed, not CPU time. Thread counts are not kernel online CPUs.",
+        "interpretation": "UI times include injection and polling. Core times are guest monotonic elapsed durations. Consult guest metadata for dispatch CPU counts.",
     }
     serial_text = serial.read_text()
     if "[PIPELINE] begin OK" in serial_text:
         if "[PIPELINE] report OK" not in serial_text:
             raise ValueError("unfinished pipeline profile")
+        if any(
+            not trial.get("commits") or trial["commits"] != trial["completed_frames"]
+            for trial in phases.values()
+        ):
+            raise ValueError("missing SDK timings or frame completions")
         result["pipeline"] = pipeline_stats(serial_text, metadata["guest"]["dispatch_cpus"])
         result["unmeasured"].remove("kernel pointer queue occupancy")
     (folder / "baseline.json").write_text(json.dumps(result, indent=2) + "\n")
@@ -208,12 +214,13 @@ def main():
     parser.add_argument("--report-only", action="store_true")
     parser.add_argument("--reuse-image", action="store_true")
     parser.add_argument("--pipeline", action="store_true")
+    parser.add_argument("--batch-input", action="store_true")
     args = parser.parse_args()
     folder = args.output.resolve()
     folder.mkdir(parents=True, exist_ok=True)
     if not args.report_only:
         manifest = folder / "markers.json"
-        manifest.write_text(json.dumps(contract(args.pipeline), indent=2) + "\n")
+        manifest.write_text(json.dumps(contract(args.pipeline, args.batch_input), indent=2) + "\n")
         command = [
             sys.executable,
             str(ROOT / "tools/test_sdk_gui_fixture.py"),

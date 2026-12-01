@@ -99,9 +99,10 @@ fn main() -> dunit::Result<()> {
     let mut focused_pixels = vec![];
     let mut selected_before = String::new();
     let mut delete_expected = String::new();
+    let mut events = alloc::vec::Vec::new();
     loop {
-        let event = ui.next_event(Duration::from_millis(50))?;
-        if matches!(event, Some(WindowEvent::CloseRequested)) {
+        ui.next_events(Duration::from_millis(50), &mut events)?;
+        if events.iter().any(|event| matches!(event, WindowEvent::CloseRequested)) {
             break;
         }
         let model = ui.component();
@@ -159,7 +160,7 @@ fn main() -> dunit::Result<()> {
                 dunit::println!("[INPUT] password and limit OK")?;
                 stage = 11;
             }
-            11 if matches!(event,Some(WindowEvent::Input(i)) if i.kind==IN_KEY&&i.value==b'x' as u32)
+            11 if events.iter().any(|event| matches!(event, WindowEvent::Input(i) if i.kind == IN_KEY && i.value == u32::from(b'x')))
                 && ui.view().children()[2].interaction().focused =>
             {
                 assert_eq!(field(&ui, "readonly").text(), "Fixed");
@@ -167,14 +168,14 @@ fn main() -> dunit::Result<()> {
                 dunit::println!("[INPUT] read only OK")?;
                 stage = 12;
             }
-            12 if matches!(event, Some(WindowEvent::Resized { .. })) => {
+            12 if events.iter().any(|event| matches!(event, WindowEvent::Resized { .. })) => {
                 assert_eq!(model.query.len(), 81);
                 assert_eq!(model.password, "secr");
                 assert!(ui.size().0 > 480);
                 dunit::println!("[INPUT] resize retained OK")?;
                 stage = 13;
             }
-            13 if matches!(event,Some(WindowEvent::Input(i)) if i.kind==IN_UP)
+            13 if events.iter().any(|event| matches!(event, WindowEvent::Input(i) if i.kind == IN_UP))
                 && field(&ui, "query").selection().len() > 0 =>
             {
                 let selection = field(&ui, "query").selection();

@@ -53,3 +53,43 @@ contracts all passed, including descriptor exhaustion rollback and retry.
 The host wait-queue test selects three matching registrations and leaves the
 two unrelated scoped waiters parked. The host syscall and parking regressions
 also passed, including 8,000 forced check/register races.
+
+## Bounded SDK typing batches
+
+`ComponentWindow::next_events` routes each queued key press and release in
+order, processing at most eight typing events per call before redrawing.
+The batch ends at another event kind, a focus change or a popup. Text Editor
+uses this path. Each edit still goes through the normal routing and model
+update, including its undo history.
+
+| vCPUs | Scene | Stream p95/p99 before → after (ms) | Peak SDK input depth before → after | Commits before → after |
+| --- | --- | ---: | ---: | ---: |
+| 1 | Short | 731.83 → 248.40 | 39 → 16 | 24 → 7–8 |
+| 1 | Long | 750.52 → 248.37 | 39 → 16 | 24 → 8 |
+| 4 | Short | 750.96 → 228.59 | 39 → 17 | 24 → 7–8 |
+| 4 | Long | 750.30 → 229.60 | 39 → 16 | 24 → 7–8 |
+
+Median cumulative FrameDone wait in the short typing scene fell from 655 to
+196 ms on 1 vCPU and from 660 to 180 ms on 4 vCPUs. Each trial received one
+successful FrameDone for every commit. Paced wheel p95 stayed within
+722–725 ms. The wheel burst delivered exactly 24 detents with one commit and
+an SDK queue peak of one. Measured kernel queues had zero overflows in both
+builds. [Raw trials and platform metadata](op6-kvm-2026-12-01.json)
+
+To reproduce, add `--batch-input` to the profiled scene. The paired 1/4-vCPU
+runs used the same post-change ISO with SHA-256
+`4c96521e6cf86418e821d38520e93a2b9e5cbe54f6721e303de4f3a652c86af3`.
+
+## Frame backpressure and resize
+
+The compositor accepts one pending frame callback per surface. A second
+callback request while the first is pending returns `Busy`. The SDK keeps
+two pixel buffers and submits one frame at a time. The next batch can reuse
+retired storage after both BufferRelease and DestroyBuffer's result. FrameDone
+follows composition. It completes the frame transaction while the release and
+destroy acknowledgement protect the final reader of the old pixels.
+
+A stale configure serial fails the pending commit. The SDK destroys the old
+surface to release pending attachments, retires the old buffer objects,
+recreates the surface with the latest available geometry and redraws a full
+baseline. This uses the existing gui-v1 requests and bounded recovery.

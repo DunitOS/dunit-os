@@ -7,6 +7,7 @@ use crate::{
     },
     Error, Result as NativeResult,
 };
+use alloc::vec::Vec;
 pub use dunit_component::*;
 #[path = "ui_metrics.rs"]
 pub(crate) mod metrics;
@@ -64,6 +65,7 @@ fn native(error: UiError) -> Error {
 
 // Target interval for automatic sampling, not a proven 16 ms rendering budget.
 const MOTION_FRAME: Duration = Duration::from_millis(16);
+const INPUT_BATCH_LIMIT: usize = 8;
 
 struct CanvasLayer {
     pixels: alloc::vec::Vec<u32>,
@@ -82,6 +84,7 @@ pub struct ComponentWindow<C: Component> {
     application: alloc::boxed::Box<Application<C>>,
     renderer: alloc::boxed::Box<Renderer>,
     window: Window,
+    deferred_redraw: Option<bool>,
     last_render: RenderStats,
     uploaded_pixels: u64,
     failed: bool,
@@ -127,6 +130,7 @@ impl<C: Component> ComponentWindow<C> {
             application,
             renderer: alloc::boxed::Box::new(renderer),
             window: Window::open_format(width, height, format)?,
+            deferred_redraw: None,
             last_render: RenderStats::default(),
             uploaded_pixels: 0,
             failed: false,
@@ -385,6 +389,10 @@ impl<C: Component> ComponentWindow<C> {
         self.redraw()
     }
     fn redraw(&mut self) -> NativeResult<()> {
+        if let Some(dirty) = &mut self.deferred_redraw {
+            *dirty = true;
+            return Ok(());
+        }
         if self
             .canvas
             .as_ref()
@@ -491,11 +499,80 @@ impl<C: Component> ComponentWindow<C> {
         if self.failed {
             return Err(Error(libdunit::EPIPE));
         }
-        let result = self.next_inner(timeout);
+        let result = self
+            .read_event(timeout)
+            .and_then(|event| self.dispatch_event(event));
         self.failed |= result.is_err();
         result
     }
-    fn next_inner(&mut self, timeout: Duration) -> NativeResult<Option<WindowEvent>>
+
+    /// Dispatch the next event and up to seven already queued typing events.
+    /// Each event goes through normal routing in order. The batch presents the
+    /// final state once. The caller can reuse the output vector across calls.
+    pub fn next_events(
+        &mut self,
+        timeout: Duration,
+        events: &mut Vec<WindowEvent>,
+    ) -> NativeResult<()>
+    where
+        C::Message: Clone,
+    {
+        events.clear();
+        if self.failed {
+            return Err(Error(libdunit::EPIPE));
+        }
+        let result = self.dispatch_input_batch(timeout, events);
+        if result.is_err() {
+            self.failed = true;
+            events.clear();
+        }
+        result
+    }
+
+    fn dispatch_input_batch(
+        &mut self,
+        timeout: Duration,
+        events: &mut Vec<WindowEvent>,
+    ) -> NativeResult<()>
+    where
+        C::Message: Clone,
+    {
+        let first = self.read_event(timeout)?;
+        if !matches!(&first, Some(WindowEvent::Input(input)) if typing_event(input)) {
+            events.extend(self.dispatch_event(first)?);
+            return Ok(());
+        }
+        let Some(target) = self.typing_target().map(alloc::string::String::from) else {
+            events.extend(self.dispatch_event(first)?);
+            return Ok(());
+        };
+
+        self.deferred_redraw = Some(false);
+        let result: NativeResult<()> = (|| {
+            events.extend(self.dispatch_event(first)?);
+            while events.len() < INPUT_BATCH_LIMIT && self.typing_target() == Some(target.as_str()) {
+                let Some(event) = self.window.take_queued_input_if(typing_event) else {
+                    break;
+                };
+                events.extend(self.dispatch_event(Some(event))?);
+            }
+            Ok(())
+        })();
+        let dirty = self.deferred_redraw.take() == Some(true);
+        result?;
+        if dirty {
+            self.redraw()?;
+        }
+        Ok(())
+    }
+
+    fn typing_target(&self) -> Option<&str> {
+        let target = self.application.focused_key()?;
+        (self.application.popup_state().is_none() && self.application.text_drop_target(target))
+            .then_some(target)
+    }
+
+    fn read_event(&mut self, timeout: Duration) -> NativeResult<Option<WindowEvent>>
     where
         C::Message: Clone,
     {
@@ -619,7 +696,7 @@ impl<C: Component> ComponentWindow<C> {
                 break event;
             }
         };
-        self.dispatch_event(event)
+        Ok(event)
     }
     fn dispatch_event_default(
         &mut self,
@@ -975,5 +1052,19 @@ impl<C: Component> ComponentWindow<C> {
     }
     pub fn close(self) -> NativeResult<()> {
         self.window.close()
+    }
+}
+
+fn typing_event(input: &crate::window::Input) -> bool {
+    // Character-producing rows of set 1. Space/Enter can arm a control.
+    if input.y & !i32::from(libdunit::KEYMOD_SHIFT) != 0
+        || !matches!(input.x, 0x02..=0x0d | 0x10..=0x1b | 0x1e..=0x29 | 0x2b..=0x35)
+    {
+        return false;
+    }
+    match input.kind {
+        IN_KEY => char::from_u32(input.value).is_some_and(|c| !c.is_control()),
+        IN_KEY_UP => true,
+        _ => false,
     }
 }

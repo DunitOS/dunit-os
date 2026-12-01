@@ -298,9 +298,9 @@ profile passed. See [OP5 verification](docs/performance/scheduler-profile.md).
   and record [the TCG comparison](docs/performance/idle-commit-wake-2026-11-21.json).
 - [x] Measure queue→scheduling→IPC→client update/render→commit/composition,
   queue depth and burst recovery. [KVM pipeline profile](docs/performance/op6.md).
-- [ ] Remove unnecessary wakes/copies/syscalls and batch bounded updates while
+- [x] Remove unnecessary wakes/copies/syscalls and batch bounded updates while
   preserving key/button ordering, wheel detents, LOST_BEFORE recovery, cursor
-  modes and transfers.
+  modes and transfers. [IPC wake selection and SDK batches](docs/performance/op6.md).
 - [ ] If FrameDone is a limit, define bounded frames in flight, backpressure and
   resize cancellation; published buffers remain immutable until final release.
 

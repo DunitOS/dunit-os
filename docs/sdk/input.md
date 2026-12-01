@@ -71,6 +71,14 @@ focus changes or device modifier snapshots for them.
 
 Programmatic commands such as `edit`, `table_command` or `update` do not invent
 hardware events. Timers and view reconciliation are also separate operations.
+
+`ComponentWindow::next_events(timeout, &mut events)` accepts a reusable
+`Vec<WindowEvent>`. It routes up to eight already queued typing transitions
+in order while the same writable field has focus, then publishes the final
+view. Shortcuts, pointer input, transfers, focus and resize remain individual
+dispatches. Applications that observe the intermediate view after each event
+can use `next_event`.
+
 For a custom adapter, `route_event` performs handlers only and returns whether
 the adapter must suppress its default. Native bracket helpers are adapter
 plumbing, not application commands.

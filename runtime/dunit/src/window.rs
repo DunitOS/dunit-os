@@ -880,6 +880,15 @@ impl Window {
         }
         result
     }
+    pub(crate) fn take_queued_input_if(
+        &mut self,
+        matches: impl FnOnce(&Input) -> bool,
+    ) -> Option<WindowEvent> {
+        if self.resized || !self.inputs.front().is_some_and(matches) {
+            return None;
+        }
+        self.pop_input()
+    }
     fn pop_input(&mut self) -> Option<WindowEvent> {
         let input = self.inputs.pop_front()?;
         if self.metrics_enabled {

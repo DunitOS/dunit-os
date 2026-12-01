@@ -650,6 +650,7 @@ fn main() -> Result<()> {
     }
 
     let mut children: Vec<Child> = Vec::new();
+    let mut events = Vec::new();
     loop {
         children.retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_)) | Err(_)));
         if ui.component().pending_compile {
@@ -662,8 +663,10 @@ fn main() -> Result<()> {
         if ui.component().should_quit {
             return ui.close();
         }
-        match ui.next_event(Duration::from_millis(200)) {
-            Ok(Some(WindowEvent::CloseRequested)) => return ui.close(),
+        match ui.next_events(Duration::from_millis(200), &mut events) {
+            Ok(()) if events.iter().any(|event| matches!(event, WindowEvent::CloseRequested)) => {
+                return ui.close();
+            }
             Ok(_) => {}
             Err(Error(errno::EPIPE)) => return Ok(()),
             Err(e) => return Err(e),

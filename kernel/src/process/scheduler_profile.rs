@@ -180,12 +180,14 @@ fn begin_session(mode: u8) -> i64 {
 }
 
 pub(crate) fn report() -> i64 {
-    match SESSION.fetch_update(AcqRel, Acquire, |state| {
-        matches!(state, ACTIVE | PIPELINE_ACTIVE).then_some(FINISHED)
-    }) {
-        Ok(PIPELINE_ACTIVE) => super::pipeline_profile::report(),
-        Ok(_) => {}
-        Err(_) => return EAGAIN,
+    let mode = SESSION.load(Acquire);
+    if !matches!(mode, ACTIVE | PIPELINE_ACTIVE)
+        || SESSION.compare_exchange(mode, FINISHED, AcqRel, Acquire).is_err()
+    {
+        return EAGAIN;
+    }
+    if mode == PIPELINE_ACTIVE {
+        super::pipeline_profile::report();
     }
     for (index, cpu) in SAMPLES.iter().enumerate() {
         let sample = *cpu.counters.lock();

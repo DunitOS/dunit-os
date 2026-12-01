@@ -203,9 +203,22 @@ fn main() -> dunit::Result<()> {
     let mut base_len = 0;
     let mut probed = false;
     let mut aggregated_wheel = false;
+    let mut events = alloc::vec::Vec::new();
     loop {
-        let event = ui.next_event(Duration::from_secs(30))?;
-        assert!(!matches!(event, Some(WindowEvent::CloseRequested)));
+        let timeout = Duration::from_secs(30);
+        if BATCH_INPUT {
+            ui.next_events(timeout, &mut events)?;
+        } else {
+            events.clear();
+            events.extend(ui.next_event(timeout)?);
+        }
+        assert!(events
+            .iter()
+            .all(|event| !matches!(event, WindowEvent::CloseRequested)));
+        let inputs = events.iter().filter_map(|event| match event {
+            WindowEvent::Input(input) => Some(input),
+            _ => None,
+        });
         if ui.component().done {
             break;
         }
@@ -239,40 +252,44 @@ fn main() -> dunit::Result<()> {
         let mode = ui.component().mode;
         let field = ui.component().field();
         if !probed && matches!(mode, Mode::Short | Mode::Long) {
-            if let Some(WindowEvent::Input(i)) = event {
-                if i.kind == IN_KEY {
-                    dunit::println!(
-                        "{}",
-                        format!(
-                            "[PERF-PROBE] {label} scan={} mods={} char={} focused={} len={}",
-                            i.x,
-                            i.y,
-                            i.value,
-                            ui.view().children()[1].interaction().focused,
-                            ui.component().value.len()
-                        )
-                    )?;
-                    probed = true;
-                }
+            if let Some(i) = inputs.clone().find(|i| i.kind == IN_KEY) {
+                dunit::println!(
+                    "{}",
+                    format!(
+                        "[PERF-PROBE] {label} scan={} mods={} char={} focused={} len={}",
+                        i.x,
+                        i.y,
+                        i.value,
+                        ui.view().children()[1].interaction().focused,
+                        ui.component().value.len()
+                    )
+                )?;
+                probed = true;
             }
         }
         let done = match mode {
             Mode::Wheel => {
-                if let Some(WindowEvent::Input(i)) = event {
-                    if i.kind == IN_SCROLL {
-                        // PS/2/QEMU can put several detents in one packet. Count
-                        // delta units, retaining the exact 24-detent model check.
-                        assert!(i.x > 0, "wheel-down benchmark received the wrong direction");
-                        count += i.x.unsigned_abs() as usize;
-                        aggregated_wheel |= i.x >= 8;
-                        if i.x > 1 {
-                            dunit::println!("{}", format!("[PERF-WHEEL] {label} delta={} accepted={count}",i.x))?;
-                        }
-                        assert!(count <= 24, "wheel stream duplicated detents");
+                for i in inputs.filter(|i| i.kind == IN_SCROLL) {
+                    // PS/2/QEMU can put several detents in one packet. Count
+                    // delta units, retaining the exact 24-detent model check.
+                    assert!(i.x > 0, "wheel-down benchmark received the wrong direction");
+                    count += i.x.unsigned_abs() as usize;
+                    aggregated_wheel |= i.x >= 8;
+                    if i.x > 1 {
+                        dunit::println!(
+                            "{}",
+                            format!("[PERF-WHEEL] {label} delta={} accepted={count}", i.x)
+                        )?;
                     }
+                    assert!(count <= 24, "wheel stream duplicated detents");
                 }
                 if count == 24 {
-                    if label == "wheel-4" { assert!(aggregated_wheel, "burst must exercise an ID3 delta beyond signed four bits"); }
+                    if label == "wheel-4" {
+                        assert!(
+                            aggregated_wheel,
+                            "burst must exercise an ID3 delta beyond signed four bits"
+                        );
+                    }
                     assert!((ui.scroll_offset(&field).unwrap() - step * 24.).abs() < 0.01);
                     true
                 } else {
@@ -280,10 +297,10 @@ fn main() -> dunit::Result<()> {
                 }
             }
             Mode::Short | Mode::Long => {
-                if matches!(event,Some(WindowEvent::Input(i))if i.kind==IN_KEY&&i.value==b'a' as u32&&i.y==0)
-                {
-                    count += 1;
-                }
+                count += inputs
+                    .filter(|i| i.kind == IN_KEY && i.value == u32::from(b'a') && i.y == 0)
+                    .count();
+                assert!(count <= 24, "typing stream duplicated key events");
                 if count == 24 {
                     assert_eq!(ui.component().value.len(), base_len + 24);
                     assert!(ui.component().value.ends_with(&"a".repeat(24)));
@@ -293,7 +310,7 @@ fn main() -> dunit::Result<()> {
                 }
             }
             Mode::Drag => {
-                if matches!(event,Some(WindowEvent::Input(i))if i.kind==IN_UP) {
+                if inputs.into_iter().any(|i| i.kind == IN_UP) {
                     let e = ui.view().children()[1].text_editor().unwrap();
                     assert!(e.selection().len() >= 30);
                     assert_eq!(
@@ -309,6 +326,7 @@ fn main() -> dunit::Result<()> {
         };
         if done {
             let metrics = ui.metrics();
+            assert_eq!(metrics.window.commits, metrics.window.completed_frames);
             marker(&format!("{label} done"))?;
             dunit::println!(
                 "{}",
