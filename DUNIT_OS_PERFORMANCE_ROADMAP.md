@@ -433,12 +433,17 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   Spawn releases the namespace before committing the child cwd. 4-vCPU
   KVM checks cover an actual dirty DunitFS commit with IF set, lazy file
   faults, cache invalidation, and CoW/OOM retry.
+- [x] Keep heap free-list search and growth, PMM allocation and page-cache
+  bookkeeping interruptible. The native IRQ probe receives PIT ticks while
+  holding both heap guards. Host PMM contention and native sparse VM/OOM
+  recovery checks cover allocation, rollback and reclamation.
 
 Remaining gates, in order:
 
 - [ ] Bound end-to-end IRQ-off syscall/frame-present work and complete remaining
   driver/heap edges. The present probe measures Rust guards. Assembly syscall
-  entry/return timing and heap free-list search and growth still need bounds.
+  entry/return timing and the remaining caller and device IRQ scopes still need
+  bounds.
 - [x] Verify stop acknowledgement and deferred group finalization. The native
   execution matrix stops live AP siblings and cancels a sibling parked in
   `Sleep`, covering joinable and detached records. Waitable exit follows the

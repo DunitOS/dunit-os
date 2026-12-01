@@ -5,7 +5,7 @@
 
 use crate::memory::pmm::{get_pmm, PhysicalAddress};
 use crate::memory::vmm::phys_to_virt;
-use crate::sync::IrqSafeSpinLock;
+use crate::sync::SpinLock;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
@@ -67,7 +67,7 @@ impl PageCache {
     }
 }
 
-static PAGE_CACHE: IrqSafeSpinLock<PageCache> = IrqSafeSpinLock::new(PageCache::new());
+static PAGE_CACHE: SpinLock<PageCache> = SpinLock::new(PageCache::new());
 
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, Default)]

@@ -20,6 +20,7 @@
     "[IRQ-PROGRESS] PIT and AP IPI inside syscall; lock masks IRQ; HAL return ACK OK",
     "[IRQ-PROGRESS] PIT delivered while waiting for an AP-owned lock",
     "[IRQ-PROGRESS] ready queue publication woke the idle AP",
+    "[IRQ-PROGRESS] PIT delivered while heap guards held",
     "[IRQ-PROGRESS] nested dispatch refused while outer HAL owns the CPU",
     "[IRQ-PROGRESS-USER] syscall result GPR SIMD TLS preserved OK",
     "[EXEC] /tmp/irq-progress returned code=0"

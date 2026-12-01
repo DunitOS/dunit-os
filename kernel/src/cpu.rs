@@ -29,6 +29,8 @@ pub struct Runtime {
     pub exit_code: AtomicI32,
     pub exit_kind: AtomicI32,
     pub preempt_switch_requested: AtomicBool,
+    #[cfg(feature = "boot-smoke-tests")]
+    pub hard_irq: AtomicBool,
 }
 impl Runtime {
     const fn new() -> Self {
@@ -41,6 +43,8 @@ impl Runtime {
             exit_code: AtomicI32::new(0),
             exit_kind: AtomicI32::new(0),
             preempt_switch_requested: AtomicBool::new(false),
+            #[cfg(feature = "boot-smoke-tests")]
+            hard_irq: AtomicBool::new(false),
         }
     }
 }

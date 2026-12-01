@@ -70,6 +70,12 @@ pub extern "C" fn interrupt_handler(frame: *const InterruptFrame) -> u64 {
             return 0;
         }
     }
+    #[cfg(feature = "boot-smoke-tests")]
+    let hard_irq = (32..=47).contains(&frame.int_no);
+    #[cfg(feature = "boot-smoke-tests")]
+    if hard_irq {
+        crate::cpu::runtime().hard_irq.store(true, core::sync::atomic::Ordering::Relaxed);
+    }
     match frame.int_no {
         0 => handle_divide_by_zero(frame),
         1 => handle_debug(frame),
@@ -100,6 +106,10 @@ pub extern "C" fn interrupt_handler(frame: *const InterruptFrame) -> u64 {
             handle_unknown_interrupt(frame);
         }
         _ => handle_unknown_interrupt(frame),
+    }
+    #[cfg(feature = "boot-smoke-tests")]
+    if hard_irq {
+        crate::cpu::runtime().hard_irq.store(false, core::sync::atomic::Ordering::Relaxed);
     }
 
     // A pending user fault remains set until the process runner consumes it.

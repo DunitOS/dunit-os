@@ -32,7 +32,8 @@ impl PhysicalAddress {
 
 // Runtime lock order: heap / AddressSpace / device owner -> frame pool.
 // The frame-pool lock is a leaf: never allocate heap, map pages, log, call a
-// process callback or wait for another CPU while holding it.
+// process callback or wait for another CPU while holding it. PIC handlers
+// use preallocated storage, and the TLB NMI only touches its mailbox and CR3.
 struct FramePool {
     bitmap: &'static mut [u8],
     usable_frames: usize,
@@ -123,7 +124,7 @@ impl FramePool {
 }
 
 pub struct PhysicalMemoryManager {
-    pool: crate::sync::IrqSafeSpinLock<FramePool>,
+    pool: crate::sync::SpinLock<FramePool>,
     total_frames: usize,
     base_addr: usize,
 }
@@ -148,7 +149,7 @@ impl PhysicalMemoryManager {
             bitmap[bitmap_size - 1] = !((1u16 << (total_frames % 8)) - 1) as u8;
         }
         Self {
-            pool: crate::sync::IrqSafeSpinLock::new(FramePool {
+            pool: crate::sync::SpinLock::new(FramePool {
                 bitmap,
                 usable_frames: total_frames,
                 free_frames: total_frames,

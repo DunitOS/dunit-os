@@ -108,6 +108,11 @@ pub(crate) fn debug_log() -> i64 {
             assert!(matches!(crate::process::enter_user_process(pid), Err(crate::process::ProcessError::NotRunnable)));
             verify_contended_lock_progress();
             verify_ready_wakes_idle_ap();
+            crate::allocator::verify_irq_progress(|| {
+                let start = crate::clock::pit_interrupts();
+                wait_for(|| crate::clock::pit_interrupts().wrapping_sub(start) >= 3)
+            });
+            crate::serial_write("[IRQ-PROGRESS] PIT delivered while heap guards held\r\n");
             {
                 let _lock = PROBE_LOCK.lock();
                 assert!(!crate::sync::interrupts_enabled(), "task lock must mask IRQs");

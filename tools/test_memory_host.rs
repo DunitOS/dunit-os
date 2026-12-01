@@ -4,18 +4,18 @@
 #[path = "../kernel/src/sync.rs"]
 mod actual_sync;
 mod sync {
-    use crate::actual_sync::{SpinLock, SpinLockGuard};
+    use crate::actual_sync::{SpinLock as RawSpinLock, SpinLockGuard};
     use std::ops::{Deref, DerefMut};
 
     std::thread_local! {
         pub static HEAP_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
-    pub struct IrqSafeSpinLock<T>(SpinLock<T>);
+    pub struct SpinLock<T>(RawSpinLock<T>);
     pub struct Guard<'a, T>(SpinLockGuard<'a, T>);
 
-    impl<T> IrqSafeSpinLock<T> {
+    impl<T> SpinLock<T> {
         pub const fn new(value: T) -> Self {
-            Self(SpinLock::new(value))
+            Self(RawSpinLock::new(value))
         }
         pub fn lock(&self) -> Guard<'_, T> {
             let guard = self.0.lock();

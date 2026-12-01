@@ -1,6 +1,6 @@
 //! Kernel heap: a BSS bootstrap region, then contiguous PMM blocks through HHDM.
-//! The IRQ-safe lock protects the free list; headers retain alignment padding
-//! and small tails so deallocation can return the complete allocation.
+//! Hard IRQs use preallocated storage; heap locks preserve the caller's IF.
+//! Headers retain padding and small tails for complete deallocation.
 
 use core::alloc::{GlobalAlloc, Layout};
 #[cfg(not(test))]
@@ -8,7 +8,7 @@ use core::cell::UnsafeCell;
 use core::ptr;
 
 use crate::memory::pmm::PhysicalAddress;
-use crate::sync::IrqSafeSpinLock;
+use crate::sync::SpinLock;
 
 const PAGE_SIZE: usize = 4096;
 
@@ -195,8 +195,8 @@ impl HeapRegion {
 }
 
 pub struct KernelAllocator {
-    inner: IrqSafeSpinLock<HeapInner>,
-    growth: IrqSafeSpinLock<()>,
+    inner: SpinLock<HeapInner>,
+    growth: SpinLock<()>,
 }
 
 #[repr(C)]
@@ -211,8 +211,8 @@ pub struct KernelHeapStats {
 impl KernelAllocator {
     pub const fn new() -> Self {
         Self {
-            inner: IrqSafeSpinLock::new(HeapInner::new()),
-            growth: IrqSafeSpinLock::new(()),
+            inner: SpinLock::new(HeapInner::new()),
+            growth: SpinLock::new(()),
         }
     }
 
@@ -227,6 +227,8 @@ impl KernelAllocator {
 
 unsafe impl GlobalAlloc for KernelAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        #[cfg(all(feature = "boot-smoke-tests", not(test)))]
+        assert_outside_hard_irq();
         let result = self.inner.lock().alloc_from_free_list(layout);
         if !result.is_null() {
             return result;
@@ -266,11 +268,27 @@ unsafe impl GlobalAlloc for KernelAllocator {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, _layout: Layout) {
+        #[cfg(all(feature = "boot-smoke-tests", not(test)))]
+        assert_outside_hard_irq();
         if ptr.is_null() {
             return;
         }
         self.inner.lock().dealloc(ptr);
     }
+}
+
+#[cfg(all(feature = "boot-smoke-tests", not(test)))]
+fn assert_outside_hard_irq() {
+    use core::sync::atomic::Ordering::Relaxed;
+    assert!(!crate::cpu::runtime().hard_irq.load(Relaxed), "hard IRQ reached the heap");
+}
+
+#[cfg(all(feature = "boot-smoke-tests", not(test)))]
+pub(crate) fn verify_irq_progress(wait_for: impl FnOnce() -> bool) {
+    let _growth = ALLOCATOR.growth.lock();
+    let _heap = ALLOCATOR.inner.lock();
+    assert!(crate::sync::interrupts_enabled());
+    assert!(wait_for(), "PIT stalled while heap guards were held");
 }
 
 fn align_up(addr: usize, align: usize) -> usize {

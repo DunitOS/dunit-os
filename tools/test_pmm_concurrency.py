@@ -10,7 +10,7 @@ from dunit_cli import ROOT
 
 SOURCE = r'''
 #[allow(dead_code)] #[path=@SYNC@] mod actual_sync;
-mod sync { pub use crate::actual_sync::{SpinLock as IrqSafeSpinLock,OnceCell}; }
+mod sync { pub use crate::actual_sync::{SpinLock,SpinLock as IrqSafeSpinLock,OnceCell}; }
 mod fs { pub mod page_cache {
     pub enum ReclaimMode { Wait, Try }
     pub fn shrink_frames(_: usize, _: ReclaimMode) -> usize { 0 }
