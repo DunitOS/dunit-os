@@ -358,6 +358,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Repeatedly migrate an isolated CPL3 task from AP to BSP after an
   acknowledged reschedule. The native matrix checks shared-page handoff,
   GPR/SIMD state, waitable exit and frame reclamation over 16 rounds.
+- [x] Detach group members one at a time without growing a retirement vector
+  under the registry lock. Remove detached members' wait registrations
+  directly and exercise the stale-registration case in the execution probe.
 
 Remaining gates, in order:
 

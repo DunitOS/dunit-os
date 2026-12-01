@@ -458,26 +458,29 @@ pub fn wait_thread(tid: ThreadId) -> Result<ProcessExitStatus, ProcessError> {
 }
 
 pub(super) fn cleanup_owned_threads(owner: ProcessId) -> Result<(), ProcessError> {
-    let retired = {
-        let _irq = InterruptGuard::new();
-        let mut table = process_table();
-        if table.iter().any(|record| record.owner == Some(owner) && record.execution.retirement_blocked()) {
+    {
+        let table = process_table();
+        let index = process_record_index(&table, owner).ok_or(ProcessError::NoSuchProcess)?;
+        let execution = &table[index].execution;
+        if !execution.finalizing() || execution.group_cleanup_pending()
+            || table.iter().any(|record| record.owner == Some(owner) && record.execution.retirement_blocked())
+        {
             return Err(ProcessError::NotRunnable);
         }
-        let mut retired = Vec::new();
-        let mut index = 0;
-        while index < table.len() {
-            if table[index].owner == Some(owner) { retired.push(table.remove(index)); }
-            else { index += 1; }
-        }
-        retired
-    };
-    for record in retired {
-        remove_waiter(record.pid);
+    }
+    // Closed owner admission excludes new siblings and new retirement claims.
+    loop {
+        let retired = {
+            let mut table = process_table();
+            table.iter().position(|record| record.owner == Some(owner))
+                .map(|index| table.remove(index))
+        };
+        let Some(record) = retired else { return Ok(()); };
+        // The record is already detached. A live-task lookup cannot unlink it.
+        WAIT_QUEUE.lock().remove_entity(record.pid);
         crate::process::scheduler::remove(record.pid);
         drop(record);
     }
-    Ok(())
 }
 
 pub fn wake_ipc_waiters(pid: ProcessId) {

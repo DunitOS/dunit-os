@@ -221,7 +221,12 @@ fn check_group_cancel() -> Result<(), ProcessError> {
         Ok((process.take_fd_resources(), process.take_vm_resources()))
     })?;
     fds.release();
+    // A stale registration may remain after its task was already readied.
+    WAIT_QUEUE.lock().push(WaitEntry { entity: tid_returned, key: WaitKey::Timer, deadline: None });
     cleanup_owned_threads(owner)?;
+    if wait_queue::wake_matching(&WAIT_QUEUE, |entry| entry.entity == tid_returned, 1, |_, _| {}) != 0 {
+        return Err(ProcessError::NotRunnable);
+    }
     drop(vm);
     drop(owner_lease);
     finalization::publish(owner_exit)?;
