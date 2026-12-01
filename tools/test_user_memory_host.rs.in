@@ -86,6 +86,13 @@ mod syscall {
         let before = copy_buffer_from_user(tail,1).unwrap();
         assert_eq!(copy_buffer_to_user(tail,&[0xff,0xaa]),Err(EFAULT));
         assert_eq!(copy_buffer_from_user(tail,1),Ok(before));
+        let head = copy_buffer_from_user(ptr,1).unwrap();
+        assert_eq!(with_mappings([(ptr as u64,1,true),(tail as u64,2,true)], |[first, second]| {
+            first.copy_from(&[0xff]);
+            second.copy_from(&[0xaa,0xbb]);
+            Ok(())
+        }),Err(EFAULT));
+        assert_eq!(copy_buffer_from_user(ptr,1),Ok(head));
         space.lock().flags=PageFlags(3);assert_eq!(copy_buffer_to_user(ptr,b"x"),Err(EFAULT));assert!(copy_buffer_from_user(ptr,1).is_ok());
         space.lock().flags=PageFlags(7|8);assert!(!with_mapping(ptr as u64,1,false,|mapping|Ok(mapping.executable())).unwrap());
         space.lock().flags=PageFlags(7);assert!(with_mapping(ptr as u64,1,false,|mapping|Ok(mapping.executable())).unwrap());

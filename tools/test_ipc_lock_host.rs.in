@@ -9,6 +9,7 @@ mod process {
     use std::sync::atomic::{AtomicUsize,Ordering};
     #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]pub struct ProcessId(pub u64);
     #[derive(Clone,Copy)]pub enum ProcessState {Ready,Dead,Reaped}
+    #[derive(Clone,Copy)]pub enum FdTarget {Vfs(u32),Pipe{id:u64,write:bool},Other}
     pub struct Process {pub pid:ProcessId,pub state:ProcessState}
     pub fn process_exists(pid:ProcessId)->bool {pid.0>0 && pid.0<=100}
     pub fn with_process_mut<R>(pid:ProcessId,write:impl for<'a> FnOnce(&'a mut Process)->Result<R,()>)->Result<R,()> {
@@ -20,7 +21,15 @@ mod process {
         let _snapshot=crate::ipc::ipc_stats(); // must reenter after IPC guard ends
         WAKES.fetch_add(1,Ordering::SeqCst);
     }
+    pub fn wake_pipe_waiters(_:u64) {unreachable!("no pipe attachment in this fixture")}
 }
+mod pty {pub struct Endpoint;}
+mod pipe {pub fn release(_:u64,_:bool)->bool {unreachable!("no pipe attachment in this fixture")}}
+mod fs {pub mod vfs {
+    pub struct Vfs;
+    pub fn get_vfs()->Option<Vfs> {unreachable!("no VFS attachment in this fixture")}
+    impl Vfs {pub fn close(&mut self,_:u32)->Result<(),()> {unreachable!()}}
+}}
 mod memory {
     pub fn serial_write(_: &str) {}
     pub mod pmm {
@@ -65,7 +74,7 @@ fn main() {
     send_attached(ProcessId(1),&mut target,b"first",7).unwrap();send_attached(ProcessId(2),&mut target,b"second",8).unwrap();
     assert_eq!(recv_bytes(ProcessId(100),&mut [0;32]),Err(IpcError::AttachmentRequired));
     let first=peek_attached(ProcessId(100)).unwrap();consume_attached(ProcessId(100),&first).unwrap();
-    assert_eq!(consume_attached(ProcessId(100),&first),Err(IpcError::NoMessage));
+    assert_eq!(commit_attached(ProcessId(100),&first,||panic!("published a stale packet")),Err(IpcError::NoMessage));
     let second=peek_attached(ProcessId(100)).unwrap();assert_eq!(second.attachment,8);assert_eq!(&second.data[..second.len],b"second");
     consume_attached(ProcessId(100),&second).unwrap();
     for _ in 0..MAX_QUEUE_MESSAGES {send_bytes(ProcessId(1),ProcessId(100),b"x").unwrap();}

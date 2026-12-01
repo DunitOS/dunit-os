@@ -385,6 +385,10 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   armed identity. A concurrent close/reuse can no longer redirect either
   WaitSet probe to the replacement descriptor. Host tests count one lookup
   per resumed interest. Native WaitSet and musl epoll passed on 4-vCPU KVM.
+- [x] Commit capability receive under the address-space pin and the verified
+  IPC head, so a second consumer or a revoked output cannot cause stale or
+  partial publication. Host tests cover both failures and the native file
+  capability suite passed on 4-vCPU KVM.
 
 Remaining gates, in order:
 

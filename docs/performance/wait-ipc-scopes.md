@@ -10,9 +10,11 @@ storage outside the task scope.
 
 Attached IPC send copies up to 256 payload bytes before entering the capability
 and publication transaction. Failed publication rolls back the inserted handle.
-Wake notification and payload retirement run after the transaction. Receive
-keeps its preflight, copy and consume atomic for up to 264 output bytes. Poll
-also retains atomic output mapping and copy for up to 8 KiB.
+Wake notification and payload retirement run after the transaction. Capability
+receive preflights all destinations together under one address-space pin, then
+copies and consumes only while the IPC lock still identifies the same head.
+This caps the copy to 264 bytes and prevents a stale receiver from changing
+output. Poll retains atomic output mapping and copy for up to 8 KiB.
 
 The host regression harness compiles the actual syscall source against test
 fixtures and checks guard placement, notification races, descriptor reuse,

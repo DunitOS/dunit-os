@@ -104,11 +104,6 @@ pub(super) fn receive(message: u64, len: u64, sender: u64, handle: u64) -> i64 {
     if len == 0 || len > crate::ipc::MAX_MESSAGE_SIZE as u64 {
         return EMSGSIZE;
     }
-    // Keep all destination preflights, copyouts and FIFO consumption together.
-    // Splitting these would let a sibling invalidate a later output after an
-    // earlier output was written. This bounded transaction copies <=264 bytes;
-    // each copyout still pins and validates its entire mapping before writing.
-    let _irq = crate::sync::InterruptGuard::new();
     for (pointer, size) in [(message, len as usize), (sender, 4), (handle, 4)] {
         if let Err(e) = validate_user_mapping(pointer, size, true) {
             return e;
@@ -133,19 +128,20 @@ pub(super) fn receive(message: u64, len: u64, sender: u64, handle: u64) -> i64 {
     if !packet.fd_attachments.is_empty() {
         return EOPNOTSUPP;
     }
-    for (pointer, data) in [
-        (message, &packet.data[..packet.len]),
-        (sender, &(packet.sender.0 as u32).to_le_bytes()),
-        (handle, &packet.attachment.to_le_bytes()),
-    ] {
-        if let Err(e) = copy_buffer_to_user(pointer as *mut u8, data) {
-            return e;
-        }
-    }
-    match crate::ipc::consume_attached(pid, &packet) {
-        Ok(()) => packet.len as i64,
-        Err(e) => ipc_error_to_errno(e),
-    }
+    // Hold the address-space pin across all <=264 bytes and commit under the
+    // queue lock. A sibling can neither revoke a destination during copyout
+    // nor publish the same head after another receiver has consumed it.
+    user_memory::with_mappings(
+        [(message, packet.len, true), (sender, 4, true), (handle, 4, true)],
+        |[message, sender, handle]| {
+            crate::ipc::commit_attached(pid, &packet, || {
+                message.copy_from(&packet.data[..packet.len]);
+                sender.copy_from(&(packet.sender.0 as u32).to_le_bytes());
+                handle.copy_from(&packet.attachment.to_le_bytes());
+            }).map_err(ipc_error_to_errno)?;
+            Ok(packet.len as i64)
+        },
+    ).unwrap_or_else(|error| error)
 }
 
 const MAX_TRANSFER_FDS: usize = 8;

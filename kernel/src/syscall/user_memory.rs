@@ -88,6 +88,7 @@ pub(crate) fn copy_buffer_to_user(ptr: *mut u8, data: &[u8]) -> Result<(), i64> 
 
 use crate::memory::vmm::{AddressSpace, PageFlags, VirtualAddress};
 use core::marker::PhantomData;
+#[derive(Clone, Copy)]
 enum Backing<'a> {
     User(&'a AddressSpace),
     #[cfg(feature = "boot-smoke-tests")]
@@ -151,7 +152,7 @@ impl UserMapping<'_> {
             unsafe { core::ptr::copy_nonoverlapping(self.ptr as *const u8, out.as_mut_ptr(), self.len) }
         }
     }
-    fn copy_from(&self, data: &[u8]) {
+    pub(super) fn copy_from(&self, data: &[u8]) {
         assert!(self.writable && data.len() == self.len);
         if self.len != 0 {
             unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), self.ptr as *mut u8, self.len) }
@@ -190,59 +191,58 @@ pub(super) fn with_mapping<R>(
     writable: bool,
     op: impl for<'a> FnOnce(UserMapping<'a>) -> Result<R, i64>,
 ) -> Result<R, i64> {
-    if len == 0 {
-        return op(UserMapping {
-            ptr,
-            len,
-            writable,
-            backing: Backing::Empty,
-            _cpu_bound: PhantomData,
-        });
+    with_mappings([(ptr, len, writable)], |[mapping]| op(mapping))
+}
+
+fn validated_mappings<'a, const N: usize>(
+    ranges: [(u64, usize, bool); N],
+    backing: Backing<'a>,
+) -> Result<[UserMapping<'a>; N], i64> {
+    let mappings = ranges.map(|(ptr, len, writable)| UserMapping {
+        ptr,
+        len,
+        writable,
+        backing,
+        _cpu_bound: PhantomData,
+    });
+    for mapping in &mappings {
+        mapping.validate()?;
     }
-    if !is_valid_user_pointer(ptr, len) {
+    Ok(mappings)
+}
+
+/// Pin and preflight every range before the callback writes any of them.
+/// The callback may only acquire locks ordered after the mapping lock.
+pub(super) fn with_mappings<R, const N: usize>(
+    ranges: [(u64, usize, bool); N],
+    op: impl for<'a> FnOnce([UserMapping<'a>; N]) -> Result<R, i64>,
+) -> Result<R, i64> {
+    if ranges.iter().all(|&(_, len, _)| len == 0) {
+        return op(validated_mappings(ranges, Backing::Empty)?);
+    }
+    if ranges.iter().any(|&(ptr, len, _)| len != 0 && !is_valid_user_pointer(ptr, len)) {
         return Err(EFAULT);
     }
     if let Some(space) = crate::process::active_address_space_pin() {
         let guard = space.lock();
-        let view = UserMapping {
-            ptr,
-            len,
-            writable,
-            backing: Backing::User(&guard),
-            _cpu_bound: PhantomData,
-        };
-        if view.validate().is_ok() {
-            return op(view);
+        if let Ok(mappings) = validated_mappings(ranges, Backing::User(&guard)) {
+            return op(mappings);
         }
         drop(guard);
-        if crate::process::ensure_current_lazy_pages(ptr, len, writable) {
-            let guard = space.lock();
-            let retry_view = UserMapping {
-                ptr,
-                len,
-                writable,
-                backing: Backing::User(&guard),
-                _cpu_bound: PhantomData,
-            };
-            retry_view.validate()?;
-            return op(retry_view);
+        for (ptr, len, writable) in ranges {
+            if len != 0 && !crate::process::ensure_current_lazy_pages(ptr, len, writable) {
+                return Err(EFAULT);
+            }
         }
-        Err(EFAULT)
+        let guard = space.lock();
+        op(validated_mappings(ranges, Backing::User(&guard))?)
     } else {
         // Only the early ring-3 bootstrap tests use user pages in the permanent
         // kernel root without a dispatched Process. No production fallback.
         #[cfg(feature = "boot-smoke-tests")]
         {
             let irq = crate::sync::InterruptGuard::new();
-            let view = UserMapping {
-                ptr,
-                len,
-                writable,
-                backing: Backing::Bootstrap { _irq: &irq },
-                _cpu_bound: PhantomData,
-            };
-            view.validate()?;
-            op(view)
+            op(validated_mappings(ranges, Backing::Bootstrap { _irq: &irq })?)
         }
         #[cfg(not(feature = "boot-smoke-tests"))]
         {

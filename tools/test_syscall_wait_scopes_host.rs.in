@@ -42,6 +42,7 @@ static FD_LOOKUPS:AtomicUsize=AtomicUsize::new(0);
 static BAD_OUTPUT:AtomicU64=AtomicU64::new(0);
 static COPY_WRITES:AtomicUsize=AtomicUsize::new(0);
 static SEND_FAIL:AtomicBool=AtomicBool::new(false);
+static STALE_PACKET:AtomicBool=AtomicBool::new(false);
 static CONSUMED:AtomicUsize=AtomicUsize::new(0);
 static CLOSED:AtomicUsize=AtomicUsize::new(0);
 static WAKES:AtomicUsize=AtomicUsize::new(0);
@@ -93,8 +94,14 @@ mod ipc {
         assert!(irq()>0);assert_eq!(u32::from_le_bytes(b[..4].try_into().unwrap()),h);
         if SEND_FAIL.load(Ordering::SeqCst) {Err(-11)} else {Ok(())}
     }
-    pub fn peek_attached(_:process::ProcessId)->Result<Message,i64> {assert!(irq()>0);Ok(Message{data:[5;256],len:256,sender:process::ProcessId(3),attachment:9,fd_attachments:Vec::new()})}
-    pub fn consume_attached(_:process::ProcessId,_:&Message)->Result<(),i64> {assert!(irq()>0);CONSUMED.fetch_add(1,Ordering::SeqCst);Ok(())}
+    pub fn peek_attached(_:process::ProcessId)->Result<Message,i64> {Ok(Message{data:[5;256],len:256,sender:process::ProcessId(3),attachment:9,fd_attachments:Vec::new()})}
+    pub fn commit_attached(_:process::ProcessId,_:&Message,publish:impl FnOnce())->Result<(),i64> {
+        assert!(irq()>0,"receive commit requires a mapping pin");
+        if STALE_PACKET.load(Ordering::SeqCst) {return Err(-11)}
+        publish();
+        CONSUMED.fetch_add(1,Ordering::SeqCst);
+        Ok(())
+    }
     pub struct Manager;
     impl Manager {pub fn has_messages(&self,_:process::ProcessId)->bool {false}}
     pub fn get_ipc_manager()->Option<Manager> {Some(Manager)}
@@ -116,6 +123,26 @@ mod syscall {
         COPY_WRITES.fetch_add(1,Ordering::SeqCst);
         if irq()>0 {OUTPUT_BYTES_UNDER_IRQ.fetch_add(b.len(),Ordering::SeqCst);}
         unsafe{std::ptr::copy_nonoverlapping(b.as_ptr(),p,b.len())};Ok(())
+    }
+    mod user_memory {
+        use super::*;
+        pub struct Mapping(u64,usize);
+        impl Mapping {
+            pub fn copy_from(&self,data:&[u8]) {
+                assert_eq!(self.1,data.len());
+                copy_buffer_to_user(self.0 as *mut u8,data).unwrap();
+            }
+        }
+        pub fn with_mappings<T,const N:usize>(
+            ranges:[(u64,usize,bool);N],op:impl FnOnce([Mapping;N])->Result<T,i64>,
+        )->Result<T,i64> {
+            assert_eq!(irq(),0,"lazy mapping resolution under outer IRQ guard");
+            let _pin=sync::InterruptGuard::new();
+            for (ptr,len,writable) in ranges {
+                validate_user_mapping(ptr,len,writable)?;
+            }
+            op(ranges.map(|(ptr,len,_)|Mapping(ptr,len)))
+        }
     }
     pub mod native_fd {
         use super::*;const POLL_READ:u16=1;const POLL_WRITE:u16=2;
@@ -186,6 +213,11 @@ mod syscall {
         assert_eq!(attached_ipc::receive(message.as_mut_ptr() as u64,256,&mut sender as *mut u32 as u64,&mut handle as *mut u32 as u64),EFAULT);
         assert_eq!(COPY_WRITES.load(Ordering::SeqCst),writes);assert_eq!(CONSUMED.load(Ordering::SeqCst),0);assert_eq!(message,[0xaa;256]);
         BAD_OUTPUT.store(0,Ordering::SeqCst);
+        STALE_PACKET.store(true,Ordering::SeqCst);
+        assert_eq!(attached_ipc::receive(message.as_mut_ptr() as u64,256,&mut sender as *mut u32 as u64,&mut handle as *mut u32 as u64),-11);
+        assert_eq!(COPY_WRITES.load(Ordering::SeqCst),writes);
+        assert_eq!(CONSUMED.load(Ordering::SeqCst),0);
+        STALE_PACKET.store(false,Ordering::SeqCst);
         assert_eq!(attached_ipc::receive(message.as_mut_ptr() as u64,256,&mut sender as *mut u32 as u64,&mut handle as *mut u32 as u64),256);
         assert_eq!(sender,3);assert_eq!(handle,9);assert_eq!(CONSUMED.load(Ordering::SeqCst),1);
         assert_eq!(OUTPUT_BYTES_UNDER_IRQ.load(Ordering::SeqCst),264);

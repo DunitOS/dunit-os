@@ -428,6 +428,16 @@ pub fn peek_attached(pid: ProcessId) -> Result<Message, IpcError> {
         .ok_or(IpcError::NoMessage)
 }
 pub fn consume_attached(pid: ProcessId, packet: &Message) -> Result<(), IpcError> {
+    commit_attached(pid, packet, || {})
+}
+
+/// Publish prevalidated output only for the same packet still at the head.
+/// The publisher may not acquire a lock or allocate while the queue is held.
+pub(crate) fn commit_attached(
+    pid: ProcessId,
+    packet: &Message,
+    publish: impl FnOnce(),
+) -> Result<(), IpcError> {
     let mut manager = get_ipc_manager().ok_or(IpcError::Unavailable)?;
     let queue = manager
         .message_queues
@@ -439,7 +449,10 @@ pub fn consume_attached(pid: ProcessId, packet: &Message) -> Result<(), IpcError
     {
         return Err(IpcError::NoMessage);
     }
-    queue.pop_front();
+    publish();
+    let retired = queue.pop_front();
+    drop(manager);
+    drop(retired);
     Ok(())
 }
 
