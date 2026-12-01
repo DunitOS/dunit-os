@@ -24,5 +24,5 @@ class UserMemory(unittest.TestCase):
     def test_borrowed_user_view_cannot_escape(self):
         result=self.compile('let _=with_mapping(ptr as u64,4,false,|mapping|Ok(mapping));');self.assertNotEqual(result.returncode,0);self.assertIn('lifetime',result.stderr)
     def test_user_view_cannot_migrate(self):
-        result=self.compile('let _=with_mapping(ptr as u64,4,false,|mapping| {std::thread::spawn(move||mapping.read_byte(0));Ok(())});');self.assertNotEqual(result.returncode,0);self.assertIn('cannot be sent between threads',result.stderr)
+        result=self.compile('let _=with_mapping(ptr as u64,4,false,|mapping| {std::thread::spawn(move||mapping.copy_into(&mut [0;4]));Ok(())});');self.assertNotEqual(result.returncode,0);self.assertIn('cannot be sent between threads',result.stderr)
 if __name__=='__main__':unittest.main()

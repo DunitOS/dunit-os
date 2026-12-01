@@ -50,6 +50,7 @@ mod process {
     pub static PINS:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
     pub static FAULT:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
     pub static SELECTED:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(true);
+    pub fn ensure_current_lazy_pages(_:u64,_:usize,_:bool)->bool { false }
     pub fn active_address_space_pin()->Option<Arc<IrqSafeSpinLock<AddressSpace>>> {
         use std::sync::atomic::Ordering;
         assert_eq!(crate::sync::HELD.with(|n|n.get()),0);
@@ -66,7 +67,7 @@ mod process {
 }
 mod syscall {
     use alloc::{vec::Vec,string::String};
-    const EFAULT:i64=-14;const EINVAL:i64=-22;const ENAMETOOLONG:i64=-36;const MAX_USER_COPY:usize=65536;
+    const EFAULT:i64=-14;const EINVAL:i64=-22;const ENOMEM:i64=-12;const ENAMETOOLONG:i64=-36;const MAX_USER_COPY:usize=65536;
     macro_rules! syscall_log {($($arg:tt)*)=>{()};}
     fn is_valid_user_pointer(ptr:u64,size:usize)->bool {size==0 || (ptr>=4096 && ptr.checked_add(size as u64).is_some_and(|end|end<=0x800000000000))}
     fn validate_user_range(ptr:u64,size:usize)->Result<(),i64> {if size>MAX_USER_COPY {Err(EINVAL)} else if !is_valid_user_pointer(ptr,size) {Err(EFAULT)} else {Ok(())}}
@@ -81,6 +82,10 @@ mod syscall {
         assert_eq!(copy_string_from_user_len(ptr,33,32),Err(ENAMETOOLONG));
         copy_buffer_to_user(unsafe{ptr.add(5)},&[0]).unwrap();assert_eq!(copy_string_from_user_len(ptr,6,32),Err(EINVAL));
         assert_eq!(validate_user_pages(ptr as u64+65536,1,false),Err(EFAULT));
+        let tail = unsafe {ptr.add(MAX_USER_COPY-1)};
+        let before = copy_buffer_from_user(tail,1).unwrap();
+        assert_eq!(copy_buffer_to_user(tail,&[0xff,0xaa]),Err(EFAULT));
+        assert_eq!(copy_buffer_from_user(tail,1),Ok(before));
         space.lock().flags=PageFlags(3);assert_eq!(copy_buffer_to_user(ptr,b"x"),Err(EFAULT));assert!(copy_buffer_from_user(ptr,1).is_ok());
         space.lock().flags=PageFlags(7|8);assert!(!with_mapping(ptr as u64,1,false,|mapping|Ok(mapping.executable())).unwrap());
         space.lock().flags=PageFlags(7);assert!(with_mapping(ptr as u64,1,false,|mapping|Ok(mapping.executable())).unwrap());
@@ -131,7 +136,7 @@ mod syscall {
         let snapshot=with_mapping(ptr as u64+4090,32,false,|mapping| {
             entered.store(true,Ordering::Release);while !attempted.load(Ordering::Acquire) {std::thread::yield_now();}
             assert!(!unmapped.load(Ordering::Acquire));
-            Ok(core::array::from_fn::<_,32,_>(|i|mapping.read_byte(i)))
+            let mut data=[0;32];mapping.copy_into(&mut data);Ok(data)
         }).unwrap();writer.join().unwrap();assert!(unmapped.load(Ordering::Acquire));
         assert_eq!(snapshot,core::array::from_fn::<_,32,_>(|i|((4090+i)%253) as u8));
         assert_eq!(copy_buffer_from_user(ptr,1),Err(EFAULT));

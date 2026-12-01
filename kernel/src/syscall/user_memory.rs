@@ -66,9 +66,7 @@ pub(crate) fn copy_buffer_from_user(ptr: *const u8, len: usize) -> Result<Vec<u8
         let address = ptr as u64 + offset as u64;
         let count = (4096 - (address as usize & 4095)).min(len - offset);
         with_mapping(address, count, false, |mapping| {
-            for index in 0..count {
-                out[offset + index] = mapping.read_byte(index);
-            }
+            mapping.copy_into(&mut out[offset..offset + count]);
             Ok(())
         })?;
         offset += count;
@@ -83,10 +81,7 @@ pub(crate) fn copy_buffer_to_user(ptr: *mut u8, data: &[u8]) -> Result<(), i64> 
 
     validate_user_range(ptr as u64, data.len())?;
     with_mapping(ptr as u64, data.len(), true, |mapping| {
-        for (offset, byte) in data.iter().enumerate() {
-            mapping.write_byte(offset, *byte);
-        }
-
+        mapping.copy_from(data);
         Ok(())
     })
 }
@@ -149,9 +144,18 @@ impl UserMapping<'_> {
                 .map(|flags| !flags.contains(PageFlags::NO_EXECUTE))
                 .unwrap_or(false)
     }
-    pub(super) fn read_byte(&self, offset: usize) -> u8 {
-        assert!(offset < self.len);
-        unsafe { core::ptr::read_volatile((self.ptr as *const u8).add(offset)) }
+    pub(super) fn copy_into(&self, out: &mut [u8]) {
+        assert_eq!(out.len(), self.len);
+        if self.len != 0 {
+            // The caller owns the kernel buffer; the guard pins ordinary user RAM.
+            unsafe { core::ptr::copy_nonoverlapping(self.ptr as *const u8, out.as_mut_ptr(), self.len) }
+        }
+    }
+    fn copy_from(&self, data: &[u8]) {
+        assert!(self.writable && data.len() == self.len);
+        if self.len != 0 {
+            unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), self.ptr as *mut u8, self.len) }
+        }
     }
     pub(super) fn write_byte(&self, offset: usize, value: u8) {
         assert!(self.writable && offset < self.len);

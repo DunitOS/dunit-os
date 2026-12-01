@@ -361,6 +361,9 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
 - [x] Detach group members one at a time without growing a retirement vector
   under the registry lock. Remove detached members' wait registrations
   directly and exercise the stale-registration case in the execution probe.
+- [x] Use bulk RAM copies in the validated user-copy scopes. Input remains
+  page-bounded and output completes full-range preflight before the first
+  write. Host coverage checks zero writes when the tail page is inaccessible.
 
 Remaining gates, in order:
 

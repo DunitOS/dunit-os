@@ -20,7 +20,9 @@ free the backing before chunk two, validate EFAULT without another dereference,
 and cover UTF-8 spanning a page, early NUL with a later mapping fault, invalid
 UTF-8, existing copyout permissions and nonescaping/non-Send views.
 
-Copyout remains unchanged, preserving its full-range validation before writes.
+Copyout validates and pins the full range before writes. The host test rejects
+an unmapped tail and checks that the accessible prefix stays untouched. The
+copy helpers use a bulk transfer inside each validated scope.
 The helper's change does not bound heap allocator critical sections, callers'
 outer InterruptGuard scopes or arbitrary other with_mapping users. Native fd
 poll, wait-set and attached-IPC callers retain outer guards. No universal elapsed
