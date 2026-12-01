@@ -1,0 +1,21 @@
+[meta]
+schema_version = 2
+[startup]
+entries = ["sdk_raster_fixture"]
+self_test = false
+[widgets]
+enabled = false
+[notifications]
+enabled = false
+[effects]
+anim = false
+blur = false
+[diagnostics]
+performance = true
+[rules.raster]
+app = "sdk_raster_fixture"
+x = 100
+y = 100
+width = 1024
+height = 576
+floating = true

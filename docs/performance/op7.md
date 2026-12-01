@@ -53,3 +53,36 @@ native 4-vCPU KVM fixture reached the compositor's ARGB span path. The backdrop
 fixture matched all four framebuffer goldens and the retained-canvas damage
 checks. The native userspace target includes SSE2 and the HAL preserves its
 state through FXSAVE/FXRSTOR. AVX remains gated on XSAVE state management.
+
+## Fixed game and native raster workers
+
+The SDK fixture advances sixteen bouncing spheres and traces a 1024×576
+orthographic scene with depth testing and shading. Each frame uses one
+immutable scene snapshot. The serial path and the main thread plus one
+persistent SDK worker use identical raster code. A single condition-variable
+slot hands off the lower rows. Both paths reuse their private pixel buffers.
+Small regions use the serial path. Per-pixel depth order stays local to each
+ray, so these bands require no cross-band samples. The UI thread owns the
+window and publishes a frame after both bands are complete.
+
+Reproduce with `python3 tools/test_sdk_gui_fixture.py raster --accel kvm --cpus 4 --run-dir build/op7/raster-4`.
+Use `--reuse-image --cpus 1 --run-dir build/op7/raster-1` for the paired UP run.
+The same DWM ISO booted in q35/KVM with 512 MiB and a 1920×1080 software
+compositor. All five measured trials in each mode completed sixteen frames
+after warmup, with the same pixel checksum `3693560208944190779` from all
+sixteen frames. The fixture also checks byte-for-byte parity before timing,
+the small-region path, the successful FrameDone count and worker join.
+
+| vCPUs | Raster lanes | Simulation (ms) | Raster (ms) | Publication (ms) | FrameDone within publication (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 0.117 | 208.728 | 89.146 | 12.235 |
+| 1 | 2 | 0.117 | 209.485 | 97.050 | 14.728 |
+| 4 | 1 | 0.157 | 210.404 | 88.155 | 75.180 |
+| 4 | 2 | 0.145 | 108.999 | 195.258 | 182.890 |
+
+These are medians for sixteen frames. Raster includes worker synchronization.
+Publication includes buffer copy, IPC and FrameDone. Separate compositor
+intervals record compose and present time. The 4-vCPU two-lane raster stage
+was 1.93× faster. Total simulation, raster and publication stayed near 300 ms
+because the compositor's frame cadence bounded this scene. The UP run showed
+no benefit from worker coordination.

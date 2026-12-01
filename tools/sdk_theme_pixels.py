@@ -12,7 +12,7 @@ def rgb_hash(data):
     return value
 
 
-def verify(root: Path, fixture="theme"):
+def verify(root: Path, fixture="theme", serial_path: Path | None = None):
     marker, states = {
         "theme": ("SDKTHEME", ("dark", "light", "restored")),
         "effects": ("SDKEFFECTS", ("dark", "narrow", "light", "restored")),
@@ -21,7 +21,7 @@ def verify(root: Path, fixture="theme"):
     }[fixture]
     labels = set(states)
     pattern = "|".join(states)
-    serial = (root / 'build/qemu-serial.full.log').read_text(errors='replace')
+    serial = (serial_path or root / 'build/qemu-serial.full.log').read_text(errors='replace')
     expected = dict(re.findall(rf'\[{marker}\] ({pattern}) hash=([0-9a-f]{{16}})', serial))
     if set(expected) != labels:
         raise RuntimeError('Theme fixture did not report all native pixel hashes')

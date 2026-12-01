@@ -342,10 +342,12 @@ Public protocol changes require an approved contract first.
 - [ ] Compare release/LTO/codegen speed, size and reproducibility within image/ESP limits.
 - [x] Add checked SIMD/blits with scalar fallback; AVX requires CPUID/OSXSAVE and
   scheduler extended-state preservation first. The verified compositor path uses SSE2.
-- [ ] After OP4 and SDK thread/sync ownership, use bounded workers for independent
+- [x] After OP4 and SDK thread/sync ownership, use bounded workers for independent
   jobs/tiles. UI state/inbox/publication retain one owner; use immutable snapshots,
   correct dirty regions/blur halos and blending order.
-- [ ] Separate game simulation/rasterization cost from compositor cost.
+  [Native SDK raster workers](docs/performance/op7.md#fixed-game-and-native-raster-workers).
+- [x] Separate game simulation/rasterization cost from compositor cost.
+  [Fixed-scene measurements](docs/performance/op7.md#fixed-game-and-native-raster-workers).
 
 Acceptance: scalar/optimized and serial/parallel paths agree on pixels, memory
 stays bounded and fixed scenes improve. Keep small jobs serial when coordination

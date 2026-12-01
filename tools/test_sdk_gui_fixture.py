@@ -16,7 +16,7 @@ from dunit_manifest import installed_manifest
 def main(fixture=None):
     parser = argparse.ArgumentParser(description=__doc__)
     if fixture is None:
-        parser.add_argument('fixture', choices=('resize', 'canvas', 'component', 'theme', 'effects', 'backdrop', 'motion', 'buttons', 'checks', 'input', 'multiline', 'scroll', 'scroll_xy', 'autoscroll', 'slider', 'spinbox', 'vertical_slider', 'progress', 'menus', 'workspace', 'list', 'tree', 'collections', 'lifecycle', 'latency', 'scheduler_latency', 'console', 'modifiers', 'transfer', 'matrix', 'clipboard', 'shellprobe', 'threads'))
+        parser.add_argument('fixture', choices=('resize', 'canvas', 'component', 'theme', 'effects', 'backdrop', 'motion', 'buttons', 'checks', 'input', 'multiline', 'scroll', 'scroll_xy', 'autoscroll', 'slider', 'spinbox', 'vertical_slider', 'progress', 'menus', 'workspace', 'list', 'tree', 'collections', 'lifecycle', 'latency', 'scheduler_latency', 'raster', 'console', 'modifiers', 'transfer', 'matrix', 'clipboard', 'shellprobe', 'threads'))
     parser.add_argument('--accel', choices=('auto', 'kvm', 'tcg'), default='tcg')
     parser.add_argument("--markers-file", type=Path)
     parser.add_argument("--run-dir", type=Path)
@@ -71,6 +71,7 @@ def main(fixture=None):
     for argument in args.qemu_arg:
         command.append(f"--qemu-arg={argument}")
     if args.run_dir:
+        args.run_dir = args.run_dir.resolve()
         args.run_dir.mkdir(parents=True, exist_ok=True)
         command += [
             "--workdir",
@@ -180,8 +181,9 @@ def main(fixture=None):
             command[command.index('--timeout')+1]='1800'
             command[command.index('--cmd-timeout')+1]='1500'
         status = subprocess.run(command, cwd=ROOT).returncode
+        run_dir = args.run_dir or ROOT / "build"
         if not status and fixture == 'component':
-            serial = (ROOT / 'build/qemu-serial.full.log').read_text(errors='replace')
+            serial = (run_dir / 'qemu-serial.full.log').read_text(errors='replace')
             frames = re.findall(
                 r'\[DAMAGE\] partial composed=(\d+) presented=(\d+) texture=(\d+) screen=(\d+)',
                 serial)
@@ -194,12 +196,14 @@ def main(fixture=None):
                 status=1
         if not status and fixture == 'shellprobe':
             from sdk_shellprobe_report import verify
-            verify((ROOT/'build/qemu-serial.full.log').read_text(errors='replace'))
+            verify((run_dir / 'qemu-serial.full.log').read_text(errors='replace'))
         if status:
-            print((ROOT / 'build/qemu-serial.log').read_text(errors='replace')[-16000:])
+            serial = run_dir / 'qemu-serial.log'
+            if serial.is_file():
+                print(serial.read_text(errors='replace')[-16000:])
         if not status and fixture in ('theme', 'effects', 'backdrop', 'motion'):
             from sdk_theme_pixels import verify
-            verify(ROOT, fixture)
+            verify(ROOT, fixture, run_dir / 'qemu-serial.full.log')
         return status
 
 
