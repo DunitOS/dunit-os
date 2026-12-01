@@ -164,8 +164,12 @@ struct AhciDisk {
     port: usize,
     failed: bool,
     capacity_sectors: u64,
+    dma: Option<AhciDma>,
+}
+
+struct AhciDma {
     command_list: DmaPage,
-    _received_fis: DmaPage,
+    received_fis: DmaPage,
     command_table: DmaPage,
     data: [DmaPage; DATA_PAGES],
 }
@@ -384,10 +388,7 @@ fn setup_disk(port: usize, port_number: u8, supports_64bit: bool) -> Result<Ahci
         port,
         failed: false,
         capacity_sectors: 0,
-        command_list,
-        _received_fis: received_fis,
-        command_table,
-        data,
+        dma: Some(AhciDma { command_list, received_fis, command_table, data }),
     };
     if signature != SATA_SIG_ATA {
         retire_disk(disk);
@@ -400,17 +401,26 @@ fn setup_disk(port: usize, port_number: u8, supports_64bit: bool) -> Result<Ahci
     Ok(disk)
 }
 
-fn retire_disk(disk: AhciDisk) {
-    if stop_port(disk.port).is_ok() {
-        free_dma_page(disk.command_list);
-        free_dma_page(disk._received_fis);
-        free_dma_page(disk.command_table);
-        free_dma_pages(disk.data);
-    } else {
-        // CR/FR still owns these addresses. Keep the pages allocated until
-        // reboot; returning them to PMM would let DMA corrupt another owner.
-        serial_write("[AHCI] port stop failed; DMA pages quarantined\r\n");
+fn retire_disk(mut disk: AhciDisk) {
+    retire_dma(&mut disk);
+}
+
+fn retire_dma(disk: &mut AhciDisk) {
+    if disk.dma.is_none() {
+        return;
     }
+    if stop_port(disk.port).is_err() {
+        serial_write("[AHCI] port stop failed; DMA pages quarantined\r\n");
+        return;
+    }
+    write_address(disk.port, PX_CLB, PX_CLBU, 0);
+    write_address(disk.port, PX_FB, PX_FBU, 0);
+    fence(Ordering::SeqCst);
+    let dma = disk.dma.take().unwrap();
+    free_dma_page(dma.command_list);
+    free_dma_page(dma.received_fis);
+    free_dma_page(dma.command_table);
+    free_dma_pages(dma.data);
 }
 
 fn stop_port(port: usize) -> Result<(), AhciError> {
@@ -428,7 +438,8 @@ fn stop_port(port: usize) -> Result<(), AhciError> {
 
 fn identify(disk: &mut AhciDisk) -> Result<(), AhciError> {
     issue_data(disk, ATA_CMD_IDENTIFY, 0, false, 0).map_err(|_| AhciError::IdentifyFailed)?;
-    let data = unsafe { core::slice::from_raw_parts(disk.data[0].virt as *const u8, SECTOR_SIZE) };
+    let dma = disk.dma.as_ref().expect("successful IDENTIFY retains DMA");
+    let data = unsafe { core::slice::from_raw_parts(dma.data[0].virt as *const u8, SECTOR_SIZE) };
     let word106 = identify_word(data, 106);
     if (word106 & (1 << 14)) != 0 && (word106 & (1 << 15)) == 0 && (word106 & (1 << 12)) != 0 {
         let logical_words =
@@ -491,7 +502,7 @@ unsafe fn transfer(
                 let bytes = (length - done).min(DATA_BUFFER_SIZE);
                 let count = (bytes / SECTOR_SIZE) as u16;
                 if write {
-                    copy_to_dma_pages(&disk.data, buffer.add(done), bytes);
+                    copy_to_dma_pages(&disk.dma.as_ref().unwrap().data, buffer.add(done), bytes);
                 }
                 if issue_data(
                     disk,
@@ -510,7 +521,7 @@ unsafe fn transfer(
                     break;
                 }
                 if !write {
-                    copy_from_dma_pages(&disk.data, buffer.add(done), bytes);
+                    copy_from_dma_pages(&disk.dma.as_ref().unwrap().data, buffer.add(done), bytes);
                 }
                 done += bytes;
             }
@@ -549,13 +560,14 @@ fn prepare_command(
     has_data: bool,
     sector_count: u16,
 ) {
+    let dma = disk.dma.as_ref().expect("online AHCI port owns DMA");
     unsafe {
-        core::ptr::write_bytes(disk.command_list.virt as *mut u8, 0, COMMAND_HEADER_SIZE);
-        core::ptr::write_bytes(disk.command_table.virt as *mut u8, 0, PAGE_SIZE);
+        core::ptr::write_bytes(dma.command_list.virt as *mut u8, 0, COMMAND_HEADER_SIZE);
+        core::ptr::write_bytes(dma.command_table.virt as *mut u8, 0, PAGE_SIZE);
     }
 
     let header_flags = 5u16 | if write { 1 << 6 } else { 0 };
-    mem_write16(disk.command_list.virt, 0, header_flags);
+    mem_write16(dma.command_list.virt, 0, header_flags);
     let data_bytes = if sector_count == 0 {
         SECTOR_SIZE
     } else {
@@ -566,10 +578,10 @@ fn prepare_command(
     } else {
         0
     };
-    mem_write16(disk.command_list.virt, 2, prdt_count as u16);
-    mem_write64(disk.command_list.virt, 8, disk.command_table.phys);
+    mem_write16(dma.command_list.virt, 2, prdt_count as u16);
+    mem_write64(dma.command_list.virt, 8, dma.command_table.phys);
 
-    let fis = disk.command_table.virt + COMMAND_TABLE_CFIS;
+    let fis = dma.command_table.virt + COMMAND_TABLE_CFIS;
     mem_write8(fis, 0, FIS_TYPE_REG_H2D);
     mem_write8(fis, 1, 1 << 7);
     mem_write8(fis, 2, command);
@@ -587,9 +599,9 @@ fn prepare_command(
 
     if has_data {
         for index in 0..prdt_count {
-            let prdt = disk.command_table.virt + COMMAND_TABLE_PRDT + index * 16;
+            let prdt = dma.command_table.virt + COMMAND_TABLE_PRDT + index * 16;
             let bytes = (data_bytes - index * PAGE_SIZE).min(PAGE_SIZE);
-            mem_write64(prdt, 0, disk.data[index].phys);
+            mem_write64(prdt, 0, dma.data[index].phys);
             mem_write32(prdt, 8, 0);
             mem_write32(prdt, 12, (bytes - 1) as u32);
         }
@@ -602,12 +614,10 @@ fn issue_slot(disk: &mut AhciDisk) -> Result<(), AhciError> {
     if let Err(error) = result {
         disk.failed = true;
         AHCI_LAST_ERROR.store(error.code(), Ordering::Release);
-        let _ = stop_port(disk.port);
-        // A failed command takes the disk offline even if stopping succeeds.
-        // Its command/data pages remain owned and cannot be reused by a retry.
         serial_write("[AHCI] disk offline after ");
         serial_write(error.as_str());
-        serial_write("; DMA retained\r\n");
+        serial_write("\r\n");
+        retire_dma(disk);
     }
     result
 }

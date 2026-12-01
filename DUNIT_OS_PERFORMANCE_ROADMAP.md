@@ -370,8 +370,11 @@ Remaining gates, in order:
 - [ ] Real remote CPL3/shared-VM/W^X fault, concurrent exit, migration and page-reclaim
   stress, with fault injection. Existing isolated AP probes and UP regressions
   do not replace this matrix.
-- [ ] Validate AHCI/VirtIO controller recovery and final DMA retirement on hardware.
-  Host completion faults cover quarantine; they do not prove recovery.
+- [x] Verify software-side AHCI/VirtIO recovery and final DMA retirement.
+  Host fault injection covers timeout, late completion, confirmed engine
+  stop/reset and quarantine when the controller cannot confirm quiescence.
+  QEMU runs install, rollback and filesystem verification on both controllers.
+  Physical-controller validation is tracked in OP9.
 
 Acceptance: no stale mappings, double frees, deadlocks or capability leaks.
 General AP userspace dispatch is prohibited until these gates pass.
@@ -484,6 +487,9 @@ persistence/reboot and memory-pressure regressions remain green.
 - [ ] Enable numeric thresholds only after stable-runner OP0 noise evidence.
 - [ ] Publish before/after latency/frame distributions/scaling/throughput,
   lock/IRQ-off hotspots, RSS and limitations.
+- [ ] Validate controller recovery and final DMA retirement on physical
+  AHCI/SATA and hardware-backed VirtIO. The OP3 software tests cover
+  emulated controllers and modeled completion/reset faults.
 - [ ] If software rendering remains the limit, propose GPU/virtio-gpu separately
   with a software fallback.
 

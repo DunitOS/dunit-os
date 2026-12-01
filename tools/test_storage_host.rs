@@ -304,10 +304,12 @@ mod ahci {
             port,
             failed: false,
             capacity_sectors: 1024,
-            command_list: alloc_dma_page(true).unwrap(),
-            _received_fis: alloc_dma_page(true).unwrap(),
-            command_table: alloc_dma_page(true).unwrap(),
-            data: alloc_dma_pages(true).unwrap(),
+            dma: Some(AhciDma {
+                command_list: alloc_dma_page(true).unwrap(),
+                received_fis: alloc_dma_page(true).unwrap(),
+                command_table: alloc_dma_page(true).unwrap(),
+                data: alloc_dma_pages(true).unwrap(),
+            }),
         }
     }
     fn modeled_port(delay: Option<usize>, task_error: bool) -> usize {
@@ -325,10 +327,11 @@ mod ahci {
         base
     }
     fn backing(disk: &AhciDisk) -> Vec<u8> {
+        let dma = disk.dma.as_ref().unwrap();
         let mut bytes = Vec::new();
-        for page in [disk.command_list, disk._received_fis, disk.command_table]
+        for page in [dma.command_list, dma.received_fis, dma.command_table]
             .iter()
-            .chain(&disk.data)
+            .chain(&dma.data)
         {
             bytes.extend_from_slice(unsafe {
                 core::slice::from_raw_parts(page.virt as *const u8, PAGE_SIZE)
@@ -356,7 +359,7 @@ mod ahci {
         let disk = DISKS.lock()[0].take().unwrap();
         assert!(!disk.failed);
         assert_eq!(
-            unsafe { core::slice::from_raw_parts(disk.data[0].virt as *const u8, 512) },
+            unsafe { core::slice::from_raw_parts(disk.dma.as_ref().unwrap().data[0].virt as *const u8, 512) },
             [0x55; 512]
         );
         assert!(crate::HARDWARE.lock().unwrap().freed.is_empty());
@@ -368,6 +371,7 @@ mod ahci {
         let _test = crate::TEST_LOCK.lock().unwrap();
         crate::reset();
         let port = modeled_port(None, false);
+        write32(port, PX_CMD, read32(port, PX_CMD) | PXCMD_CR);
         DISKS.lock()[0] = Some(disk(port));
         assert_eq!(transfer_write(0, 7, &[0x55; 512]), Err(BlockError::Io));
         assert_eq!(
@@ -432,6 +436,7 @@ mod ahci {
         let mut registers = [0u32; 32];
         let port = registers.as_mut_ptr() as usize;
         write32(port, PX_TFD, TFD_BSY);
+        write32(port, PX_CMD, PXCMD_CR);
         let mut disk = disk(port);
         assert_eq!(
             issue_data(&mut disk, ATA_CMD_WRITE_DMA_EXT, 0, true, 1),
@@ -439,7 +444,7 @@ mod ahci {
         );
         assert!(disk.failed);
         let table =
-            unsafe { core::slice::from_raw_parts(disk.command_table.virt as *const u8, PAGE_SIZE) }
+            unsafe { core::slice::from_raw_parts(disk.dma.as_ref().unwrap().command_table.virt as *const u8, PAGE_SIZE) }
                 .to_vec();
         write32(port, PX_TFD, 0); // delayed completion cannot re-enable the disk
         DISKS.lock()[0] = Some(disk);
@@ -447,11 +452,33 @@ mod ahci {
         let disks = DISKS.lock();
         let disk = disks[0].as_ref().unwrap();
         assert_eq!(table, unsafe {
-            core::slice::from_raw_parts(disk.command_table.virt as *const u8, PAGE_SIZE)
+            core::slice::from_raw_parts(disk.dma.as_ref().unwrap().command_table.virt as *const u8, PAGE_SIZE)
         });
         assert!(crate::HARDWARE.lock().unwrap().freed.is_empty());
         drop(disks);
         DISKS.lock()[0] = None;
+    }
+    #[test]
+    fn confirmed_stop_after_transfer_timeout_retires_dma_once() {
+        let _test = crate::TEST_LOCK.lock().unwrap();
+        crate::reset();
+        let port = modeled_port(None, false);
+        let device = disk(port);
+        let dma = device.dma.as_ref().unwrap();
+        write_address(port, PX_CLB, PX_CLBU, dma.command_list.phys);
+        write_address(port, PX_FB, PX_FBU, dma.received_fis.phys);
+        DISKS.lock()[0] = Some(device);
+        assert_eq!(transfer_write(0, 7, &[0x55; 512]), Err(BlockError::Io));
+        assert_eq!(read32(port, PX_CMD) & (PXCMD_ST | PXCMD_CR | PXCMD_FRE | PXCMD_FR), 0);
+        assert_eq!(read32(port, PX_CLB), 0);
+        assert_eq!(read32(port, PX_FB), 0);
+        assert!(DISKS.lock()[0].as_ref().unwrap().dma.is_none());
+        assert_eq!(transfer_write(0, 8, &[0xaa; 512]), Err(BlockError::Io));
+        retire_disk(DISKS.lock()[0].take().unwrap());
+        let h = crate::HARDWARE.lock().unwrap();
+        assert!(h.allocated.is_empty());
+        assert_eq!(h.freed.len(), DATA_PAGES + 3);
+        assert_eq!(h.ahci.as_ref().unwrap().issued, 1);
     }
     #[test]
     fn failed_stop_quarantines_all_dma_pages() {
