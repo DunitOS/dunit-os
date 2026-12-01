@@ -360,36 +360,37 @@ pub fn send_signal_to_process(target_pid: ProcessId, sig: i32, caller_pid: i32) 
     if !(0..=MAX_SIGNAL as i32).contains(&sig) {
         return Err(ProcessError::InvalidUserContext);
     }
-    let _irq = InterruptGuard::new();
-    let (owner_task, candidate_threads) = {
-        let table = process_table();
-        let Some(index) = process_record_index(&table, target_pid) else {
-            return Err(ProcessError::NoSuchProcess);
-        };
-        if table[index].owner.is_some()
-            || matches!(table[index].state, ProcessState::Dead | ProcessState::Reaped)
-        {
-            return Err(ProcessError::NoSuchProcess);
-        }
-        let Some(task) = table[index].process.clone() else {
-            return Err(ProcessError::NoSuchProcess);
-        };
-        let mut threads = alloc::vec::Vec::new();
-        threads.push((table[index].pid, task.clone(), table[index].state));
-        for record in table.iter() {
-            if record.owner == Some(target_pid)
-                && !matches!(record.state, ProcessState::Dead | ProcessState::Reaped)
-            {
-                if let Some(t) = record.process.clone() {
-                    threads.push((record.pid, t, record.state));
-                }
-            }
-        }
-        (task, threads)
+    let cancel_group = sig == SIGKILL && Some(target_pid) != current_pid();
+    let is_sibling = |record: &&ProcessRecord| {
+        record.owner == Some(target_pid)
+            && !matches!(record.state, ProcessState::Dead | ProcessState::Reaped)
     };
-    if sig == 0 {
-        return Ok(());
-    }
+    let mut candidates = alloc::vec::Vec::new();
+    let owner_task = loop {
+        let table = process_table();
+        let index = process_record_index(&table, target_pid).ok_or(ProcessError::NoSuchProcess)?;
+        let owner = &table[index];
+        if owner.owner.is_some() || matches!(owner.state, ProcessState::Dead | ProcessState::Reaped) {
+            return Err(ProcessError::NoSuchProcess);
+        }
+        let owner_task = owner.process.clone().ok_or(ProcessError::NoSuchProcess)?;
+        if sig == 0 {
+            return Ok(());
+        }
+        if cancel_group {
+            break owner_task;
+        }
+        // Allocation and destruction stay outside the metadata guard.
+        let count = table.iter().filter(is_sibling).count();
+        if candidates.capacity() < count {
+            drop(table);
+            drop(owner_task);
+            candidates.try_reserve_exact(count).map_err(|_| ProcessError::OutOfMemory)?;
+            continue;
+        }
+        candidates.extend(table.iter().filter(is_sibling).map(|record| record.pid));
+        break owner_task;
+    };
     let payload = SignalPayload {
         signo: sig,
         code: if sig == SIGKILL { SI_KERNEL } else { SI_USER },
@@ -400,31 +401,35 @@ pub fn send_signal_to_process(target_pid: ProcessId, sig: i32, caller_pid: i32) 
         err: 0,
     };
     let bit = sig_bit(sig);
-    let mut wake_target = None;
-    {
-        let proc = owner_task.lock();
-        let mut shared = proc.shared_signals.lock();
+    let owner_unmasked = {
+        let owner = owner_task.lock();
+        registry::validate(target_pid, &owner_task)?;
+        if matches!(owner.state, ProcessState::Dead | ProcessState::Reaped) {
+            return Err(ProcessError::NoSuchProcess);
+        }
+        let mut shared = owner.shared_signals.lock();
         if sig != SIGKILL && shared.is_ignored(sig) {
             return Ok(());
         }
         shared.pending |= bit;
         shared.info.insert(sig as u8, payload);
-        for (tid, thread_task, _) in &candidate_threads {
-            let masked = if *tid == target_pid {
-                proc.signal_state.mask
-            } else {
-                thread_task.lock().signal_state.mask
-            };
-            if (masked & !UNMASKABLE) & bit == 0 {
-                wake_target = Some(*tid);
-                break;
-            }
-        }
-    }
-    if sig == SIGKILL && Some(target_pid) != current_pid() {
+        owner.signal_state.mask & !UNMASKABLE & bit == 0
+    };
+    if cancel_group {
         execution::cancel_group_and_notify(target_pid, -SIGKILL);
-    } else if let Some(tid) = wake_target {
-        wake_signal_waiter(tid);
+    } else if owner_unmasked {
+        wake_signal_waiter(target_pid);
+    } else {
+        // Threads also take their own task lock before shared signal state.
+        // Release the owner's task and shared state before checking siblings.
+        if let Some(tid) = candidates.into_iter().find(|&tid| {
+            super::current_access::with_process(tid, |thread| {
+                thread.signal_state.mask & !UNMASKABLE & bit == 0
+                    && !matches!(thread.state, ProcessState::Dead | ProcessState::Reaped)
+            }).unwrap_or(false)
+        }) {
+            wake_signal_waiter(tid);
+        }
     }
     Ok(())
 }

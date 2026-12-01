@@ -219,7 +219,17 @@ static int test_thread_and_eintr_restart(void)
 	void *res = NULL;
 	CHECK(pthread_join(worker, &res) == 0);
 	CHECK((uintptr_t)res == 1);
+
+	/* Whole-process delivery must wake the unmasked sibling while the owner blocks SIGUSR1. */
+	got_sig = 0;
+	handler_thread = 0;
+	CHECK(pthread_create(&worker, NULL, thread_target_fn, NULL) == 0);
+	nanosleep(&delay, NULL);
+	CHECK(kill(getpid(), SIGUSR1) == 0);
+	CHECK(pthread_join(worker, &res) == 0);
+	CHECK((uintptr_t)res == 1);
 	CHECK(pthread_sigmask(SIG_UNBLOCK, &blk, NULL) == 0);
+	printf("[SIGNAL] process signal reached the unmasked sibling PASS\n");
 
 	/* 2. nanosleep interrupted by signal -> EINTR + remaining time */
 	pthread_t killer;

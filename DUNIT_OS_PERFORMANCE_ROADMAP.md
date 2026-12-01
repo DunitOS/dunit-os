@@ -414,6 +414,10 @@ with clock/event limits stated. This stage does not establish an SMP scheduler.
   idle CPU after enqueue unlock. The 4-vCPU KVM IRQ probe commits AP idle
   with its timer masked, then verifies the AP observes the BSP's new ready
   entry without creating an execution-stop ticket.
+- [x] Release owner task and shared signal state before selecting an unmasked
+  sibling. This removes the inverse of thread → shared signal state.
+  The native signal suite masks the owner, delivers to the sibling and checks
+  the handler runs on that thread.
 
 Remaining gates, in order:
 
