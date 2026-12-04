@@ -1,7 +1,9 @@
 use super::vfs::{
     DirEntry, FileHandle, FileStat, FileSystem, FileType, OpenFlags, Result, VfsError,
 };
+use alloc::collections::BTreeMap;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -17,10 +19,9 @@ const BASE_DIRS: [&str; 8] = [
 const MAX_MEMFS_FILE_SIZE: usize = 16 * 1024 * 1024;
 
 struct MemNode {
-    id: usize,
     version: u64,
-    linked: bool,
-    path: String,
+    path: Option<Arc<str>>,
+    open_count: usize,
     file_type: FileType,
     data: MemData,
 }
@@ -80,10 +81,13 @@ struct OpenMemHandle {
 }
 
 pub struct MemFs {
-    nodes: Vec<MemNode>,
+    // Node IDs preserve creation order for directory listings and stay valid
+    // while an open description survives a rename or unlink.
+    nodes: BTreeMap<usize, MemNode>,
+    paths: BTreeMap<Arc<str>, usize>,
     boot_services_sealed: bool,
     next_handle: AtomicUsize,
-    open_handles: Vec<(FileHandle, OpenMemHandle)>,
+    open_handles: BTreeMap<FileHandle, OpenMemHandle>,
 }
 
 #[repr(C)]
@@ -98,10 +102,11 @@ pub struct MemFsStats {
 impl MemFs {
     pub const fn empty() -> Self {
         Self {
-            nodes: Vec::new(),
+            nodes: BTreeMap::new(),
+            paths: BTreeMap::new(),
             boot_services_sealed: false,
             next_handle: AtomicUsize::new(1),
-            open_handles: Vec::new(),
+            open_handles: BTreeMap::new(),
         }
     }
 
@@ -144,17 +149,19 @@ impl MemFs {
 
     pub fn add_file(&mut self, name: &str, data: Vec<u8>) {
         let _ = self.create(name);
-        if let Some(idx) = self.node_index(name) {
-            self.nodes[idx].data = MemData::Owned(data);
-            self.nodes[idx].version = self.nodes[idx].version.wrapping_add(1);
+        if let Some(id) = self.node_id(name) {
+            let node = self.nodes.get_mut(&id).unwrap();
+            node.data = MemData::Owned(data);
+            node.version = node.version.wrapping_add(1);
         }
     }
 
     pub fn add_static_file(&mut self, name: &str, data: &'static [u8]) {
         let _ = self.create(name);
-        if let Some(idx) = self.node_index(name) {
-            self.nodes[idx].data = MemData::Static(data);
-            self.nodes[idx].version = self.nodes[idx].version.wrapping_add(1);
+        if let Some(id) = self.node_id(name) {
+            let node = self.nodes.get_mut(&id).unwrap();
+            node.data = MemData::Static(data);
+            node.version = node.version.wrapping_add(1);
         }
     }
 
@@ -164,25 +171,19 @@ impl MemFs {
             return;
         }
 
-        if let Some(idx) = self.node_index(clean) {
-            self.nodes[idx].file_type = FileType::Device;
-            self.nodes[idx].data = MemData::Owned(Vec::new());
+        if let Some(id) = self.node_id(clean) {
+            let node = self.nodes.get_mut(&id).unwrap();
+            node.file_type = FileType::Device;
+            node.data = MemData::Owned(Vec::new());
             return;
         }
 
-        self.nodes.push(MemNode {
-            id: self.next_handle.fetch_add(1, Ordering::SeqCst),
-            version: 1,
-            linked: true,
-            path: String::from(clean),
-            file_type: FileType::Device,
-            data: MemData::Owned(Vec::new()),
-        });
+        self.insert_node(clean, FileType::Device);
     }
 
     pub fn static_file(&self, name: &str) -> Option<&'static [u8]> {
-        let idx = self.node_index(name)?;
-        match self.nodes[idx].data {
+        let id = self.node_id(name)?;
+        match self.nodes[&id].data {
             MemData::Static(data) => Some(data),
             MemData::Owned(_) => None,
         }
@@ -193,7 +194,7 @@ impl MemFs {
             directories: BASE_DIRS.len() as u64,
             ..MemFsStats::default()
         };
-        for node in self.nodes.iter().filter(|node| node.linked) {
+        for (_, node) in self.linked_nodes() {
             match node.file_type {
                 FileType::File => {
                     stats.files += 1;
@@ -216,11 +217,64 @@ impl MemFs {
         BASE_DIRS.iter().any(|dir| clean == *dir)
     }
 
-    fn node_index(&self, path: &str) -> Option<usize> {
-        let clean = Self::clean(path);
+    fn node_id(&self, path: &str) -> Option<usize> {
+        self.paths.get(Self::clean(path)).copied()
+    }
+
+    fn linked_nodes(&self) -> impl Iterator<Item = (&str, &MemNode)> {
         self.nodes
-            .iter()
-            .position(|node| node.linked && node.path == clean)
+            .values()
+            .filter_map(|node| Some((node.path.as_deref()?, node)))
+    }
+
+    fn insert_node(&mut self, path: &str, file_type: FileType) -> usize {
+        let id = self.next_handle.fetch_add(1, Ordering::SeqCst);
+        let path = Arc::<str>::from(path);
+        self.paths.insert(Arc::clone(&path), id);
+        self.nodes.insert(id, MemNode {
+            version: 1,
+            path: Some(path),
+            open_count: 0,
+            file_type,
+            data: MemData::Owned(Vec::new()),
+        });
+        id
+    }
+
+    fn create_node(&mut self, path: &str, file_type: FileType) -> Result<usize> {
+        self.check_boot_mutation(path)?;
+        let clean = Self::clean(path);
+        if clean.is_empty() {
+            return Err(VfsError::InvalidPath);
+        }
+        if self.node_type(clean).is_some() {
+            return Err(VfsError::AlreadyExists);
+        }
+        if !self.parent_exists(clean) {
+            return Err(VfsError::NotFound);
+        }
+        Ok(self.insert_node(clean, file_type))
+    }
+
+    fn unlink_node(&mut self, id: usize, path: &str) {
+        self.paths.remove(path);
+        let node = self.nodes.get_mut(&id).unwrap();
+        if node.open_count == 0 {
+            self.nodes.remove(&id);
+        } else {
+            node.path = None;
+        }
+    }
+
+    fn move_path(
+        paths: &mut BTreeMap<Arc<str>, usize>,
+        id: usize,
+        node: &mut MemNode,
+        path: Arc<str>,
+    ) {
+        let old = node.path.replace(Arc::clone(&path)).unwrap();
+        paths.remove(old.as_ref());
+        paths.insert(path, id);
     }
 
     fn node_type(&self, path: &str) -> Option<FileType> {
@@ -228,7 +282,7 @@ impl MemFs {
         if clean.is_empty() || Self::is_base_dir(clean) {
             return Some(FileType::Directory);
         }
-        self.node_index(clean).map(|idx| self.nodes[idx].file_type)
+        self.node_id(clean).map(|id| self.nodes[&id].file_type)
     }
 
     fn parent_path(path: &str) -> &str {
@@ -249,17 +303,26 @@ impl MemFs {
         self.node_type(Self::parent_path(path)) == Some(FileType::Directory)
     }
 
-    fn handle_index(&self, handle: FileHandle) -> Option<usize> {
-        self.open_handles.iter().position(|(id, _)| *id == handle)
+    fn open_handle(&mut self, node_id: usize, offset: usize, flags: OpenFlags) -> FileHandle {
+        if let Some(node) = self.nodes.get_mut(&node_id) {
+            node.open_count += 1;
+        }
+        let handle = self.next_handle.fetch_add(1, Ordering::SeqCst);
+        self.open_handles.insert(handle, OpenMemHandle { node_id, offset, flags });
+        handle
+    }
+
+    fn handle(&self, id: FileHandle) -> Result<&OpenMemHandle> {
+        self.open_handles.get(&id).ok_or(VfsError::InvalidDescriptor)
     }
 
     fn capability_path(&self, handle: FileHandle) -> Result<String> {
-        let h = &self.open_handles[self.handle_index(handle).ok_or(VfsError::InvalidDescriptor)?].1;
+        let h = self.handle(handle)?;
         if let Some(i) = usize::MAX.checked_sub(h.node_id).filter(|i| *i < BASE_DIRS.len()) {
             return Ok(String::from(BASE_DIRS[i]));
         }
-        self.nodes.iter().find(|n| n.id == h.node_id && n.linked)
-            .map(|n| n.path.clone()).ok_or(VfsError::NotFound)
+        self.nodes.get(&h.node_id).and_then(|node| node.path.as_deref())
+            .map(String::from).ok_or(VfsError::NotFound)
     }
 
     fn is_direct_child(parent: &str, child: &str) -> bool {
@@ -292,11 +355,9 @@ impl FileSystem for MemFs {
         let node_id = if let Some(i) = BASE_DIRS.iter().position(|p| *p == clean) {
             usize::MAX - i
         } else {
-            self.nodes[self.node_index(clean).ok_or(VfsError::NotFound)?].id
+            self.node_id(clean).ok_or(VfsError::NotFound)?
         };
-        let handle = self.next_handle.fetch_add(1, Ordering::SeqCst);
-        self.open_handles.push((handle, OpenMemHandle { node_id, offset: 0, flags }));
-        Ok(handle)
+        Ok(self.open_handle(node_id, 0, flags))
     }
     fn cap_child(&mut self, parent: FileHandle, path: &str, flags: OpenFlags) -> Result<FileHandle> {
         if !super::file_cap::relative(path) { return Err(VfsError::InvalidPath); }
@@ -308,13 +369,15 @@ impl FileSystem for MemFs {
     fn cap_readdir(&mut self, handle: FileHandle) -> Result<Vec<DirEntry>> {
         let path = self.capability_path(handle)?;
         if self.stat_handle(handle)?.file_type != FileType::Directory { return Err(VfsError::NotADirectory); }
-        if self.nodes.iter().filter(|n|n.linked&&Self::is_direct_child(&path,&n.path))
-            .any(|n|Self::basename(&n.path).len()>64) {return Err(VfsError::FileTooBig);}
+        if self.linked_nodes().any(|(name, _)| {
+            Self::is_direct_child(&path, name) && Self::basename(name).len() > 64
+        }) {
+            return Err(VfsError::FileTooBig);
+        }
         self.readdir(&path)
     }
     fn cap_remove(&mut self, handle: FileHandle) -> Result<()> {
-        let index = self.handle_index(handle).ok_or(VfsError::InvalidDescriptor)?;
-        if !self.open_handles[index].1.flags.can_write() { return Err(VfsError::PermissionDenied); }
+        if !self.handle(handle)?.flags.can_write() { return Err(VfsError::PermissionDenied); }
         let path = self.capability_path(handle)?;
         match self.stat_handle(handle)?.file_type {
             FileType::File => self.remove(&path),
@@ -325,8 +388,7 @@ impl FileSystem for MemFs {
     fn cap_move_to(&mut self, source: FileHandle, destination: FileHandle, leaf: &str) -> Result<()> {
         if !super::file_cap::relative(leaf) || leaf.contains('/') { return Err(VfsError::InvalidPath); }
         for h in [source,destination] {
-            let i=self.handle_index(h).ok_or(VfsError::InvalidDescriptor)?;
-            if !self.open_handles[i].1.flags.can_write() { return Err(VfsError::PermissionDenied); }
+            if !self.handle(h)?.flags.can_write() { return Err(VfsError::PermissionDenied); }
         }
         let old=self.capability_path(source)?;
         let mut new=self.capability_path(destination)?;
@@ -336,8 +398,7 @@ impl FileSystem for MemFs {
     }
     fn cap_create_child(&mut self,parent:FileHandle,leaf:&str,kind:FileType,flags:OpenFlags)->Result<FileHandle> {
         if !super::file_cap::relative(leaf)||leaf.contains('/'){return Err(VfsError::InvalidPath);}
-        let i=self.handle_index(parent).ok_or(VfsError::InvalidDescriptor)?;
-        if !self.open_handles[i].1.flags.can_write(){return Err(VfsError::PermissionDenied);}
+        if !self.handle(parent)?.flags.can_write(){return Err(VfsError::PermissionDenied);}
         if self.stat_handle(parent)?.file_type!=FileType::Directory{return Err(VfsError::NotADirectory);}
         let mut path=self.capability_path(parent)?;path.push('/');path.push_str(leaf);
         match kind {FileType::File=>self.create(&path)?,FileType::Directory=>self.mkdir(&path)?,FileType::Device=>return Err(VfsError::Unsupported)}
@@ -351,68 +412,57 @@ impl FileSystem for MemFs {
         if flags.can_write() || flags.create() || flags.trunc() {
             self.check_boot_mutation(path)?;
         }
-        let exists = self.node_type(path).is_some();
+        let clean = Self::clean(path);
+        let id = self.node_id(clean);
+        let virtual_dir = clean.is_empty() || Self::is_base_dir(clean);
         // O_EXCL: exclusive create must fail if the path already exists.
-        if flags.create() && flags.is_exclusive() && exists {
+        if flags.create() && flags.is_exclusive() && (virtual_dir || id.is_some()) {
             return Err(VfsError::AlreadyExists);
         }
-        if !exists && flags.create() {
-            self.create(path)?;
+        if virtual_dir {
+            return Err(VfsError::IsADirectory);
         }
 
-        match self.node_type(path).ok_or(VfsError::NotFound)? {
+        let id = match id {
+            Some(id) => id,
+            None if flags.create() => self.create_node(clean, FileType::File)?,
+            None => return Err(VfsError::NotFound),
+        };
+        let node = self.nodes.get_mut(&id).unwrap();
+        match node.file_type {
             FileType::Directory => Err(VfsError::IsADirectory),
             FileType::File => {
-                let nidx = self.node_index(path).ok_or(VfsError::NotFound)?;
                 if flags.trunc() {
                     if !flags.can_write() {
                         return Err(VfsError::PermissionDenied);
                     }
-                    self.nodes[nidx].data.clear()?;
-                    self.nodes[nidx].version = self.nodes[nidx].version.wrapping_add(1);
+                    node.data.clear()?;
+                    node.version = node.version.wrapping_add(1);
                 }
 
-                let handle = self.next_handle.fetch_add(1, Ordering::SeqCst);
-                let offset = if flags.append() {
-                    self.nodes[nidx].data.len()
-                } else {
-                    0
-                };
-                self.open_handles.push((
-                    handle,
-                    OpenMemHandle {
-                        node_id: self.nodes[nidx].id,
-                        offset,
-                        flags,
-                    },
-                ));
-                Ok(handle)
+                let offset = if flags.append() { node.data.len() } else { 0 };
+                Ok(self.open_handle(id, offset, flags))
             }
             FileType::Device => Err(VfsError::Unsupported),
         }
     }
 
     fn read(&mut self, handle: FileHandle, buf: &mut [u8]) -> Result<usize> {
-        let hidx = self
-            .handle_index(handle)
+        let handle = self.open_handles.get_mut(&handle)
             .ok_or(VfsError::InvalidDescriptor)?;
-        if !self.open_handles[hidx].1.flags.can_read() {
+        if !handle.flags.can_read() {
             return Err(VfsError::PermissionDenied);
         }
 
-        let node_id = self.open_handles[hidx].1.node_id;
-        let offset = self.open_handles[hidx].1.offset;
-        let nidx = self
-            .nodes
-            .iter()
-            .position(|node| node.id == node_id)
+        let offset = handle.offset;
+        let node = self.nodes.get(&handle.node_id)
             .ok_or(VfsError::InvalidDescriptor)?;
 
-        if self.nodes[nidx].file_type != FileType::File {
+        if node.file_type != FileType::File {
             return Err(VfsError::IsADirectory);
         }
 
-        let data = self.nodes[nidx].data.as_slice();
+        let data = node.data.as_slice();
         let bytes_read = if offset >= data.len() {
             0
         } else {
@@ -421,33 +471,28 @@ impl FileSystem for MemFs {
             len
         };
 
-        self.open_handles[hidx].1.offset += bytes_read;
+        handle.offset += bytes_read;
         Ok(bytes_read)
     }
 
     fn write(&mut self, handle: FileHandle, buf: &[u8]) -> Result<usize> {
-        let hidx = self
-            .handle_index(handle)
+        let handle = self.open_handles.get_mut(&handle)
             .ok_or(VfsError::InvalidDescriptor)?;
-        if !self.open_handles[hidx].1.flags.can_write() {
+        if !handle.flags.can_write() {
             return Err(VfsError::PermissionDenied);
         }
 
-        let node_id = self.open_handles[hidx].1.node_id;
-        let nidx = self
-            .nodes
-            .iter()
-            .position(|node| node.id == node_id)
+        let node = self.nodes.get_mut(&handle.node_id)
             .ok_or(VfsError::InvalidDescriptor)?;
 
-        if self.nodes[nidx].file_type != FileType::File {
+        if node.file_type != FileType::File {
             return Err(VfsError::IsADirectory);
         }
 
-        let offset = if self.open_handles[hidx].1.flags.append() {
-            self.nodes[nidx].data.len()
+        let offset = if handle.flags.append() {
+            node.data.len()
         } else {
-            self.open_handles[hidx].1.offset
+            handle.offset
         };
         let end = offset + buf.len();
         // Cap a single RAM file so a runaway writer cannot grow it until the
@@ -456,47 +501,39 @@ impl FileSystem for MemFs {
         if end > MAX_MEMFS_FILE_SIZE {
             return Err(VfsError::FileTooBig);
         }
-        if end > self.nodes[nidx].data.len() {
-            self.nodes[nidx].data.resize(end)?;
+        if end > node.data.len() {
+            node.data.resize(end)?;
         }
-        self.nodes[nidx].data.write_at(offset, buf)?;
-        self.nodes[nidx].version = self.nodes[nidx].version.wrapping_add(1);
-        self.open_handles[hidx].1.offset = end;
+        node.data.write_at(offset, buf)?;
+        node.version = node.version.wrapping_add(1);
+        handle.offset = end;
         Ok(buf.len())
     }
 
     fn close(&mut self, handle: FileHandle) -> Result<()> {
-        let idx = self
-            .handle_index(handle)
+        let handle = self.open_handles.remove(&handle)
             .ok_or(VfsError::InvalidDescriptor)?;
-        let node_id = self.open_handles.remove(idx).1.node_id;
-        if !self
-            .open_handles
-            .iter()
-            .any(|(_, handle)| handle.node_id == node_id)
-        {
-            self.nodes.retain(|node| node.id != node_id || node.linked);
+        if let Some(node) = self.nodes.get_mut(&handle.node_id) {
+            node.open_count -= 1;
+            if node.open_count == 0 && node.path.is_none() {
+                self.nodes.remove(&handle.node_id);
+            }
         }
         Ok(())
     }
 
     fn seek(&mut self, handle: FileHandle, offset: i64, whence: u32) -> Result<u64> {
-        let hidx = self
-            .handle_index(handle)
+        let handle = self.open_handles.get_mut(&handle)
             .ok_or(VfsError::InvalidDescriptor)?;
-        let node_id = self.open_handles[hidx].1.node_id;
-        let nidx = self
-            .nodes
-            .iter()
-            .position(|node| node.id == node_id)
+        let node = self.nodes.get(&handle.node_id)
             .ok_or(VfsError::InvalidDescriptor)?;
-        if self.nodes[nidx].file_type != FileType::File {
+        if node.file_type != FileType::File {
             return Err(VfsError::IsADirectory);
         }
-        let size = self.nodes[nidx].data.len() as i64;
+        let size = node.data.len() as i64;
         let base = match whence {
             0 => 0,                                       // SEEK_SET
-            1 => self.open_handles[hidx].1.offset as i64, // SEEK_CUR
+            1 => handle.offset as i64,                   // SEEK_CUR
             2 => size,                                    // SEEK_END
             _ => return Err(VfsError::InvalidPath),
         };
@@ -504,22 +541,16 @@ impl FileSystem for MemFs {
         if new < 0 {
             return Err(VfsError::InvalidPath);
         }
-        self.open_handles[hidx].1.offset = new as usize;
+        handle.offset = new as usize;
         Ok(new as u64)
     }
 
     fn stat_handle(&mut self, handle: FileHandle) -> Result<FileStat> {
-        let hidx = self
-            .handle_index(handle)
-            .ok_or(VfsError::InvalidDescriptor)?;
-        let node_id = self.open_handles[hidx].1.node_id;
+        let node_id = self.handle(handle)?.node_id;
         if usize::MAX.checked_sub(node_id).is_some_and(|i| i < BASE_DIRS.len()) {
             return Ok(FileStat { file_type: FileType::Directory, size: 0 });
         }
-        let node = self
-            .nodes
-            .iter()
-            .find(|node| node.id == node_id)
+        let node = self.nodes.get(&node_id)
             .ok_or(VfsError::InvalidDescriptor)?;
         Ok(FileStat {
             file_type: node.file_type,
@@ -528,19 +559,14 @@ impl FileSystem for MemFs {
     }
 
     fn ftruncate_handle(&mut self, handle: FileHandle, len: u64) -> Result<()> {
-        let hidx = self
-            .handle_index(handle)
-            .ok_or(VfsError::InvalidDescriptor)?;
-        if !self.open_handles[hidx].1.flags.can_write() {
+        let handle = self.handle(handle)?;
+        if !handle.flags.can_write() {
             return Err(VfsError::PermissionDenied);
         }
-        let node_id = self.open_handles[hidx].1.node_id;
-        let nidx = self
-            .nodes
-            .iter()
-            .position(|node| node.id == node_id)
+        let node_id = handle.node_id;
+        let node = self.nodes.get_mut(&node_id)
             .ok_or(VfsError::InvalidDescriptor)?;
-        if self.nodes[nidx].file_type != FileType::File {
+        if node.file_type != FileType::File {
             return Err(VfsError::IsADirectory);
         }
         let len = len as usize;
@@ -549,19 +575,18 @@ impl FileSystem for MemFs {
         }
         // ftruncate changes only the size (grow with zeros / shrink); the
         // handle's offset is intentionally left where it is (POSIX).
-        self.nodes[nidx].data.resize(len)?;
-        self.nodes[nidx].version = self.nodes[nidx].version.wrapping_add(1);
+        node.data.resize(len)?;
+        node.version = node.version.wrapping_add(1);
         Ok(())
     }
 
     fn cache_identity(&mut self, handle: FileHandle) -> Option<u64> {
-        let hidx = self.handle_index(handle)?;
-        let node_id = self.open_handles[hidx].1.node_id;
-        let node = self.nodes.iter().find(|n| n.id == node_id)?;
+        let node_id = self.open_handles.get(&handle)?.node_id;
+        let node = self.nodes.get(&node_id)?;
         if node.file_type != FileType::File {
             return None;
         }
-        Some(((node.id as u64) & 0xFFFF_FFFF) | (node.version << 32))
+        Some(((node_id as u64) & 0xFFFF_FFFF) | (node.version << 32))
     }
 
     fn readdir(&mut self, path: &str) -> Result<Vec<DirEntry>> {
@@ -572,9 +597,9 @@ impl FileSystem for MemFs {
             for base_dir in BASE_DIRS.iter() {
                 entries.push(DirEntry::new(base_dir, FileType::Directory));
             }
-            for node in self.nodes.iter().filter(|node| node.linked) {
-                if Self::is_direct_child("", &node.path) && !Self::is_base_dir(&node.path) {
-                    entries.push(DirEntry::new(Self::basename(&node.path), node.file_type));
+            for (name, node) in self.linked_nodes() {
+                if Self::is_direct_child("", name) && !Self::is_base_dir(name) {
+                    entries.push(DirEntry::new(Self::basename(name), node.file_type));
                 }
             }
             return Ok(entries);
@@ -585,9 +610,9 @@ impl FileSystem for MemFs {
             return Err(VfsError::NotADirectory);
         }
 
-        for node in self.nodes.iter().filter(|node| node.linked) {
-            if Self::is_direct_child(clean, &node.path) {
-                entries.push(DirEntry::new(Self::basename(&node.path), node.file_type));
+        for (name, node) in self.linked_nodes() {
+            if Self::is_direct_child(clean, name) {
+                entries.push(DirEntry::new(Self::basename(name), node.file_type));
             }
         }
 
@@ -606,10 +631,10 @@ impl FileSystem for MemFs {
                 }
             }
 
-            for node in self.nodes.iter().filter(|node| node.linked) {
-                if Self::is_direct_child("", &node.path) && !Self::is_base_dir(&node.path) {
+            for (name, node) in self.linked_nodes() {
+                if Self::is_direct_child("", name) && !Self::is_base_dir(name) {
                     if count < entries.len() {
-                        entries[count] = DirEntry::new(Self::basename(&node.path), node.file_type);
+                        entries[count] = DirEntry::new(Self::basename(name), node.file_type);
                         count += 1;
                     }
                 }
@@ -622,10 +647,10 @@ impl FileSystem for MemFs {
             return Err(VfsError::NotADirectory);
         }
 
-        for node in self.nodes.iter().filter(|node| node.linked) {
-            if Self::is_direct_child(clean, &node.path) {
+        for (name, node) in self.linked_nodes() {
+            if Self::is_direct_child(clean, name) {
                 if count < entries.len() {
-                    entries[count] = DirEntry::new(Self::basename(&node.path), node.file_type);
+                    entries[count] = DirEntry::new(Self::basename(name), node.file_type);
                     count += 1;
                 }
             }
@@ -635,51 +660,11 @@ impl FileSystem for MemFs {
     }
 
     fn create(&mut self, path: &str) -> Result<()> {
-        self.check_boot_mutation(path)?;
-        let clean = Self::clean(path);
-        if clean.is_empty() {
-            return Err(VfsError::InvalidPath);
-        }
-        if self.node_type(clean).is_some() {
-            return Err(VfsError::AlreadyExists);
-        }
-        if !self.parent_exists(clean) {
-            return Err(VfsError::NotFound);
-        }
-
-        self.nodes.push(MemNode {
-            id: self.next_handle.fetch_add(1, Ordering::SeqCst),
-            version: 1,
-            linked: true,
-            path: String::from(clean),
-            file_type: FileType::File,
-            data: MemData::Owned(Vec::new()),
-        });
-        Ok(())
+        self.create_node(path, FileType::File).map(|_| ())
     }
 
     fn mkdir(&mut self, path: &str) -> Result<()> {
-        self.check_boot_mutation(path)?;
-        let clean = Self::clean(path);
-        if clean.is_empty() {
-            return Err(VfsError::InvalidPath);
-        }
-        if self.node_type(clean).is_some() {
-            return Err(VfsError::AlreadyExists);
-        }
-        if !self.parent_exists(clean) {
-            return Err(VfsError::NotFound);
-        }
-
-        self.nodes.push(MemNode {
-            id: self.next_handle.fetch_add(1, Ordering::SeqCst),
-            version: 1,
-            linked: true,
-            path: String::from(clean),
-            file_type: FileType::Directory,
-            data: MemData::Owned(Vec::new()),
-        });
-        Ok(())
+        self.create_node(path, FileType::Directory).map(|_| ())
     }
 
     fn remove(&mut self, path: &str) -> Result<()> {
@@ -688,24 +673,16 @@ impl FileSystem for MemFs {
         if clean.is_empty() {
             return Err(VfsError::InvalidPath);
         }
-        let idx = self.node_index(clean).ok_or(VfsError::NotFound)?;
+        let id = self.node_id(clean).ok_or(VfsError::NotFound)?;
+        let node = &self.nodes[&id];
         // Only Owned nodes are mutable; asset/static entries are read-only.
-        if matches!(self.nodes[idx].data, MemData::Static(_)) {
+        if matches!(node.data, MemData::Static(_)) {
             return Err(VfsError::PermissionDenied);
         }
-        if self.nodes[idx].file_type != FileType::File {
+        if node.file_type != FileType::File {
             return Err(VfsError::IsADirectory);
         }
-        let node_id = self.nodes[idx].id;
-        if self
-            .open_handles
-            .iter()
-            .any(|(_, handle)| handle.node_id == node_id)
-        {
-            self.nodes[idx].linked = false;
-        } else {
-            self.nodes.remove(idx);
-        }
+        self.unlink_node(id, clean);
         Ok(())
     }
 
@@ -715,29 +692,24 @@ impl FileSystem for MemFs {
         if clean.is_empty() {
             return Err(VfsError::InvalidPath);
         }
-        let idx = self.node_index(clean).ok_or(VfsError::NotFound)?;
-        if matches!(self.nodes[idx].data, MemData::Static(_)) {
+        let id = self.node_id(clean).ok_or(VfsError::NotFound)?;
+        let node = &self.nodes[&id];
+        if matches!(node.data, MemData::Static(_)) {
             return Err(VfsError::PermissionDenied);
         }
-        if self.nodes[idx].file_type != FileType::Directory {
+        if node.file_type != FileType::Directory {
             return Err(VfsError::NotADirectory);
         }
         // Reject non-empty directories (any node living beneath this path).
         let mut prefix = String::from(clean);
         prefix.push('/');
         if self
-            .nodes
-            .iter()
-            .any(|node| node.linked && node.path.starts_with(prefix.as_str()))
+            .linked_nodes()
+            .any(|(name, _)| name.starts_with(prefix.as_str()))
         {
             return Err(VfsError::DirectoryNotEmpty);
         }
-        let node_id = self.nodes[idx].id;
-        if self.open_handles.iter().any(|(_, h)| h.node_id == node_id) {
-            self.nodes[idx].linked = false;
-        } else {
-            self.nodes.remove(idx);
-        }
+        self.unlink_node(id, clean);
         Ok(())
     }
 
@@ -759,9 +731,9 @@ impl FileSystem for MemFs {
             return Err(VfsError::InvalidPath);
         }
 
-        let idx = self.node_index(old_clean).ok_or(VfsError::NotFound)?;
+        let id = self.node_id(old_clean).ok_or(VfsError::NotFound)?;
         // Only Owned nodes are mutable; asset/static entries are read-only.
-        if matches!(self.nodes[idx].data, MemData::Static(_)) {
+        if matches!(self.nodes[&id].data, MemData::Static(_)) {
             return Err(VfsError::PermissionDenied);
         }
         if self.node_type(new_clean).is_some() {
@@ -771,17 +743,19 @@ impl FileSystem for MemFs {
             return Err(VfsError::NotFound);
         }
 
-        let is_dir = self.nodes[idx].file_type == FileType::Directory;
-        self.nodes[idx].path = String::from(new_clean);
+        let node = self.nodes.get_mut(&id).unwrap();
+        let is_dir = node.file_type == FileType::Directory;
+        Self::move_path(&mut self.paths, id, node, Arc::from(new_clean));
 
         if is_dir {
             // Re-home every descendant: "<old>/<rest>" -> "<new>/<rest>".
-            for node in self.nodes.iter_mut() {
-                if node.linked && node.path.starts_with(&old_slash) {
-                    let mut moved = String::from(new_clean);
-                    moved.push_str(&node.path[old_clean.len()..]);
-                    node.path = moved;
-                }
+            for (&id, node) in &mut self.nodes {
+                let Some(path) = node.path.as_deref().filter(|path| path.starts_with(&old_slash)) else {
+                    continue;
+                };
+                let mut moved = String::from(new_clean);
+                moved.push_str(&path[old_clean.len()..]);
+                Self::move_path(&mut self.paths, id, node, Arc::from(moved));
             }
         }
         // Open descriptors refer to stable node identities, so renaming a name
@@ -795,12 +769,13 @@ impl FileSystem for MemFs {
         if clean.is_empty() {
             return Err(VfsError::InvalidPath);
         }
-        let idx = self.node_index(clean).ok_or(VfsError::NotFound)?;
-        if self.nodes[idx].file_type != FileType::File {
+        let id = self.node_id(clean).ok_or(VfsError::NotFound)?;
+        let node = self.nodes.get_mut(&id).unwrap();
+        if node.file_type != FileType::File {
             return Err(VfsError::IsADirectory);
         }
-        self.nodes[idx].data.clear()?;
-        self.nodes[idx].version = self.nodes[idx].version.wrapping_add(1);
+        node.data.clear()?;
+        node.version = node.version.wrapping_add(1);
         Ok(())
     }
 
@@ -813,10 +788,11 @@ impl FileSystem for MemFs {
             });
         }
 
-        let idx = self.node_index(clean).ok_or(VfsError::NotFound)?;
+        let id = self.node_id(clean).ok_or(VfsError::NotFound)?;
+        let node = &self.nodes[&id];
         Ok(FileStat {
-            file_type: self.nodes[idx].file_type,
-            size: self.nodes[idx].data.len(),
+            file_type: node.file_type,
+            size: node.data.len(),
         })
     }
 }

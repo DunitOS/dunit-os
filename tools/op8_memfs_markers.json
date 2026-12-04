@@ -1,0 +1,31 @@
+{
+  "description": "OP8 fixed MemFS stat and open/read/close workload with descriptor identity checks.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": [
+      "exec /system/bin/tcc /assets/tcc/performance_memfs.c -o /tmp/performance-memfs",
+      "exec /tmp/performance-memfs"
+    ],
+    "command_actions": {
+      "exec /system/bin/tcc /assets/tcc/performance_memfs.c -o /tmp/performance-memfs": [
+        {"wait_marker": "[EXEC] /system/bin/tcc returned code=0", "timeout": 60}
+      ],
+      "exec /tmp/performance-memfs": [
+        {"wait_marker": "[EXEC] /tmp/performance-memfs returned code=0", "timeout": 180}
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[EXEC] /system/bin/tcc returned code=0",
+    "[MEMFS-PERF] rename, unlink and replacement preserve descriptor identity",
+    "[MEMFS-PERF] all checks passed",
+    "[EXEC] /tmp/performance-memfs returned code=0",
+    "[PROCESS-RUN] VFS handles clean"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[MEMFS-PERF] FAIL",
+    {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}
+  ]
+}

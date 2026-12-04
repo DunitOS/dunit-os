@@ -1,6 +1,6 @@
 # Dunit OS performance and SMP roadmap
 
-Updated 1 December 2026. OP3 through OP7 are complete.
+Updated 4 December 2026. OP3 through OP7 are complete.
 This track complements the
 [technical roadmap](DUNIT_OS_TECHNICAL_ROADMAP.md); it does not close M7.
 Implementation details and evidence are in [SMP](docs/performance/smp.md),
@@ -36,7 +36,7 @@ measurements do not establish per-event tails or input-to-photon latency.
 | OP5 | Complete | [Scheduler and loaded GUI verification](docs/performance/scheduler-profile.md#loaded-gui-acceptance) |
 | OP6 | Complete | [Input, IPC and frame verification](docs/performance/op6.md) |
 | OP7 | Complete | [Software rendering and native raster verification](docs/performance/op7.md) |
-| OP8 | Open | Profile-driven memory and I/O work |
+| OP8 | Partial | [Heap, page cache and MemFS measurements](docs/performance/op8.md), remaining memory and I/O profiling |
 | OP9 | Open | Final correctness/scaling/performance and regression matrix |
 
 A completed subtask below is a narrow implementation with evidence. It does
@@ -358,6 +358,13 @@ native two-lane raster benchmark met the fixed-work goals. [Verification](docs/p
 
 ## OP8 — memory, files and I/O
 
+- [x] Batch small heap allocations in bounded per-CPU caches, reclaim cached
+  blocks before growth, and index unpinned file pages for allocation-free
+  eviction selection. [Heap measurements](docs/performance/op8.md)
+- [x] Index MemFS paths, stable node IDs and backend handles. Measure native
+  metadata lookup and open/read/close with identical payloads and validate
+  descriptor lifetime across rename, unlink and recreation.
+  [MemFS lookup measurements](docs/performance/op8.md#memfs-lookup)
 - [ ] Measure allocator contention/fragmentation, cache misses/false sharing,
   shared-buffer/IPC copies and RSS.
 - [ ] Apply bounded batching/locality/per-CPU caches and reclamation to observed limits.
