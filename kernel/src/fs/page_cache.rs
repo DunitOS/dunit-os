@@ -22,15 +22,17 @@ pub(crate) struct CacheKey {
 #[derive(Clone, Copy)]
 struct FrameEntry {
     active_key: Option<CacheKey>,
-    cache_held: bool,
     map_refs: usize,
-    stamp: u64,
+    prev_unpinned: Option<usize>,
+    next_unpinned: Option<usize>,
 }
 
 struct PageCache {
     active: BTreeMap<CacheKey, PhysicalAddress>,
     frames: BTreeMap<usize, FrameEntry>,
-    next_stamp: u64,
+    // Only active frames with zero mapping references are on this list.
+    oldest_unpinned: Option<usize>,
+    newest_unpinned: Option<usize>,
     hits: u64,
     misses: u64,
 }
@@ -40,29 +42,59 @@ impl PageCache {
         Self {
             active: BTreeMap::new(),
             frames: BTreeMap::new(),
-            next_stamp: 1,
+            oldest_unpinned: None,
+            newest_unpinned: None,
             hits: 0,
             misses: 0,
         }
     }
 
-    fn bump_stamp(&mut self) -> u64 {
-        let s = self.next_stamp;
-        self.next_stamp = self.next_stamp.wrapping_add(1).max(1);
-        s
+    fn unlink_unpinned(&mut self, addr: usize) {
+        let entry = self.frames.get_mut(&addr).unwrap();
+        let prev = entry.prev_unpinned.take();
+        let next = entry.next_unpinned.take();
+        if let Some(prev) = prev {
+            self.frames.get_mut(&prev).unwrap().next_unpinned = next;
+        } else {
+            self.oldest_unpinned = next;
+        }
+        if let Some(next) = next {
+            self.frames.get_mut(&next).unwrap().prev_unpinned = prev;
+        } else {
+            self.newest_unpinned = prev;
+        }
+    }
+
+    fn append_unpinned(&mut self, addr: usize) {
+        let previous = self.newest_unpinned.replace(addr);
+        self.frames.get_mut(&addr).unwrap().prev_unpinned = previous;
+        if let Some(previous) = previous {
+            self.frames.get_mut(&previous).unwrap().next_unpinned = Some(addr);
+        } else {
+            self.oldest_unpinned = Some(addr);
+        }
+    }
+
+    fn pin_existing(&mut self, addr: usize) -> bool {
+        let Some(entry) = self.frames.get_mut(&addr) else {
+            return false;
+        };
+        let Some(next_refs) = entry.map_refs.checked_add(1) else {
+            return false;
+        };
+        let was_unpinned = entry.map_refs == 0 && entry.active_key.is_some();
+        entry.map_refs = next_refs;
+        if was_unpinned {
+            self.unlink_unpinned(addr);
+        }
+        true
     }
 
     fn evict_one_unpinned(&mut self) -> Option<PhysicalAddress> {
-        let (addr, active_key) = self
-            .frames
-            .iter()
-            .filter(|(_, e)| e.cache_held && e.map_refs == 0)
-            .min_by_key(|(_, e)| e.stamp)
-            .map(|(&addr, e)| (addr, e.active_key))?;
-        if let Some(key) = active_key {
-            self.active.remove(&key);
-        }
-        self.frames.remove(&addr);
+        let addr = self.oldest_unpinned?;
+        self.unlink_unpinned(addr);
+        let entry = self.frames.remove(&addr).unwrap();
+        self.active.remove(&entry.active_key.unwrap());
         Some(PhysicalAddress(addr))
     }
 }
@@ -135,10 +167,7 @@ pub(crate) fn get_or_populate(
     {
         let mut cache = PAGE_CACHE.lock();
         if let Some(&frame) = cache.active.get(&key) {
-            let stamp = cache.bump_stamp();
-            if let Some(entry) = cache.frames.get_mut(&frame.as_usize()) {
-                entry.map_refs += 1;
-                entry.stamp = stamp;
+            if cache.pin_existing(frame.as_usize()) {
                 cache.hits += 1;
                 return Ok(FramePin(frame));
             }
@@ -162,24 +191,20 @@ pub(crate) fn get_or_populate(
     let result = {
         let mut cache = PAGE_CACHE.lock();
         if let Some(&existing) = cache.active.get(&key) {
-            let stamp = cache.bump_stamp();
-            if let Some(entry) = cache.frames.get_mut(&existing.as_usize()) {
-                entry.map_refs += 1;
-                entry.stamp = stamp;
+            if cache.pin_existing(existing.as_usize()) {
                 cache.hits += 1;
                 to_free.push(frame);
                 existing
             } else {
                 // Unreachable invariant recovery: adopt fresh frame cleanly.
-                let stamp = cache.bump_stamp();
                 cache.active.insert(key, frame);
                 cache.frames.insert(
                     frame.as_usize(),
                     FrameEntry {
                         active_key: Some(key),
-                        cache_held: true,
                         map_refs: 1,
-                        stamp,
+                        prev_unpinned: None,
+                        next_unpinned: None,
                     },
                 );
                 cache.misses += 1;
@@ -192,15 +217,14 @@ pub(crate) fn get_or_populate(
                 };
                 to_free.push(victim);
             }
-            let stamp = cache.bump_stamp();
             cache.active.insert(key, frame);
             cache.frames.insert(
                 frame.as_usize(),
                 FrameEntry {
                     active_key: Some(key),
-                    cache_held: true,
                     map_refs: 1,
-                    stamp,
+                    prev_unpinned: None,
+                    next_unpinned: None,
                 },
             );
             cache.misses += 1;
@@ -242,33 +266,34 @@ impl Drop for FramePin {
 /// Pin an existing cache frame while the caller still holds a reference to it.
 pub(crate) fn pin_frame(frame: PhysicalAddress) -> Option<FramePin> {
     let mut cache = PAGE_CACHE.lock();
-    let entry = cache.frames.get_mut(&frame.as_usize())?;
-    entry.map_refs = entry.map_refs.checked_add(1)?;
-    Some(FramePin(frame))
+    cache.pin_existing(frame.as_usize()).then(|| FramePin(frame))
 }
 
 pub(crate) fn release_frame(frame: PhysicalAddress) {
     let freed = {
         let mut cache = PAGE_CACHE.lock();
         let addr = frame.as_usize();
-        if let Some(entry) = cache.frames.get_mut(&addr) {
-            entry.map_refs = entry.map_refs.saturating_sub(1);
-            if entry.map_refs == 0 && !entry.cache_held {
-                if let Some(key) = entry.active_key {
-                    cache.active.remove(&key);
-                }
-                cache.frames.remove(&addr);
-                Some(frame)
-            } else {
-                None
-            }
+        let Some(entry) = cache.frames.get_mut(&addr) else {
+            return;
+        };
+        debug_assert_ne!(entry.map_refs, 0, "releasing an unpinned cache frame");
+        if entry.map_refs == 0 {
+            return;
+        }
+        entry.map_refs -= 1;
+        if entry.map_refs != 0 {
+            false
+        } else if entry.active_key.is_some() {
+            cache.append_unpinned(addr);
+            false
         } else {
-            None
+            cache.frames.remove(&addr);
+            true
         }
     };
-    if let Some(f) = freed {
+    if freed {
         if let Some(pmm) = get_pmm() {
-            pmm.free_frame(f);
+            pmm.free_frame(frame);
         }
     }
 }
@@ -295,13 +320,12 @@ pub(crate) fn invalidate_file(backend_ptr: usize, file_id: u64) {
         for (key, frame) in keys {
             cache.active.remove(&key);
             let addr = frame.as_usize();
-            if let Some(entry) = cache.frames.get_mut(&addr) {
-                entry.cache_held = false;
-                entry.active_key = None;
-                if entry.map_refs == 0 {
-                    cache.frames.remove(&addr);
-                    to_free.push(frame);
-                }
+            let entry = cache.frames.get_mut(&addr).unwrap();
+            entry.active_key = None;
+            if entry.map_refs == 0 {
+                cache.unlink_unpinned(addr);
+                cache.frames.remove(&addr);
+                to_free.push(frame);
             }
         }
     }

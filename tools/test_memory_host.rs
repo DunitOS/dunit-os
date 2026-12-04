@@ -1,5 +1,4 @@
-//! Actual kernel heap and ELF parser. Only IRQ control and physical backing
-//! are host adapters; heap allocation, growth, rollback and locking are real.
+//! Actual kernel heap and ELF parser with host CPU identity and physical backing.
 #[allow(dead_code)]
 #[path = "../kernel/src/sync.rs"]
 mod actual_sync;
@@ -44,6 +43,17 @@ mod sync {
                 HEAP_HELD.with(|depth| depth.set(depth.get() - 1));
             }
         }
+    }
+}
+mod cpu {
+    use std::cell::Cell;
+
+    pub const CPU_CAPACITY: usize = 8;
+    std::thread_local! {
+        pub static INDEX: Cell<usize> = const { Cell::new(0) };
+    }
+    pub fn index() -> usize {
+        INDEX.with(Cell::get)
     }
 }
 #[allow(dead_code)]
@@ -219,6 +229,7 @@ fn concurrent_allocations_do_not_overlap_or_lose_free_blocks() {
         for tag in 1..=8u8 {
             let allocator = &heap.allocator;
             scope.spawn(move || {
+                cpu::INDEX.with(|cpu| cpu.set(usize::from(tag - 1)));
                 for round in 0..2000 {
                     let layout =
                         Layout::from_size_align(1 + round % 1024, 1 << (round % 9)).unwrap();
@@ -234,6 +245,38 @@ fn concurrent_allocations_do_not_overlap_or_lose_free_blocks() {
             });
         }
     });
+    let whole_heap = Layout::from_size_align(heap.layout.size() - 24, 8).unwrap();
+    let pointer = unsafe { heap.allocator.alloc(whole_heap) };
+    assert_eq!(pointer as usize, heap.address + 16);
+    unsafe { heap.allocator.dealloc(pointer, whole_heap) };
+    heap.assert_reclaimed();
+}
+
+#[test]
+fn pressure_reclaims_remote_cached_blocks_across_size_classes() {
+    let heap = Heap::new(16 * 1024);
+    std::thread::scope(|scope| {
+        scope.spawn(|| unsafe {
+            cpu::INDEX.with(|cpu| cpu.set(1));
+            for size in [8, 32, 64, 128, 300] {
+                let layout = Layout::from_size_align(size, 8).unwrap();
+                let first = heap.allocator.alloc(layout);
+                assert!(!first.is_null());
+                heap.allocator.dealloc(first, layout);
+                let second = heap.allocator.alloc(layout);
+                assert_eq!(second, first);
+                heap.allocator.dealloc(second, layout);
+            }
+        }).join().unwrap();
+    });
+    assert_eq!(heap.allocator.telemetry().fast_allocs, 5);
+    assert_eq!(heap.allocator.stats().free_bytes, heap.layout.size() as u64);
+
+    let layout = Layout::from_size_align(heap.layout.size() - 24, 8).unwrap();
+    let pointer = unsafe { heap.allocator.alloc(layout) };
+    assert_eq!(pointer as usize, heap.address + 16);
+    assert_eq!(heap.allocator.stats().total_bytes, heap.layout.size() as u64);
+    unsafe { heap.allocator.dealloc(pointer, layout) };
     heap.assert_reclaimed();
 }
 
@@ -307,4 +350,61 @@ fn failed_growth_mapping_returns_every_acquired_frame() {
         assert_eq!(pool.available, 256);
         assert!(pool.live.is_empty());
     });
+}
+
+#[test]
+#[ignore = "manual OP8 heap benchmark"]
+fn heap_fixed_work() {
+    use std::sync::Barrier;
+    use std::time::Instant;
+
+    const GROUPS: usize = 32_768;
+    const BATCH: usize = 16;
+    for workers in [1, 2, 4, 8] {
+        for trial in 0..6 {
+            let heap = Heap::new(1 << 20);
+            let start_gate = Barrier::new(workers + 1);
+            let elapsed = std::thread::scope(|scope| {
+                let mut threads = Vec::with_capacity(workers);
+                for worker in 0..workers {
+                    let allocator = &heap.allocator;
+                    let gate = &start_gate;
+                    threads.push(scope.spawn(move || {
+                        cpu::INDEX.with(|cpu| cpu.set(worker));
+                        let layout = Layout::from_size_align(48, 8).unwrap();
+                        gate.wait();
+                        for group in (worker..GROUPS).step_by(workers) {
+                            let mut pointers = [std::ptr::null_mut(); BATCH];
+                            for (index, pointer) in pointers.iter_mut().enumerate() {
+                                let value = group * BATCH + index;
+                                *pointer = unsafe { allocator.alloc(layout) };
+                                assert!(!pointer.is_null());
+                                unsafe { pointer.cast::<usize>().write(value) };
+                            }
+                            for (index, pointer) in pointers.into_iter().enumerate() {
+                                unsafe {
+                                    assert_eq!(pointer.cast::<usize>().read(), group * BATCH + index);
+                                    allocator.dealloc(pointer, layout);
+                                }
+                            }
+                        }
+                    }));
+                }
+                let start = Instant::now();
+                start_gate.wait();
+                for thread in threads {
+                    thread.join().unwrap();
+                }
+                start.elapsed()
+            });
+            let stats = heap.allocator.stats();
+            assert_eq!(stats.total_bytes, heap.layout.size() as u64);
+            assert_eq!(stats.free_bytes, stats.total_bytes);
+            println!(
+                "workers={workers} trial={trial} work={} elapsed_ns={}",
+                GROUPS * BATCH,
+                elapsed.as_nanos()
+            );
+        }
+    }
 }
