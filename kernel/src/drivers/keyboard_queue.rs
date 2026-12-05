@@ -1,4 +1,4 @@
-//! PS/2 queue records carry modifier/extension state at arrival, not at drain.
+//! Keyboard queue records carry modifier and extension state at arrival.
 const CAPACITY: usize = 64;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Scancode {
@@ -19,8 +19,9 @@ pub struct ScancodeQueue {
     queued_at: [u64; CAPACITY],
     read: usize,
     write: usize,
-    held_modifiers: u8,
-    extended: bool,
+    ps2_modifiers: u8,
+    usb_modifiers: u8,
+    ps2_extended: bool,
 }
 impl ScancodeQueue {
     pub const fn new() -> Self {
@@ -30,24 +31,53 @@ impl ScancodeQueue {
             queued_at: [0; CAPACITY],
             read: 0,
             write: 0,
-            held_modifiers: 0,
-            extended: false,
+            ps2_modifiers: 0,
+            usb_modifiers: 0,
+            ps2_extended: false,
         }
     }
     pub fn modifiers(&self) -> u8 {
         // Both physical sides contribute to each logical modifier. Releasing
         // one side must not clear the other still-held key.
-        u8::from(self.held_modifiers & 0x03 != 0)
-            | (u8::from(self.held_modifiers & 0x0c != 0) << 1)
-            | (u8::from(self.held_modifiers & 0x30 != 0) << 2)
-            | (u8::from(self.held_modifiers & 0xc0 != 0) << 3)
+        let held = self.ps2_modifiers | self.usb_modifiers;
+        u8::from(held & 0x03 != 0)
+            | (u8::from(held & 0x0c != 0) << 1)
+            | (u8::from(held & 0x30 != 0) << 2)
+            | (u8::from(held & 0xc0 != 0) << 3)
     }
     pub fn push(&mut self, raw: u8) {
-        let extended = self.extended;
-        self.extended = raw == 0xE0;
+        if raw == 0xE0 {
+            // Publish a complete pair so an intervening USB report cannot
+            // split the PS/2 prefix and payload for legacy raw readers.
+            self.ps2_extended = true;
+            return;
+        }
+        let extended = core::mem::take(&mut self.ps2_extended);
+        let mask = Self::modifier_bit(raw, extended);
+        if raw & 0x80 == 0 {
+            self.ps2_modifiers |= mask;
+        } else {
+            self.ps2_modifiers &= !mask;
+        }
+        self.enqueue(raw, extended);
+    }
+
+    pub fn push_usb_scancodes(&mut self, events: &[(u8, bool)]) {
+        for &(raw, extended) in events {
+            let mask = Self::modifier_bit(raw, extended);
+            if raw & 0x80 == 0 {
+                self.usb_modifiers |= mask;
+            } else {
+                self.usb_modifiers &= !mask;
+            }
+            self.enqueue(raw, extended);
+        }
+    }
+
+    fn modifier_bit(raw: u8, extended: bool) -> u8 {
         // E0 distinguishes right Ctrl/Alt and both Super keys. PrintScreen's
         // E0-prefixed fake Shift is not a physical Shift transition.
-        let mask = match (raw & 0x7f, extended) {
+        match (raw & 0x7f, extended) {
             (0x2a, false) => 1,
             (0x36, false) => 2,
             (0x1d, false) => 4,
@@ -57,29 +87,40 @@ impl ScancodeQueue {
             (0x5b, true) => 64,
             (0x5c, true) => 128,
             _ => 0,
-        };
-        if raw & 0x80 == 0 {
-            self.held_modifiers |= mask;
-        } else {
-            self.held_modifiers &= !mask;
         }
-        let next = (self.write + 1) % CAPACITY;
-        if next != self.read {
+    }
+
+    fn enqueue(&mut self, raw: u8, extended: bool) {
+        let available = (CAPACITY + self.read - self.write - 1) % CAPACITY;
+        if available < 1 + usize::from(extended) {
             #[cfg(feature = "boot-smoke-tests")]
             {
-                let depth = (CAPACITY + next - self.read) % CAPACITY;
-                self.queued_at[self.write] = crate::process::pipeline_profile::KEYBOARD.pushed(depth);
+                if extended {
+                    crate::process::pipeline_profile::KEYBOARD.dropped();
+                }
+                crate::process::pipeline_profile::KEYBOARD.dropped();
             }
-            self.buffer[self.write] = Scancode {
-                raw,
-                modifiers: self.modifiers(),
-                extended,
-            };
-            self.write = next;
-        } else {
-            #[cfg(feature = "boot-smoke-tests")]
-            crate::process::pipeline_profile::KEYBOARD.dropped();
+            return;
         }
+        if extended {
+            self.push_record(0xE0, false);
+        }
+        self.push_record(raw, extended);
+    }
+
+    fn push_record(&mut self, raw: u8, extended: bool) {
+        let next = (self.write + 1) % CAPACITY;
+        #[cfg(feature = "boot-smoke-tests")]
+        {
+            let depth = (CAPACITY + next - self.read) % CAPACITY;
+            self.queued_at[self.write] = crate::process::pipeline_profile::KEYBOARD.pushed(depth);
+        }
+        self.buffer[self.write] = Scancode {
+            raw,
+            modifiers: self.modifiers(),
+            extended,
+        };
+        self.write = next;
     }
     pub fn pop(&mut self) -> Option<Scancode> {
         if self.is_empty() {
@@ -107,6 +148,7 @@ impl ScancodeQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::vec::Vec;
     #[test]
     fn releasing_either_modifier_side_keeps_the_other_held() {
         let cases: &[(&[u8], &[u8], &[u8], &[u8], u8)] = &[
@@ -227,5 +269,57 @@ mod tests {
         assert_eq!(q.pop(), None);
         q.push(0xAA);
         assert_eq!(q.pop().unwrap().modifiers, 0);
+    }
+
+    #[test]
+    fn usb_events_keep_a_pending_ps2_extended_key_together() {
+        let mut q = ScancodeQueue::new();
+        q.push(0xE0);
+        q.push_usb_scancodes(&[(0x1E, false), (0x4D, true)]);
+        q.push(0x4B);
+        let events: Vec<_> = core::iter::from_fn(|| q.pop()).collect();
+        assert_eq!(
+            events.iter().map(|e| (e.raw, e.extended)).collect::<Vec<_>>(),
+            [(0x1E, false), (0xE0, false), (0x4D, true), (0xE0, false), (0x4B, true)]
+        );
+    }
+
+    #[test]
+    fn releasing_one_keyboard_keeps_other_modifier_holds() {
+        for usb_releases_first in [false, true] {
+            let mut q = ScancodeQueue::new();
+            q.push(0x2A);
+            q.push_usb_scancodes(&[(0x2A, false)]);
+            if usb_releases_first {
+                q.push_usb_scancodes(&[(0xAA, false)]);
+                q.push(0x1E);
+                q.push(0xAA);
+            } else {
+                q.push(0xAA);
+                q.push(0x1E);
+                q.push_usb_scancodes(&[(0xAA, false)]);
+            }
+            q.push(0x1E);
+            let letters: Vec<_> = core::iter::from_fn(|| q.pop_event())
+                .filter(|event| event.raw == 0x1E)
+                .map(|event| event.modifiers)
+                .collect();
+            assert_eq!(letters, [1, 0]);
+        }
+    }
+
+    #[test]
+    fn overflow_drops_an_extended_pair_without_leaving_an_orphan_prefix() {
+        let mut q = ScancodeQueue::new();
+        for _ in 0..CAPACITY - 2 {
+            q.push(0x1E);
+        }
+        q.push_usb_scancodes(&[(0x1D, true)]);
+        assert_eq!(q.modifiers(), 2); // Dropped records still update live state.
+        q.push(0x30);
+        let raw: Vec<_> = core::iter::from_fn(|| q.pop()).map(|event| event.raw).collect();
+        assert_eq!(raw.len(), CAPACITY - 1);
+        assert!(!raw.contains(&0xE0));
+        assert_eq!(raw.last(), Some(&0x30));
     }
 }

@@ -223,6 +223,27 @@ fn exhaustion_and_small_tail_preserve_accounting_and_reuse() {
 }
 
 #[test]
+fn alignment_prefix_stays_usable_when_the_allocation_reaches_the_end() {
+    let heap = Heap::new(8192);
+    let aligned = Layout::from_size_align(4096, 4096).unwrap();
+    let small = Layout::from_size_align(2048, 16).unwrap();
+    let last = unsafe { heap.allocator.alloc(aligned) };
+    assert_eq!(last as usize, heap.address + 4096);
+    assert_eq!(heap.allocator.stats().free_blocks, 1);
+    assert_eq!(heap.allocator.stats().free_bytes, 4080);
+    let first = unsafe { heap.allocator.alloc(small) };
+    assert_eq!(first as usize, heap.address + 16);
+    unsafe {
+        last.write_bytes(0xab, aligned.size());
+        first.write_bytes(0xcd, small.size());
+        assert!(std::slice::from_raw_parts(last, aligned.size()).iter().all(|&b| b == 0xab));
+        heap.allocator.dealloc(last, aligned);
+        heap.allocator.dealloc(first, small);
+    }
+    heap.assert_reclaimed();
+}
+
+#[test]
 fn concurrent_allocations_do_not_overlap_or_lose_free_blocks() {
     let heap = Heap::new(1 << 20);
     std::thread::scope(|scope| {
@@ -404,6 +425,97 @@ fn heap_fixed_work() {
                 "workers={workers} trial={trial} work={} elapsed_ns={}",
                 GROUPS * BATCH,
                 elapsed.as_nanos()
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "manual OP8 mixed-size and alignment benchmark"]
+fn heap_fragmentation() {
+    const HEAP_BYTES: usize = 1024 * 1024;
+    const PROBE_STEP: usize = 4096;
+    const ROUNDS: usize = 64;
+    const SIZES: [usize; 8] = [24, 48, 96, 192, 400, 1200, 3072, 6000];
+    const ALIGNS: [usize; 8] = [8, 16, 32, 64, 128, 256, 1024, 4096];
+
+    for (scene, high_alignments) in [("mixed", false), ("aligned", true)] {
+        for trial in 0..6 {
+            let heap = Heap::new(HEAP_BYTES);
+            let mut live: [Option<(*mut u8, Layout, u8)>; 192] = [None; 192];
+            let start = std::time::Instant::now();
+            for round in 0..ROUNDS {
+                for slot in (round % 3..live.len()).step_by(3) {
+                    if let Some((pointer, layout, byte)) = live[slot].take() {
+                        unsafe {
+                            assert_eq!(pointer.read(), byte);
+                            assert_eq!(pointer.add(layout.size() - 1).read(), byte);
+                            heap.allocator.dealloc(pointer, layout);
+                        }
+                    }
+                }
+                for (slot, entry) in live.iter_mut().enumerate() {
+                    if entry.is_some() {
+                        continue;
+                    }
+                    let size = SIZES[(round * 5 + slot) % SIZES.len()];
+                    let align = if high_alignments {
+                        ALIGNS[(round + slot * 5) % ALIGNS.len()]
+                    } else {
+                        8 << (slot % 2)
+                    };
+                    let layout = Layout::from_size_align(size, align).unwrap();
+                    let pointer = unsafe { heap.allocator.alloc(layout) };
+                    assert!(!pointer.is_null());
+                    assert_eq!(pointer as usize % align, 0);
+                    let byte = (round * 17 + slot) as u8;
+                    unsafe {
+                        pointer.write(byte);
+                        pointer.add(size - 1).write(byte);
+                    }
+                    *entry = Some((pointer, layout, byte));
+                }
+            }
+            let elapsed_ns = start.elapsed().as_nanos();
+            let stats = heap.allocator.stats();
+            let requested: u64 = live
+                .iter()
+                .flatten()
+                .map(|(_, layout, _)| layout.size() as u64)
+                .sum();
+            // Failed probes drain magazines before returning. With no PMM backing,
+            // the first success finds the largest usable request on this grid.
+            let largest = (1..=HEAP_BYTES / PROBE_STEP)
+                .rev()
+                .map(|steps| steps * PROBE_STEP)
+                .find(|&size| {
+                    let layout = Layout::from_size_align(size, 16).unwrap();
+                    let pointer = unsafe { heap.allocator.alloc(layout) };
+                    if pointer.is_null() {
+                        return false;
+                    }
+                    unsafe { heap.allocator.dealloc(pointer, layout) };
+                    true
+                })
+                .unwrap();
+            assert_eq!(stats.total_bytes, HEAP_BYTES as u64);
+            assert!(stats.free_bytes >= largest as u64);
+            assert!(stats.used_bytes >= requested);
+            for (pointer, layout, byte) in live.into_iter().flatten() {
+                unsafe {
+                    assert_eq!(pointer.read(), byte);
+                    assert_eq!(pointer.add(layout.size() - 1).read(), byte);
+                    heap.allocator.dealloc(pointer, layout);
+                }
+            }
+            let layout = Layout::from_size_align(HEAP_BYTES - 16, 16).unwrap();
+            let pointer = unsafe { heap.allocator.alloc(layout) };
+            assert_eq!(pointer as usize, heap.address + 16);
+            unsafe { heap.allocator.dealloc(pointer, layout) };
+            heap.assert_reclaimed();
+            println!(
+                "scene={scene} trial={trial} requested={requested} used={} free={} free_runs={} largest={largest} elapsed_ns={elapsed_ns}",
+                stats.used_bytes, stats.free_bytes, stats.free_blocks,
             );
         }
     }

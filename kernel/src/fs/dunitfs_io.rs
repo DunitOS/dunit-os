@@ -6,10 +6,14 @@ use super::{DunitFsError, BLOCK_SIZE};
 use crate::drivers::block::{self, BlockDeviceInfo, BLOCK_DMA_BUFFER_BYTES};
 
 pub(super) const MAX_IO_BATCH_BLOCKS: usize = BLOCK_DMA_BUFFER_BYTES / BLOCK_SIZE;
-pub(super) const READAHEAD_BLOCKS: usize = 64; // 32 KiB bounded read-ahead window
+const READAHEAD_BLOCKS: u64 = 64;
 
-/// Bounded contiguous block read-ahead buffer tied to a single mounted `DunitFs`.
+/// Two lazily allocated 32 KiB windows per mounted filesystem, most recent first.
 pub(super) struct ReadAheadCache {
+    windows: [ReadAheadWindow; 2],
+}
+
+struct ReadAheadWindow {
     start_block: u64,
     valid_blocks: u64,
     buf: Vec<u8>,
@@ -17,15 +21,24 @@ pub(super) struct ReadAheadCache {
 
 impl ReadAheadCache {
     pub(super) const fn new() -> Self {
-        Self {
-            start_block: 0,
-            valid_blocks: 0,
-            buf: Vec::new(),
-        }
+        Self { windows: [const { ReadAheadWindow::new() }; 2] }
     }
 
-    pub(super) fn invalidate(&mut self) {
-        self.valid_blocks = 0;
+    pub(super) fn invalidate(&mut self, start: u64, blocks: u64) {
+        if blocks == 0 {
+            return;
+        }
+        let end = start.saturating_add(blocks);
+        for window in &mut self.windows {
+            if window.valid_blocks != 0 && window.start_block < end
+                && start < window.start_block.saturating_add(window.valid_blocks)
+            {
+                window.valid_blocks = 0;
+            }
+        }
+        if self.windows[0].valid_blocks == 0 && self.windows[1].valid_blocks != 0 {
+            self.windows.swap(0, 1);
+        }
     }
 
     /// Reads bytes at `(physical_block, within)` for a file extent run of
@@ -46,8 +59,11 @@ impl ReadAheadCache {
             return Ok(0);
         }
 
-        if let Some(hit) = self.copy_hit(physical_block, within, &mut dst[..want]) {
-            return Ok(hit);
+        for index in 0..self.windows.len() {
+            if let Some(hit) = self.windows[index].copy_hit(physical_block, within, &mut dst[..want]) {
+                self.windows.swap(0, index);
+                return Ok(hit);
+            }
         }
 
         // Large aligned transfers bypass the read-ahead copy and DMA directly into `dst`.
@@ -66,11 +82,13 @@ impl ReadAheadCache {
             }
         }
 
-        // Otherwise populate the bounded read-ahead window for this contiguous run.
-        let fetch_blocks = run_blocks.min(READAHEAD_BLOCKS as u64).max(1);
+        // Fill the least recently used window, retaining the other stream.
+        let index = usize::from(self.windows[0].valid_blocks != 0);
+        let window = &mut self.windows[index];
+        let fetch_blocks = run_blocks.min(READAHEAD_BLOCKS).max(1);
         let fetch_bytes = fetch_blocks as usize * BLOCK_SIZE;
-        if self.buf.len() < fetch_bytes {
-            if self.buf.try_reserve(fetch_bytes - self.buf.len()).is_err() {
+        if window.buf.len() < fetch_bytes {
+            if window.buf.try_reserve_exact(fetch_bytes - window.buf.len()).is_err() {
                 // Fall back to uncached single-block read on tight kernel heap.
                 let mut single = [0u8; BLOCK_SIZE];
                 read_partition_blocks(device, part_start, part_blocks, physical_block, &mut single)?;
@@ -78,19 +96,27 @@ impl ReadAheadCache {
                 dst[..count].copy_from_slice(&single[within..within + count]);
                 return Ok(count);
             }
-            self.buf.resize(fetch_bytes, 0);
+            window.buf.resize(fetch_bytes, 0);
         }
-        self.valid_blocks = 0;
+        window.valid_blocks = 0;
         read_partition_blocks(
             device,
             part_start,
             part_blocks,
             physical_block,
-            &mut self.buf[..fetch_bytes],
+            &mut window.buf[..fetch_bytes],
         )?;
-        self.start_block = physical_block;
-        self.valid_blocks = fetch_blocks;
-        Ok(self.copy_hit(physical_block, within, &mut dst[..want]).unwrap_or(0))
+        window.start_block = physical_block;
+        window.valid_blocks = fetch_blocks;
+        let copied = window.copy_hit(physical_block, within, &mut dst[..want]).unwrap_or(0);
+        self.windows.swap(0, index);
+        Ok(copied)
+    }
+}
+
+impl ReadAheadWindow {
+    const fn new() -> Self {
+        Self { start_block: 0, valid_blocks: 0, buf: Vec::new() }
     }
 
     fn copy_hit(&self, physical_block: u64, within: usize, dst: &mut [u8]) -> Option<usize> {

@@ -612,7 +612,7 @@ impl DunitFs {
     }
 
     fn write_raw(&mut self, relative: u64, data: &[u8; BLOCK_SIZE]) -> Result<()> {
-        self.readahead.invalidate();
+        self.readahead.invalidate(relative, 1);
         write_partition_block(
             self.device,
             self.partition_start,
@@ -666,7 +666,6 @@ impl DunitFs {
 
     /// Освобождает все блоки узла в bitmap и обнуляет его экстенты.
     fn free_extents(&mut self, index: usize) {
-        self.readahead.invalidate();
         let Some(node) = self.nodes[index].as_mut() else {
             return;
         };
@@ -675,6 +674,7 @@ impl DunitFs {
         node.extents = [(0, 0); MAX_EXTENTS];
         node.extent_count = 0;
         for (start, len) in &extents[..count] {
+            self.readahead.invalidate(*start, *len);
             for block in *start..start + len {
                 bit_clear(&mut self.bitmap, block);
             }
@@ -759,7 +759,6 @@ impl DunitFs {
     /// `dirty` и фиксируются при `fsync`/`close`.
     fn write_node(&mut self, index: usize, offset: usize, input: &[u8]) -> Result<usize> {
         self.ensure_writable()?;
-        self.readahead.invalidate();
         let end = offset.checked_add(input.len()).ok_or(VfsError::IoError)?;
         let needed = (end as u64).div_ceil(BLOCK_SIZE as u64);
         self.ensure_blocks(index, needed)?;
@@ -781,6 +780,8 @@ impl DunitFs {
                     .min(run_blocks as usize)
                     .min(io::MAX_IO_BATCH_BLOCKS);
                 let batch_bytes = batch_blocks * BLOCK_SIZE;
+                // A device can change some blocks before returning an error.
+                self.readahead.invalidate(physical, batch_blocks as u64);
                 io::write_partition_blocks(
                     self.device,
                     self.partition_start,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""OP0: checked fixed work, five measured UI trials, explicit platform metadata."""
+"""Measure OP0 fixed work and UI scenarios on one or more guest boots."""
 
 import argparse
 import copy
@@ -11,8 +11,16 @@ import statistics
 import subprocess
 import sys
 from dunit_cli import ROOT
+from performance_metadata import digest
 from scheduler_profile_report import wake_percentile
 from sdk_latency_report import parse_phases
+
+UI_TRIALS = {
+    "wheel": (1, 2, 3, 5, 6, 7),
+    "short": range(1, 7),
+    "long": range(1, 7),
+    "drag": range(1, 7),
+}
 
 
 def replace(value, old, new):
@@ -122,16 +130,23 @@ def pipeline_stats(serial, cpus):
     }
 
 
-def report(folder):
+def report(folder, strict=False):
     folder = Path(folder)
     timing = folder / "timing.log"
     serial = folder / "qemu-serial.full.log"
     phases = parse_phases(timing, serial)
+    if strict:
+        expected = {f"{scene}-{n}" for scene, numbers in UI_TRIALS.items() for n in numbers}
+        if set(phases) != expected | {"wheel-burst"}:
+            raise ValueError(f"{folder}: incomplete or unexpected input scenes")
+        if any(
+            not trial.get("commits") or trial["commits"] != trial.get("completed_frames")
+            for trial in phases.values()
+        ):
+            raise ValueError(f"{folder}: missing SDK metrics or frame completions")
     scenes = {}
-    for mode in ("wheel", "short", "long", "drag"):
-        labels = [
-            f"{mode}-{n}" for n in ([2, 3, 5, 6, 7] if mode == "wheel" else range(2, 7))
-        ]
+    for mode, numbers in UI_TRIALS.items():
+        labels = [f"{mode}-{n}" for n in numbers[1:]]
         scenes[mode] = {
             "stream_completion_ms": stats([phases[k]["wall_ms"] for k in labels]),
             "trials": [phases[k] for k in labels],
@@ -206,44 +221,154 @@ def report(folder):
     return result
 
 
+def reference_platform(folder, result, accel, cpus):
+    metadata = result["metadata"]
+    guest = metadata["guest"].copy()
+    if f"accel={accel}" not in guest["machine"].split(","):
+        raise ValueError(f"{folder}: accelerator did not match {accel}")
+    counts = ("requested_vcpus", "emulator_vcpus", "kernel_online_cpus", "dispatch_cpus")
+    if any(guest.get(field) != cpus for field in counts):
+        raise ValueError(f"{folder}: incomplete or unexpected vCPU topology")
+    outcome = metadata["result"]
+    if not outcome["ok"] or outcome["missing"] or outcome["forbidden"]:
+        raise ValueError(f"{folder}: failed marker budget")
+
+    command = guest["qemu_command"].copy()
+    # Per-boot capture paths differ. Preserve their transport and options.
+    serial = command.index("-serial") + 1
+    qmp = command.index("-qmp") + 1
+    if command[serial].startswith("file:"):
+        command[serial] = "file:<serial-log>"
+    if command[qmp].startswith("unix:"):
+        _, separator, options = command[qmp].partition(",")
+        command[qmp] = "unix:<qmp-socket>" + separator + options
+    guest["qemu_command"] = command
+    return {
+        "markers_sha256": digest(folder / "markers.json"),
+        "git": {
+            field: metadata["git"][field] for field in ("commit", "tracked_diff_sha256")
+        },
+        "image": metadata["image"],
+        "tools": metadata["tools"],
+        "guest": guest,
+        "host": metadata["host"],
+        "clock": metadata["clock"],
+    }
+
+
+def boot_spread(values):
+    if any(
+        type(value) not in (int, float) or not math.isfinite(value) or value < 0
+        for value in values
+    ):
+        raise ValueError("invalid duration in baseline series")
+    median = statistics.median(values)
+    return {
+        "median": median,
+        "median_absolute_deviation": statistics.median(abs(value - median) for value in values),
+        "min": min(values),
+        "max": max(values),
+        "per_boot": values,
+    }
+
+
+def summarize_boots(boots, accel, cpus):
+    reference = None
+    for folder, result in boots:
+        identity = reference_platform(folder, result, accel, cpus)
+        if reference is None:
+            reference = identity
+        elif identity != reference:
+            changed = ", ".join(key for key in identity if identity[key] != reference[key])
+            raise ValueError(f"{folder}: baseline reference changed ({changed})")
+    results = [result for _, result in boots]
+    return {
+        "schema_version": 1,
+        "reference": reference,
+        "boot_reports": [str(Path(folder.name) / "baseline.json") for folder, _ in boots],
+        "harness_start_to_ready_wall_ms": boot_spread([
+            result["metadata"]["measurements"]["launch_to_ready_wall_ms"] for result in results
+        ]),
+        "ui_stream_ms": {
+            scene: boot_spread([
+                r["ui"][scene]["stream_completion_ms"]["p50"] for r in results
+            ])
+            for scene in UI_TRIALS
+        },
+        "wheel_burst_ms": boot_spread([r["ui"]["wheel-burst"]["wall_ms"] for r in results]),
+        "core_elapsed_ms": {
+            scene: boot_spread([r["core"][scene]["guest_elapsed_ms"]["p50"] for r in results])
+            for scene in results[0]["core"]
+        },
+        "interpretation": (
+            "Each observation represents a fresh guest boot. UI and core scenes use each "
+            "boot's median excluding warmups, with one wheel burst per boot. Readiness "
+            "includes harness startup and metadata collection. Host cache state and "
+            "per-event and physical scanout latency are unmeasured."
+        ),
+    }
+
+
+def run_boot(folder, args, reuse_image):
+    folder.mkdir(parents=True, exist_ok=True)
+    manifest = folder / "markers.json"
+    manifest.write_text(json.dumps(contract(args.pipeline, args.batch_input), indent=2) + "\n")
+    command = [
+        sys.executable,
+        str(ROOT / "tools/test_sdk_gui_fixture.py"),
+        "latency",
+        "--markers-file",
+        str(manifest),
+        "--run-dir",
+        str(folder),
+        "--accel",
+        args.accel,
+        "--cpus",
+        str(args.cpus),
+        "--timeout",
+        "900",
+        "--cmd-timeout",
+        "600",
+    ]
+    if args.qmp_transport is not None:
+        command.extend(["--qmp-transport", args.qmp_transport])
+    if reuse_image:
+        command.append("--reuse-image")
+    with (folder / "timing.log").open("w") as log:
+        subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg")
     parser.add_argument("--cpus", type=int, default=1)
+    parser.add_argument("--boots", type=int, default=1, help="number of fresh guest boots")
     parser.add_argument("--report-only", action="store_true")
     parser.add_argument("--reuse-image", action="store_true")
     parser.add_argument("--pipeline", action="store_true")
     parser.add_argument("--batch-input", action="store_true")
+    parser.add_argument("--qmp-transport", choices=("unix", "stdio"))
     args = parser.parse_args()
+    if args.boots < 1:
+        parser.error("--boots must be at least 1")
     folder = args.output.resolve()
-    folder.mkdir(parents=True, exist_ok=True)
+    if args.boots > 1:
+        if not args.report_only and folder.exists() and any(folder.iterdir()):
+            parser.error("a baseline series requires an empty --output directory")
+        boots = []
+        for boot in range(1, args.boots + 1):
+            boot_folder = folder / f"boot-{boot:02d}"
+            if not args.report_only:
+                print(f"OP0 boot {boot}/{args.boots} in {boot_folder}", flush=True)
+                run_boot(boot_folder, args, args.reuse_image or boot > 1)
+            boots.append((boot_folder, report(boot_folder, strict=True)))
+        result = summarize_boots(boots, args.accel, args.cpus)
+        (folder / "series.json").write_text(json.dumps(result, indent=2) + "\n")
+        print("saved", folder / "series.json")
+        return
     if not args.report_only:
-        manifest = folder / "markers.json"
-        manifest.write_text(json.dumps(contract(args.pipeline, args.batch_input), indent=2) + "\n")
-        command = [
-            sys.executable,
-            str(ROOT / "tools/test_sdk_gui_fixture.py"),
-            "latency",
-            "--markers-file",
-            str(manifest),
-            "--run-dir",
-            str(folder),
-            "--accel",
-            args.accel,
-            "--cpus",
-            str(args.cpus),
-            "--timeout",
-            "900",
-            "--cmd-timeout",
-            "600",
-        ]
-        if args.reuse_image:
-            command += ["--reuse-image"]
-        with (folder / "timing.log").open("w") as f:
-            subprocess.run(
-                command, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT, check=True
-            )
+        run_boot(folder, args, args.reuse_image)
     result = report(folder)
     for scene, data in result["ui"].items():
         if "stream_completion_ms" in data:

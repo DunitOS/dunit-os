@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Measure sequential and interleaved DunitFS reads, writes and persistence."""
+
+import argparse
+import json
+from pathlib import Path
+import re
+import shutil
+from statistics import median
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+COMPILE = "exec /system/bin/tcc /assets/tcc/performance_dunitfs.c -o /tmp/dunitfs-bench"
+READY = "[TERM-007] Starting main loop"
+FILE_BYTES = 2 * 1024 * 1024
+TRIALS = 6
+CHUNKS = (4096, 65536)
+RECORD = (
+    r"\[DUNITFS-BENCH\] mode=(write|read) chunk=(\d+) trial=(\d+) bytes=(\d+)"
+    r" calls=(\d+) ns=(\d+) fsync_ns=(\d+)(?:\r?\n|$)"
+)
+READAHEAD_RECORD = (
+    r"\[DUNITFS-READAHEAD\] mode=(serial|interleaved) trial=(\d+) bytes=(\d+)"
+    r" calls=(\d+) ns=(\d+)(?:\r?\n|$)"
+)
+VIRTIO_READ_EVENT = "virtio_blk_handle_read"
+
+
+def contract(mode, bus):
+    if mode == "setup":
+        suite = "m7_installer_virtio" if bus == "virtio" else "m6_installer"
+        return json.loads((ROOT / f"tools/{suite}_markers.json").read_text())
+    suite = "m6_persist_write" if mode == "write" else "m6_persist_verify"
+    spec = json.loads((ROOT / f"tools/{suite}_markers.json").read_text())
+    spec.pop("description", None)
+    run = f"exec /tmp/dunitfs-bench {mode}"
+    persist = spec["run"]["cmd"][0]
+    compiled = "[EXEC] /system/bin/tcc returned code=0"
+    exited = "[EXEC] /tmp/dunitfs-bench returned code=0"
+    persisted = "[EXEC] /app/musl_persist returned code=0"
+    spec["run"]["cmd"] = [COMPILE, run, persist]
+    spec["run"]["command_actions"] = {
+        COMPILE: [{"wait_marker": "[EXEC] /system/bin/tcc returned code=", "timeout": 60}],
+        run: [{"wait_marker": "[EXEC] /tmp/dunitfs-bench returned code=", "timeout": 90}],
+        persist: [{"wait_marker": "[EXEC] /app/musl_persist returned code=", "timeout": 60}],
+    }
+    spec["required"] += [
+        "[fsck.dunit] verdict=clean", compiled, exited, persisted, "[PROCESS-RUN] VFS handles clean",
+        "[DUNITFS-BENCH] writes synced" if mode == "write" else "[DUNITFS-BENCH] persisted bytes verified",
+    ]
+    if mode == "write":
+        spec["required"] += [
+            "[DUNITFS-V2] torn-commit recovered", "[FSCK-TEST] write rejected ok",
+            "[DUNITFS-V2] persist first-boot wrote content=DUNIT-PERSIST-V2",
+        ]
+    else:
+        spec["required"].append("[DUNITFS-V2] persist reboot verified content=DUNIT-PERSIST-V2")
+    spec["forbidden"] += [
+        "[DUNITFS-BENCH] FAIL", "[LIBC-DURABLE] FAIL", "[PROCESS-RUN] VFS handles leaked",
+        {"marker": "[USER-FAULT]", "after": READY},
+    ]
+    return spec
+
+
+def readahead_contract(bus):
+    run = "exec /tmp/dunitfs-bench readahead"
+    device = "vd0" if bus == "virtio" else "sda"
+    return {
+        "run": {
+            "config": "limine_test_terminal.conf",
+            "cmd": [COMPILE, run],
+            "command_actions": {
+                COMPILE: [{"wait_marker": "[EXEC] /system/bin/tcc returned code=", "timeout": 60}],
+                run: [{"wait_marker": "[EXEC] /tmp/dunitfs-bench returned code=", "timeout": 90}],
+            },
+        },
+        "required": [
+            READY, f"[DUNITFS] auto-mounted {device}", "[fsck.dunit] verdict=clean",
+            "[DUNITFS-V2] persist reboot verified content=DUNIT-PERSIST-V2",
+            "[EXEC] /system/bin/tcc returned code=0", "[EXEC] /tmp/dunitfs-bench returned code=0",
+            "[DUNITFS-READAHEAD] streams, patch, fsync and extent reuse verified",
+            "[PROCESS-RUN] VFS handles clean",
+        ],
+        "forbidden": [
+            "[PANIC]", "[DUNITFS-BENCH] FAIL", "[PROCESS-RUN] VFS handles leaked",
+            {"marker": "[USER-FAULT]", "after": READY},
+        ],
+    }
+
+
+def samples(serial, mode):
+    records = re.findall(RECORD, serial)
+    if len(records) != TRIALS * len(CHUNKS) or serial.count("[DUNITFS-BENCH] mode=") != len(records):
+        raise ValueError(f"{mode}: incomplete timing records")
+    by_chunk = {chunk: [] for chunk in CHUNKS}
+    for record_mode, *values in records:
+        chunk, trial, size, calls, elapsed, sync = map(int, values)
+        if record_mode != mode or chunk not in by_chunk or trial != len(by_chunk[chunk]):
+            raise ValueError(f"{mode}: unexpected timing record {record_mode, values}")
+        if size != FILE_BYTES or calls != size // chunk or not elapsed or bool(sync) != (mode == "write"):
+            raise ValueError(f"{mode}: unexpected transfer or fsync count {values}")
+        by_chunk[chunk].append({"trial": trial, "bytes": size, "calls": calls, "ns": elapsed, "fsync_ns": sync})
+    return {
+        chunk: {
+            "trials": trials,
+            "median_ns": median(trial["ns"] for trial in trials[1:]),
+            "median_fsync_ns": median(trial["fsync_ns"] for trial in trials[1:]),
+        }
+        for chunk, trials in by_chunk.items()
+    }
+
+
+def readahead_samples(serial):
+    records = re.findall(READAHEAD_RECORD, serial)
+    if len(records) != TRIALS * 2 or serial.count("[DUNITFS-READAHEAD] mode=") != len(records):
+        raise ValueError("expected 12 complete read-ahead timing records")
+    modes = {"serial": [], "interleaved": []}
+    for mode, *values in records:
+        trial, size, calls, elapsed = map(int, values)
+        trials = modes[mode]
+        if trial != len(trials) or size != 512 * 1024 or calls != 1024 or not elapsed:
+            raise ValueError(f"{mode}: unexpected read-ahead record {values}")
+        trials.append({"trial": trial, "bytes": size, "calls": calls, "ns": elapsed})
+    if any(len(trials) != TRIALS for trials in modes.values()):
+        raise ValueError("expected six trials for each read order")
+    return {mode: {"trials": trials, "median_ns": median(trial["ns"] for trial in trials[1:])}
+            for mode, trials in modes.items()}
+
+
+def virtio_read_counts(trace):
+    requests = sectors = 0
+    with trace.open() as events:
+        for line in events:
+            event = re.fullmatch(rf"{VIRTIO_READ_EVENT} .+ nsectors ([0-9]+)\s*", line)
+            if event is None:
+                raise ValueError(f"unexpected VirtIO read event in {trace}")
+            requests += 1
+            sectors += int(event[1])
+    if not requests or not sectors:
+        raise ValueError(f"no VirtIO block reads in {trace}")
+    return {"requests": requests, "sectors": sectors}
+
+
+def run_phase(args, iso, folder, markers, disk=None, trace=None):
+    folder.mkdir(parents=True, exist_ok=True)
+    manifest = folder / "markers.json"
+    manifest.write_text(json.dumps(markers, indent=2) + "\n")
+    source = ["--iso", str(iso)] if iso else ["--build"]
+    drive = []
+    if disk is not None:
+        if args.bus == "virtio":
+            drive = [
+                "--qemu-arg=-drive", f"--qemu-arg=file={disk},format=raw,if=none,id=dunitscratch",
+                "--qemu-arg=-device", "--qemu-arg=virtio-blk-pci,drive=dunitscratch,disable-modern=on,disable-legacy=off",
+            ]
+        else:
+            drive = ["--qemu-arg=-drive", f"--qemu-arg=file={disk},format=raw,if=ide"]
+    tracing = []
+    if trace is not None:
+        events = folder / "events"
+        events.write_text(VIRTIO_READ_EVENT + "\n")
+        tracing = [
+            "--qemu-arg=-trace", f"--qemu-arg=events={events}",
+            "--qemu-arg=-D", f"--qemu-arg={trace}",
+        ]
+    metadata = folder / "metadata.json"
+    subprocess.run([
+        sys.executable, str(ROOT / "tools/qemu_test.py"), *source, *drive, *tracing,
+        "--markers-file", str(manifest), "--workdir", str(folder),
+        "--performance-record", str(metadata), "--qmp-transport", "stdio",
+        "--accel", args.accel, "--cpus", str(args.cpus), "--boot-timeout", "150",
+        "--cmd-timeout", "100", "--timeout", "400",
+    ], cwd=ROOT, check=True)
+    return (folder / "qemu-serial.full.log").read_text(), json.loads(metadata.read_text())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--iso", type=Path, help="reuse a smoke ISO containing the DunitFS fixture")
+    parser.add_argument("--output", type=Path, default=ROOT / "build/performance/op8-dunitfs")
+    parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg")
+    parser.add_argument("--cpus", type=int, default=4)
+    parser.add_argument("--bus", choices=("ahci", "virtio"), default="ahci")
+    parser.add_argument("--readahead-disk", type=Path,
+                        help="benchmark read-ahead on a copy of a disk prepared by this tool")
+    parser.add_argument("--trace-virtio-reads", action="store_true",
+                        help="count VirtIO block reads across the read-ahead boot")
+    args = parser.parse_args()
+    if args.trace_virtio_reads and (args.bus != "virtio" or not args.readahead_disk):
+        parser.error("--trace-virtio-reads requires --bus virtio and --readahead-disk")
+    output = args.output.resolve()
+    iso = args.iso.resolve() if args.iso else None
+    if args.readahead_disk:
+        output.mkdir(parents=True, exist_ok=True)
+        trace = output / "block.trace" if args.trace_virtio_reads else None
+        with tempfile.TemporaryDirectory(prefix="scratch-", dir=output) as scratch:
+            disk = Path(scratch) / "dunitfs.img"
+            shutil.copyfile(args.readahead_disk, disk)
+            serial, metadata = run_phase(args, iso, output, readahead_contract(args.bus), disk, trace=trace)
+        results = {"scenes": readahead_samples(serial), "metadata": metadata}
+        if trace is not None:
+            results["virtio_read_counts"] = virtio_read_counts(trace)
+        (output / "results.json").write_text(json.dumps(results, indent=2) + "\n")
+        return
+    disk = output / "setup/dunit-scratch.img"
+    if disk.exists():
+        parser.error(f"scratch disk already exists at {disk}. Select a fresh --output directory.")
+    results = {}
+    for mode in ("setup", "write", "read"):
+        folder = output / mode
+        serial, metadata = run_phase(args, iso, folder, contract(mode, args.bus), None if mode == "setup" else disk)
+        if iso is None:
+            iso = ROOT / "build/microkernel.iso"
+        results[mode] = {"metadata": metadata}
+        if mode != "setup":
+            results[mode]["chunks"] = samples(serial, mode)
+    (output / "results.json").write_text(json.dumps(results, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    main()

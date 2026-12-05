@@ -58,9 +58,7 @@ pub fn release_transferred_fds(fds: Vec<TransferredFd>) {
     for item in fds {
         match item.target {
             crate::process::FdTarget::Vfs(vfs_fd) => {
-                if let Some(mut vfs) = crate::fs::vfs::get_vfs() {
-                    let _ = vfs.close(vfs_fd);
-                }
+                let _ = crate::fs::vfs::close_fd(vfs_fd);
             }
             crate::process::FdTarget::Pipe { id, write } => {
                 if crate::pipe::release(id, write) {

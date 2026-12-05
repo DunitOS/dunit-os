@@ -1,3 +1,4 @@
+use crate::clock::{self, Deadline};
 use crate::drivers::block::{
     self, copy_from_dma_pages, copy_to_dma_pages, BlockDeviceInfo, BlockError, DmaPage,
     BLOCK_DMA_PAGES,
@@ -36,6 +37,8 @@ const STATUS_DRIVER: u8 = 2;
 const STATUS_DRIVER_OK: u8 = 4;
 const STATUS_FAILED: u8 = 128;
 const TIMEOUT_SPINS: usize = if cfg!(test) { 64 } else { 10_000_000 };
+const COMPLETION_TIMEOUT_MS: u64 = 5000;
+const CLOCK_POLL_SPINS: usize = 1024;
 
 #[repr(C, packed)]
 #[derive(Clone, Copy)]
@@ -343,15 +346,22 @@ unsafe fn transfer_chunk(
     write_u16(avail + 2, dev.avail_idx);
 
     fence(Ordering::SeqCst);
+    #[cfg(feature = "boot-smoke-tests")]
+    let started = clock::monotonic_ns();
+    // Boot I/O can precede HPET initialization. Preserve the bounded spin
+    // fallback there and on systems whose only clock depends on interrupts.
+    let deadline = clock::is_high_resolution().then(|| Deadline::after_ms(COMPLETION_TIMEOUT_MS));
     outw(dev.io_base + REG_QUEUE_NOTIFY, 0);
 
     let used = used_offset(dma.queue_virt, dma.queue_size);
-    let mut spins = 0usize;
-    while read_u16(used + 2) == dev.used_idx && spins < TIMEOUT_SPINS {
-        core::hint::spin_loop();
-        spins += 1;
-    }
-    if read_u16(used + 2) == dev.used_idx {
+    let completed = wait_for_used(used + 2, dev.used_idx, deadline);
+    if completed == dev.used_idx {
+        crate::serial_write("[VIRTIO-BLK] completion timeout\r\n");
+        #[cfg(feature = "boot-smoke-tests")]
+        crate::serial::write_record(|writer| {
+            let _ = write!(writer, "[VIRTIO-BLK] wait_ns={} sector={} avail={} used={}\r\n",
+                clock::monotonic_ns().saturating_sub(started), sector, dev.avail_idx, dev.used_idx);
+        });
         offline(dev);
         return Err(BlockError::Io);
     }
@@ -359,7 +369,8 @@ unsafe fn transfer_chunk(
     let used_id = core::ptr::read_volatile(
         (used + 4 + (dev.used_idx as usize % dma.queue_size) * 8) as *const u32,
     );
-    if read_u16(used + 2) != dev.used_idx.wrapping_add(1) || used_id != 0 {
+    if completed != dev.used_idx.wrapping_add(1) || used_id != 0 {
+        crate::serial_write("[VIRTIO-BLK] invalid completion\r\n");
         offline(dev);
         return Err(BlockError::Io);
     }
@@ -368,10 +379,40 @@ unsafe fn transfer_chunk(
     if core::ptr::read_volatile(status_ptr) != 0 {
         return Err(BlockError::Io);
     }
+    #[cfg(feature = "boot-smoke-tests")]
+    {
+        let elapsed = clock::monotonic_ns().saturating_sub(started);
+        if elapsed >= 2_000_000_000 {
+            crate::serial::write_record(|writer| {
+                let _ = write!(writer,
+                    "[VIRTIO-BLK] slow completion wait_ns={} sector={} used={}\r\n",
+                    elapsed, sector, completed);
+            });
+        }
+    }
     if !write {
         copy_from_dma_pages(&dma.data_pages[..used_pages], buffer, chunk);
     }
     Ok(())
+}
+
+unsafe fn wait_for_used(index: usize, previous: u16, deadline: Option<Deadline>) -> u16 {
+    let mut spins = 0usize;
+    loop {
+        let observed = read_u16(index);
+        if observed != previous {
+            return observed;
+        }
+        spins += 1;
+        let expired = match deadline {
+            Some(deadline) => spins % CLOCK_POLL_SPINS == 0 && deadline.expired(),
+            None => spins == TIMEOUT_SPINS,
+        };
+        if expired {
+            return read_u16(index);
+        }
+        core::hint::spin_loop();
+    }
 }
 
 fn write_desc(base: usize, index: usize, addr: u64, len: u32, flags: u16, next: u16) {

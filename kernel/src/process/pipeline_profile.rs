@@ -1,6 +1,10 @@
 //! Smoke-only queue residence measurements with one shared HPET timebase.
 use super::scheduler_profile::{latency_bucket, pipeline_active, LATENCY_BUCKETS};
-use crate::{clock, sync::IrqSafeSpinLock};
+use crate::{
+    clock, cpu,
+    sync::{IrqSafeSpinLock, SpinLock},
+    syscall::{EIO, ESRCH},
+};
 
 #[derive(Clone, Copy)]
 struct Sample {
@@ -63,6 +67,36 @@ pub(crate) static KEYBOARD: Queue = Queue::new();
 pub(crate) static POINTER: Queue = Queue::new();
 pub(crate) static IPC: Queue = Queue::new();
 
+pub(crate) enum IpcCopy {
+    FromUser,
+    ToUser,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Copies {
+    messages: u64,
+    bytes: u64,
+}
+
+#[repr(align(64))]
+struct CpuCopies(SpinLock<[Copies; 2]>);
+
+static IPC_COPIES: [CpuCopies; cpu::CPU_CAPACITY] =
+    [const { CpuCopies(SpinLock::new([Copies { messages: 0, bytes: 0 }; 2])) }; cpu::CPU_CAPACITY];
+
+/// Count ordinary IPC payload copies across the userspace boundary.
+pub(crate) fn ipc_copy(direction: IpcCopy, bytes: usize) {
+    if !pipeline_active() {
+        return;
+    }
+    let mut cpu = IPC_COPIES[cpu::index()].0.lock();
+    if pipeline_active() {
+        let copy = &mut cpu[direction as usize];
+        copy.messages += 1;
+        copy.bytes += bytes as u64;
+    }
+}
+
 pub(super) fn report() {
     for (name, queue) in [
         ("keyboard", &KEYBOARD),
@@ -85,4 +119,47 @@ pub(super) fn report() {
             let _ = writer.write_str("\r\n");
         });
     }
+    let mut totals = [Copies::default(); 2];
+    for cpu in &IPC_COPIES {
+        for (total, sample) in totals.iter_mut().zip(cpu.0.lock().iter()) {
+            total.messages += sample.messages;
+            total.bytes += sample.bytes;
+        }
+    }
+    let [from_user, to_user] = totals;
+    crate::serial::write_record(|writer| {
+        let _ = write!(
+            writer,
+            "[IPC-COPY] from_user_messages={} from_user_bytes={} to_user_messages={} to_user_bytes={}\r\n",
+            from_user.messages, from_user.bytes, to_user.messages, to_user.bytes,
+        );
+    });
+    let _ = report_rss();
+}
+
+pub(crate) fn report_rss() -> i64 {
+    let snapshot = super::with_current_process(|process| {
+        let space = process.address_space()?;
+        Some((process.pid.0, space.resident_user_pages()))
+    }).flatten();
+    let Some((pid, result)) = snapshot else {
+        return ESRCH;
+    };
+    let free = crate::memory::pmm::get_pmm().map(|pmm| pmm.available_memory());
+    let ok = result.is_ok() && free.is_some();
+    crate::serial::write_record(|writer| match (result, free) {
+        (Ok(rss), Some(free)) => {
+            let _ = write!(writer,
+                "[USER-RSS] pid={} owned={} borrowed={} inaccessible={} page_tables={} pmm_free_bytes={}\r\n",
+                pid, rss.owned, rss.borrowed, rss.inaccessible, rss.page_tables, free,
+            );
+        }
+        (Err(error), _) => {
+            let _ = write!(writer, "[USER-RSS] pid={} error={:?}\r\n", pid, error);
+        }
+        (Ok(_), None) => {
+            let _ = write!(writer, "[USER-RSS] pid={} error=missing_pmm\r\n", pid);
+        }
+    });
+    if ok { 0 } else { EIO }
 }

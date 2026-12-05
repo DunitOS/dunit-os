@@ -26,9 +26,7 @@ mod process {
 mod pty {pub struct Endpoint;}
 mod pipe {pub fn release(_:u64,_:bool)->bool {unreachable!("no pipe attachment in this fixture")}}
 mod fs {pub mod vfs {
-    pub struct Vfs;
-    pub fn get_vfs()->Option<Vfs> {unreachable!("no VFS attachment in this fixture")}
-    impl Vfs {pub fn close(&mut self,_:u32)->Result<(),()> {unreachable!()}}
+    pub fn close_fd(_:u32)->Result<(),()> {unreachable!("no VFS attachment in this fixture")}
 }}
 mod memory {
     pub fn serial_write(_: &str) {}

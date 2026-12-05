@@ -17,22 +17,25 @@ previous working desktop. Apps support text clipboard and scoped file transfers.
 
 ![DWM desktop](assets/images/dwm.gif)
 
-Applications use the native Dunit ABI. The Rust SDK uses no_std + alloc; static
-musl and TinyCC support C programs. Root is currently MemFS populated from
-initrd, with persistent data on DunitFS at `/persist`.
+Applications use the native Dunit ABI. The Rust SDK uses `no_std` + `alloc`.
+Dunit musl supports static and dynamic C programs, and TinyCC runs on Dunit.
+Root is currently MemFS populated from initrd, with persistent data on DunitFS
+at `/persist`.
 
-Application scheduling still uses one CPU. Networking, audio, full USB,
-dynamic linking, signals and secure entropy remain incomplete. The desktop
-uses software rendering, Genie animates a frozen snapshot, and clocks show
-uptime.
+Application scheduling passed the 1/2/4/8-vCPU KVM matrix. DWM uses software
+composition and can use VirtIO-GPU for 2D scanout in QEMU. Networking runs
+through the userspace `netd` service with a reference E1000 driver. Audio and
+general USB support remain open, and physical hardware qualification has its
+own roadmap.
 
 See the [DunitOS Wiki](https://github.com/DunitOS/dunit-os/wiki) for an ArchWiki-style comprehensive reference covering architecture, system calls, hardware drivers, DWM v2, SDK, porting guides, and troubleshooting. Additional documents include the [desktop manual](docs/architecture/desktop.md),
 [SDK guide](docs/sdk/README.md) and [native ABI](abi/README.md).
-[Current state](docs/architecture/current-state.md), the
-[technical roadmap](DUNIT_OS_TECHNICAL_ROADMAP.md),
-[performance roadmap](DUNIT_OS_PERFORMANCE_ROADMAP.md), and
-[platform roadmap](DUNIT_OS_PLATFORM_ROADMAP.md) track implementation and
-remaining work. Contribution rules are in the
-[contributor guide](.github/CONTRIBUTING.md).
+The [technical roadmap](DUNIT_OS_TECHNICAL_ROADMAP.md),
+[performance roadmap](DUNIT_OS_PERFORMANCE_ROADMAP.md),
+[platform roadmap](DUNIT_OS_PLATFORM_ROADMAP.md) and
+[bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMAP.md) track implementation and
+remaining work. The [current-state review](docs/architecture/current-state.md)
+records the earlier pre-SMP baseline. See the
+[contributor guide](.github/CONTRIBUTING.md) for development and verification.
 
 MIT. Bundled upstream code and assets retain their own licenses.

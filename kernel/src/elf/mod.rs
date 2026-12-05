@@ -53,35 +53,24 @@ fn read_vfs_interpreter(path: &str) -> Result<Vec<u8>, ElfError> {
     if !valid_interpreter_path(path) {
         return Err(ElfError::UnsupportedDynamicLinking);
     }
-    let mut vfs = crate::fs::vfs::get_vfs().ok_or(ElfError::UnsupportedDynamicLinking)?;
-    let fd = vfs
-        .open_at("/", path, crate::fs::vfs::OpenFlags::READ)
+    let file = crate::fs::vfs::open_kernel_file("/", path)
         .map_err(|_| ElfError::UnsupportedDynamicLinking)?;
-    let result = (|| -> Result<Vec<u8>, ElfError> {
-        let stat = vfs
-            .fstat(fd)
-            .map_err(|_| ElfError::UnsupportedDynamicLinking)?;
-        if stat.file_type != crate::fs::vfs::FileType::File || stat.size > MAX_INTERP_BYTES {
+    let stat = file.stat().map_err(|_| ElfError::UnsupportedDynamicLinking)?;
+    if stat.file_type != crate::fs::vfs::FileType::File || stat.size > MAX_INTERP_BYTES {
+        return Err(ElfError::UnsupportedDynamicLinking);
+    }
+    let mut data = Vec::with_capacity(stat.size);
+    let mut buf = [0u8; 4096];
+    loop {
+        let count = file.read(&mut buf).map_err(|_| ElfError::UnsupportedDynamicLinking)?;
+        if count == 0 {
+            return Ok(data);
+        }
+        if data.len().saturating_add(count) > MAX_INTERP_BYTES {
             return Err(ElfError::UnsupportedDynamicLinking);
         }
-        let mut data = Vec::with_capacity(stat.size);
-        let mut buf = [0u8; 4096];
-        loop {
-            match vfs.read(fd, &mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if data.len().saturating_add(n) > MAX_INTERP_BYTES {
-                        return Err(ElfError::UnsupportedDynamicLinking);
-                    }
-                    data.extend_from_slice(&buf[..n]);
-                }
-                Err(_) => return Err(ElfError::UnsupportedDynamicLinking),
-            }
-        }
-        Ok(data)
-    })();
-    let _ = vfs.close(fd);
-    result
+        data.extend_from_slice(&buf[..count]);
+    }
 }
 
 /// Validate a static executable or a `PT_INTERP`-linked executable before spawning.

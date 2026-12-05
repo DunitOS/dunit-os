@@ -17,6 +17,7 @@ pub fn init() {
     pci::init();
     display::init();
     net::init();
+    mouse::init();
     usb::init();
     block::init();
     ahci::init();
@@ -36,5 +37,4 @@ pub fn init() {
     if let Some(mut vfs) = crate::fs::vfs::get_vfs() {
         crate::fs::dunitfs::auto_mount(&mut vfs);
     }
-    mouse::init();
 }

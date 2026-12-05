@@ -1,8 +1,6 @@
 //! Monotonic clock and deadline interface. PIT is the first clock source;
 //! HPET is preferred after validated ACPI discovery; PIT remains the fallback
 //! and scheduling event source. No cross-CPU TSC synchronization is assumed.
-#[path = "clock/acpi.rs"]
-mod acpi;
 #[path = "clock/hpet.rs"]
 mod hpet;
 #[cfg(feature = "boot-smoke-tests")]

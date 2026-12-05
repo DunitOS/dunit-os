@@ -1,0 +1,17 @@
+{
+  "description": "Fixed-size native XFR1 shared-buffer round trips with complete payload and rights checks",
+  "run": {
+    "config": "limine_minimal.conf",
+    "image_profile": "minimal",
+    "cmd": ["exec /app/sdk_transfer_blob_fixture"]
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[XFR1-BLOB] size=4096 trial=5 round_trips=16",
+    "[XFR1-BLOB] size=65536 trial=5 round_trips=16",
+    "[XFR1-BLOB] size=1048576 trial=5 round_trips=16",
+    "[XFR1-BLOB] payloads, attachment rights and child exit verified",
+    "[EXEC] /app/sdk_transfer_blob_fixture returned code=0"
+  ],
+  "forbidden": ["[PANIC]", "[SDK] PANIC", "[USER-FAULT]"]
+}

@@ -15,6 +15,7 @@ pub(crate) mod wait_set;
 mod terminal_ioctl;
 mod spawn_actions;
 mod signal;
+use crate::command::read_vfs_file;
 use alloc::string::String;
 use alloc::vec::Vec;
 #[cfg(feature = "boot-smoke-tests")]
@@ -987,10 +988,9 @@ fn sys_read(fd: u32, buf: *mut u8, count: usize) -> i64 {
     let mut kernel_buf = Vec::new();
     kernel_buf.resize(count, 0);
 
-    let bytes_read = match crate::fs::vfs::get_vfs().ok_or(EIO).and_then(|mut vfs| {
-        vfs.read(vfs_fd, &mut kernel_buf)
-            .map_err(vfs_error_to_errno)
-    }) {
+    let bytes_read = match crate::fs::vfs::pin_file(vfs_fd)
+        .and_then(|file| file.read(&mut kernel_buf)).map_err(vfs_error_to_errno)
+    {
         Ok(bytes_read) => bytes_read,
         Err(error) => return error,
     };
@@ -1114,9 +1114,8 @@ fn sys_fstat(fd: u32, stat: *mut UserFileStat) -> i64 {
         Some(_) => return EINVAL,
         None => return EBADF,
     };
-    let file_stat = match crate::fs::vfs::get_vfs()
-        .ok_or(EIO)
-        .and_then(|mut vfs| vfs.fstat(vfs_fd).map_err(vfs_error_to_errno))
+    let file_stat = match crate::fs::vfs::pin_file(vfs_fd)
+        .and_then(|file| file.stat()).map_err(vfs_error_to_errno)
     {
         Ok(stat) => stat,
         Err(error) => return error,
@@ -1147,9 +1146,8 @@ fn sys_seek(fd: u32, offset: i64, whence: u32) -> i64 {
         Some(_) => return ESPIPE,
         None => return EBADF,
     };
-    match crate::fs::vfs::get_vfs()
-        .ok_or(EIO)
-        .and_then(|mut vfs| vfs.seek(vfs_fd, offset, whence).map_err(vfs_error_to_errno))
+    match crate::fs::vfs::pin_file(vfs_fd)
+        .and_then(|file| file.seek(offset, whence)).map_err(vfs_error_to_errno)
     {
         Ok(pos) => pos as i64,
         Err(error) => error,
@@ -1169,9 +1167,8 @@ fn sys_truncate(fd: u32, length: i64) -> i64 {
         Some(_) => return EINVAL,
         None => return EBADF,
     };
-    match crate::fs::vfs::get_vfs()
-        .ok_or(EIO)
-        .and_then(|mut vfs| vfs.ftruncate(vfs_fd, length as u64).map_err(vfs_error_to_errno))
+    match crate::fs::vfs::pin_file(vfs_fd)
+        .and_then(|file| file.ftruncate(length as u64)).map_err(vfs_error_to_errno)
     {
         Ok(()) => 0,
         Err(error) => error,
@@ -1234,9 +1231,8 @@ fn sys_write(fd: u32, buf: *const u8, count: usize) -> i64 {
         crate::process::FdTarget::Vfs(vfs_fd) => vfs_fd,
     };
 
-    match crate::fs::vfs::get_vfs()
-        .ok_or(EIO)
-        .and_then(|mut vfs| vfs.write(vfs_fd, &data).map_err(vfs_error_to_errno))
+    match crate::fs::vfs::pin_file(vfs_fd)
+        .and_then(|file| file.write(&data)).map_err(vfs_error_to_errno)
     {
         Ok(bytes_written) => bytes_written as i64,
         Err(error) => error,
@@ -1260,10 +1256,7 @@ fn sys_open(path: *const u8, path_len: usize, flags: u32) -> i64 {
         None => return EINVAL,
     };
 
-    let vfs_fd = match crate::fs::vfs::get_vfs()
-        .ok_or(EIO)
-        .and_then(|mut vfs| vfs.open_at(&cwd, &path, flags).map_err(vfs_error_to_errno))
-    {
+    let vfs_fd = match crate::fs::vfs::open_path(&cwd, &path, flags).map_err(vfs_error_to_errno) {
         Ok(fd) => fd,
         Err(error) => return error,
     };
@@ -1279,9 +1272,7 @@ fn sys_open(path: *const u8, path_len: usize, flags: u32) -> i64 {
             fd as i64
         },
         Err(error) => {
-            if let Some(mut vfs) = crate::fs::vfs::get_vfs() {
-                let _ = vfs.close(vfs_fd);
-            }
+            let _ = crate::fs::vfs::close_fd(vfs_fd);
             process_error_to_errno(error)
         }
     }
@@ -1306,64 +1297,41 @@ fn path_is_protected(abs: &str) -> bool {
     })
 }
 
-fn sys_unlink(path: *const u8, path_len: usize) -> i64 {
+fn normalize_current_path<'a>(path: &str, buffer: &'a mut [u8; 256]) -> Result<&'a str, i64> {
+    crate::process::with_current_process(|process| {
+        crate::fs::vfs::normalize_path_into(path, &process.cwd, buffer)
+    }).ok_or(EINVAL)?.map_err(vfs_error_to_errno)
+}
+
+fn mutate_path(
+    path: *const u8,
+    path_len: usize,
+    mutation: impl FnOnce(&mut dyn crate::fs::vfs::FileSystem, &str) -> crate::fs::vfs::Result<()>,
+) -> i64 {
     let path = match copy_string_from_user_len(path, path_len, MAX_USER_PATH) {
         Ok(path) => path,
         Err(error) => return error,
     };
-
-    let cwd = match crate::process::with_current_process(|process| process.cwd.clone()) {
-        Some(value) => value,
-        None => return EINVAL,
-    };
-
-    let mut vfs = match crate::fs::vfs::get_vfs() {
-        Some(vfs) => vfs,
-        None => return EIO,
-    };
-
-    let abs = match vfs.normalize_at(&cwd, &path) {
+    let mut buffer = [0; 256];
+    let abs = match normalize_current_path(&path, &mut buffer) {
         Ok(abs) => abs,
-        Err(error) => return vfs_error_to_errno(error),
+        Err(error) => return error,
     };
-    if path_is_protected(&abs) {
+    if path_is_protected(abs) {
         return EACCES;
     }
-
-    match vfs.remove_at(&cwd, &path) {
+    match crate::fs::vfs::on_path(abs, mutation) {
         Ok(()) => 0,
         Err(error) => vfs_error_to_errno(error),
     }
 }
 
+fn sys_unlink(path: *const u8, path_len: usize) -> i64 {
+    mutate_path(path, path_len, |fs, path| fs.remove(path))
+}
+
 fn sys_rmdir(path: *const u8, path_len: usize) -> i64 {
-    let path = match copy_string_from_user_len(path, path_len, MAX_USER_PATH) {
-        Ok(path) => path,
-        Err(error) => return error,
-    };
-
-    let cwd = match crate::process::with_current_process(|process| process.cwd.clone()) {
-        Some(value) => value,
-        None => return EINVAL,
-    };
-
-    let mut vfs = match crate::fs::vfs::get_vfs() {
-        Some(vfs) => vfs,
-        None => return EIO,
-    };
-
-    let abs = match vfs.normalize_at(&cwd, &path) {
-        Ok(abs) => abs,
-        Err(error) => return vfs_error_to_errno(error),
-    };
-    if path_is_protected(&abs) {
-        return EACCES;
-    }
-
-    match vfs.remove_dir_at(&cwd, &path) {
-        Ok(()) => 0,
-        Err(error) => vfs_error_to_errno(error),
-    }
+    mutate_path(path, path_len, |fs, path| fs.remove_dir(path))
 }
 
 /// Run one PRIVILEGED terminal diagnostic (lspci/usb/blk/.../mkfs.dunit/...) and
@@ -1412,32 +1380,7 @@ fn sys_terminal_diag(
 }
 
 fn sys_mkdir(path: *const u8, path_len: usize) -> i64 {
-    let path = match copy_string_from_user_len(path, path_len, MAX_USER_PATH) {
-        Ok(path) => path,
-        Err(error) => return error,
-    };
-
-    let cwd = match crate::process::with_current_process(|process| process.cwd.clone()) {
-        Some(value) => value,
-        None => return EINVAL,
-    };
-
-    let mut vfs = match crate::fs::vfs::get_vfs() {
-        Some(vfs) => vfs,
-        None => return EIO,
-    };
-    let abs = match vfs.normalize_at(&cwd, &path) {
-        Ok(abs) => abs,
-        Err(error) => return vfs_error_to_errno(error),
-    };
-    if path_is_protected(&abs) {
-        return EACCES;
-    }
-
-    match vfs.mkdir_at(&cwd, &path) {
-        Ok(()) => 0,
-        Err(error) => vfs_error_to_errno(error),
-    }
+    mutate_path(path, path_len, |fs, path| fs.mkdir(path))
 }
 
 fn sys_rename(
@@ -1460,24 +1403,21 @@ fn sys_rename(
         None => return EINVAL,
     };
 
-    let mut vfs = match crate::fs::vfs::get_vfs() {
-        Some(vfs) => vfs,
-        None => return EIO,
-    };
-
-    let old_abs = match vfs.normalize_at(&cwd, &old) {
+    let mut old_buffer = [0; 256];
+    let mut new_buffer = [0; 256];
+    let old_abs = match crate::fs::vfs::normalize_path_into(&old, &cwd, &mut old_buffer) {
         Ok(abs) => abs,
         Err(error) => return vfs_error_to_errno(error),
     };
-    let new_abs = match vfs.normalize_at(&cwd, &new) {
+    let new_abs = match crate::fs::vfs::normalize_path_into(&new, &cwd, &mut new_buffer) {
         Ok(abs) => abs,
         Err(error) => return vfs_error_to_errno(error),
     };
-    if path_is_protected(&old_abs) || path_is_protected(&new_abs) {
+    if path_is_protected(old_abs) || path_is_protected(new_abs) {
         return EACCES;
     }
 
-    match vfs.rename_at(&cwd, &old, &new) {
+    match crate::fs::vfs::rename_path(old_abs, new_abs) {
         Ok(()) => 0,
         Err(error) => vfs_error_to_errno(error),
     }
@@ -1496,9 +1436,7 @@ fn apply_fd_cleanup(cleanup: crate::process::FdCleanup) {
     match cleanup {
         crate::process::FdCleanup::None => {}
         crate::process::FdCleanup::CloseVfs(vfs_fd) => {
-            if let Some(mut vfs) = crate::fs::vfs::get_vfs() {
-                let _ = vfs.close(vfs_fd);
-            }
+            let _ = crate::fs::vfs::close_fd(vfs_fd);
         }
         crate::process::FdCleanup::ClosePacket(generation) => {
             crate::drivers::net::packet::close(generation);
@@ -1529,9 +1467,8 @@ fn sys_fsync(fd: u32) -> i64 {
         | crate::process::FdTarget::Stdout
         | crate::process::FdTarget::Stderr => 0,
         crate::process::FdTarget::Vfs(vfs_fd) => {
-            match crate::fs::vfs::get_vfs()
-                .ok_or(EIO)
-                .and_then(|mut vfs| vfs.fsync(vfs_fd).map_err(vfs_error_to_errno))
+            match crate::fs::vfs::pin_file(vfs_fd)
+                .and_then(|file| file.fsync()).map_err(vfs_error_to_errno)
             {
                 Ok(()) => 0,
                 Err(error) => error,
@@ -1620,16 +1557,15 @@ fn sys_readdir(
         }
     }
 
-    let cwd = match crate::process::with_current_process(|process| process.cwd.clone()) {
-        Some(value) => value,
-        None => return EINVAL,
+    let mut path_buffer = [0; 256];
+    let normalized = match normalize_current_path(&path, &mut path_buffer) {
+        Ok(path) => path,
+        Err(error) => return error,
     };
-
     let mut kernel_entries = alloc::vec![crate::fs::vfs::DirEntry::empty(); capacity];
-    let count = match crate::fs::vfs::get_vfs().ok_or(EIO).and_then(|mut vfs| {
-        vfs.readdir_into_at(&cwd, &path, &mut kernel_entries[..])
-            .map_err(vfs_error_to_errno)
-    }) {
+    let count = match crate::fs::vfs::on_path(normalized, |fs, relative| {
+        fs.readdir_into(relative, &mut kernel_entries)
+    }).map_err(vfs_error_to_errno) {
         Ok(count) => count,
         Err(error) => return error,
     };
@@ -1666,15 +1602,12 @@ fn sys_stat(path: *const u8, path_len: usize, stat: *mut UserFileStat) -> i64 {
         return error;
     }
 
-    let cwd = match crate::process::with_current_process(|process| process.cwd.clone()) {
-        Some(value) => value,
-        None => return EINVAL,
+    let mut path_buffer = [0; 256];
+    let normalized = match normalize_current_path(&path, &mut path_buffer) {
+        Ok(path) => path,
+        Err(error) => return error,
     };
-
-    let file_stat = match crate::fs::vfs::get_vfs()
-        .ok_or(EIO)
-        .and_then(|mut vfs| vfs.stat_at(&cwd, &path).map_err(vfs_error_to_errno))
-    {
+    let file_stat = match crate::fs::vfs::stat_path(normalized).map_err(vfs_error_to_errno) {
         Ok(stat) => stat,
         Err(error) => return error,
     };
@@ -1948,6 +1881,8 @@ fn sys_send_message(target_pid: u32, msg: *const u8, len: usize) -> i64 {
         Ok(data) => data,
         Err(error) => return error,
     };
+    #[cfg(feature = "boot-smoke-tests")]
+    crate::process::pipeline_profile::ipc_copy(crate::process::pipeline_profile::IpcCopy::FromUser, len);
     let sender = match crate::process::with_current_process(|process| process.pid) {
         Some(value) => value,
         None => return EINVAL,
@@ -1983,6 +1918,8 @@ fn sys_receive_message(msg: *mut u8, len: usize) -> i64 {
     if let Err(error) = copy_buffer_to_user(msg, &buffer[..received]) {
         return error;
     }
+    #[cfg(feature = "boot-smoke-tests")]
+    crate::process::pipeline_profile::ipc_copy(crate::process::pipeline_profile::IpcCopy::ToUser, received);
     if crate::serial::debug_trace_enabled() {
         syscall_log(format_args!("[IPC] recv pid={} len={}\n", pid.0, received));
     }
@@ -2015,6 +1952,8 @@ fn sys_receive_message_from(msg: *mut u8, len: usize, sender_out: *mut u32) -> i
     if let Err(error) = copy_buffer_to_user(msg, &buffer[..received]) {
         return error;
     }
+    #[cfg(feature = "boot-smoke-tests")]
+    crate::process::pipeline_profile::ipc_copy(crate::process::pipeline_profile::IpcCopy::ToUser, received);
     let sender_bytes = (sender.0 as u32).to_le_bytes();
     if let Err(error) = copy_buffer_to_user(sender_out as *mut u8, &sender_bytes) {
         return error;
@@ -2514,13 +2453,7 @@ fn sys_chdir(path: *const u8, path_len: usize) -> i64 {
         None => return EINVAL,
     };
 
-    let normalized = match crate::fs::vfs::get_vfs().ok_or(EIO).and_then(|mut vfs| {
-        let stat = vfs.stat_at(&cwd, &path).map_err(vfs_error_to_errno)?;
-        if stat.file_type != crate::fs::vfs::FileType::Directory {
-            return Err(ENOTDIR);
-        }
-        vfs.normalize_at(&cwd, &path).map_err(vfs_error_to_errno)
-    }) {
+    let normalized = match resolve_directory_path(&cwd, &path) {
         Ok(path) => path,
         Err(error) => return error,
     };
@@ -2554,34 +2487,22 @@ fn sys_kill_process(pid: u32) -> i64 {
 }
 
 fn resolve_exec_path(cwd: &str, path: &str) -> Result<String, i64> {
-    let mut vfs = crate::fs::vfs::get_vfs().ok_or(EIO)?;
-    let normalized = vfs.normalize_at(cwd, path).map_err(vfs_error_to_errno)?;
-    let stat = vfs.stat_at("/", &normalized).map_err(vfs_error_to_errno)?;
+    let normalized = crate::fs::vfs::normalize_path(path, cwd).map_err(vfs_error_to_errno)?;
+    let stat = crate::fs::vfs::stat_path(&normalized).map_err(vfs_error_to_errno)?;
     if stat.file_type == crate::fs::vfs::FileType::Directory {
         return Err(EISDIR);
     }
     Ok(normalized)
 }
 
-fn read_vfs_file(cwd: &str, path: &str) -> Result<Vec<u8>, crate::fs::vfs::VfsError> {
-    let mut vfs = crate::fs::vfs::get_vfs().ok_or(crate::fs::vfs::VfsError::IoError)?;
-    let fd = vfs.open_at(cwd, path, crate::fs::vfs::OpenFlags::READ)?;
-    let mut data = Vec::new();
-    let mut buf = [0u8; 512];
-
-    loop {
-        match vfs.read(fd, &mut buf) {
-            Ok(0) => break,
-            Ok(n) => data.extend_from_slice(&buf[..n]),
-            Err(error) => {
-                let _ = vfs.close(fd);
-                return Err(error);
-            }
-        }
+fn resolve_directory_path(cwd: &str, path: &str) -> Result<String, i64> {
+    let normalized = crate::fs::vfs::normalize_path(path, cwd).map_err(vfs_error_to_errno)?;
+    if crate::fs::vfs::stat_path(&normalized).map_err(vfs_error_to_errno)?.file_type
+        != crate::fs::vfs::FileType::Directory
+    {
+        return Err(ENOTDIR);
     }
-
-    vfs.close(fd)?;
-    Ok(data)
+    Ok(normalized)
 }
 
 fn sys_sleep(ms: u64) -> i64 {
@@ -2649,6 +2570,8 @@ fn sys_debug_log(code: u64) -> i64 {
         8 => crate::process::scheduler_profile::report(),
         #[cfg(feature = "boot-smoke-tests")]
         9 => crate::process::scheduler_profile::begin_pipeline(),
+        #[cfg(feature = "boot-smoke-tests")]
+        10 => crate::process::pipeline_profile::report_rss(),
         #[cfg(feature = "boot-smoke-tests")]
         1 => {
             syscall_log!("[SYSCALL-TEST] userspace syscall OK\r\n");

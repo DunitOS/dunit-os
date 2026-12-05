@@ -1,0 +1,40 @@
+{
+  "description": "Boot the Minimal release under QEMU q35 with i8042 disabled and usb-kbd attached directly to qemu-xhci. Check shifted keys, Backspace, and command recall through the kernel terminal.",
+  "run": {
+    "actions": [
+      {"wait_marker": "[USB:xHCI] HID keyboard bound port=", "timeout": 15},
+      {"type_text": "exec /app/calc", "key_interval_ms": 100},
+      {"wait_marker": "calc: enter expressions like", "timeout": 15},
+      {"type_text": "201+21x", "submit": false, "key_interval_ms": 100},
+      {"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": "backspace"}], "hold-time": 40}},
+      {"delay_ms": 100},
+      {"type_text": ""},
+      {"wait_marker": "[STDOUT] 222", "timeout": 15},
+      {"type_text": "11*13", "key_interval_ms": 100},
+      {"wait_marker": "[STDOUT] 143", "timeout": 15},
+      {"type_text": "exit", "key_interval_ms": 100},
+      {"wait_marker": "[EXEC] /app/calc returned code=0", "timeout": 15},
+      {"wait_marker": "[PROCESS-RUN] VFS handles clean", "timeout": 15},
+      {"type_text": "x", "submit": false, "key_interval_ms": 100},
+      {"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": "up"}], "hold-time": 40}},
+      {"delay_ms": 100},
+      {"type_text": ""},
+      {"wait_marker": "calc: enter expressions like", "occurrences": 2, "timeout": 15},
+      {"type_text": "300+71", "key_interval_ms": 100},
+      {"wait_marker": "[STDOUT] 371", "timeout": 15},
+      {"type_text": "quit", "key_interval_ms": 100},
+      {"wait_marker": "[EXEC] /app/calc returned code=0", "occurrences": 2, "timeout": 15},
+      {"wait_marker": "[PROCESS-RUN] VFS handles clean", "occurrences": 2, "timeout": 15}
+    ]
+  },
+  "required": [
+    {"marker": "[TERM-007] Starting main loop", "claim": "Minimal reached the kernel terminal", "source": "kernel/src/lib.rs"},
+    {"marker": "[USB:xHCI] HID keyboard bound port=", "claim": "The kernel bound the xHCI HID boot keyboard", "source": "kernel/src/drivers/usb/xhci.rs"},
+    {"marker": "[STDOUT] 222", "claim": "Backspace removed the trailing x and Shift produced + in foreground stdin", "source": "userspace/system_apps/calc/src/main.rs"},
+    {"marker": "[STDOUT] 143", "claim": "Shift produced * and released before the next digit", "source": "userspace/system_apps/calc/src/main.rs"},
+    {"marker": "[STDOUT] 371", "claim": "Up arrow replaced the draft with the previous command and relaunched calc", "source": "kernel/src/lib.rs"},
+    {"marker": "[EXEC] /app/calc returned code=0", "claim": "Both calculator sessions exited successfully", "source": "kernel/src/command.rs"},
+    {"marker": "[PROCESS-RUN] VFS handles clean", "claim": "Both calculator sessions released their VFS handles", "source": "kernel/src/command.rs"}
+  ],
+  "forbidden": ["[PANIC]", "[USER-FAULT]", "[PROCESS-RUN] VFS handles leaked", "calc: expected", "[GUI] launching /app/init"]
+}

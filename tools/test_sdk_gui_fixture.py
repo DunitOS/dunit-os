@@ -16,7 +16,7 @@ from dunit_manifest import installed_manifest
 def main(fixture=None):
     parser = argparse.ArgumentParser(description=__doc__)
     if fixture is None:
-        parser.add_argument('fixture', choices=('resize', 'canvas', 'component', 'theme', 'effects', 'backdrop', 'motion', 'buttons', 'checks', 'input', 'multiline', 'scroll', 'scroll_xy', 'autoscroll', 'slider', 'spinbox', 'vertical_slider', 'progress', 'menus', 'workspace', 'list', 'tree', 'collections', 'lifecycle', 'latency', 'scheduler_latency', 'raster', 'console', 'modifiers', 'transfer', 'matrix', 'clipboard', 'shellprobe', 'threads'))
+        parser.add_argument('fixture', choices=('resize', 'canvas', 'component', 'theme', 'effects', 'backdrop', 'motion', 'buttons', 'checks', 'input', 'multiline', 'scroll', 'scroll_xy', 'autoscroll', 'slider', 'spinbox', 'vertical_slider', 'progress', 'menus', 'workspace', 'list', 'tree', 'collections', 'lifecycle', 'latency', 'scheduler_latency', 'raster', 'console', 'modifiers', 'transfer', 'transfer_blob', 'matrix', 'clipboard', 'shellprobe', 'threads'))
     parser.add_argument('--accel', choices=('auto', 'kvm', 'tcg'), default='tcg')
     parser.add_argument("--markers-file", type=Path)
     parser.add_argument("--run-dir", type=Path)
@@ -25,6 +25,7 @@ def main(fixture=None):
     parser.add_argument("--timeout", type=int, default=360)
     parser.add_argument("--reuse-image", action="store_true")
     parser.add_argument("--qemu-arg", action="append", default=[])
+    parser.add_argument("--qmp-transport", choices=("unix", "stdio"), default="unix")
     args = parser.parse_args()
     fixture = fixture or args.fixture
     source_name = "sdk_window_resize" if fixture == "resize" else f"sdk_{fixture}"
@@ -38,13 +39,12 @@ def main(fixture=None):
     else:
         contract = json.loads(markers.read_text()) if fixture != "matrix" else {}
     image_profile = contract.get("run", {}).get("image_profile", "dwm")
-    if image_profile not in ("dwm", "full"):
-        raise ValueError("SDK fixtures require dwm or full image composition")
-    boot_config = (
-        "limine_test_terminal.conf"
-        if image_profile == "full"
-        else "limine_sdk_terminal.conf"
-    )
+    boot_configs = {"dwm": "limine_sdk_terminal.conf", "full": "limine_test_terminal.conf"}
+    if fixture == "transfer_blob":
+        boot_configs["minimal"] = "limine_minimal.conf"
+    if image_profile not in boot_configs:
+        raise ValueError(f"Unsupported image profile for {fixture}: {image_profile}")
+    boot_config = boot_configs[image_profile]
 
     os.environ["RUSTUP_TOOLCHAIN"] = "nightly"
     os.environ["PATH"] = str(Path(cargo()).parent) + os.pathsep + os.environ["PATH"]
@@ -67,6 +67,8 @@ def main(fixture=None):
         str(args.cmd_timeout),
         "--cpus",
         str(args.cpus),
+        "--qmp-transport",
+        args.qmp_transport,
     ]
     for argument in args.qemu_arg:
         command.append(f"--qemu-arg={argument}")
@@ -105,13 +107,23 @@ def main(fixture=None):
                             + " }\n"
                         )
                 source_text = TEST_ATTRIBUTES + (ROOT / f"tools/fixtures/{source}.rs").read_text()
-                if fixture == "latency":
+                if fixture in ("latency", "raster", "transfer_blob"):
                     with (app_folder / "Cargo.toml").open("a") as manifest_file:
                         manifest_file.write(
                             "libdunit = { path = "
                             + json.dumps(str(ROOT / "userspace/libdunit"))
                             + " }\n"
                         )
+                        if fixture == "transfer_blob":
+                            manifest_file.write(
+                                "dunit_transfer = { path = "
+                                + json.dumps(str(ROOT / "runtime/dunit-transfer"))
+                                + " }\n"
+                            )
+                if fixture == "raster":
+                    rss = contract.get("run", {}).get("rss_profile", False)
+                    source_text += f"\nconst RSS_PROFILE: bool = {str(rss).lower()};\n"
+                if fixture == "latency":
                     pipeline = contract.get("run", {}).get("pipeline_profile", False)
                     source_text += f"\nconst PIPELINE_PROFILE: bool = {str(pipeline).lower()};\n"
                     batch = contract.get("run", {}).get("batch_input", False)
@@ -135,8 +147,8 @@ def main(fixture=None):
                 executable = install_fixture(source_name, 'sdk_console_cli', 'Console CLI', 'cli')
                 shutil.copyfile(executable, overlay / 'app/console command')
                 install_fixture(source_name, 'sdk_console_tui', 'Console TUI', 'tui')
-            elif fixture == 'threads':
-                install_fixture(source_name, app_id, 'SDK threads fixture', 'cli')
+            elif fixture in ('threads', 'transfer_blob'):
+                install_fixture(source_name, app_id, f'SDK {fixture.replace("_", " ")} fixture', 'cli')
             elif fixture in ('transfer','clipboard'):
                 executable=install_fixture(source_name,app_id,'Transfer source')
                 target_id=f'sdk_{fixture}_target'
@@ -156,7 +168,7 @@ def main(fixture=None):
                 command[command.index('--markers-file')+1]=str(markers)
                 command[command.index('--timeout')+1]='1800'
                 command[command.index('--cmd-timeout')+1]='1500'
-            elif fixture != 'threads':
+            elif fixture not in ('threads', 'transfer_blob'):
                 shutil.copyfile(ROOT / f'tools/fixtures/{source_name}.toml', overlay / config_name)
             if fixture in ('theme', 'effects', 'backdrop', 'motion'):
                 profile = (ROOT / 'assets/dwm/sdk/dark.dss').read_text()

@@ -1,8 +1,10 @@
 # Dunit OS performance and SMP roadmap
 
-Updated 4 December 2026. OP3 through OP7 are complete.
-This track complements the
-[technical roadmap](DUNIT_OS_TECHNICAL_ROADMAP.md); it does not close M7.
+Updated 5 December 2026. OP1 and OP3 through OP7 are complete.
+The [technical roadmap](DUNIT_OS_TECHNICAL_ROADMAP.md) owns the OS feature
+milestones. The [platform roadmap](DUNIT_OS_PLATFORM_ROADMAP.md) owns feature
+delivery for storage and graphics. The
+[bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMAP.md) owns physical qualification.
 Implementation details and evidence are in [SMP](docs/performance/smp.md),
 [measurements](docs/performance/measurements.md) and
 [GUI performance](docs/performance/gui-performance.md).
@@ -12,31 +14,31 @@ Implementation details and evidence are in [SMP](docs/performance/smp.md),
 Reduce useful-work time, input latency and frame-time variation; improve
 throughput with more CPUs at identical workload and image quality. First targets
 are 1/2/4/8 vCPUs, desktop/text/scrolling/IPC/files and Rust/C CPU workers. Add a
-fixed software-rendered game benchmark; include Minecraft only after a
-reproducible build and scene exist. CPU/SMP is the first path; measure the
-software renderer's limits before proposing GPU acceleration. NUMA, CPU hotplug
-and hard real-time guarantees are outside this first pass.
+fixed software-rendered game benchmark in the final matrix. Include Minecraft
+only after a reproducible build and scene exist. Measure the software and
+VirtIO-GPU 2D display paths separately. NUMA, CPU hotplug and hard real-time
+guarantees are outside this first pass.
 
-The pre-dispatch matrix verifies hardware startup on up to eight CPUs. After
+The pre-dispatch QEMU matrix verifies startup on up to eight guest CPUs. After
 boot-only probes finish, the application scheduler enables AP dispatch and
 reports `[SMP-DISPATCH] dispatch_cpus=`. The OP4 KVM workload matrix passed on
 1, 2, 4 and 8 vCPUs. The calibrated desktop performance baseline is still
-open. q35 uses validated HPET with a 10 ns
-counter step and PIT fallback; timer events are still PIT 100 Hz. Counter
-resolution is not wakeup latency. Historical PIT elapsed and host/QMP stream
-measurements do not establish per-event tails or input-to-photon latency.
+open. The tested q35 configuration uses validated HPET with a 10 ns counter
+step and PIT fallback. The BSP uses 100 Hz PIT events and APs use calibrated
+local APIC timers while dispatching. Report counter resolution, wakeup delay,
+guest publication latency and physical scanout as distinct measurements.
 
-| Stage | Status | Remaining acceptance |
+| Stage | Status | Evidence or remaining acceptance |
 | --- | --- | --- |
-| OP0 | Partial | KVM runner, remaining scenes, full telemetry, budgets/noise |
-| OP1 | Partial | Remote lifecycle/cancellation and IRQ/preemption/idle model |
-| OP2 | Partial | Timer event model, x2APIC/KVM/hardware platform coverage |
+| OP0 | Partial | Calibrated KVM reference matrix, telemetry and regression budgets |
+| OP1 | Complete | [Entry and execution ownership](docs/performance/op3-verification.md), [idle and deadline checks](docs/performance/scheduler-profile.md#idle-and-deadline-checks) |
+| OP2 | Partial | Precise timer/deadline policy and remaining APIC, firmware and hardware coverage |
 | OP3 | Complete | [Verification report](docs/performance/op3-verification.md) |
 | OP4 | Complete | [Concurrent dispatch verification](docs/performance/smp.md#op4-verification) |
 | OP5 | Complete | [Scheduler and loaded GUI verification](docs/performance/scheduler-profile.md#loaded-gui-acceptance) |
 | OP6 | Complete | [Input, IPC and frame verification](docs/performance/op6.md) |
 | OP7 | Complete | [Software rendering and native raster verification](docs/performance/op7.md) |
-| OP8 | Partial | [Heap, page cache and MemFS measurements](docs/performance/op8.md), remaining memory and I/O profiling |
+| OP8 | Partial | [Memory, IPC and filesystem measurements](docs/performance/op8.md), KVM comparisons and remaining contention work |
 | OP9 | Open | Final correctness/scaling/performance and regression matrix |
 
 A completed subtask below is a narrow implementation with evidence. It does
@@ -45,7 +47,7 @@ not imply acceptance of its whole stage. `[x]` marks that completed subtask;
 
 ## 17 November checkpoint
 
-`e74aebc` adds the post-cleanup exit-publication fence; OP3 remains in progress.
+`e74aebc` added the post-cleanup exit-publication fence while OP3 was in progress.
 The parallel SDK track (`c08a900`) adds owning threads/mutex/condition APIs, and
 the networking track (`80c53ef`) proves private E1000 PHY-loopback DMA. These
 changes do not enable AP application dispatch or establish performance scaling.
@@ -60,8 +62,8 @@ prerequisite, not remote cancellation or AP application scheduling. The network
 track also verifies private external INTx packet exchange; SDK distribution
 checks include offline relocated application builds. [Follow-up receipts](docs/verification/multitrack-progress-2026-11-17.json)
 separate these results and the SDK native acceptance.
-Next OP3 work remains remote stop/cancel, bounded IRQ-off driver/heap work and
-the full lock-order/VM/DMA final-reader gates listed below.
+The [OP3 verification report](docs/performance/op3-verification.md) records the
+later closure of the remote stop, IRQ-off and final-reader checks.
 
 ## Measurement contract
 
@@ -76,20 +78,25 @@ publication, frame distributions, p50/p95/p99, missed deadlines, queue high-wate
 and loss, copied bytes/pixels, allocations, cache hit rate and RSS. Nested elapsed
 stages are not independent CPU costs. Mark unavailable metrics unmeasured.
 Use warmup and at least five measured repeats, retain raw results and quantify
-noise; increase repeats and report intervals when needed. Aggregate opt-in
-profiling, measure its overhead and avoid per-event serial output in hot paths.
+noise. Use per-event samples across repeated boots for tail budgets, recording
+sample count, percentile method and timer resolution. Increase sampling when
+the observed spread makes a threshold inconclusive. Aggregate opt-in profiling,
+measure its overhead and avoid per-event serial output in hot paths.
 
 For fixed work use `S(N)=T(1)/T(N)` and `E(N)=S(N)/N`; report throughput of N
 independent jobs separately. TCG establishes correctness/fallback; scaling
 claims require KVM or hardware with enough host cores.
 
-Proposed OP0 budgets, still unachieved: on a fixed KVM platform at 1920×1080,
-60 Hz / 16.67 ms per complete desktop frame, p95 input→publication ≤33 ms and
-p99 ≤50 ms during defined normal UI plus CPU load. Freeze scene, refresh rate
-and allowed missed-deadline fraction in OP0. Publication is not physical scanout.
-Games, blur and larger resolutions need separate budgets. Initial independent
-CPU-work targets are ≥1.5× on two CPUs and ≥2.5× on four; measure eight separately.
-These targets do not apply to inherently serial apps.
+The proposed OP0 reference is a fixed KVM platform at 1920×1080 and 60 Hz with
+a 16.67 ms frame deadline, p95 input→publication ≤33 ms and p99 ≤50 ms during
+normal UI plus CPU load. On four vCPUs, the OP5 fixture met the latency targets
+from QMP input through acknowledged publication and recorded compositor work
+below 16.67 ms per frame. Freeze the scene, record delivered frame cadence and
+agree on the allowed missed-deadline fraction before making these general
+regression gates. Games, blur and larger resolutions need separate budgets. The
+provisional fixed-work speedup targets are ≥1.5× on two vCPUs and ≥2.5× on four
+with enough parallel work. Report eight-vCPU results and independent job
+throughput separately.
 
 ## OP0 — reproducible baseline and instrumentation
 
@@ -99,14 +106,29 @@ These targets do not apply to inherently serial apps.
 - [x] Retain metadata/JSON provenance and distinguish PIT, host-wall and unmeasured metrics.
 - [x] Record checked queue/dispatch before/after series.
 - [x] Run native two-process IPC ping-pong with warmup and five 1,000-round-trip trials.
-- [ ] Add idle/startup, loaded/multi-client and fixed-game scenes.
-- [ ] Establish the KVM reference machine, noise estimates and numeric budgets.
-- [ ] Measure profiler overhead, CPU accounting, per-event latency tails,
-  queue/wait telemetry and RSS. Existing correctness tests are not these baselines.
+- [x] Record the loaded 1080p single-client scene on four KVM vCPUs and the
+  fixed software game scene on one and four KVM vCPUs.
+  [Loaded desktop](docs/performance/scheduler-profile.md#loaded-gui-acceptance),
+  [fixed raster scene](docs/performance/op7.md#fixed-game-and-native-raster-workers).
+- [x] Capture one-image guest boot series for the existing OP0 input and
+  fixed-work workloads. Validate the image, markers, platform and CPU topology
+  across boots and retain each run with between-boot dispersion.
+  [Reproduction](docs/performance/measurements.md#reproduction)
+- [ ] Specify idle/startup and multi-client scenes and freeze their input,
+  scene settings, load, display backend and assertions for OP9.
+- [ ] Reuse `tools/performance_baseline.py` and the existing workload wrappers
+  for one reference run that produces the OP9 evidence. Pin the KVM runner,
+  image/profile, CPU topology and affinity. Repeat on the same runner to
+  establish noise and missed-deadline limits before setting CI thresholds.
+- [ ] Complete the reference-scene telemetry. Reuse the existing scheduler,
+  pipeline and RSS counters. Measure profiling overhead with paired runs and
+  correlate input through publication for per-event timing. Retain independent
+  stage distributions and list metrics still unavailable per scene.
 
-Acceptance: one harness command reproduces equal data/pixels/counters, raw
-repeats and noise. A TCG baseline is usable while KVM remains unavailable;
-the KVM performance gate stays open.
+OP0 closes when one harness entry point reproduces the frozen reference scenes
+with expected data, pixels and counters, raw repeats, noise and agreed budgets.
+The existing KVM results cover individual scenes. A TCG runner can verify
+correctness while a stable KVM reference runner is unavailable.
 
 ## OP1 — shared-state audit and CPU-local entry
 
@@ -119,7 +141,12 @@ the KVM performance gate stays open.
 - [x] Scope public/private task access and defer fd notifications after locks.
 - [x] Copy HAL context, own dispatch resources and pin registry/task lookups with
   identity revalidation and retirement outside guards.
-- [ ] Complete remote execution/cancellation and IRQ/preemption nesting/idle semantics.
+- [x] Verify remote execution and cancellation through HAL handback and final
+  task publication. Check nested interrupt/syscall entry, preserved user
+  state, preemption and the idle/wake handoff.
+  [OP3 entry and lifecycle checks](docs/performance/op3-verification.md),
+  [OP4 dispatch checks](docs/performance/smp.md#op4-verification),
+  [OP5 idle checks](docs/performance/scheduler-profile.md#idle-and-deadline-checks).
 
 A task pin keeps storage alive; it does not grant Running ownership or permit
 execution of a retired frame.
@@ -140,7 +167,16 @@ application execution. An audit alone does not fix its listed races.
 - [x] Validate global HPET ACPI/checksum/64-bit width/progress, including IRQ-off
   and AP brackets, without assuming synchronized cross-CPU TSC.
 - [x] Verify PIT fallback and separate clock/event metadata.
-- [ ] Define precise timer events/wakeups and add x2APIC/KVM/real-hardware coverage.
+- [x] Exercise AP timer, IPI and dispatch behavior on 1/2/4/8 KVM vCPUs in
+  the [OP4 workload matrix](docs/performance/smp.md#op4-verification).
+- [ ] Specify the deadline/event policy for BSP and APs. Record granularity,
+  deadline overshoot, missed wakes and idle interrupt counts under load and
+  with HPET disabled. Use the clock and scheduler suites to check timers,
+  remote wakeups and the fallback on BIOS and UEFI.
+- [ ] Record xAPIC and x2APIC boot behavior for the firmware/CPU combinations
+  in scope. Run the AP/EOI/IPI and timer checks for supported modes and
+  document limitations. The [bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMAP.md)
+  tracks the physical CPU and firmware evidence.
 
 Acceptance: AP boot/park and work/timer/IPI checks on each supported platform,
 with clock/event limits stated. This stage does not establish an SMP scheduler.
@@ -245,7 +281,8 @@ Implementation history, lock order and native test results are in the
   Host fault injection covers timeout, late completion, confirmed engine
   stop/reset and quarantine when the controller cannot confirm quiescence.
   QEMU runs install, rollback and filesystem verification on both controllers.
-  Physical-controller validation is tracked in OP9.
+  Physical-controller validation is tracked in the
+  [bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMAP.md).
 
 Acceptance requires no stale mappings, double frees, deadlocks or capability
 leaks in the software matrix. The 2/4/8-vCPU KVM matrix passed before OP4 enabled
@@ -286,9 +323,8 @@ the [OP4 verification](docs/performance/smp.md#op4-verification).
 - [x] Add idle/deadline/tickless work after timer correctness.
   APs stop their tick in idle and deadline polling skips future waits.
 
-Acceptance: loaded GUI meets OP0 budgets, no starvation/lost wakeups or busy idle,
-and scaling improves or evidence shows the shared queue is not yet the limit.
-Extra timer interrupts alone are not an optimization.
+Acceptance covers the loaded reference GUI scene, starvation/lost-wakeup and
+idle checks, plus profiling to establish whether the shared queue limits scaling.
 The reference 1920×1080 GUI scene passed all five KVM runs with six CPU-bound
 workers. The terminal idle test, the 1/2/4/8-vCPU regressions and the queue
 profile passed. See [OP5 verification](docs/performance/scheduler-profile.md).
@@ -365,42 +401,108 @@ native two-lane raster benchmark met the fixed-work goals. [Verification](docs/p
   metadata lookup and open/read/close with identical payloads and validate
   descriptor lifetime across rename, unlink and recreation.
   [MemFS lookup measurements](docs/performance/op8.md#memfs-lookup)
-- [ ] Measure allocator contention/fragmentation, cache misses/false sharing,
-  shared-buffer/IPC copies and RSS.
-- [ ] Apply bounded batching/locality/per-CPU caches and reclamation to observed limits.
-- [ ] Optimize VFS lookup/buffering/block I/O without changing coherence, rights,
-  partial I/O, errors, durability or disk format merely for a benchmark.
-- [ ] Avoid global locks or IRQ-off sections spanning large copy/syscall/driver work.
+- [x] Measure IPC payload copies across the userspace boundary for fixed 4 KiB
+  inline and reused shared-page exchanges. Record separate runs with the
+  profiler enabled and disabled. [IPC measurements](docs/performance/op8.md#ipc-payload-copies)
+- [x] Compare inline IPC, persistent mappings, per-transfer remapping and fresh
+  shared objects at 256 B, 1 KiB and 4 KiB. [Mapping measurements](docs/performance/op8.md#shared-buffer-mapping-costs)
+- [x] Extend IPC measurements to 16 and 64 KiB and check the parent's shared
+  mappings after teardown. [Multipage IPC transfers](docs/performance/op8.md#multipage-ipc-transfers)
+- [x] Measure XFR1 shared-buffer round trips and remove redundant userspace
+  copies while keeping the receiver's bounded private snapshot.
+  [XFR1 shared attachments](docs/performance/op8.md#xfr1-shared-attachments)
+- [x] Snapshot guest process RSS and verify lazy anonymous reservations,
+  resident `PROT_NONE` pages, shared aliases and reclamation. [RSS measurements](docs/performance/op8.md#guest-process-rss)
+- [x] Measure mixed-size heap fragmentation and retain reusable alignment
+  prefixes. Compare placement, large-request capacity and allocation cost.
+  [Heap fragmentation measurements](docs/performance/op8.md#heap-fragmentation)
+- [x] Measure application RSS with live frame buffers and a native worker,
+  then verify that window and worker teardown release their mappings.
+  [Raster application RSS](docs/performance/op8.md#raster-application-rss)
+- [x] Measure host hardware cache events for the fixed allocator contention
+  workload. [Host cache counters](docs/performance/op8.md#host-cache-counters)
+- [x] Isolate allocator false sharing by comparing dense and cache-line-aligned
+  per-CPU magazines. [Allocator cache-line placement](docs/performance/op8.md#allocator-cache-line-placement)
+- [x] Measure sequential DunitFS I/O and `fsync` at 4 and 64 KiB over
+  emulated AHCI and verify file contents across boots.
+  [Sequential DunitFS I/O](docs/performance/op8.md#sequential-dunitfs-io)
+- [x] Measure independent MemFS lookups during DunitFS writes. Pin open
+  descriptions for descriptor I/O and release the namespace lock before
+  acquiring the backend. [VFS contention measurements](docs/performance/op8.md#vfs-contention-during-disk-writes)
+- [x] Release the namespace before native path operations wait for the backend.
+  Measure independent MemFS lookups while a DunitFS writer and metadata lookup
+  contend for the same backend. [Path operation measurements](docs/performance/op8.md#vfs-path-operations-under-disk-contention)
+- [x] Identify the VirtIO-blk completion timeout under sustained DunitFS writes.
+  Use a timed poll and verify throughput and persistence in TCG.
+  [VirtIO completion and persistence](docs/performance/op8.md#virtio-completion-and-persistence)
+- [x] Keep two bounded DunitFS read-ahead windows and invalidate overlapping
+  ranges before writes and extent reuse. Verify native interleaved reads,
+  coherence and VirtIO block traffic.
+  [Interleaved DunitFS reads](docs/performance/op8.md#interleaved-dunitfs-reads)
+- [ ] Repeat the sequential/interleaved DunitFS, VFS-under-write-load and
+  multipage IPC fixtures on the KVM reference runner. Keep AHCI and VirtIO-blk
+  results separate and record throughput, overlap tails, `fsync`, copied bytes
+  and final backing retirement. Measure guest RSS under the same workload when
+  comparing changes that keep extra buffers resident.
+- [ ] Profile shared-buffer publication and IPC with competing clients.
+  Record lock wait/hold and IRQ-off intervals during large copy, syscall and
+  driver paths. Trace cache-line contention only where available and record
+  the measured host/guest scope of the counters.
+- [ ] Fix the measured bottlenecks with bounded batching, locality or
+  reclamation. Compare before/after at fixed work and check permission errors,
+  partial I/O, file/cache coherence, disk format, `fsync` and reboot readback.
 
-Acceptance: fixed-work throughput/latency/memory improve; fsck/recovery,
-persistence/reboot and memory-pressure regressions remain green.
+OP8 closes with repeatable gains on the selected fixed workloads, bounded
+memory and contention under load, and passing fsck/recovery, stop/start
+persistence, low-memory and resource-retirement checks. Keep remaining
+tradeoffs visible, including any higher idle VFS tail latency.
 
 ## OP9 — final matrix and regression protection
 
-- [ ] Compare 1/2/4/8 CPUs, KVM/TCG separately, cold/warm and idle/loaded at fixed
-  scenes/effects and normal/heavier supported resolution.
-- [ ] Keep short correctness/smoke CI separate from long stress/performance runs.
-- [ ] Enable numeric thresholds only after stable-runner OP0 noise evidence.
-- [ ] Publish before/after latency/frame distributions/scaling/throughput,
-  lock/IRQ-off hotspots, RSS and limitations.
-- [ ] Validate controller recovery and final DMA retirement on physical
-  AHCI/SATA and hardware-backed VirtIO. The OP3 software tests cover
-  emulated controllers and modeled completion/reset faults.
-- [ ] If software rendering remains the limit, propose GPU/virtio-gpu separately
-  with a software fallback.
+Compare a pinned baseline and candidate on the OP0 reference platform. Use
+1/2/4/8 vCPUs in separate KVM and TCG series. Record CPU placement and which
+rows use cold boots, warm repetitions or both. Use the same display backend,
+resolution, effects and input for each before/after pair. The baseline and
+candidate must share guest work and correctness assertions.
 
-Acceptance: SMP performs concurrent useful work and provides measured benefit,
-UP regressions have explained tradeoffs, and agreed budgets pass. Unmet budgets
-leave the stage open with the observed bottleneck. AP boot, average FPS or one
-successful run do not close this roadmap.
+| Scene | Existing entry point | Evidence to retain |
+| --- | --- | --- |
+| Dispatch and CPU scaling | [OP4 dispatch suite](docs/performance/smp.md#op4-verification) | Checked fixed work with enough runnable workers for each tested topology, worker overlap, `S(N)`, migration, and separate independent-job throughput. The two-worker OP4 fixture remains a correctness check. |
+| Boot, idle and deadlines | [OP5 idle checks](docs/performance/scheduler-profile.md#idle-and-deadline-checks) and OP2 clock checks | Cold boot readiness, idle CPU time and timer count, ordered deadline/remote-wake delivery and wake tails under load. |
+| Idle and loaded desktop | [OP5 loaded GUI](docs/performance/scheduler-profile.md#loaded-gui-acceptance) and [OP6 input pipeline](docs/performance/op6.md) | 1080p and a heavier supported mode, single and multiple active clients, per-event publication/frame tails, missed deadlines, queue loss and exact app state. |
+| Raster and display | [OP7 fixed raster scene](docs/performance/op7.md#fixed-game-and-native-raster-workers) and `tools/gpu_scanout_markers.json` | Pixel parity, worker and frame retirement, simulation/raster/publication split, and separate software and VirtIO-GPU 2D results. Retain the software path when evaluating the faster backend. |
+| Memory, filesystem and IPC | [OP8 benchmark recipes](docs/performance/op8.md) | RSS/pressure, `fsync` plus reboot readback, cross-client checksum and no leaked mappings or descriptors. Record lock and IRQ-off hotspots from the loaded runs. |
+
+- [x] Run storage and read-ahead correctness checks in the build workflow.
+  Keep native DunitFS timings and optional block traces in the standalone
+  benchmark. [Storage regression checks](docs/performance/op8.md#interleaved-dunitfs-reads)
+- [ ] Finish the reference matrix and retain raw results, image hashes,
+  commands, QEMU/host metadata, marker outcomes, and measured spread for each
+  row. Include production fallback and the `smp=off` regression on SMP guests.
+- [ ] Keep functional contracts, including the
+  [kernel entry flags regression](docs/architecture/kernel-entry-flags.md), in
+  smoke CI. Run the long stress and timing matrix separately, while retaining
+  the same state/resource assertions. Enable numeric gates once the OP0 runner
+  noise and budgets are established.
+- [ ] Publish the before/after comparison with each result linked to its raw
+  data. Document explained UP tradeoffs and any missing metrics or failed
+  thresholds. Route uncovered physical-controller recovery and DMA retirement
+  to the [bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMAP.md). Route further
+  display implementation to the [platform roadmap](DUNIT_OS_PLATFORM_ROADMAP.md).
+
+OP9 closes when the mandatory matrix passes its correctness and agreed numeric
+gates and demonstrates scaling of useful work. A missed gate leaves its row
+open with the failing run and measured bottleneck recorded. Physical hardware
+and scanout claims require the evidence defined by the bare-metal roadmap.
 
 ## Order and verification
 
-Critical path: `OP0 → OP1 → OP2 → OP3 → OP4 → OP5 → OP9`. Isolated AP boot/park
-may follow CPU-local entry/audit without entering shared process/VFS/heap paths.
-Complete ownership and remote-memory safety are required before OP4. Serial
-OP6/OP7/OP8 optimizations may follow OP0 profiles; parallel SDK workers additionally
-need OP4 and thread/sync. OP9 includes the mandatory scenes from OP6–OP8.
+The completed SMP implementation followed CPU-local entry, isolated AP bring-up,
+pre-dispatch ownership checks, concurrent dispatch and scheduling profiles.
+The remaining software closure work is to calibrate OP0, finish the timer/APIC
+coverage in OP2, and measure and address the selected OP8 bottlenecks. These
+investigations can run in parallel. OP9 uses their evidence and repeats the
+mandatory scenes and regression contracts against the integrated candidate.
 
 Keep commits independently meaningful and verified. Serialize shared builds/VMs;
 start with host checks and exact-Makefile kernel compilation, then a narrow native

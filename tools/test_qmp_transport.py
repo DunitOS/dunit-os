@@ -22,6 +22,15 @@ for line in sys.stdin:
         emit({'return':{}});break
     if command=='bad':
         emit({'error':{'class':'CommandNotFound'}});continue
+    if command=='shutdown':
+        emit({'event':'SHUTDOWN','data':message['arguments']})
+    if command=='shutdown-after-reply':
+        emit({'return':{}})
+        emit({'event':'SHUTDOWN','data':message['arguments']})
+        break
+    if command=='close-after-reply':
+        emit({'return':{}})
+        break
     if command=='screendump':
         filename=message['arguments']['filename']
         if filename.endswith('rejected.ppm'):
@@ -93,6 +102,40 @@ class StdioTests(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             qmp.execute('flood', timeout=0.05)
         self.assertLess(time.monotonic() - started, 1)
+
+    def test_guest_shutdown_survives_command_response(self):
+        qmp = self.peer()
+        qmp.connect(timeout=2)
+        qmp.execute('shutdown', {'guest': True, 'reason': 'guest-reset'})
+        qmp.wait_for_guest_shutdown('guest-reset', timeout=0)
+
+    def test_host_shutdown_cannot_satisfy_the_guest_contract(self):
+        qmp = self.peer()
+        qmp.connect(timeout=2)
+        qmp.execute('shutdown', {'guest': False, 'reason': 'host-qmp-quit'})
+        with self.assertRaisesRegex(RuntimeError, 'host-qmp-quit'):
+            qmp.wait_for_guest_shutdown('guest-reset', timeout=1)
+
+    def test_guest_shutdown_after_the_command_reply_is_received(self):
+        qmp = self.peer()
+        qmp.connect(timeout=2)
+        data = {'guest': True, 'reason': 'guest-reset'}
+        self.assertEqual(qmp.execute('shutdown-after-reply', data), {'return': {}})
+        qmp.wait_for_guest_shutdown('guest-reset', timeout=1)
+
+    def test_guest_shutdown_reason_must_match(self):
+        qmp = self.peer()
+        qmp.connect(timeout=2)
+        qmp.execute('shutdown-after-reply', {'guest': True, 'reason': 'guest-shutdown'})
+        with self.assertRaisesRegex(RuntimeError, 'guest-shutdown'):
+            qmp.wait_for_guest_shutdown('guest-reset', timeout=1)
+
+    def test_connection_close_without_shutdown_event_fails(self):
+        qmp = self.peer()
+        qmp.connect(timeout=2)
+        self.assertEqual(qmp.execute('close-after-reply'), {'return': {}})
+        with self.assertRaisesRegex(RuntimeError, 'transport closed'):
+            qmp.wait_for_guest_shutdown('guest-reset', timeout=1)
 
     def test_command_preserves_unix_default_and_supports_stdio(self):
         args = (Path('test.iso'), False, 'tcg', '512M', Path('test.sock'), Path('serial.log'), [])

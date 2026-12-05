@@ -8,6 +8,9 @@ static PACKET: IrqSafeSpinLock<ps2_packet::Decoder> =
 
 pub fn init() {
     unsafe {
+        if inb(0x64) == u8::MAX {
+            return;
+        }
         wait_write();
         outb(0x64, 0xA8);
 

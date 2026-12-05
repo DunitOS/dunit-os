@@ -65,8 +65,8 @@ jobs:
           python3 tools/test_gui_protocol_source.py
           rustc --edition=2021 --test tools/test_memory_host.rs -o /tmp/dunit-memory-test
           /tmp/dunit-memory-test
-          rustc --edition=2021 --test kernel/src/drivers/keyboard_queue.rs -o /tmp/dunit-keyboard-queue-test
-          /tmp/dunit-keyboard-queue-test
+          rustc --edition=2021 --test tools/test_usb_keyboard_host.rs -o /tmp/dunit-keyboard-test
+          /tmp/dunit-keyboard-test
           rustc --edition=2021 --test userspace/system_apps/gui_server/src/damage_plan.rs -o /tmp/dunit-damage-plan-test
           /tmp/dunit-damage-plan-test
           cargo test --manifest-path abi/wait-set/Cargo.toml
@@ -88,6 +88,18 @@ jobs:
           cargo test --manifest-path runtime/dunit-render/Cargo.toml
           cargo test --manifest-path runtime/dunit-component/Cargo.toml
           cargo test --manifest-path runtime/dunit/Cargo.toml --features gui
+
+      - name: Storage correctness
+        run: |
+          rustc --edition=2021 --test tools/test_storage_host.rs -o /tmp/dunit-storage-test
+          /tmp/dunit-storage-test
+
+      - name: Bare-metal host checks
+        run: |
+          python3 tools/test_bare_metal_preflight.py
+          python3 tools/test_bare_metal_boot.py
+          python3 tools/test_clock.py
+          python3 tools/test_xhci_host.py
 
       - name: Image profile and SDK tooling tests
         run: |
@@ -234,6 +246,15 @@ jobs:
             --markers-file tools/minimal_markers.json --accel tcg \
             --boot-timeout 180 --cmd-timeout 60 --timeout 300
 
+      - name: Type into Minimal with an xHCI USB keyboard
+        run: |
+          python3 tools/qemu_test.py --iso build/dunit_minimal.iso \
+            --markers-file tools/usb_keyboard_markers.json --accel tcg --cpus 4 \
+            --qemu-arg=-machine --qemu-arg=i8042=off \
+            --qemu-arg=-device --qemu-arg=qemu-xhci,id=xhci \
+            --qemu-arg=-device --qemu-arg=usb-kbd,bus=xhci.0 \
+            --boot-timeout 180 --timeout 250 --linger 2
+
       - name: Boot DWM release image
         run: |
           python3 tools/qemu_test.py --iso build/dunit_dwm.iso \
@@ -250,6 +271,20 @@ jobs:
             --markers-file tools/dwm_release_markers.json --accel tcg \
             --ready-marker 'gui_server: desktop ready' --linger 3 \
             --boot-timeout 240 --timeout 300
+
+      - name: Verify guest reset through ACPI and CF9
+        run: |
+          python3 tools/qemu_test.py --iso build/dunit_minimal.iso \
+            --markers-file tools/m6_reboot_markers.json --accel tcg --cpus 4 \
+            --require-marker '[POWER] reboot method=acpi-reset-reg' \
+            --forbid-marker '[POWER] reboot method=legacy-cf9' \
+            --boot-timeout 145 --timeout 230
+          python3 tools/qemu_test.py --iso build/dunit_minimal.iso \
+            --markers-file tools/m6_reboot_markers.json --accel tcg --cpus 4 \
+            --qemu-arg=-machine --qemu-arg=acpi=off \
+            --require-marker '[POWER] reboot method=legacy-cf9' \
+            --forbid-marker '[POWER] reboot method=acpi-reset-reg' \
+            --boot-timeout 145 --timeout 230
 
       # --- M0 CI budget: warnings must not grow, boot markers must hold ---
       - name: Compiler-warnings budget
@@ -269,6 +304,13 @@ jobs:
           python3 tools/qemu_test.py --markers-file tools/waitset_markers.json \
             --accel tcg --boot-timeout 180 --cmd-timeout 130 --timeout 300 \
             --post-boot-delay 3 --settle 4
+
+      - name: Native dynamic musl loader (QEMU, TCG)
+        run: |
+          python3 tools/qemu_test.py --iso build/microkernel.iso \
+            --markers-file tools/m6_ldso_markers.json \
+            --accel tcg --cpus 4 --boot-timeout 180 --cmd-timeout 90 \
+            --timeout 300 --post-boot-delay 3 --settle 4
 
       - name: POSIX signals, epoll and IPC descriptor transfer (QEMU, TCG)
         run: |

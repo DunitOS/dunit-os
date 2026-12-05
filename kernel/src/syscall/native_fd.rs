@@ -244,16 +244,13 @@ pub(super) fn map_file(
         crate::process::FdTarget::Vfs(fd) => fd,
         _ => return EOPNOTSUPP,
     };
-    let (stat, cache_key) = match crate::fs::vfs::get_vfs()
-        .ok_or(EIO)
-        .and_then(|mut vfs| {
-            let st = vfs.fstat(vfs_fd).map_err(vfs_error_to_errno)?;
-            let ck = vfs.cache_key(vfs_fd);
-            Ok((st, ck))
-        })
-    {
-        Ok(pair) => pair,
-        Err(error) => return error,
+    let file = match crate::fs::vfs::pin_file(vfs_fd) {
+        Ok(file) => file,
+        Err(error) => return vfs_error_to_errno(error),
+    };
+    let (stat, cache_key) = match file.mapping_info() {
+        Ok(info) => info,
+        Err(error) => return vfs_error_to_errno(error),
     };
     if stat.file_type != crate::fs::vfs::FileType::File {
         return EISDIR;
@@ -313,9 +310,7 @@ pub(super) fn map_file(
         let mut scratch = alloc::vec![0u8; available.min(16 * 1024)];
         while done < available {
             let want = scratch.len().min(available - done);
-            let read = crate::fs::vfs::get_vfs()
-                .ok_or(EIO)?
-                .read_at(vfs_fd, offset + done as u64, &mut scratch[..want])
+            let read = file.read_at(offset + done as u64, &mut scratch[..want])
                 .map_err(vfs_error_to_errno)?;
             if read == 0 {
                 break;

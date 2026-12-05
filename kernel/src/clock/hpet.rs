@@ -1,7 +1,6 @@
 //! HPET main counter only; PIT remains the routed scheduling timer.
 use crate::memory::vmm;
 use crate::sync::OnceCell;
-use alloc::vec::Vec;
 struct Hpet {
     mapped: usize,
     period_fs: u64,
@@ -23,36 +22,11 @@ unsafe fn read(mapped: usize, offset: usize) -> u64 {
 unsafe fn write(mapped: usize, offset: usize, value: u64) {
     core::ptr::write_volatile((mapped + offset) as *mut u64, value);
 }
-fn firmware_bytes(address: u64, length: usize) -> Option<Vec<u8>> {
-    if address == 0 || length == 0 || address.checked_add(length as u64)? > (1u64 << 52) {
-        return None;
-    }
-    let mapped = vmm::map_firmware_region(address as usize, length)?;
-    let mut result = Vec::with_capacity(length);
-    for i in 0..length {
-        result.push(unsafe { core::ptr::read_volatile((mapped + i) as *const u8) });
-    }
-    assert!(
-        vmm::unmap_mmio_region(mapped, length),
-        "firmware mapping retirement"
-    );
-    Some(result)
-}
 pub(super) fn init(base_ns: u64) -> bool {
     if CLOCK.get().is_some() {
         return true;
     }
-    extern "C" {
-        fn hal_rsdp_address() -> u64;
-    }
-    let raw = unsafe { hal_rsdp_address() };
-    // Limine revisions may expose RSDP as a physical address or an HHDM pointer.
-    let physical = if raw >= 0xffff800000000000 {
-        vmm::virt_to_phys(raw as usize) as u64
-    } else {
-        raw
-    };
-    let Some(address) = super::acpi::hpet_address(physical, firmware_bytes) else {
+    let Some(address) = crate::acpi::hpet_address() else {
         return false;
     };
     let Some(mapped) = vmm::map_mmio_region(address as usize, 4096) else {

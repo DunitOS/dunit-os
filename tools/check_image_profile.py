@@ -8,7 +8,18 @@ import struct
 import subprocess
 import tempfile
 import tomllib
+from check_userspace_elf import InvalidElf, check as check_elf
 from image_profile import ROOT, load_profile
+
+
+LIBC_SO = "/system/lib/libc.so"
+MUSL_INTERPRETER = "/system/lib/ld-musl-x86_64.so.1"
+ET_DYN = 3
+PT_LOAD = 1
+PT_DYNAMIC = 2
+PT_INTERP = 3
+DT_NULL = 0
+DT_NEEDED = 1
 
 
 def read_archive(data: bytes) -> dict[str, bytes]:
@@ -33,6 +44,55 @@ def read_archive(data: bytes) -> dict[str, bytes]:
     if offset != len(data):
         raise ValueError("trailing initrd bytes")
     return entries
+
+
+def verify_musl_runtime(entries: dict[str, bytes]) -> None:
+    for path in (LIBC_SO, MUSL_INTERPRETER):
+        if path not in entries:
+            raise ValueError(f"missing dynamic runtime: {path}")
+    runtime = entries[MUSL_INTERPRETER]
+    if runtime != entries[LIBC_SO]:
+        raise ValueError(f"{MUSL_INTERPRETER} differs from {LIBC_SO}")
+    try:
+        check_elf(runtime, allow_dynamic=True)
+    except InvalidElf as error:
+        raise ValueError(f"invalid dynamic runtime {MUSL_INTERPRETER}: {error}") from error
+
+    kind, _, _, entry, phoff = struct.unpack_from("<HHIQQ", runtime, 16)
+    if kind != ET_DYN or not entry:
+        raise ValueError(f"{MUSL_INTERPRETER} must be ET_DYN with a loader entry point")
+    phsize, phnum = struct.unpack_from("<HH", runtime, 54)
+    loads = []
+    dynamic_segments = []
+    for index in range(phnum):
+        p_type, _, offset, address, _, filesz = struct.unpack_from(
+            "<IIQQQQ", runtime, phoff + index * phsize
+        )
+        if p_type == PT_INTERP:
+            raise ValueError(f"{MUSL_INTERPRETER} requests another interpreter")
+        if p_type == PT_DYNAMIC:
+            dynamic_segments.append((offset, address, filesz))
+        elif p_type == PT_LOAD:
+            loads.append((offset, address, filesz))
+
+    if len(dynamic_segments) != 1:
+        raise ValueError(f"{MUSL_INTERPRETER} needs one PT_DYNAMIC segment")
+    offset, address, size = dynamic_segments[0]
+    if not any(
+        start <= offset and offset + size <= start + length
+        and address - vaddr == offset - start
+        for start, vaddr, length in loads
+    ):
+        raise ValueError(f"{MUSL_INTERPRETER} has an unmapped dynamic table")
+    tag_format = "<qQ"
+    if size % struct.calcsize(tag_format):
+        raise ValueError(f"{MUSL_INTERPRETER} has a misaligned dynamic table")
+    for tag, _ in struct.iter_unpack(tag_format, memoryview(runtime)[offset:offset + size]):
+        if tag == DT_NULL:
+            return
+        if tag == DT_NEEDED:
+            raise ValueError(f"{MUSL_INTERPRETER} has an external DT_NEEDED dependency")
+    raise ValueError(f"{MUSL_INTERPRETER} has an unterminated dynamic table")
 
 
 def verify_entries(entries: dict[str, bytes], name: str) -> None:
@@ -60,6 +120,8 @@ def verify_entries(entries: dict[str, bytes], name: str) -> None:
         for required in ("/system/share/dwm/default.toml", "/system/bin/tcc", "/system/bin/lua"):
             if required not in entries:
                 raise ValueError(f"missing desktop payload: {required}")
+    if profile["toolchain"]:
+        verify_musl_runtime(entries)
     if profile["desktop"]:
         desktop = tomllib.loads(entries["/system/share/dwm/default.toml"].decode())
         for app_id, app in desktop.get("application", {}).items():

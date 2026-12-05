@@ -7,6 +7,7 @@ pub const MESSAGE_LEN: usize = 32;
 pub const MAX_FORMATS: usize = 16;
 pub const MAX_MIME_BYTES: usize = 127;
 pub const MAX_BLOB_BYTES: usize = 16 * 1024 * 1024;
+const BLOB_MAGIC: &[u8; 4] = b"XBD1";
 pub const BLOB_HEADER_LEN: usize = 12;
 pub const MAX_BODY_BYTES: usize = MAX_BLOB_BYTES - BLOB_HEADER_LEN;
 pub const MAX_IN_FLIGHT_BYTES: usize = 2 * MAX_BLOB_BYTES;
@@ -77,29 +78,40 @@ impl Message {
 
 /// A shared blob preserves the control packet's semantic arguments while its
 /// outer arg0/arg1 carry the attached handle and bounded byte length.
-pub fn encode_blob(arg0: u32, arg1: u32, bytes: &[u8]) -> Result<Vec<u8>> {
-    if bytes.is_empty() || bytes.len() > MAX_BODY_BYTES {
+pub fn encode_blob_header(arg0: u32, arg1: u32, body_len: usize) -> Result<[u8; BLOB_HEADER_LEN]> {
+    if body_len == 0 || body_len > MAX_BODY_BYTES {
         return Err(Error::TooLarge);
     }
+    let mut header = [0; BLOB_HEADER_LEN];
+    header[..4].copy_from_slice(BLOB_MAGIC);
+    header[4..8].copy_from_slice(&arg0.to_le_bytes());
+    header[8..].copy_from_slice(&arg1.to_le_bytes());
+    Ok(header)
+}
+
+pub fn encode_blob(arg0: u32, arg1: u32, bytes: &[u8]) -> Result<Vec<u8>> {
+    let header = encode_blob_header(arg0, arg1, bytes.len())?;
     let mut body = Vec::with_capacity(BLOB_HEADER_LEN + bytes.len());
-    body.extend_from_slice(b"XBD1");
-    put(&mut body, arg0);
-    put(&mut body, arg1);
+    body.extend_from_slice(&header);
     body.extend_from_slice(bytes);
     Ok(body)
 }
-pub fn decode_blob(bytes: &[u8]) -> Result<(u32, u32, &[u8])> {
-    if bytes.len() <= BLOB_HEADER_LEN
-        || bytes.len() > MAX_BLOB_BYTES
-        || bytes.get(..4) != Some(b"XBD1")
-    {
+
+/// Decode a header copied from a blob of `blob_len` bytes, including the header.
+pub fn decode_blob_header(header: &[u8; BLOB_HEADER_LEN], blob_len: usize) -> Result<(u32, u32)> {
+    if !(BLOB_HEADER_LEN + 1..=MAX_BLOB_BYTES).contains(&blob_len) || &header[..4] != BLOB_MAGIC {
         return Err(Error::Malformed);
     }
     Ok((
-        u32::from_le_bytes(bytes[4..8].try_into().map_err(|_| Error::Malformed)?),
-        u32::from_le_bytes(bytes[8..12].try_into().map_err(|_| Error::Malformed)?),
-        &bytes[BLOB_HEADER_LEN..],
+        u32::from_le_bytes(header[4..8].try_into().unwrap()),
+        u32::from_le_bytes(header[8..].try_into().unwrap()),
     ))
+}
+
+pub fn decode_blob(bytes: &[u8]) -> Result<(u32, u32, &[u8])> {
+    let (header, body) = bytes.split_first_chunk().ok_or(Error::Malformed)?;
+    let (arg0, arg1) = decode_blob_header(header, bytes.len())?;
+    Ok((arg0, arg1, body))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

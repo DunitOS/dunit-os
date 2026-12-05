@@ -491,6 +491,30 @@ fn uri_text_paths_preserve_utf8_and_cannot_reference_remote_or_injected_names() 
 }
 
 #[test]
+fn shared_blob_header_matches_wire_and_checks_body_bounds() {
+    let header = encode_blob_header(0x1234_abcd, 0x5678_ef01, MAX_BODY_BYTES).unwrap();
+    assert_eq!(&header, b"XBD1\xcd\xab\x34\x12\x01\xef\x78\x56");
+    assert_eq!(
+        decode_blob_header(&header, MAX_BLOB_BYTES),
+        Ok((0x1234_abcd, 0x5678_ef01))
+    );
+    assert_eq!(encode_blob_header(0, 0, 0), Err(Error::TooLarge));
+    assert_eq!(
+        encode_blob_header(0, 0, MAX_BODY_BYTES + 1),
+        Err(Error::TooLarge)
+    );
+    assert_eq!(decode_blob(&header), Err(Error::Malformed));
+    assert_eq!(
+        decode_blob(&header[..BLOB_HEADER_LEN - 1]),
+        Err(Error::Malformed)
+    );
+    assert_eq!(
+        decode_blob_header(&header, MAX_BLOB_BYTES + 1),
+        Err(Error::Malformed)
+    );
+}
+
+#[test]
 fn natural_drag_selects_supported_target_action_without_downgrading_explicit_move() {
     let mut b = setup();
     let mut copy_only = offer();

@@ -64,6 +64,7 @@ pub fn runtime() -> &'static Runtime {
 
 extern "C" {
     fn hal_mp_apic_physical() -> u64;
+    fn hal_mp_uses_x2apic() -> i32;
     fn hal_mp_prepare(mapped: u64) -> i32;
     fn hal_mp_start() -> i32;
     fn hal_mp_count() -> u64;
@@ -84,6 +85,14 @@ pub fn prepare_multiprocessor() {
         0
     };
     assert_ne!(unsafe { hal_mp_prepare(mapped) }, 0, "CPU-local/APIC setup");
+    let mode = if unsafe { hal_mp_uses_x2apic() } != 0 {
+        "[SMP] apic_mode=x2apic-msr\r\n"
+    } else if mapped != 0 {
+        "[SMP] apic_mode=xapic-mmio\r\n"
+    } else {
+        "[SMP] apic_mode=not-configured\r\n"
+    };
+    crate::memory::serial_write(mode);
 }
 pub fn start_multiprocessor() {
     let result = unsafe { hal_mp_start() };

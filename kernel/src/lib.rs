@@ -7,6 +7,7 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+mod acpi;
 pub mod allocator;
 pub mod command;
 pub mod console_font;
@@ -277,32 +278,21 @@ fn terminal_collect_foreground_input(
 ) -> bool {
     let mut input = [0u8; 256];
     let mut len = 0usize;
-    let mut ctrl_down = false;
 
     loop {
+        interrupts::service_deferred();
         let wheel_delta = input::take_mouse_scroll_delta();
         if wheel_delta != 0 {
             console.scroll_view(-wheel_delta * 3);
         }
 
-        if let Some(scancode) = drivers::keyboard::read_scancode() {
-            match scancode {
-                0x1D => {
-                    ctrl_down = true;
-                    continue;
-                }
-                0x9D => {
-                    ctrl_down = false;
-                    continue;
-                }
-                _ => {}
-            }
-
+        if let Some(event) = drivers::keyboard::read_key_event() {
+            let scancode = event.raw;
             if (scancode & 0x80) != 0 {
                 continue;
             }
 
-            if ctrl_down && scancode == 0x2E {
+            if event.modifiers & 2 != 0 && scancode == 0x2E {
                 console.write_str("^C\n");
                 return false;
             }
@@ -315,7 +305,9 @@ fn terminal_collect_foreground_input(
                 continue;
             }
 
-            if let Some(ch) = drivers::keyboard::scancode_to_char(scancode) {
+            if let Some(ch) =
+                drivers::keyboard::scancode_to_char_with_modifiers(scancode, event.modifiers)
+            {
                 if ch == '\n' {
                     console.write_str("\n");
                     if len < input.len() {
@@ -764,13 +756,9 @@ pub extern "C" fn kernel_main(
         }
 
         screen_log("[ .. ] Initializing input drivers", false);
-        screen_log("[ .. ] Initializing PS/2 controller", false);
         serial_write("[DRV] Calling drivers::init()...\r\n");
         drivers::init();
         serial_write("[DRV] drivers::init() returned\r\n");
-        screen_log("[ OK ] PS/2: Controller initialized", false);
-        screen_log("[ OK ] PS/2: Keyboard detected on port 1", false);
-        screen_log("[ OK ] PS/2: Mouse detected on port 2", false);
         screen_log("[ OK ] Input drivers loaded", false);
     } else {
         screen_log("[ .. ] Terminal mode: Minimal initialization", false);
@@ -832,6 +820,7 @@ pub extern "C" fn kernel_main(
 
     screen_log("[ .. ] Configuring interrupt handlers", false);
 
+    power::init_reset_register();
     clock::init_pit();
     entropy::init();
     screen_log(if clock::is_high_resolution() {"[ OK ] Clocksource: HPET; timer events: PIT 100 Hz"} else {"[ OK ] Clocksource: PIT fallback (100 Hz)"}, false);
@@ -1005,7 +994,8 @@ pub extern "C" fn kernel_main(
                         console.scroll_view(-wheel_delta * 3);
                     }
 
-                    if let Some(scancode) = drivers::keyboard::read_scancode() {
+                    if let Some(event) = drivers::keyboard::read_key_event() {
+                        let scancode = event.raw;
                         unsafe {
                             let shell = &mut *SHELL.0.get();
                             if scancode & 0x80 == 0 {
@@ -1089,7 +1079,10 @@ pub extern "C" fn kernel_main(
                                         console.draw_char('\x08');
                                     }
                                 } else if let Some(ch) =
-                                    drivers::keyboard::scancode_to_char(scancode)
+                                    drivers::keyboard::scancode_to_char_with_modifiers(
+                                        scancode,
+                                        event.modifiers,
+                                    )
                                 {
                                     if ch == '\n' {
                                         console.write_str("\n");

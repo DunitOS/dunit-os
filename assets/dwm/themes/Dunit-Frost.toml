@@ -1,0 +1,99 @@
+
+# Dunit Frost — Theme Preset
+# Compatible with GUI Settings theme importer
+
+[meta]
+schema_version = 1
+
+[theme]
+desktop = "#11171D"
+title_focused = "#20292E"
+title_unfocused = "#171E23"
+
+border_focused = "#6A9987"
+border_unfocused = "#303B40"
+
+panel = "#18242A"
+panel_text = "#E6EFEB"
+launcher = "#99C9AB"
+
+taskbtn = "#26343A"
+taskbtn_focused = "#405950"
+
+menu = "#202A30"
+menu_hover = "#364A45"
+
+title_text_focused = "#EAF2ED"
+title_text_unfocused = "#889993"
+
+close = "#D77D7D"
+minimize = "#DDBE7F"
+maximize = "#88BF9A"
+
+[layout]
+panel_h = 44
+launcher_w = 100
+panel_font_px = 14
+title_font_px = 14
+
+title_h = 32
+border = 1
+
+traffic_lights = true
+show_workspaces = true
+ws_w = 26
+
+dock_edge = "bottom"
+dock_w = 32
+dock_centered = true
+dock_padding = 4
+dock_gap = 6
+dock_margin = 0
+dock_tile_alpha = 0
+
+[effects]
+corner_radius = 10
+shadow = 12
+shadow_alpha = 75
+
+blur = true
+blur_radius = 3
+blur_iters = 1
+
+panel_alpha = 0
+menu_alpha = 215
+
+gradient = false
+anim = true
+anim_ms = 175
+
+[desktop]
+icon_theme = "breeze-round-chameleon-dark"
+wallpaper = "/assets/wallpapers/mojave.svg"
+font = "/assets/fonts/DejaVuSans.ttf"
+logo = "/assets/images/logo.rgba"
+
+[panel]
+pos = "bottom"
+
+[tray]
+pos = "bottom"
+size = 28
+
+[widgets]
+enabled = true
+corner = 1
+
+[quicksettings]
+enabled = true
+
+[notifications]
+enabled = true
+timeout_ms = 3000
+corner = 1
+
+[scripts]
+enabled = true
+runner = "/app/dwm_lua"
+layout = "/assets/dwm/scripts/frost.lua"
+timeout_ms = 500

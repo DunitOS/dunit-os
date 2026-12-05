@@ -6,9 +6,9 @@
 //! Power-off targets the ACPI "soft off" ports exposed by the common emulators
 //! (QEMU, Bochs, VirtualBox) plus a couple of hypervisor variants. Full ACPI
 //! power-off on real hardware needs the FADT's PM1a_CNT port and the `\_S5`
-//! sleep type parsed from the ACPI tables — a later milestone. Reset uses the
-//! standard 0xCF9 reset-control register and the i8042 keyboard-controller CPU
-//! reset pulse, both of which work on real hardware and the emulators.
+//! sleep type parsed from the ACPI tables. Reset first uses a validated byte
+//! System I/O reset register from the FADT. The 0xCF9 reset-control register
+//! and i8042 keyboard-controller CPU reset pulse are fallbacks.
 //!
 //! Each function writes a `[POWER] ... requested` marker to the serial log
 //! BEFORE pulling the line, then settles briefly; if control returns the
@@ -17,7 +17,17 @@
 //! (a working power-off exits QEMU during the settle window, so FAILED never
 //! prints).
 
+use crate::acpi::{self, ResetRegister};
 use crate::hal;
+use crate::sync::OnceCell;
+
+static RESET_REGISTER: OnceCell<ResetRegister> = OnceCell::new();
+
+pub(crate) fn init_reset_register() {
+    if let Some(register) = acpi::reset_register() {
+        assert!(RESET_REGISTER.set(register).is_ok(), "reboot initialized twice");
+    }
+}
 
 /// Spin long enough for a virtual machine to tear down after a power/reset
 /// request before we conclude the request was not honoured. Pure busy-wait: by
@@ -50,6 +60,12 @@ pub fn poweroff() {
 pub fn reboot() {
     crate::memory::serial_write("[POWER] reboot requested\r\n");
     crate::sync::disable_interrupts();
+    if let Some(register) = RESET_REGISTER.get() {
+        crate::memory::serial_write("[POWER] reboot method=acpi-reset-reg\r\n");
+        unsafe { hal::hal_outb(register.port, register.value) };
+        settle();
+    }
+    crate::memory::serial_write("[POWER] reboot method=legacy-cf9\r\n");
     unsafe {
         // 0xCF9 reset control: RST_CPU (0x04) with full-reset (0x08) around the
         // SYS_RST pulse (0x02).
@@ -62,8 +78,9 @@ pub fn reboot() {
                 break;
             }
         }
-        hal::hal_outb(0x64, 0xFE);
     }
+    crate::memory::serial_write("[POWER] reboot method=legacy-i8042\r\n");
+    unsafe { hal::hal_outb(0x64, 0xFE) };
     settle();
     crate::sync::enable_interrupts();
     crate::memory::serial_write("[POWER] reboot FAILED (unsupported platform)\r\n");

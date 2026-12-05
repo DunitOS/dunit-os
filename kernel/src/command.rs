@@ -1,7 +1,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::fs::vfs::{self, FileType, OpenFlags, VfsError};
+use crate::fs::vfs::{self, FileType, VfsError};
 use crate::process::{self, ProcessError, ProcessExit, ProcessId, ProcessOutputSink};
 
 pub enum ExecRunError {
@@ -37,9 +37,8 @@ pub fn resolve_exec_path(cwd: &str, path: &str) -> Result<String, VfsError> {
     if !path.contains('/') {
         return Err(VfsError::NotFound);
     }
-    let mut vfs = vfs::get_vfs().ok_or(VfsError::IoError)?;
-    let normalized = vfs.normalize_at(cwd, path)?;
-    let stat = vfs.stat_at("/", &normalized)?;
+    let normalized = vfs::normalize_path(path, cwd)?;
+    let stat = vfs::stat_path(&normalized)?;
     if stat.file_type == FileType::Directory {
         return Err(VfsError::IsADirectory);
     }
@@ -47,24 +46,17 @@ pub fn resolve_exec_path(cwd: &str, path: &str) -> Result<String, VfsError> {
 }
 
 pub fn read_vfs_file(cwd: &str, path: &str) -> Result<Vec<u8>, VfsError> {
-    let mut vfs = vfs::get_vfs().ok_or(VfsError::IoError)?;
-    let fd = vfs.open_at(cwd, path, OpenFlags::READ)?;
+    let file = vfs::open_kernel_file(cwd, path)?;
     let mut data = Vec::new();
     let mut buf = [0u8; 512];
 
     loop {
-        match vfs.read(fd, &mut buf) {
-            Ok(0) => break,
-            Ok(n) => data.extend_from_slice(&buf[..n]),
-            Err(error) => {
-                let _ = vfs.close(fd);
-                return Err(error);
-            }
+        let count = file.read(&mut buf)?;
+        if count == 0 {
+            return Ok(data);
         }
+        data.extend_from_slice(&buf[..count]);
     }
-
-    vfs.close(fd)?;
-    Ok(data)
 }
 
 pub fn parse_exec_argv(

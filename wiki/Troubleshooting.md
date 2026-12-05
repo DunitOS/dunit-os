@@ -27,7 +27,8 @@ Verify that your serial log contains the standard operational markers in chronol
 5. `[SCHED] UP round-robin init: timer-preemption=on`
 6. `[INITRD] Initrd: 1126 file(s) loaded`
 7. `[VFS] Root MemFS mounted at /`
-8. `[DRV] PS/2: Keyboard detected on port 1` & `Mouse detected on port 2`
+8. `[DRV] drivers::init() returned`. For a USB boot keyboard, look for
+   `[USB:xHCI] HID keyboard bound port=` and verify actual typing.
 9. `gui_server: desktop ready` (DWM compositor initialized)
 
 ---

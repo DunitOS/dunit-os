@@ -1,12 +1,13 @@
 extern crate alloc;
 mod sync { pub use std::sync::OnceLock as OnceCell; }
+mod entropy { pub fn mix_irq_jitter(_: u64) {} }
 mod memory {
     pub fn serial_write(_: &str) {}
     pub mod vmm {
         pub fn map_firmware_region(_:usize,_:usize)->Option<usize> {None}
         pub fn map_mmio_region(_:usize,_:usize)->Option<usize> {None}
         pub fn unmap_mmio_region(_:usize,_:usize)->bool {true}
-        pub fn virt_to_phys(value:usize)->usize {value}
+        pub fn get_hhdm_offset()->u64 {0}
     }
 }
 struct FmtBuf(String);
@@ -36,7 +37,8 @@ fn utc_validity_and_monotonic_progress_are_distinct() {
     assert_eq!(clock::realtime(),Some((1720000001,10000000)));
 }
 
-#[path="../kernel/src/clock/acpi.rs"] mod acpi;
+#[path="../kernel/src/acpi.rs"] mod acpi;
+#[path="../kernel/src/clock/acpi.rs"] mod acpi_tables;
 #[path="../kernel/src/clock/hpet.rs"] mod hpet;
 #[test]
 fn hpet_conversion_is_wide_and_saturating() {
@@ -50,18 +52,37 @@ fn sum_fix(bytes:&mut [u8],offset:usize) {
 fn sdt(signature:&[u8;4],size:usize)->Vec<u8> {
     let mut bytes=vec![0;size];bytes[..4].copy_from_slice(signature);bytes[4..8].copy_from_slice(&(size as u32).to_le_bytes());bytes
 }
+
+fn acpi_fixture(xsdt: bool, mut leaf: Vec<u8>) -> std::collections::BTreeMap<u64, Vec<u8>> {
+    let mut rsdp = vec![0; 36];
+    rsdp[..8].copy_from_slice(b"RSD PTR ");
+    rsdp[16..20].copy_from_slice(&0x2000u32.to_le_bytes());
+    if xsdt {
+        rsdp[15] = 2;
+        rsdp[20..24].copy_from_slice(&36u32.to_le_bytes());
+        rsdp[24..32].copy_from_slice(&0x2000u64.to_le_bytes());
+    }
+    sum_fix(&mut rsdp[..20], 8);
+    if xsdt {
+        sum_fix(&mut rsdp, 32);
+    }
+    let mut root = if xsdt { sdt(b"XSDT", 44) } else { sdt(b"RSDT", 40) };
+    if xsdt {
+        root[36..44].copy_from_slice(&0x3000u64.to_le_bytes());
+    } else {
+        root[36..40].copy_from_slice(&0x3000u32.to_le_bytes());
+    }
+    sum_fix(&mut root, 9);
+    sum_fix(&mut leaf, 9);
+    [(0x1000, rsdp), (0x2000, root), (0x3000, leaf)].into()
+}
+
 #[test]
 fn acpi_discovery_checks_root_and_device_without_guessing_addresses() {
     for xsdt in [false,true] {
-        let mut tables=std::collections::BTreeMap::new();
-        let mut rsdp=vec![0;36];rsdp[..8].copy_from_slice(b"RSD PTR ");rsdp[16..20].copy_from_slice(&0x2000u32.to_le_bytes());
-        if xsdt {rsdp[15]=2;rsdp[20..24].copy_from_slice(&36u32.to_le_bytes());rsdp[24..32].copy_from_slice(&0x2000u64.to_le_bytes());}
-        sum_fix(&mut rsdp[..20],8);if xsdt {sum_fix(&mut rsdp,32);}
-        let mut root=sdt(if xsdt {b"XSDT"} else {b"RSDT"},if xsdt {44} else {40});
-        if xsdt {root[36..44].copy_from_slice(&0x3000u64.to_le_bytes());} else {root[36..40].copy_from_slice(&0x3000u32.to_le_bytes());}sum_fix(&mut root,9);
-        let mut hpet=sdt(b"HPET",56);hpet[41]=64;hpet[44..52].copy_from_slice(&0xfed01230u64.to_le_bytes());sum_fix(&mut hpet,9);
-        tables.insert(0x1000,rsdp);tables.insert(0x2000,root);tables.insert(0x3000,hpet);
-        let find=|tables:&std::collections::BTreeMap<u64,Vec<u8>>| acpi::hpet_address(0x1000,|addr,size|Some(tables.get(&addr)?.get(..size)?.to_vec()));
+        let mut hpet=sdt(b"HPET",56);hpet[41]=64;hpet[44..52].copy_from_slice(&0xfed01230u64.to_le_bytes());
+        let mut tables = acpi_fixture(xsdt, hpet);
+        let find=|tables:&std::collections::BTreeMap<u64,Vec<u8>>| acpi_tables::hpet_address(0x1000,|addr,size|Some(tables.get(&addr)?.get(..size)?.to_vec()));
         assert_eq!(find(&tables),Some(0xfed01230));
         tables.get_mut(&0x3000).unwrap()[40]=1;sum_fix(tables.get_mut(&0x3000).unwrap(),9);assert_eq!(find(&tables),None);
         tables.get_mut(&0x3000).unwrap()[40]=0;sum_fix(tables.get_mut(&0x3000).unwrap(),9);
@@ -69,4 +90,55 @@ fn acpi_discovery_checks_root_and_device_without_guessing_addresses() {
         tables.get_mut(&0x2000).unwrap()[9]^=1;
         tables.get_mut(&0x1000).unwrap()[8]^=1;assert_eq!(find(&tables),None);
     }
+}
+
+fn reset_fadt() -> Vec<u8> {
+    let mut fadt = sdt(b"FACP", 129);
+    fadt[8] = 3;
+    fadt[112..116].copy_from_slice(&(1u32 << 10).to_le_bytes());
+    fadt[116..120].copy_from_slice(&[1, 8, 0, 1]);
+    fadt[120..128].copy_from_slice(&0xcf9u64.to_le_bytes());
+    fadt[128] = 6;
+    fadt
+}
+
+fn find_reset(tables: &std::collections::BTreeMap<u64, Vec<u8>>) -> Option<acpi_tables::ResetRegister> {
+    acpi_tables::reset_register(0x1000, |addr, size| {
+        Some(tables.get(&addr)?.get(..size)?.to_vec())
+    })
+}
+
+#[test]
+fn fadt_finds_byte_io_reset_under_both_acpi_root_types() {
+    for xsdt in [false, true] {
+        for access_size in [0, 1] {
+            let mut fadt = reset_fadt();
+            fadt[119] = access_size;
+            assert_eq!(
+                find_reset(&acpi_fixture(xsdt, fadt)),
+                Some(acpi_tables::ResetRegister { port: 0xcf9, value: 6 })
+            );
+        }
+    }
+}
+
+#[test]
+fn fadt_rejects_unsupported_gas_flags_and_invalid_tables() {
+    for (offset, invalid) in [(8, 1), (113, 0), (116, 0), (117, 16), (118, 1), (119, 2)] {
+        let mut fadt = reset_fadt();
+        fadt[offset] = invalid;
+        assert_eq!(find_reset(&acpi_fixture(true, fadt)), None, "FADT byte {offset}");
+    }
+    for port in [0u64, 0x1_0000] {
+        let mut fadt = reset_fadt();
+        fadt[120..128].copy_from_slice(&port.to_le_bytes());
+        assert_eq!(find_reset(&acpi_fixture(true, fadt)), None);
+    }
+    assert_eq!(find_reset(&acpi_fixture(true, sdt(b"FACP", 128))), None);
+    let mut tables = acpi_fixture(true, reset_fadt());
+    tables.get_mut(&0x3000).unwrap()[128] ^= 1;
+    assert_eq!(find_reset(&tables), None);
+    tables.remove(&0x3000);
+    assert_eq!(find_reset(&tables), None);
+    assert_eq!(acpi::reset_register(), None);
 }

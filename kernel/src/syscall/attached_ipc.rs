@@ -339,9 +339,7 @@ pub(super) fn receive_fds(
         None => return EINVAL,
     }
     for vfs_fd in extra_closes.into_iter().flatten() {
-        if let Some(mut vfs) = crate::fs::vfs::get_vfs() {
-            let _ = vfs.close(vfs_fd);
-        }
+        let _ = crate::fs::vfs::close_fd(vfs_fd);
     }
     packet.len as i64
 }

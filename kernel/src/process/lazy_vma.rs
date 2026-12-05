@@ -10,9 +10,7 @@ pub(crate) struct LazyVfsFd(pub crate::fs::vfs::FileDescriptor);
 
 impl Drop for LazyVfsFd {
     fn drop(&mut self) {
-        if let Some(mut vfs) = crate::fs::vfs::get_vfs() {
-            let _ = vfs.close(self.0);
-        }
+        let _ = crate::fs::vfs::close_fd(self.0);
     }
 }
 
@@ -332,11 +330,11 @@ fn fault_file_page(
     let mut pending = match page_cache::get_or_populate(key, |buf| {
         if file_offset < file.file_size {
             let avail = (file.file_size - file_offset).min(USER_PAGE_SIZE as u64) as usize;
+            let open_file = crate::fs::vfs::pin_file(file.vfs_fd.0).map_err(|_| -5i64)?;
             let mut done = 0usize;
             while done < avail {
-                let mut vfs = crate::fs::vfs::get_vfs().ok_or(-5i64)?;
-                let n = vfs
-                    .read_at(file.vfs_fd.0, file_offset + done as u64, &mut buf[done..avail])
+                let n = open_file
+                    .read_at(file_offset + done as u64, &mut buf[done..avail])
                     .map_err(|_| -5i64)?;
                 if n == 0 {
                     break;

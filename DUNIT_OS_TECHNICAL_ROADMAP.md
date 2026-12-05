@@ -3,8 +3,10 @@
 Updated 22 November 2026. This is the canonical architecture, dependency and
 acceptance plan. Implemented foundations do not close an entire milestone:
 M4 persistence, M5 installed root, M6 release gates and M7 SDK completion remain
-open. [Current state](docs/architecture/current-state.md) describes the implementation;
-[performance and SMP](DUNIT_OS_PERFORMANCE_ROADMAP.md) tracks OP0–OP9 separately.
+open. The [pre-SMP source review](docs/architecture/current-state.md) records the
+earlier implementation. [Performance and SMP](DUNIT_OS_PERFORMANCE_ROADMAP.md)
+tracks OP0–OP9, and the [platform roadmap](DUNIT_OS_PLATFORM_ROADMAP.md) tracks
+the dynamic runtime, installed root and display qualification.
 Historical reports are evidence for their recorded commits, not fresh verification
 of today's tree. Git history retains the superseded roadmap and vault.
 
@@ -45,6 +47,9 @@ The current kernel includes drivers/VFS; it is not a completed microkernel with
 all drivers moved to userspace.
 
 ## Current foundations and explicit gaps
+
+This section records the pre-SMP baseline. Follow the performance and platform
+roadmaps for subsequent scheduler, runtime, memory and display results.
 
 | Area | Implemented foundation | Open limits |
 | --- | --- | --- |
@@ -242,7 +247,9 @@ on it. DunitFS v1 must not be the sole copy of valuable data.
 
 ## M6 — native static musl and C toolchain
 
-Static core implemented; release/broader profiles remain open.
+The static core and the dynamic C loader are implemented. Release compatibility
+and broader profiles remain open. The [platform roadmap](DUNIT_OS_PLATFORM_ROADMAP.md)
+tracks dynamic profile qualification and the C++ toolchain.
 The complete pinned `dunit-musl` fork is primary; relibc/newlib are comparison
 fallbacks only if a technical spike finds a fundamental blocker. Preserve
 upstream provenance/licenses, controlled generated delta, unsupported source
@@ -267,7 +274,10 @@ Profiles and remaining gates:
 - [ ] Maintain Profile A startup/stack/BSS/error/invalid-pointer conformance.
 - [x] Profile B: mmap/unmap/protect, allocator without Linux brk, zero-fill/alignment,
   monotonic time and valid-boot-UTC realtime.
-- [ ] Supply secure entropy and extend fragmentation/OOM/protection/clock-edge coverage.
+- [x] Expose kernel random bytes through `GetRandom`, `getentropy` and `AT_RANDOM`.
+  [Runtime verification](tools/m6_ldso_markers.json)
+- [ ] Extend fragmentation/OOM/protection/clock-edge coverage and qualify the
+  entropy sources on the reference PC.
 - [x] Profile C: buffered FILE, open/read/write/seek/stat/cwd/directories/rename/
   unlink/fsync/truncate and strict flag/error adapters.
 - [ ] Run libc/tools from installed root and complete ownership/accounts/storage matrix.
@@ -278,15 +288,14 @@ Profiles and remaining gates:
 - [x] Profile E: native thread/TLS/futex, create/join/detach, errno, mutex/condvar/
   rwlock/once/barrier and heavy-resource reclamation.
 - [ ] Define owner-death, cancellation/interruption and broader thread-primitives policy.
-- [x] Profile F: enforce the official static-only build policy.
-- [x] Validate mapped `AT_PHDR` before loading static ELF segments. Reject
-  `PT_INTERP` and `PT_DYNAMIC` until an interpreter handoff exists. Retain the
+- [x] Profile F: validate static and dynamic ELF artifacts through their build
+  gates and keep host libraries out of both. [Build rules](Makefile)
+- [x] Validate mapped `AT_PHDR` before loading static ELF segments. Retain the
   static stack-table fallback for images without a mapped program header table.
   [Loader verification](docs/verification/op3-filecap-elf-2026-11-21.json)
 - [x] Construct a load plan before mapping ELF segments. Check segment
   placement, file ranges, permissions and entry point. Exercise rebasing for
-  `ET_DYN` in host tests and validate the `PT_INTERP` record before rejecting
-  interpreter-dependent execution.
+  `ET_DYN` and validate the `PT_INTERP` record before using it in the load plan.
   [Load plan verification](docs/verification/op3-pty-elf-2026-11-22.json)
 - [x] Run an opt-in native interpreter handoff in the boot-smoke image. Map
   the main image and interpreter with nonoverlapping ranges, enter the
@@ -298,23 +307,16 @@ Profiles and remaining gates:
   to the dependency and binds `R_X86_64_JUMP_SLOT` in the main image. The main
   verifies the imported call and relocated data.
   [Native dependency verification](docs/verification/op3-heap-dso-2026-11-22.json)
-- [ ] Add signals/timers/interruption, sockets after netd, dynamic loader/TLS and
-  demand-driven fork/COW as independently gated work.
+- [x] Package the musl interpreter and exercise PIE/`ET_EXEC`, dynamic TLS and
+  shared-library loading through the [native C loader suite](tools/m6_ldso_markers.json).
+- [x] Exercise selected signal delivery, interruption and restart behavior.
+  [Signal suite](tools/m6_signal_markers.json)
+- [ ] Complete signal/timer and socket coverage, qualify the dynamic release
+  profiles and decide the scope of process-image exec/fork and COW.
 
-`pthread_cancel`/asynchronous cancellation explicitly fail ENOTSUP; system/popen
-and fork-dependent paths cannot silently succeed. Define signal delivery frames,
-masks, restart/interruption, alternate stacks and thread targeting before enabling
-cancellation points. Dynamic tier needs PT_INTERP, DSO mappings/relocations/symbol
-lookup, RELRO, TLS modules/DTV and dlopen/dlsym/dlclose. Fork requires COW,
-multithreaded semantics and atfork only when justified by software demand.
-
-The proposed first dynamic milestone is a native executable calling a function
-from one shared library. Define the interpreter path and mapping contract first.
-The kernel would map the main image and interpreter before publication, set the
-interpreter entry PC, and supply `AT_BASE`, `AT_ENTRY` and `AT_PHDR`. Musl would
-resolve libraries and relocations in userspace. The current private file mapping
-does not accept musl's fixed-address DSO segment requests. Specify how the loader
-reserves a span and places segments before enabling the dynamic toolchain profile.
+`pthread_cancel`/asynchronous cancellation explicitly fail ENOTSUP. Preserve
+explicit errors for unsupported process operations. Fork requires COW and
+defined multithreaded semantics if software demand justifies implementing it.
 
 Acceptance: host-independent static ELF hello/args/env/files/malloc/spawn/pthread
 suites on Dunit, 1,000 join and detached cycles, contention/timeouts/TLS/preemption
@@ -769,12 +771,18 @@ malformed-traffic containment all work; only permitted config/state survives reb
 ### Other platform services and packages
 
 - [ ] Provide HDA discovery/DMA, userspace mixing and per-app streams/permissions.
-- [ ] Complete xHCI enumeration/descriptors/endpoints, HID keyboard/mouse, USB mass
-  storage and hotplug.
+- [x] Bind one directly attached xHCI boot keyboard at startup and verify
+  input with i8042 disabled in QEMU. [USB keyboard contract](tools/usb_keyboard_markers.json)
+- [x] Select the keyboard and pointer interfaces on one directly attached HID
+  device. Host tests exercise descriptor selection and the two endpoint contexts.
+- [ ] Complete xHCI enumeration beyond direct-root-port HID, USB mass storage
+  and hotplug. Qualify standalone and composite devices on the reference PC.
 - [ ] Add modern VirtIO block/net and interrupt-driven transport with I/O/reset/feature tests.
 - [x] Implement reboot/poweroff.
 - [ ] Add ACPI battery/thermal/suspend/resume.
 - [ ] Publish one reference PC and tested QEMU devices before broader driver tiers.
+  The [bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMAP.md) defines physical
+  qualification for the reference PC.
 - [ ] Treat Wi-Fi as future hardware, not a first desktop-release dependency.
 
 PCI discovery alone is not working device support.

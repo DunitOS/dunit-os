@@ -1,10 +1,11 @@
 # Performance measurements
 
-The system currently dispatches applications on one CPU. These records establish
-correctness and bounded workload observations; they do not accept OP4 scaling,
-physical input latency or the remaining OP0/OP5–OP9 goals. Current ownership and
-open safety gates are in [SMP foundations](smp.md). GUI experiments are in
-[GUI performance](gui-performance.md).
+These records describe the single-dispatch-CPU baseline from before OP4.
+They document correctness and workload measurements for that configuration.
+The [OP4 report](smp.md#op4-verification) records later SMP results, and the
+[performance roadmap](../../DUNIT_OS_PERFORMANCE_ROADMAP.md) tracks remaining
+measurement and regression work. See [GUI performance](gui-performance.md)
+for the desktop experiments.
 
 ## Measurement contract
 
@@ -135,6 +136,28 @@ python3 tools/test_tlb_native.py --reuse-image --cpus 1 4 8 --accel tcg
 python3 tools/test_smp_dispatch.py
 python3 tools/ipc_performance_report.py build/qemu-serial.full.log
 ```
+
+To estimate between-boot variation for the OP0 fixed-work and input scenes,
+use a fresh output directory and hold the host configuration and affinity fixed.
+
+```sh
+python3 tools/performance_baseline.py --boots 5 --accel kvm --cpus 4 \
+  --output build/performance/op0-kvm-4
+```
+
+The first boot builds the fixture image and the rest reuse it. Pass
+`--reuse-image` to use a compatible fixture image from the first boot onward.
+Each `boot-NN` directory retains the marker contract, metadata, timing and
+serial logs, and individual `baseline.json`. The series checks marker results,
+SDK frame completions, fixture and image identity, requested/emulated/online/
+dispatch CPU counts, and unchanged host, guest and clock settings.
+`series.json` reports the range and median absolute deviation across the
+per-boot medians after excluding fixture warmups, plus one wheel burst per
+boot. The readiness timer includes harness metadata collection. Each iteration
+starts a fresh guest with the current host cache state. Run TCG separately with
+`--accel tcg` and a new output directory. To reprocess saved logs, use
+`--report-only` with the original output path, boot count, accelerator and CPU
+count.
 
 Host contracts cover actual guards, process access, execution ownership, scheduler
 and wake queues, parking, PMM, futex/UserWord, IPC, clock, TLB, user memory, PTY and

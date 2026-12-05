@@ -221,10 +221,12 @@ fn trial(
 
 #[dunit::main]
 fn main() -> dunit::Result<()> {
+    rss_checkpoint("start")?;
     let mut window = Window::open_format(WIDTH as u32, HEIGHT as u32, PixelFormat::Argb8888)?;
     // Establish the mapped geometry and finish startup CONFIGURE recovery
     // before measuring one accepted frame per simulation step.
     window.draw(|frame| frame.pixels_mut().fill(0xcc102440))?;
+    rss_checkpoint("window")?;
     window.enable_metrics(true);
     let mut top = vec![0; WIDTH * HEIGHT / 2];
     let work = Worker::start()?;
@@ -248,8 +250,20 @@ fn main() -> dunit::Result<()> {
             assert_eq!(hash, *expected.get_or_insert(hash));
         }
     }
+    rss_checkpoint("live")?;
     drop(work);
     window.close()?;
+    drop((top, bottom, small, small_bottom));
+    rss_checkpoint("closed")?;
     dunit::println!("[RASTER] equal serial and parallel pixels, frames and cleanup OK")?;
+    Ok(())
+}
+
+fn rss_checkpoint(stage: &str) -> dunit::Result<()> {
+    const DEBUG_LOG_RSS: usize = 10;
+    if RSS_PROFILE {
+        dunit::println!("[RASTER-RSS] stage={stage}")?;
+        assert_eq!(libdunit::debug_log(DEBUG_LOG_RSS), 0);
+    }
     Ok(())
 }

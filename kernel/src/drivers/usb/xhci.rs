@@ -1,3 +1,13 @@
+//! Poll HID endpoints on directly connected devices found at startup. One USB
+//! boot keyboard can coexist with pointers on separate ports or on different
+//! HID interfaces of one device. Hub traversal, alternate interfaces, and
+//! hotplug enumeration are unsupported.
+
+mod hid_descriptor;
+mod hid_device;
+
+use self::hid_device::configure_hid_on_port;
+use super::hid_keyboard::BootKeyboard;
 use crate::drivers::pci::{self, PciBar, PciDevice};
 use crate::memory::pmm::{get_pmm, PhysicalAddress};
 use crate::memory::vmm;
@@ -37,7 +47,9 @@ const PORTSC_PORT_POWER: u32 = 1 << 9;
 const PORTSC_CHANGE_BITS: u32 = (1 << 17) | (1 << 18) | (1 << 20) | (1 << 21) | (1 << 22);
 
 const MAX_CONTROLLERS: usize = 4;
-const MAX_HID_MICE: usize = 4;
+const MAX_HID_POINTERS: usize = 4;
+const MAX_HID_ENDPOINTS: usize = MAX_HID_POINTERS + 1;
+const MAX_HID_REPORT_BYTES: usize = 64;
 const TIMEOUT_SPINS: usize = 1_000_000;
 const XHCI_MMIO_MAP_SIZE: usize = 0x10000;
 const PAGE_SIZE: usize = 4096;
@@ -56,6 +68,7 @@ const TRB_TYPE_CONFIGURE_ENDPOINT_COMMAND: u32 = 12;
 const TRB_TYPE_EVALUATE_CONTEXT_COMMAND: u32 = 13;
 const TRB_TYPE_TRANSFER_EVENT: u32 = 32;
 const TRB_TYPE_COMMAND_COMPLETION_EVENT: u32 = 33;
+const TRB_TYPE_PORT_STATUS_CHANGE_EVENT: u32 = 34;
 
 const TRB_CYCLE: u32 = 1 << 0;
 const TRB_LINK_TOGGLE_CYCLE: u32 = 1 << 1;
@@ -122,7 +135,7 @@ impl RingProducer {
         }
     }
 
-    fn enqueue(&mut self, parameter: u64, status: u32, control_flags: u32) {
+    fn enqueue(&mut self, parameter: u64, status: u32, control_flags: u32) -> u64 {
         if self.index >= TRBS_PER_PAGE - 1 {
             write_command_trb(
                 self.page,
@@ -136,6 +149,7 @@ impl RingProducer {
             self.index = 0;
             self.cycle ^= 1;
         }
+        let trb_phys = self.page.phys + (self.index * TRB_SIZE) as u64;
         write_command_trb(
             self.page,
             self.index,
@@ -146,6 +160,7 @@ impl RingProducer {
             },
         );
         self.index += 1;
+        trb_phys
     }
 }
 
@@ -197,16 +212,35 @@ impl EventConsumer {
         Err(XhciError::CommandTimeout)
     }
 
-    fn wait_transfer(&mut self, slot: u8, dci: u8) -> Result<u8, XhciError> {
+    fn wait_control(
+        &mut self,
+        slot: u8,
+        data_trb: Option<u64>,
+        status_trb: u64,
+        requested: usize,
+    ) -> Result<Option<usize>, XhciError> {
+        let mut received = requested;
         let mut spins = 0usize;
         while spins < TIMEOUT_SPINS {
             if let Some(ev) = self.pop() {
                 let ev_type = (ev.control >> 10) & 0x3F;
                 let ev_slot = ((ev.control >> 24) & 0xFF) as u8;
                 let ev_ep = ((ev.control >> 16) & 0x1F) as u8;
-                if ev_type == TRB_TYPE_TRANSFER_EVENT && ev_slot == slot && ev_ep == dci {
+                if ev_type == TRB_TYPE_TRANSFER_EVENT && ev_slot == slot && ev_ep == 1 {
                     let code = ((ev.status >> 24) & 0xFF) as u8;
-                    return Ok(code);
+                    let residual = (ev.status & 0x00FF_FFFF) as usize;
+                    if Some(ev.parameter) == data_trb {
+                        let Some(length) = transfer_length(code, requested, residual) else {
+                            return Ok(None);
+                        };
+                        received = length;
+                        // A short data stage still has a control status stage.
+                    } else if ev.parameter == status_trb {
+                        return Ok(transfer_length(code, 0, residual).map(|_| received));
+                    } else if code != 1 && code != 13 {
+                        // A setup-stage error terminates the TD before the status stage.
+                        return Ok(None);
+                    }
                 }
                 continue;
             }
@@ -219,36 +253,94 @@ impl EventConsumer {
     }
 }
 
-#[derive(Clone, Copy)]
-enum HidPointerKind {
+enum HidKind {
     BootMouse,
     Report(super::hid_mouse::HidPointerLayout),
+    Keyboard(BootKeyboard),
 }
 
-impl HidPointerKind {
-    fn is_absolute(self) -> bool {
+impl HidKind {
+    fn pointer_absolute(&self) -> Option<bool> {
         match self {
-            HidPointerKind::BootMouse => false,
-            HidPointerKind::Report(layout) => layout.is_absolute(),
+            Self::BootMouse => Some(false),
+            Self::Report(layout) => Some(layout.is_absolute()),
+            Self::Keyboard(_) => None,
         }
     }
 }
 
-#[derive(Clone, Copy)]
-struct HidMouseEndpoint {
+struct HidEndpoint {
+    port_num: u8,
     slot_id: u8,
     dci: u8,
-    mps: usize,
+    report_bytes: usize,
     ring: RingProducer,
     buf: DmaPage,
-    kind: HidPointerKind,
+    kind: HidKind,
+}
+
+impl HidEndpoint {
+    fn retire_keyboard(&mut self) {
+        if let HidKind::Keyboard(keyboard) = &mut self.kind {
+            keyboard.release_all();
+            // Keep DMA backing allocated for the controller's lifetime.
+            self.port_num = 0;
+        }
+    }
+
+    fn submit(&mut self, doorbells: usize) {
+        self.ring.enqueue(
+            self.buf.phys,
+            self.report_bytes as u32,
+            trb_type(TRB_TYPE_NORMAL) | TRB_IOC | TRB_ISP,
+        );
+        core::sync::atomic::fence(Ordering::Release);
+        ring_doorbell(doorbells, self.slot_id as usize, self.dci as u32);
+    }
+
+    fn complete(&mut self, doorbells: usize, code: u8, residual: usize) {
+        if let Some(received) = transfer_length(code, self.report_bytes, residual) {
+            let mut packet = [0; MAX_HID_REPORT_BYTES];
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    self.buf.virt as *const u8,
+                    packet.as_mut_ptr(),
+                    received,
+                );
+            }
+            let packet = &packet[..received];
+            match &mut self.kind {
+                HidKind::Keyboard(keyboard) => keyboard.handle_report(packet),
+                HidKind::BootMouse => super::hid_mouse::handle_boot_mouse_packet(packet),
+                HidKind::Report(layout) if packet.len() >= 3 => {
+                    super::hid_mouse::handle_hid_pointer_packet(layout, packet);
+                }
+                HidKind::Report(_) => {}
+            }
+        }
+        let keyboard_stopped =
+            matches!(self.kind, HidKind::Keyboard(_)) && matches!(code, 3..=6 | 26..=28);
+        if keyboard_stopped {
+            self.retire_keyboard();
+        } else if code != 26 {
+            self.submit(doorbells);
+        }
+    }
+}
+
+fn transfer_length(code: u8, requested: usize, residual: usize) -> Option<usize> {
+    if code == 1 || code == 13 {
+        requested.checked_sub(residual)
+    } else {
+        None
+    }
 }
 
 struct XhciActive {
+    ports_base: usize,
     doorbells: usize,
     events: EventConsumer,
-    mice: [Option<HidMouseEndpoint>; MAX_HID_MICE],
-    mouse_count: usize,
+    endpoints: [Option<HidEndpoint>; MAX_HID_ENDPOINTS],
 }
 
 struct XhciActiveList {
@@ -277,21 +369,12 @@ struct Trb {
     control: u32,
 }
 
-#[derive(Clone, Copy)]
-struct MouseEndpointInfo {
-    config_value: u8,
-    iface_num: u8,
-    ep_addr: u8,
-    ep_mps: u16,
-    ep_interval: u8,
-    is_boot_mouse: bool,
-    report_desc_len: u16,
-}
-
 pub fn init() {
     let mut found = 0usize;
     let mut initialized = 0usize;
     let mut connected_ports = 0usize;
+    let mut pointer_absolute: Option<bool> = None;
+    let mut keyboard_bound = false;
     XHCI_LAST_ERROR.store(0, Ordering::Relaxed);
 
     pci::scan(|dev| {
@@ -324,18 +407,36 @@ pub fn init() {
                 initialized += 1;
                 log_controller(controller);
                 connected_ports += log_ports(controller);
-                match setup_and_enumerate(controller) {
-                    Ok(Some(active)) => {
-                        let mice = active.mouse_count;
+                match setup_and_enumerate(controller, !keyboard_bound) {
+                    Ok(Some(mut active)) => {
+                        let mut pointers = 0;
+                        let mut keyboards = 0;
+                        for endpoint in active.endpoints.iter_mut().flatten() {
+                            if let Some(absolute) = endpoint.kind.pointer_absolute() {
+                                pointers += 1;
+                                pointer_absolute =
+                                    Some(absolute || pointer_absolute.unwrap_or(false));
+                            } else {
+                                keyboards += 1;
+                            }
+                        }
                         let mut guard = ACTIVE_XHCI.lock();
                         if guard.count < MAX_CONTROLLERS {
                             let idx = guard.count;
+                            for endpoint in active.endpoints.iter_mut().flatten() {
+                                endpoint.submit(active.doorbells);
+                            }
                             guard.controllers[idx] = Some(active);
                             guard.count += 1;
+                            keyboard_bound |= keyboards != 0;
                             serial_write("[USB:xHCI] polling active hid_mice=");
-                            write_dec(mice);
+                            write_dec(pointers);
+                            serial_write(" hid_keyboards=");
+                            write_dec(keyboards);
                             serial_write("\r\n");
                         } else {
+                            let op = controller.mmio_virt + controller.cap_length;
+                            let _ = halt_controller(op);
                             let _ =
                                 vmm::unmap_mmio_region(controller.mmio_virt, XHCI_MMIO_MAP_SIZE);
                         }
@@ -365,6 +466,10 @@ pub fn init() {
         }
     });
 
+    if let Some(absolute) = pointer_absolute {
+        crate::input::set_mouse_relative_source(!absolute);
+    }
+
     serial_write("[USB:xHCI] controllers found=");
     write_dec(found);
     serial_write(" initialized=");
@@ -392,6 +497,19 @@ pub fn poll() {
             };
             drained += 1;
             let ev_type = (ev.control >> 10) & 0x3F;
+            if ev_type == TRB_TYPE_PORT_STATUS_CHANGE_EVENT {
+                let port = (ev.parameter >> 24) as u8;
+                if let Some(endpoint) = ctrl.endpoints.iter_mut().flatten().find(|endpoint| {
+                    port != 0
+                        && endpoint.port_num == port
+                        && matches!(endpoint.kind, HidKind::Keyboard(_))
+                }) {
+                    let portsc = read32(ctrl.ports_base, (port as usize - 1) * OP_PORT_STRIDE);
+                    if portsc & PORTSC_CURRENT_CONNECT_STATUS == 0 {
+                        endpoint.retire_keyboard();
+                    }
+                }
+            }
             if ev_type != TRB_TYPE_TRANSFER_EVENT {
                 continue;
             }
@@ -399,48 +517,10 @@ pub fn poll() {
             let slot_id = ((ev.control >> 24) & 0xFF) as u8;
             let dci = ((ev.control >> 16) & 0x1F) as u8;
             let residual = (ev.status & 0x00FF_FFFF) as usize;
-            let doorbells = ctrl.doorbells;
-            for mouse_slot in ctrl.mice.iter_mut() {
-                let Some(mouse) = mouse_slot.as_mut() else {
-                    continue;
-                };
-                if mouse.slot_id != slot_id || mouse.dci != dci {
-                    continue;
-                }
-                if code == 1 || code == 13 {
-                    let xferred = mouse.mps.saturating_sub(residual).min(64);
-                    if xferred >= 3 {
-                        let mut pkt = [0u8; 64];
-                        unsafe {
-                            core::ptr::copy_nonoverlapping(
-                                mouse.buf.virt as *const u8,
-                                pkt.as_mut_ptr(),
-                                xferred,
-                            );
-                        }
-                        match mouse.kind {
-                            HidPointerKind::BootMouse => {
-                                super::hid_mouse::handle_boot_mouse_packet(&pkt[..xferred]);
-                            }
-                            HidPointerKind::Report(ref layout) => {
-                                super::hid_mouse::handle_hid_pointer_packet(
-                                    layout,
-                                    &pkt[..xferred],
-                                );
-                            }
-                        }
-                    }
-                }
-                if code != 26 {
-                    mouse.ring.enqueue(
-                        mouse.buf.phys,
-                        mouse.mps as u32,
-                        trb_type(TRB_TYPE_NORMAL) | TRB_IOC | TRB_ISP,
-                    );
-                    core::sync::atomic::fence(Ordering::Release);
-                    ring_doorbell(doorbells, mouse.slot_id as usize, mouse.dci as u32);
-                }
-                break;
+            if let Some(endpoint) = ctrl.endpoints.iter_mut().flatten().find(|endpoint| {
+                endpoint.port_num != 0 && endpoint.slot_id == slot_id && endpoint.dci == dci
+            }) {
+                endpoint.complete(ctrl.doorbells, code, residual);
             }
         }
     }
@@ -714,7 +794,10 @@ fn log_ports(controller: XhciController) -> usize {
     connected
 }
 
-fn setup_and_enumerate(controller: XhciController) -> Result<Option<XhciActive>, XhciError> {
+fn setup_and_enumerate(
+    controller: XhciController,
+    allow_keyboard: bool,
+) -> Result<Option<XhciActive>, XhciError> {
     let op = controller.mmio_virt + controller.cap_length;
     let runtime = controller.mmio_virt + controller.runtime_offset as usize;
     let doorbells = controller.mmio_virt + controller.doorbell_offset as usize;
@@ -738,8 +821,9 @@ fn setup_and_enumerate(controller: XhciController) -> Result<Option<XhciActive>,
         XhciError::RunTimeout,
     )?;
 
-    let mut mice = [None; MAX_HID_MICE];
-    let mut mouse_count = 0usize;
+    let mut endpoints = [const { None }; MAX_HID_ENDPOINTS];
+    let mut pointer_count = 0usize;
+    let mut keyboard_count = 0usize;
     let ports = (controller.max_ports as usize).min(32);
 
     for port_idx in 0..ports {
@@ -751,49 +835,55 @@ fn setup_and_enumerate(controller: XhciController) -> Result<Option<XhciActive>,
         let Ok(speed) = reset_port(op, portsc_off) else {
             continue;
         };
-        if mouse_count >= MAX_HID_MICE {
-            continue;
+        if pointer_count == MAX_HID_POINTERS && (!allow_keyboard || keyboard_count != 0) {
+            break;
         }
-        if let Ok(Some(ep)) = configure_hid_mouse_on_port(
+        let port_endpoints = match configure_hid_on_port(
             controller,
             doorbells,
             &mut rings,
             port_idx as u8 + 1,
             speed,
+            allow_keyboard && keyboard_count == 0,
+            pointer_count < MAX_HID_POINTERS,
         ) {
-            serial_write(if ep.kind.is_absolute() {
-                "[USB:xHCI] HID tablet bound port="
-            } else {
-                "[USB:xHCI] HID mouse bound port="
+            Ok(endpoints) => endpoints,
+            Err(XhciError::CommandTimeout) => return Err(XhciError::CommandTimeout),
+            _ => continue,
+        };
+        for ep in port_endpoints.into_iter().flatten() {
+            let index = pointer_count + keyboard_count;
+            serial_write(match ep.kind.pointer_absolute() {
+                Some(true) => "[USB:xHCI] HID tablet bound port=",
+                Some(false) => "[USB:xHCI] HID mouse bound port=",
+                None => "[USB:xHCI] HID keyboard bound port=",
             });
             write_dec(port_idx + 1);
             serial_write(" slot=");
             write_dec(ep.slot_id as usize);
             serial_write(" dci=");
             write_dec(ep.dci as usize);
-            serial_write(" mps=");
-            write_dec(ep.mps);
+            serial_write(" report_bytes=");
+            write_dec(ep.report_bytes);
             serial_write("\r\n");
-            mice[mouse_count] = Some(ep);
-            mouse_count += 1;
+            if ep.kind.pointer_absolute().is_some() {
+                pointer_count += 1;
+            } else {
+                keyboard_count += 1;
+            }
+            endpoints[index] = Some(ep);
         }
     }
 
-    if mouse_count == 0 {
+    if pointer_count + keyboard_count == 0 {
         return Ok(None);
     }
 
-    let any_abs = mice
-        .iter()
-        .flatten()
-        .any(|ep| ep.kind.is_absolute());
-    crate::input::set_mouse_relative_source(!any_abs);
-
     Ok(Some(XhciActive {
+        ports_base: op + OP_PORTS_BASE,
         doorbells,
         events: rings.events,
-        mice,
-        mouse_count,
+        endpoints,
     }))
 }
 
@@ -812,7 +902,11 @@ fn reset_port(op: usize, portsc_off: usize) -> Result<u8, XhciError> {
         XhciError::ResetTimeout,
     )?;
     let post = read32(op, portsc_off);
-    write32(op, portsc_off, (post & PORTSC_PORT_POWER) | PORTSC_CHANGE_BITS);
+    write32(
+        op,
+        portsc_off,
+        (post & PORTSC_PORT_POWER) | PORTSC_CHANGE_BITS,
+    );
     let speed = ((post >> 10) & 0xF) as u8;
     if speed == 0 {
         return Err(XhciError::CommandFailed);
@@ -832,346 +926,6 @@ fn send_command(
     ring_doorbell(doorbells, 0, 0);
     let (slot, _) = rings.events.wait_command()?;
     Ok(slot)
-}
-
-fn control_transfer(
-    doorbells: usize,
-    rings: &mut XhciRings,
-    slot_id: u8,
-    ep0: &mut RingProducer,
-    setup: [u8; 8],
-    data_buf: Option<DmaPage>,
-    data_len: u16,
-) -> Result<u8, XhciError> {
-    let trt = if data_len > 0 { 3u32 << 16 } else { 0 };
-    ep0.enqueue(
-        u64::from_le_bytes(setup),
-        8,
-        trb_type(TRB_TYPE_SETUP_STAGE) | TRB_IDT | trt,
-    );
-    if data_len > 0 {
-        let buf = data_buf.ok_or(XhciError::CommandFailed)?;
-        ep0.enqueue(
-            buf.phys,
-            data_len as u32,
-            trb_type(TRB_TYPE_DATA_STAGE) | TRB_DIR_IN,
-        );
-    }
-    let status_dir = if data_len > 0 { 0 } else { TRB_DIR_IN };
-    ep0.enqueue(
-        0,
-        0,
-        trb_type(TRB_TYPE_STATUS_STAGE) | TRB_IOC | status_dir,
-    );
-    core::sync::atomic::fence(Ordering::Release);
-    ring_doorbell(doorbells, slot_id as usize, 1);
-    rings.events.wait_transfer(slot_id, 1)
-}
-
-fn configure_hid_mouse_on_port(
-    controller: XhciController,
-    doorbells: usize,
-    rings: &mut XhciRings,
-    port_num: u8,
-    speed: u8,
-) -> Result<Option<HidMouseEndpoint>, XhciError> {
-    let slot_id = send_command(doorbells, rings, 0, 0, trb_type(TRB_TYPE_ENABLE_SLOT_COMMAND))?;
-    if slot_id == 0 || slot_id > controller.max_slots {
-        return Err(XhciError::CommandFailed);
-    }
-    serial_write("[USB:xHCI] Enable Slot completed slot=");
-    write_dec(slot_id as usize);
-    serial_write("\r\n");
-
-    let out_ctx = alloc_dma_page()?;
-    let in_ctx = alloc_dma_page()?;
-    let mut ep0 = RingProducer::new(alloc_dma_page()?);
-    let data_buf = alloc_dma_page()?;
-
-    write64(rings.dcbaa.virt, (slot_id as usize) * 8, out_ctx.phys);
-
-    let init_mps: u32 = match speed {
-        1 | 2 => 8,
-        3 => 64,
-        _ => 512,
-    };
-    let csz = controller.context_size;
-
-    // Input Control Context + Slot Context + EP0 Context.
-    zero_page(in_ctx);
-    write32(in_ctx.virt, 4, (1 << 0) | (1 << 1));
-    write32(in_ctx.virt + csz, 0, ((speed as u32) << 20) | (1 << 27));
-    write32(in_ctx.virt + csz, 4, (port_num as u32) << 16);
-
-    let ep0_off = in_ctx.virt + 2 * csz;
-    write32(ep0_off, 4, (3 << 1) | (4 << 3) | (init_mps << 16));
-    write64(ep0_off, 8, ep0.page.phys | 1);
-    write32(ep0_off, 16, 8);
-
-    send_command(
-        doorbells,
-        rings,
-        in_ctx.phys,
-        0,
-        trb_type(TRB_TYPE_ADDRESS_DEVICE_COMMAND) | ((slot_id as u32) << 24),
-    )?;
-
-    // Read first 8 bytes of Device Descriptor to learn exact bMaxPacketSize0.
-    zero_page(data_buf);
-    let code = control_transfer(
-        doorbells,
-        rings,
-        slot_id,
-        &mut ep0,
-        [0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 8, 0],
-        Some(data_buf),
-        8,
-    )?;
-    if code != 1 && code != 13 {
-        return Ok(None);
-    }
-    let dev_mps0 = read8(data_buf.virt, 7) as u32;
-    if dev_mps0 >= 8 && dev_mps0 != init_mps {
-        zero_page(in_ctx);
-        write32(in_ctx.virt, 4, 1 << 1);
-        write32(in_ctx.virt + 2 * csz, 4, (3 << 1) | (4 << 3) | (dev_mps0 << 16));
-        write64(in_ctx.virt + 2 * csz, 8, ep0.page.phys | 1);
-        write32(in_ctx.virt + 2 * csz, 16, 8);
-        let _ = send_command(
-            doorbells,
-            rings,
-            in_ctx.phys,
-            0,
-            trb_type(TRB_TYPE_EVALUATE_CONTEXT_COMMAND) | ((slot_id as u32) << 24),
-        );
-    }
-
-    // Fetch Configuration Descriptor header (9 bytes) then full tree.
-    zero_page(data_buf);
-    let code = control_transfer(
-        doorbells,
-        rings,
-        slot_id,
-        &mut ep0,
-        [0x80, 0x06, 0x00, 0x02, 0x00, 0x00, 9, 0],
-        Some(data_buf),
-        9,
-    )?;
-    if code != 1 && code != 13 {
-        return Ok(None);
-    }
-    let total_len = (read16(data_buf.virt, 2) as usize).min(256);
-    if total_len < 9 {
-        return Ok(None);
-    }
-    zero_page(data_buf);
-    let code = control_transfer(
-        doorbells,
-        rings,
-        slot_id,
-        &mut ep0,
-        [0x80, 0x06, 0x00, 0x02, 0x00, 0x00, total_len as u8, (total_len >> 8) as u8],
-        Some(data_buf),
-        total_len as u16,
-    )?;
-    if code != 1 && code != 13 {
-        return Ok(None);
-    }
-
-    let mut desc = [0u8; 256];
-    unsafe {
-        core::ptr::copy_nonoverlapping(data_buf.virt as *const u8, desc.as_mut_ptr(), total_len);
-    }
-    let Some(mouse_ep) = parse_hid_boot_mouse(&desc[..total_len]) else {
-        return Ok(None);
-    };
-
-    // SET_CONFIGURATION(config_value)
-    let code = control_transfer(
-        doorbells,
-        rings,
-        slot_id,
-        &mut ep0,
-        [0x00, 0x09, mouse_ep.config_value, 0, 0, 0, 0, 0],
-        None,
-        0,
-    )?;
-    if code != 1 {
-        return Ok(None);
-    }
-
-    // SET_PROTOCOL(Boot = 0) only on Boot Mouse; report-protocol pointers
-    // (such as usb-tablet) keep their Report Descriptor layout.
-    let kind = if mouse_ep.is_boot_mouse {
-        let _ = control_transfer(
-            doorbells,
-            rings,
-            slot_id,
-            &mut ep0,
-            [0x21, 0x0B, 0x00, 0x00, mouse_ep.iface_num, 0, 0, 0],
-            None,
-            0,
-        );
-        HidPointerKind::BootMouse
-    } else {
-        let rep_len = (mouse_ep.report_desc_len as usize).min(512);
-        if rep_len < 6 {
-            return Ok(None);
-        }
-        zero_page(data_buf);
-        let code = control_transfer(
-            doorbells,
-            rings,
-            slot_id,
-            &mut ep0,
-            [
-                0x81,
-                0x06,
-                0x00,
-                0x22,
-                mouse_ep.iface_num,
-                0,
-                rep_len as u8,
-                (rep_len >> 8) as u8,
-            ],
-            Some(data_buf),
-            rep_len as u16,
-        )?;
-        if code != 1 && code != 13 {
-            return Ok(None);
-        }
-        let mut rdesc = [0u8; 512];
-        unsafe {
-            core::ptr::copy_nonoverlapping(data_buf.virt as *const u8, rdesc.as_mut_ptr(), rep_len);
-        }
-        let Some(layout) = super::hid_mouse::parse_hid_pointer_report(&rdesc[..rep_len]) else {
-            return Ok(None);
-        };
-        HidPointerKind::Report(layout)
-    };
-    // SET_IDLE(0) — optional; ignore stalls cleanly.
-    let _ = control_transfer(
-        doorbells,
-        rings,
-        slot_id,
-        &mut ep0,
-        [0x21, 0x0A, 0x00, 0x00, mouse_ep.iface_num, 0, 0, 0],
-        None,
-        0,
-    );
-
-    let ep_num = mouse_ep.ep_addr & 0x0F;
-    if ep_num == 0 || ep_num > 15 {
-        return Ok(None);
-    }
-    let dci = ep_num * 2 + 1;
-    let mps = (mouse_ep.ep_mps as usize).clamp(3, 64);
-
-    let mut intr_ring = RingProducer::new(alloc_dma_page()?);
-    let intr_buf = alloc_dma_page()?;
-
-    zero_page(in_ctx);
-    write32(in_ctx.virt, 4, (1 << 0) | (1 << dci));
-    // Copy current Slot Context from out_ctx and bump Context Entries to dci.
-    unsafe {
-        core::ptr::copy_nonoverlapping(out_ctx.virt as *const u8, (in_ctx.virt + csz) as *mut u8, csz);
-    }
-    let slot_dw0 = read32(in_ctx.virt + csz, 0);
-    let cur_entries = (slot_dw0 >> 27) & 0x1F;
-    let new_entries = cur_entries.max(dci as u32);
-    write32(in_ctx.virt + csz, 0, (slot_dw0 & !(0x1F << 27)) | (new_entries << 27));
-
-    let interval = compute_xhci_interval(speed, mouse_ep.ep_interval);
-    let ep_off = in_ctx.virt + (1 + dci as usize) * csz;
-    write32(ep_off, 0, (interval as u32) << 16);
-    write32(ep_off, 4, (3 << 1) | (7 << 3) | ((mps as u32) << 16));
-    write64(ep_off, 8, intr_ring.page.phys | 1);
-    write32(ep_off, 16, (mps as u32) | ((mps as u32) << 16));
-
-    send_command(
-        doorbells,
-        rings,
-        in_ctx.phys,
-        0,
-        trb_type(TRB_TYPE_CONFIGURE_ENDPOINT_COMMAND) | ((slot_id as u32) << 24),
-    )?;
-
-    intr_ring.enqueue(
-        intr_buf.phys,
-        mps as u32,
-        trb_type(TRB_TYPE_NORMAL) | TRB_IOC | TRB_ISP,
-    );
-    core::sync::atomic::fence(Ordering::Release);
-    ring_doorbell(doorbells, slot_id as usize, dci as u32);
-
-    Ok(Some(HidMouseEndpoint {
-        slot_id,
-        dci,
-        mps,
-        ring: intr_ring,
-        buf: intr_buf,
-        kind,
-    }))
-}
-
-fn parse_hid_boot_mouse(desc: &[u8]) -> Option<MouseEndpointInfo> {
-    let mut off = 0usize;
-    let mut config_val = 1u8;
-    let mut in_hid_pointer = false;
-    let mut is_boot_mouse = false;
-    let mut iface_num = 0u8;
-    let mut report_desc_len = 0u16;
-    let mut fallback: Option<MouseEndpointInfo> = None;
-
-    while off + 2 <= desc.len() {
-        let len = desc[off] as usize;
-        if len < 2 || off + len > desc.len() {
-            break;
-        }
-        let dtype = desc[off + 1];
-        if dtype == 2 && len >= 6 {
-            config_val = desc[off + 5];
-        } else if dtype == 4 && len >= 9 {
-            // HID class=3; skip Boot Keyboard (subclass=1, protocol=1).
-            let is_hid = desc[off + 5] == 3;
-            let subclass = desc[off + 6];
-            let protocol = desc[off + 7];
-            let is_boot_kbd = is_hid && subclass == 1 && protocol == 1;
-            in_hid_pointer = is_hid && !is_boot_kbd;
-            is_boot_mouse = is_hid && subclass == 1 && protocol == 2;
-            iface_num = desc[off + 2];
-            report_desc_len = 0;
-        } else if dtype == 0x21 && len >= 9 && in_hid_pointer {
-            // HID class descriptor: wDescriptorLength follows bDescriptorType=0x22.
-            if desc[off + 6] == 0x22 {
-                report_desc_len = u16::from_le_bytes([desc[off + 7], desc[off + 8]]);
-            }
-        } else if dtype == 5 && len >= 7 && in_hid_pointer {
-            let ep_addr = desc[off + 2];
-            let bm_attr = desc[off + 3];
-            if (ep_addr & 0x80) != 0 && (bm_attr & 0x03) == 3 {
-                let mps = u16::from_le_bytes([desc[off + 4], desc[off + 5]]) & 0x7FF;
-                let interval = desc[off + 6];
-                let info = MouseEndpointInfo {
-                    config_value: config_val,
-                    iface_num,
-                    ep_addr,
-                    ep_mps: mps,
-                    ep_interval: interval,
-                    is_boot_mouse,
-                    report_desc_len,
-                };
-                if is_boot_mouse || report_desc_len > 0 {
-                    return Some(info);
-                }
-                if fallback.is_none() {
-                    fallback = Some(info);
-                }
-            }
-        }
-        off += len;
-    }
-    fallback
 }
 
 fn compute_xhci_interval(speed: u8, b_interval: u8) -> u8 {
@@ -1367,3 +1121,7 @@ impl XhciError {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "xhci_tests.rs"]
+mod tests;

@@ -94,9 +94,7 @@ impl FdResources {
         }
         // One VFS reference per distinct description, irrespective of dup count.
         for (fd, _) in core::mem::take(&mut self.refs) {
-            if let Some(mut vfs) = crate::fs::vfs::get_vfs() {
-                let _ = vfs.close(fd);
-            }
+            let _ = crate::fs::vfs::close_fd(fd);
         }
     }
 

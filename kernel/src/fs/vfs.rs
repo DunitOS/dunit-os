@@ -6,6 +6,7 @@ use crate::sync::{OnceCell, SpinLock};
 pub type Backend = Arc<SpinLock<dyn FileSystem>>;
 use core::ops::{Deref, DerefMut};
 use core::fmt;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use super::memfs::MemFs;
 
@@ -245,60 +246,81 @@ pub trait FileSystem: Send {
     }
 }
 
-pub struct OpenFile {
+pub(crate) struct OpenFile {
     fs: Backend,
     handle: FileHandle,
-    flags: OpenFlags,
-    refs: usize,
+    append: AtomicBool,
 }
 
 impl OpenFile {
-    pub fn new(fs: Backend, handle: FileHandle, flags: OpenFlags) -> Self {
-        Self { fs, handle, flags, refs: 1 }
+    fn open(fs: Backend, path: &str, flags: OpenFlags) -> Result<Self> {
+        let fs_flags = OpenFlags::from_bits(flags.bits() & !OpenFlags::APPEND.bits());
+        let handle = fs.lock().open(path, fs_flags)?;
+        Ok(Self { fs, handle, append: AtomicBool::new(flags.append()) })
     }
 
-    pub fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+    pub fn read(&self, buf: &mut [u8]) -> Result<usize> {
         self.fs.lock().read(self.handle, buf)
     }
 
-    pub fn write(&mut self, buf: &[u8]) -> Result<usize> {
-        let old_key = self.cache_key();
-        let written = {
+    pub fn write(&self, buf: &[u8]) -> Result<usize> {
+        let (old_id, written) = {
             let mut fs = self.fs.lock();
-            if self.flags.append() { fs.seek(self.handle, 0, 2)?; }
-            fs.write(self.handle, buf)?
+            let old_id = fs.cache_identity(self.handle);
+            if self.append.load(Ordering::Relaxed) { fs.seek(self.handle, 0, 2)?; }
+            (old_id, fs.write(self.handle, buf)?)
         };
-        if let Some((b, id)) = old_key {
-            super::page_cache::invalidate_file(b, id);
+        if let Some(id) = old_id {
+            super::page_cache::invalidate_file(self.backend_ptr(), id);
         }
         Ok(written)
     }
 
-    pub fn cache_key(&self) -> Option<(usize, u64)> {
-        let backend_ptr = Arc::as_ptr(&self.fs) as *const () as usize;
-        let file_id = self.fs.lock().cache_identity(self.handle)?;
-        Some((backend_ptr, file_id))
+    fn backend_ptr(&self) -> usize {
+        Arc::as_ptr(&self.fs) as *const () as usize
     }
 
-    pub fn seek(&mut self, offset: i64, whence: u32) -> Result<u64> {
+    pub fn mapping_info(&self) -> Result<(FileStat, Option<(usize, u64)>)> {
+        let mut fs = self.fs.lock();
+        let stat = fs.stat_handle(self.handle)?;
+        let key = fs.cache_identity(self.handle).map(|id| (self.backend_ptr(), id));
+        Ok((stat, key))
+    }
+
+    pub fn seek(&self, offset: i64, whence: u32) -> Result<u64> {
         self.fs.lock().seek(self.handle, offset, whence)
     }
 
-    pub fn stat(&mut self) -> Result<FileStat> {
+    pub fn stat(&self) -> Result<FileStat> {
         self.fs.lock().stat_handle(self.handle)
     }
 
-    pub fn fsync(&mut self) -> Result<()> {
+    pub fn fsync(&self) -> Result<()> {
         self.fs.lock().fsync(self.handle)
     }
 
-    pub fn ftruncate(&mut self, len: u64) -> Result<()> {
-        let old_key = self.cache_key();
-        self.fs.lock().ftruncate_handle(self.handle, len)?;
-        if let Some((b, id)) = old_key {
-            super::page_cache::invalidate_file(b, id);
+    pub fn ftruncate(&self, len: u64) -> Result<()> {
+        let old_id = {
+            let mut fs = self.fs.lock();
+            let old_id = fs.cache_identity(self.handle);
+            fs.ftruncate_handle(self.handle, len)?;
+            old_id
+        };
+        if let Some(id) = old_id {
+            super::page_cache::invalidate_file(self.backend_ptr(), id);
         }
         Ok(())
+    }
+
+    /// Save and restore the description's cursor while holding its backend lock.
+    pub fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize> {
+        let offset = i64::try_from(offset).map_err(|_| VfsError::InvalidPath)?;
+        let mut fs = self.fs.lock();
+        let saved = fs.seek(self.handle, 0, 1)?;
+        fs.seek(self.handle, offset, 0)?;
+        let result = fs.read(self.handle, buf);
+        fs.seek(self.handle, saved as i64, 0)?;
+        result
     }
 }
 
@@ -311,8 +333,14 @@ impl Drop for OpenFile {
 pub struct VirtualFileSystem {
     root_fs: Option<Backend>,
     mounts: Vec<MountPoint>,
-    open_files: BTreeMap<FileDescriptor, OpenFile>,
+    open_files: BTreeMap<FileDescriptor, OpenFileEntry>,
     next_fd: FileDescriptor,
+    pending_opens: FileDescriptor,
+}
+
+struct OpenFileEntry {
+    file: Arc<OpenFile>,
+    refs: usize,
 }
 
 struct MountPoint {
@@ -333,6 +361,7 @@ impl VirtualFileSystem {
             mounts: Vec::new(),
             open_files: BTreeMap::new(),
             next_fd: 3,
+            pending_opens: 0,
         }
     }
 
@@ -360,7 +389,10 @@ impl VirtualFileSystem {
         cwd: &str,
         buffer: &'a mut [u8; 256],
     ) -> Result<(Backend, &'a str)> {
-        let normalized = normalize_path_into(path, cwd, buffer)?;
+        self.resolve_normalized(normalize_path_into(path, cwd, buffer)?)
+    }
+
+    fn resolve_normalized<'a>(&self, normalized: &'a str) -> Result<(Backend, &'a str)> {
         let mut selected: Option<&MountPoint> = None;
         for mount in &self.mounts {
             let exact = normalized == mount.path;
@@ -390,16 +422,24 @@ impl VirtualFileSystem {
     pub fn open_at(&mut self, cwd: &str, path: &str, flags: OpenFlags) -> Result<FileDescriptor> {
         let mut path_buffer = [0; 256];
         let (fs, relative_path) = self.resolve_path(path, cwd, &mut path_buffer)?;
-        // Descriptor snapshots may be used after another task closes them.
-        // Never wrap an exhausted identifier back to a previous description.
+        self.reserve_open()?;
+        self.finish_open(OpenFile::open(fs, relative_path, flags).map(Arc::new))
+    }
+
+    fn reserve_open(&mut self) -> Result<()> {
+        // Reserve capacity before create/truncate without consuming an ID on error.
+        self.next_fd.checked_add(self.pending_opens)
+            .and_then(|last| last.checked_add(1)).ok_or(VfsError::IoError)?;
+        self.pending_opens += 1;
+        Ok(())
+    }
+
+    fn finish_open(&mut self, file: Result<Arc<OpenFile>>) -> Result<FileDescriptor> {
+        self.pending_opens -= 1;
+        let file = file?;
         let fd = self.next_fd;
-        let next = fd.checked_add(1).ok_or(VfsError::IoError)?;
-        let fs_flags = OpenFlags::from_bits(flags.bits() & !OpenFlags::APPEND.bits());
-        let handle = fs.lock().open(relative_path, fs_flags)?;
-
-        self.next_fd = next;
-        self.open_files.insert(fd, OpenFile::new(fs, handle, flags));
-
+        self.next_fd += 1;
+        self.open_files.insert(fd, OpenFileEntry { file, refs: 1 });
         Ok(fd)
     }
 
@@ -407,36 +447,20 @@ impl VirtualFileSystem {
         self.open_at("/", path, flags)
     }
 
+    fn file(&self, fd: FileDescriptor) -> Result<&Arc<OpenFile>> {
+        self.open_files.get(&fd).map(|entry| &entry.file).ok_or(VfsError::InvalidDescriptor)
+    }
+
     pub fn read(&mut self, fd: FileDescriptor, buf: &mut [u8]) -> Result<usize> {
-        let open_file = self
-            .open_files
-            .get_mut(&fd)
-            .ok_or(VfsError::InvalidDescriptor)?;
-        open_file.read(buf)
+        self.file(fd)?.read(buf)
     }
 
     pub fn write(&mut self, fd: FileDescriptor, buf: &[u8]) -> Result<usize> {
-        let open_file = self
-            .open_files
-            .get_mut(&fd)
-            .ok_or(VfsError::InvalidDescriptor)?;
-        open_file.write(buf)
-    }
-
-    pub fn seek(&mut self, fd: FileDescriptor, offset: i64, whence: u32) -> Result<u64> {
-        let open_file = self
-            .open_files
-            .get_mut(&fd)
-            .ok_or(VfsError::InvalidDescriptor)?;
-        open_file.seek(offset, whence)
+        self.file(fd)?.write(buf)
     }
 
     pub fn fstat(&mut self, fd: FileDescriptor) -> Result<FileStat> {
-        let open_file = self
-            .open_files
-            .get_mut(&fd)
-            .ok_or(VfsError::InvalidDescriptor)?;
-        open_file.stat()
+        self.file(fd)?.stat()
     }
 
     /// Each process owns one reference per distinct open description; dup fds
@@ -447,49 +471,19 @@ impl VirtualFileSystem {
         Ok(())
     }
     pub fn close(&mut self, fd: FileDescriptor) -> Result<()> {
-        let file = self.open_files.get_mut(&fd).ok_or(VfsError::InvalidDescriptor)?;
-        file.refs -= 1;
-        if file.refs == 0 { self.open_files.remove(&fd); }
-        Ok(())
+        self.retire_file(fd).map(drop)
     }
+
+    fn retire_file(&mut self, fd: FileDescriptor) -> Result<Option<OpenFileEntry>> {
+        let entry = self.open_files.get_mut(&fd).ok_or(VfsError::InvalidDescriptor)?;
+        entry.refs -= 1;
+        Ok(if entry.refs == 0 { self.open_files.remove(&fd) } else { None })
+    }
+
     pub fn set_append(&mut self, fd: FileDescriptor, append: bool) -> Result<()> {
-        let file = self.open_files.get_mut(&fd).ok_or(VfsError::InvalidDescriptor)?;
-        let bits = file.flags.bits() & !OpenFlags::APPEND.bits();
-        file.flags = OpenFlags::from_bits(bits | if append { OpenFlags::APPEND.bits() } else { 0 });
+        self.file(fd)?.append.store(append, Ordering::Relaxed);
         Ok(())
     }
-    /// Eager private-map input. Save and restore the shared offset even when
-    /// the backing filesystem reports an error; no userspace-visible seek.
-    pub fn read_at(&mut self, fd: FileDescriptor, offset: u64, buf: &mut [u8]) -> Result<usize> {
-        if offset > i64::MAX as u64 { return Err(VfsError::InvalidPath); }
-        let file = self.open_files.get_mut(&fd).ok_or(VfsError::InvalidDescriptor)?;
-        let mut fs = file.fs.lock();
-        let saved = fs.seek(file.handle, 0, 1)?;
-        fs.seek(file.handle, offset as i64, 0)?;
-        let result = fs.read(file.handle, buf);
-        fs.seek(file.handle, saved as i64, 0)?;
-        result
-    }
-    pub fn fsync(&mut self, fd: FileDescriptor) -> Result<()> {
-        let open_file = self
-            .open_files
-            .get_mut(&fd)
-            .ok_or(VfsError::InvalidDescriptor)?;
-        open_file.fsync()
-    }
-
-    pub fn ftruncate(&mut self, fd: FileDescriptor, len: u64) -> Result<()> {
-        let open_file = self
-            .open_files
-            .get_mut(&fd)
-            .ok_or(VfsError::InvalidDescriptor)?;
-        open_file.ftruncate(len)
-    }
-
-    pub fn cache_key(&self, fd: FileDescriptor) -> Option<(usize, u64)> {
-        self.open_files.get(&fd).and_then(|open_file| open_file.cache_key())
-    }
-
     pub fn open_file_count(&self) -> usize {
         self.open_files.len()
     }
@@ -637,8 +631,10 @@ fn pop_path_component(out: &[u8; 256], len: &mut usize) {
     *len = if idx == 0 { 1 } else { idx };
 }
 
-// Namespace -> backend. Direct root/capability operations acquire only the
-// backend. VFS callers finish task snapshots before either acquisition, and
+// Native callers pin a description or resolve a backend under the namespace
+// guard, then acquire the backend after releasing it. In-kernel namespace
+// methods take locks in namespace -> backend order. VFS callers finish task
+// snapshots before either acquisition, and
 // hard IRQs defer task callbacks so they cannot reenter a filesystem.
 static VFS_INSTANCE: SpinLock<Option<VirtualFileSystem>> = SpinLock::new(None);
 pub struct VfsGuard(crate::sync::SpinLockGuard<'static, Option<VirtualFileSystem>>);
@@ -727,16 +723,79 @@ pub fn get_vfs() -> Option<VfsGuard> {
     if guard.is_some() { Some(VfsGuard(guard)) } else { None }
 }
 
+/// Pin the open description while holding the namespace. Callers perform I/O
+/// after the guard is gone, so independent mounts can make progress.
+pub(crate) fn pin_file(fd: FileDescriptor) -> Result<Arc<OpenFile>> {
+    let namespace = get_vfs().ok_or(VfsError::IoError)?;
+    Ok(namespace.file(fd)?.clone())
+}
+
+pub(crate) fn close_fd(fd: FileDescriptor) -> Result<()> {
+    let retired = {
+        let mut namespace = get_vfs().ok_or(VfsError::IoError)?;
+        namespace.retire_file(fd)?
+    };
+    // Closing the last reference may sync a dirty backend.
+    drop(retired);
+    Ok(())
+}
+
+pub(crate) fn open_path(cwd: &str, path: &str, flags: OpenFlags) -> Result<FileDescriptor> {
+    let mut buffer = [0; 256];
+    let normalized = normalize_path_into(path, cwd, &mut buffer)?;
+    let (backend, relative) = {
+        let mut namespace = get_vfs().ok_or(VfsError::IoError)?;
+        let resolved = namespace.resolve_normalized(normalized)?;
+        namespace.reserve_open()?;
+        resolved
+    };
+    let file = OpenFile::open(backend, relative, flags).map(Arc::new);
+    get_vfs().expect("VFS stays initialized after an open reservation").finish_open(file)
+}
+
+/// Use a normalized path on the mount selected under the namespace lock.
+pub(crate) fn on_path<T>(
+    normalized: &str,
+    operation: impl FnOnce(&mut dyn FileSystem, &str) -> Result<T>,
+) -> Result<T> {
+    let (backend, relative) = get_vfs().ok_or(VfsError::IoError)?.resolve_normalized(normalized)?;
+    let result = operation(&mut *backend.lock(), relative);
+    result
+}
+
+pub(crate) fn stat_path(normalized: &str) -> Result<FileStat> {
+    on_path(normalized, |fs, path| fs.stat(path))
+}
+
+pub(crate) fn rename_path(old: &str, new: &str) -> Result<()> {
+    let (backend, old, new) = {
+        let namespace = get_vfs().ok_or(VfsError::IoError)?;
+        let (old_backend, old) = namespace.resolve_normalized(old)?;
+        let (new_backend, new) = namespace.resolve_normalized(new)?;
+        if !Arc::ptr_eq(&old_backend, &new_backend) {
+            return Err(VfsError::Unsupported);
+        }
+        (old_backend, old, new)
+    };
+    let result = backend.lock().rename(old, new);
+    result
+}
+
+pub(crate) fn open_kernel_file(cwd: &str, path: &str) -> Result<OpenFile> {
+    let mut buffer = [0; 256];
+    let normalized = normalize_path_into(path, cwd, &mut buffer)?;
+    let (backend, relative) = get_vfs().ok_or(VfsError::IoError)?.resolve_normalized(normalized)?;
+    OpenFile::open(backend, relative, OpenFlags::READ)
+}
+
 pub fn open_capability(
     cwd: &str,
     path: &str,
     flags: OpenFlags,
 ) -> Result<Arc<super::file_cap::FileCapability>> {
     let mut path_buffer = [0; 256];
-    let (backend, relative) = {
-        let namespace = get_vfs().ok_or(VfsError::IoError)?;
-        namespace.resolve_path(path, cwd, &mut path_buffer)?
-    };
+    let normalized = normalize_path_into(path, cwd, &mut path_buffer)?;
+    let (backend, relative) = get_vfs().ok_or(VfsError::IoError)?.resolve_normalized(normalized)?;
     // The resolved path lives in caller scratch and the backend Arc pins the
     // mount selected by this lookup. Backend I/O needs no namespace lock.
     super::file_cap::FileCapability::open(backend, relative, flags)
@@ -847,13 +906,28 @@ fn run_backend_ownership_smoke() -> Result<()> {
     namespace.mount("/", root.clone())?;
     let cap = namespace.open_capability("/", "/tmp/owned", OpenFlags::READ_WRITE)?;
     let fd = namespace.open_at("/", "/tmp/owned", OpenFlags::READ)?;
-    namespace.next_fd = FileDescriptor::MAX;
-    if namespace.open_at("/", "/tmp/owned", OpenFlags::READ) != Err(VfsError::IoError)
-        || root.lock().stats().open_handles != 2
+    namespace.next_fd = FileDescriptor::MAX - 1;
+    namespace.reserve_open()?;
+    let truncate = OpenFlags::from_bits(OpenFlags::WRITE.bits() | OpenFlags::TRUNC.bits());
+    if namespace.open_at("/", "/tmp/owned", truncate) != Err(VfsError::IoError)
+        || namespace.fstat(fd)?.size != 4
+        || namespace.finish_open(Err(VfsError::NotFound)) != Err(VfsError::NotFound)
     {
         return Err(VfsError::IoError);
     }
-    let mut file = namespace.open_files.remove(&fd).ok_or(VfsError::IoError)?;
+    let last = namespace.open_at("/", "/tmp/owned", OpenFlags::READ)?;
+    if last != FileDescriptor::MAX - 1
+        || namespace.open_at("/", "/tmp/owned", OpenFlags::READ) != Err(VfsError::IoError)
+    {
+        return Err(VfsError::IoError);
+    }
+    namespace.close(last)?;
+    if root.lock().stats().open_handles != 2 { return Err(VfsError::IoError); }
+    let file = namespace.file(fd)?.clone();
+    namespace.close(fd)?;
+    if namespace.fstat(fd) != Err(VfsError::InvalidDescriptor) {
+        return Err(VfsError::IoError);
+    }
     drop(namespace);
     drop(root);
     cap.remove()?;

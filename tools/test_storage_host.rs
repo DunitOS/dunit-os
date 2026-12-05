@@ -5,6 +5,14 @@ extern crate alloc;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, OnceLock};
 
+const BLOCK_SIZE: usize = 512;
+#[derive(Debug, PartialEq, Eq)]
+enum DunitFsError {
+    Io,
+}
+#[path = "../kernel/src/fs/dunitfs_io.rs"]
+mod dunitfs_io;
+
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 struct AhciPort {
     base: usize,
@@ -19,6 +27,17 @@ struct VirtioCompletion {
     data: usize,
     len: usize,
     status: usize,
+}
+impl VirtioCompletion {
+    unsafe fn publish(&self) {
+        core::ptr::write_bytes(self.data as *mut u8, 0x66, self.len);
+        core::ptr::write_volatile(self.status as *mut u8, 0);
+        let idx = core::ptr::read_volatile((self.used + 2) as *const u16);
+        let slot = self.used + 4 + usize::from(idx % 8) * 8;
+        core::ptr::write_volatile(slot as *mut u32, 0);
+        core::ptr::write_volatile((slot + 4) as *mut u32, (self.len + 1) as u32);
+        core::ptr::write_volatile((self.used + 2) as *mut u16, idx.wrapping_add(1));
+    }
 }
 #[derive(Default)]
 struct Hardware {
@@ -38,6 +57,9 @@ struct Hardware {
     virtio_capacity: u64,
     virtio_queue_size: u16,
     virtio_completion: Option<VirtioCompletion>,
+    virtio_clock_step_ms: u64,
+    virtio_clock_ms: u64,
+    virtio_completion_at_ms: Option<u64>,
 }
 static HARDWARE: Mutex<Hardware> = Mutex::new(Hardware {
     next: 4096,
@@ -56,6 +78,9 @@ static HARDWARE: Mutex<Hardware> = Mutex::new(Hardware {
     virtio_capacity: 1024,
     virtio_queue_size: 8,
     virtio_completion: None,
+    virtio_clock_step_ms: 0,
+    virtio_clock_ms: 0,
+    virtio_completion_at_ms: None,
 });
 fn reset() {
     *HARDWARE.lock().unwrap() = Hardware {
@@ -73,6 +98,28 @@ fn pool() -> usize {
         assert!(!ptr.is_null());
         ptr as usize
     })
+}
+mod clock {
+    pub fn is_high_resolution() -> bool {
+        crate::HARDWARE.lock().unwrap().virtio_clock_step_ms != 0
+    }
+
+    #[derive(Clone, Copy)]
+    pub struct Deadline(u64);
+    impl Deadline {
+        pub fn after_ms(ms: u64) -> Self {
+            Self(crate::HARDWARE.lock().unwrap().virtio_clock_ms + ms)
+        }
+
+        pub fn expired(self) -> bool {
+            let mut hw = crate::HARDWARE.lock().unwrap();
+            hw.virtio_clock_ms += hw.virtio_clock_step_ms;
+            if hw.virtio_completion_at_ms == Some(hw.virtio_clock_ms) {
+                unsafe { hw.virtio_completion.as_ref().unwrap().publish() };
+            }
+            hw.virtio_clock_ms >= self.0
+        }
+    }
 }
 mod memory {
     pub mod pmm {
@@ -221,14 +268,10 @@ mod hal {
                 .insert(key, (current & 0xffff0000) | u32::from(value));
         } else if port == 16 {
             h.notifications += 1;
-            if let Some(completion) = &h.virtio_completion {
-                core::ptr::write_bytes(completion.data as *mut u8, 0x66, completion.len);
-                core::ptr::write_volatile(completion.status as *mut u8, 0);
-                let idx = core::ptr::read_volatile((completion.used + 2) as *const u16);
-                let slot = completion.used + 4 + usize::from(idx % 8) * 8;
-                core::ptr::write_volatile(slot as *mut u32, 0);
-                core::ptr::write_volatile((slot + 4) as *mut u32, (completion.len + 1) as u32);
-                core::ptr::write_volatile((completion.used + 2) as *mut u16, idx.wrapping_add(1));
+            if h.virtio_completion_at_ms.is_none() {
+                if let Some(completion) = &h.virtio_completion {
+                    completion.publish();
+                }
             }
         }
     }
@@ -338,6 +381,87 @@ mod ahci {
             });
         }
         bytes
+    }
+    fn disk_with_identify_data(
+        port: usize,
+        word106: u16,
+        logical_words: u32,
+        capacity: u64,
+    ) -> AhciDisk {
+        let mut disk = disk(port);
+        disk.capacity_sectors = 0;
+        let dma = disk.dma.as_ref().unwrap();
+        let identify = unsafe {
+            core::slice::from_raw_parts_mut(dma.data[0].virt as *mut u8, SECTOR_SIZE)
+        };
+        identify[2 * 83..2 * 84].copy_from_slice(&0x4400u16.to_le_bytes());
+        identify[2 * 100..2 * 104].copy_from_slice(&capacity.to_le_bytes());
+        identify[2 * 106..2 * 107].copy_from_slice(&word106.to_le_bytes());
+        identify[2 * 117..2 * 119].copy_from_slice(&logical_words.to_le_bytes());
+        disk
+    }
+    #[test]
+    fn identify_accepts_512_byte_lbas_and_rejects_other_logical_sizes() {
+        let _test = crate::TEST_LOCK.lock().unwrap();
+        crate::reset();
+        let port = modeled_port(Some(0), false);
+        let unsupported = Err(AhciError::UnsupportedSectorSize);
+        for (word106, logical_words, expected) in [
+            (0x0000, 0, Ok(())), // Legacy default.
+            (0x4000, 2048, Ok(())), // No explicit logical size.
+            (0x6003, 2048, Ok(())), // 512e with eight logical sectors per physical sector.
+            (0xd000, 2048, Ok(())), // Invalid word 106 ignores words 117/118.
+            (0x5000, 2048, unsupported), // 4Kn.
+            (0x5000, 0, unsupported), // Malformed explicit length.
+            (0x5000, 255, unsupported),
+            (0x5000, 0x1_0100, unsupported), // The upper word of the declared size matters.
+        ] {
+            let mut disk = disk_with_identify_data(port, word106, logical_words, 1024);
+            assert_eq!(
+                identify(&mut disk),
+                expected,
+                "IDENTIFY word 106 = {word106:#06x}, words = {logical_words}"
+            );
+            assert_eq!(disk.capacity_sectors, if expected.is_ok() { 1024 } else { 0 });
+            retire_disk(disk);
+        }
+        assert!(crate::HARDWARE.lock().unwrap().allocated.is_empty());
+    }
+    #[test]
+    fn identify_rejects_capacity_that_would_wrap_a_dma_command_lba() {
+        let _test = crate::TEST_LOCK.lock().unwrap();
+        crate::reset();
+        let port = modeled_port(Some(0), false);
+
+        let mut invalid = disk_with_identify_data(port, 0, 0, LBA48_SECTOR_LIMIT + 1);
+        assert_eq!(identify(&mut invalid), Err(AhciError::CapacityExceedsLba48));
+        assert_eq!(invalid.capacity_sectors, 0);
+        retire_disk(invalid);
+
+        let mut valid = disk_with_identify_data(port, 0, 0, LBA48_SECTOR_LIMIT);
+        assert_eq!(identify(&mut valid), Ok(()));
+        assert_eq!(valid.capacity_sectors, LBA48_SECTOR_LIMIT);
+        let fis = valid.dma.as_ref().unwrap().command_table.virt + COMMAND_TABLE_CFIS;
+        DISKS.lock()[0] = Some(valid);
+        let mut read = [0; SECTOR_SIZE];
+        assert_eq!(
+            transfer_read(0, LBA48_SECTOR_LIMIT - 1, &mut read),
+            Ok(SECTOR_SIZE)
+        );
+        for offset in [4, 5, 6, 8, 9, 10] {
+            assert_eq!(
+                unsafe { core::ptr::read_volatile((fis + offset) as *const u8) },
+                0xff
+            );
+        }
+        assert_eq!(
+            transfer_read(0, LBA48_SECTOR_LIMIT, &mut read),
+            Err(BlockError::OutOfRange)
+        );
+        retire_disk(DISKS.lock()[0].take().unwrap());
+        let hardware = crate::HARDWARE.lock().unwrap();
+        assert!(hardware.allocated.is_empty());
+        assert_eq!(hardware.ahci.as_ref().unwrap().issued, 3);
     }
     #[test]
     fn delayed_command_completion_and_flush_finish_before_pages_retire() {
@@ -547,6 +671,31 @@ mod virtio {
         unsafe { core::slice::from_raw_parts(page as *const u8, 4096) }.to_vec()
     }
     #[test]
+    fn runtime_deadline_accepts_completion_beyond_boot_poll_budget() {
+        let _test = crate::TEST_LOCK.lock().unwrap();
+        crate::reset();
+        let dev = device();
+        let dma = dev.dma.as_ref().unwrap();
+        let delay = COMPLETION_TIMEOUT_MS / 2;
+        {
+            let mut hw = crate::HARDWARE.lock().unwrap();
+            hw.virtio_clock_step_ms = delay;
+            hw.virtio_completion_at_ms = Some(delay);
+            hw.virtio_completion = Some(crate::VirtioCompletion {
+                used: used_offset(dma.queue_virt, dma.queue_size),
+                data: dma.data_pages[0].virt,
+                len: 512,
+                status: dma.meta_virt + 64,
+            });
+        }
+        *VD0.lock() = Some(dev);
+        let mut data = [0; 512];
+        assert_eq!(vd0_read(0, &mut data), Ok(512));
+        assert_eq!(data, [0x66; 512]);
+        assert!(!VD0.lock().as_ref().unwrap().failed);
+        *VD0.lock() = None;
+    }
+    #[test]
     fn queue_allocation_failure_and_invalid_sizes_publish_failed_status() {
         let _test = crate::TEST_LOCK.lock().unwrap();
         for size in [2, 3, 65535, 8] {
@@ -601,6 +750,7 @@ mod virtio {
         let _test = crate::TEST_LOCK.lock().unwrap();
         crate::reset();
         *VD0.lock() = Some(device());
+        crate::HARDWARE.lock().unwrap().virtio_clock_step_ms = COMPLETION_TIMEOUT_MS / 2;
         let allocated = crate::HARDWARE.lock().unwrap().allocated.len();
         assert!(allocated > 0);
         assert_eq!(vd0_read(0, &mut [0; 512]), Err(BlockError::Io));
@@ -611,6 +761,7 @@ mod virtio {
         assert_eq!(h.freed.len(), allocated);
         assert_eq!(h.notifications, 1);
         assert_eq!(h.status, 0);
+        assert_eq!(h.virtio_clock_ms, COMPLETION_TIMEOUT_MS);
         drop(h);
         *VD0.lock() = None;
     }
@@ -731,6 +882,99 @@ fn block_callbacks_and_publication_can_reenter_the_registry() {
     assert_eq!(drivers::block::read_block("test", 0, &mut data), Ok(512));
     assert!(data.iter().all(|byte| *byte == 0x55));
     assert_eq!(HARDWARE.lock().unwrap().publications, 2);
+}
+
+mod readahead {
+    use super::*;
+    use crate::drivers::block::{self, BlockDeviceInfo, BlockError};
+    use crate::dunitfs_io::ReadAheadCache;
+
+    const DEVICE: BlockDeviceInfo = BlockDeviceInfo {
+        name: "dunitfs-read-test", driver: "fixture", block_size: BLOCK_SIZE,
+        blocks: 1024, readonly: false,
+    };
+    const START: u64 = 8;
+    const BLOCKS: u64 = 1000;
+    const FIRST: u64 = 32;
+    const SECOND: u64 = 256;
+    const THIRD: u64 = 512;
+
+    struct Disk {
+        reads: Vec<(u64, usize)>,
+        modified: Option<(u64, u8)>,
+        short_read: Option<u64>,
+    }
+    static DISK: Mutex<Disk> = Mutex::new(Disk { reads: Vec::new(), modified: None, short_read: None });
+
+    fn read(lba: u64, buffer: &mut [u8]) -> Result<usize, BlockError> {
+        let mut disk = DISK.lock().unwrap();
+        disk.reads.push((lba - START, buffer.len()));
+        for (index, sector) in buffer.chunks_exact_mut(BLOCK_SIZE).enumerate() {
+            let block = lba + index as u64;
+            let byte = match disk.modified {
+                Some((modified, byte)) if modified == block => byte,
+                _ => block as u8,
+            };
+            sector.fill(byte);
+        }
+        Ok(if disk.short_read == Some(lba) { buffer.len() - BLOCK_SIZE } else { buffer.len() })
+    }
+
+    fn write(lba: u64, buffer: &[u8]) -> Result<usize, BlockError> {
+        assert_eq!(buffer.len(), BLOCK_SIZE);
+        DISK.lock().unwrap().modified = Some((lba, buffer[0]));
+        Ok(buffer.len())
+    }
+
+    fn fixture() -> ReadAheadCache {
+        *DISK.lock().unwrap() = Disk { reads: Vec::new(), modified: None, short_read: None };
+        block::register_device(DEVICE, read, write);
+        ReadAheadCache::new()
+    }
+
+    fn byte(cache: &mut ReadAheadCache, physical: u64) -> Result<u8, DunitFsError> {
+        let mut data = [0; 1];
+        assert_eq!(cache.read_from_run(DEVICE, START, BLOCKS, physical, 64, 17, &mut data)?, 1);
+        Ok(data[0])
+    }
+
+    #[test]
+    fn alternating_streams_keep_disjoint_reads_after_a_write() {
+        let _test = TEST_LOCK.lock().unwrap();
+        let mut cache = fixture();
+        for offset in 0..32 {
+            for start in [FIRST, SECOND] {
+                assert_eq!(byte(&mut cache, start + offset), Ok((START + start + offset) as u8));
+            }
+        }
+        cache.invalidate(0, 8); // metadata writes leave both data windows eligible
+        assert!(byte(&mut cache, FIRST + 1).is_ok());
+        assert!(byte(&mut cache, SECOND + 1).is_ok());
+        assert_eq!(DISK.lock().unwrap().reads.as_slice(), &[(FIRST, 32768), (SECOND, 32768)]);
+
+        cache.invalidate(FIRST + 1, 1);
+        dunitfs_io::write_partition_blocks(DEVICE, START, BLOCKS, FIRST + 1, &[0xed; BLOCK_SIZE]).unwrap();
+        assert_eq!(byte(&mut cache, FIRST + 1), Ok(0xed));
+        assert_eq!(byte(&mut cache, SECOND + 1), Ok((START + SECOND + 1) as u8));
+        assert_eq!(DISK.lock().unwrap().reads.as_slice(),
+                   &[(FIRST, 32768), (SECOND, 32768), (FIRST + 1, 32768)]);
+    }
+
+    #[test]
+    fn short_refill_keeps_the_recent_window_and_never_serves_partial_data() {
+        let _test = TEST_LOCK.lock().unwrap();
+        let mut cache = fixture();
+        assert!(byte(&mut cache, FIRST).is_ok());
+        assert!(byte(&mut cache, SECOND).is_ok());
+        assert!(byte(&mut cache, FIRST).is_ok());
+        DISK.lock().unwrap().short_read = Some(START + THIRD);
+        assert_eq!(byte(&mut cache, THIRD), Err(DunitFsError::Io));
+        assert_eq!(byte(&mut cache, FIRST + 1), Ok((START + FIRST + 1) as u8));
+        DISK.lock().unwrap().short_read = None;
+        assert_eq!(byte(&mut cache, THIRD), Ok((START + THIRD) as u8));
+        assert_eq!(DISK.lock().unwrap().reads.as_slice(),
+                   &[(FIRST, 32768), (SECOND, 32768), (THIRD, 32768), (THIRD, 32768)]);
+    }
 }
 
 #[test]

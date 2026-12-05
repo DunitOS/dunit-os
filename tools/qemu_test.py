@@ -94,6 +94,7 @@ class RunResult:
     full_serial_len: int = 0
     full_serial_log: str | None = None
     exit_code: int | None = None
+    guest_shutdown: str | None = None
     # Marker budget (M0): required markers that were missing and forbidden
     # markers that showed up. Empty lists mean the marker budget passed.
     markers_checked: bool = False
@@ -111,6 +112,7 @@ class Qmp:
         self.reader = reader
         self.writer = writer
         self._buf = b""
+        self._shutdown: dict | None = None
 
     def connect(self, timeout: float = 20.0) -> None:
         deadline = time.monotonic() + timeout
@@ -154,7 +156,11 @@ class Qmp:
                 line = self._buf[:nl]
                 self._buf = self._buf[nl + 1:]
                 if line.strip():
-                    return json.loads(line.decode("utf-8", "replace"))
+                    message = json.loads(line.decode("utf-8", "replace"))
+                    if self._shutdown is None and message.get("event") == "SHUTDOWN":
+                        data = message.get("data")
+                        self._shutdown = data if isinstance(data, dict) else {}
+                    return message
                 continue
             if self.sock is not None:
                 self.sock.settimeout(max(0.0, deadline - time.monotonic()))
@@ -196,6 +202,16 @@ class Qmp:
             reply = self._read_json(remaining)
             if "return" in reply or "error" in reply:
                 return reply
+
+    def wait_for_guest_shutdown(self, reason: str, timeout: float) -> None:
+        deadline = time.monotonic() + timeout
+        while self._shutdown is None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"QMP did not report {reason}")
+            self._read_json(remaining)
+        if self._shutdown.get("guest") is not True or self._shutdown.get("reason") != reason:
+            raise RuntimeError(f"expected guest shutdown {reason}, observed {self._shutdown}")
 
     def send_key(self, qcodes: list[str], hold_ms: int = 40) -> None:
         keys = [{"type": "qcode", "data": code} for code in qcodes]
@@ -609,6 +625,11 @@ def run(args: argparse.Namespace) -> RunResult:
 
     required, forbidden, run_defaults = load_markers(
         args.markers_file, args.require_marker, args.forbid_marker)
+    expected_shutdown = run_defaults.get("guest_shutdown")
+    if expected_shutdown is not None and expected_shutdown not in ("guest-reset", "guest-shutdown"):
+        raise ValueError("guest_shutdown must be guest-reset or guest-shutdown")
+    if expected_shutdown is not None and args.interactive:
+        raise ValueError("guest_shutdown requires an automated run")
     # A markers manifest may define how to boot (config + commands). CLI flags
     # win; the manifest fills gaps so `--markers-file` alone is enough.
     if run_defaults.get("config") and args.config == DEFAULT_CONFIG and args.build:
@@ -925,7 +946,13 @@ def run(args: argparse.Namespace) -> RunResult:
                 serial.pump()
                 time.sleep(0.1)
 
-        force_quit("completed")
+        if expected_shutdown is None:
+            force_quit("completed")
+        else:
+            qmp.wait_for_guest_shutdown(expected_shutdown, remaining())
+            if proc.wait(timeout=remaining()) != 0:
+                raise RuntimeError("QEMU returned a nonzero exit code after guest shutdown")
+            result.guest_shutdown = expected_shutdown
         result.ok = True
         if not result.reason:
             result.reason = "completed"
@@ -1002,6 +1029,8 @@ def print_human(result: RunResult) -> None:
     print(f"ISO       : {result.iso}")
     print(f"Booted    : {result.booted}")
     print(f"Result    : {'OK' if result.ok else 'FAIL'} ({result.reason})")
+    if result.guest_shutdown is not None:
+        print(f"QMP exit  : {result.guest_shutdown}")
     print(f"Serial log: {result.full_serial_log or 'unavailable'} ({result.full_serial_len} bytes)")
     if result.markers_checked:
         if not result.missing_markers and not result.forbidden_hits:

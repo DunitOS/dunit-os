@@ -6,6 +6,8 @@ use core::ptr;
 pub(crate) const NUM_CLASSES: usize = 7;
 pub(crate) const CLASS_BLOCK_SIZES: [usize; NUM_CLASSES] = [32, 64, 128, 256, 512, 1024, 2048];
 const HEADER_SIZE: usize = core::mem::size_of::<AllocationHeader>();
+// Small alignment gaps cost more free-list traversal than they return in space.
+const MIN_REUSABLE_ALIGNMENT_PREFIX: usize = 1024;
 const SLAB_TAG: usize = 1usize << (usize::BITS - 1);
 const CLASS_INDEX_MASK: usize = 0x7;
 
@@ -320,16 +322,27 @@ impl HeapInner {
                     (block_end, current.next)
                 };
 
-                if prev_ptr.is_null() {
-                    self.free_list = replacement as usize;
+                let header_addr = user_addr - HEADER_SIZE;
+                let prefix_size = header_addr - block_start;
+                let allocation_start = if prefix_size >= MIN_REUSABLE_ALIGNMENT_PREFIX {
+                    // The alignment prefix can still serve smaller allocations.
+                    current.size = prefix_size;
+                    current.next = replacement;
+                    self.free_blocks += 1;
+                    header_addr
                 } else {
-                    (*prev_ptr).next = replacement;
-                }
+                    if prev_ptr.is_null() {
+                        self.free_list = replacement as usize;
+                    } else {
+                        (*prev_ptr).next = replacement;
+                    }
+                    block_start
+                };
 
-                let header = (user_addr - HEADER_SIZE) as *mut AllocationHeader;
-                let block_size = allocated_end - block_start;
+                let header = header_addr as *mut AllocationHeader;
+                let block_size = allocated_end - allocation_start;
                 self.free_bytes -= block_size;
-                (*header).block_start = block_start;
+                (*header).block_start = allocation_start;
                 (*header).block_size = block_size;
                 return user_addr as *mut u8;
             }

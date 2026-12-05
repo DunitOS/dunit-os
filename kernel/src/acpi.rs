@@ -1,0 +1,47 @@
+//! Boot-time ACPI discovery with temporary firmware mappings used for reads.
+#[path = "clock/acpi.rs"]
+mod tables;
+
+pub(crate) use tables::ResetRegister;
+
+use crate::memory::vmm;
+use alloc::vec::Vec;
+
+fn rsdp_physical() -> Option<u64> {
+    extern "C" {
+        fn hal_rsdp_address() -> u64;
+    }
+    let raw = unsafe { hal_rsdp_address() };
+    // Limine revisions may expose RSDP as a physical address or an HHDM pointer.
+    let physical = if raw >= 0xffff800000000000 {
+        raw.checked_sub(vmm::get_hhdm_offset())?
+    } else {
+        raw
+    };
+    (physical != 0).then_some(physical)
+}
+
+fn firmware_bytes(address: u64, length: usize) -> Option<Vec<u8>> {
+    if address == 0 || length == 0 || address.checked_add(length as u64)? > (1u64 << 52) {
+        return None;
+    }
+    let mut result = Vec::new();
+    result.try_reserve_exact(length).ok()?;
+    let mapped = vmm::map_firmware_region(address as usize, length)?;
+    for i in 0..length {
+        result.push(unsafe { core::ptr::read_volatile((mapped + i) as *const u8) });
+    }
+    assert!(
+        vmm::unmap_mmio_region(mapped, length),
+        "firmware mapping retirement"
+    );
+    Some(result)
+}
+
+pub(crate) fn hpet_address() -> Option<u64> {
+    tables::hpet_address(rsdp_physical()?, firmware_bytes)
+}
+
+pub(crate) fn reset_register() -> Option<ResetRegister> {
+    tables::reset_register(rsdp_physical()?, firmware_bytes)
+}

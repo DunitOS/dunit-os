@@ -3,6 +3,7 @@
 #include "cpu_local.h"
 #include <stdint.h>
 uint64_t hal_mp_apic_physical(void);
+int hal_mp_uses_x2apic(void);
 int hal_mp_prepare(uint64_t mapped);
 int hal_mp_start(void);
 uint64_t hal_mp_count(void);

@@ -4,10 +4,11 @@ import argparse
 from pathlib import Path
 import tempfile
 import subprocess
+import struct
 import unittest
 from image_profile import load_profile
 from pack_initrd import collect, pack
-from check_image_profile import read_archive, verify_entries
+from check_image_profile import LIBC_SO, MUSL_INTERPRETER, read_archive, verify_entries
 
 
 class ImageProfiles(unittest.TestCase):
@@ -41,7 +42,27 @@ class ImageProfiles(unittest.TestCase):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
 
+    def build_loader(self, *linker_flags):
+        self.write("loader.c", b"void loader_entry(void) {}\n")
+        libc = self.args.sysroot_dir / "lib/libc.so"
+        subprocess.run(["cc", "-shared", "-fPIC", "-nostdlib", "-Wl,-e,loader_entry",
+                        "-Wl,-z,noexecstack", str(self.root / "loader.c"),
+                        *linker_flags, "-o", str(libc)], check=True)
+        self.write("sysroot/lib/ld-musl-x86_64.so.1", libc.read_bytes())
+
+    def dwm_release_entries(self):
+        self.args.profile = "dwm"
+        self.args.config = "limine_dwm.conf"
+        self.write("toolchain/tcc", b"compiler")
+        self.write("toolchain/lua", b"interpreter")
+        self.args.tcc_bin = self.root / "toolchain/tcc"
+        self.args.lua_bin = self.root / "toolchain/lua"
+        self.write("assets/dwm/default.toml", b'[application.gui_server]\nexec = "/app/gui_server"\n')
+        return dict(collect(self.args))
+
     def test_minimal_drops_stale_gui_tests_services_and_toolchain(self):
+        self.write("sysroot/lib/libc.so", b"stale libc")
+        self.write("sysroot/lib/ld-musl-x86_64.so.1", b"stale interpreter")
         entries = dict(collect(self.args))
         verify_entries(entries, "minimal")
         self.assertEqual(entries, read_archive(pack(sorted(entries.items()))))
@@ -49,6 +70,8 @@ class ImageProfiles(unittest.TestCase):
         self.assertNotIn("/system/include/header.h", entries)
         self.assertNotIn("/system/lib/libdunit_ui.a", entries)
         self.assertNotIn("/system/lib/libdunit_posix_sockets.a", entries)
+        self.assertNotIn(LIBC_SO, entries)
+        self.assertNotIn(MUSL_INTERPRETER, entries)
         self.assertNotIn("/assets/fonts/font.ttf", entries)
         self.assertNotIn("/system/share/network/defaults.toml", entries)
 
@@ -75,17 +98,49 @@ class ImageProfiles(unittest.TestCase):
             self.assertNotIn(path, entries)
 
     def test_dwm_verifier_rejects_unavailable_registry_app(self):
-        self.args.profile = "dwm"
-        self.args.config = "limine_dwm.conf"
-        self.write("toolchain/tcc", b"compiler")
-        self.write("toolchain/lua", b"interpreter")
-        self.args.tcc_bin = self.root / "toolchain/tcc"
-        self.args.lua_bin = self.root / "toolchain/lua"
-        self.write("assets/dwm/default.toml", b'[application.gui_server]\nexec = "/app/gui_server"\n')
-        entries = dict(collect(self.args))
+        self.build_loader()
+        entries = self.dwm_release_entries()
         verify_entries(entries, "dwm")
         entries["/system/share/dwm/default.toml"] = b'[application.absent]\n'
         with self.assertRaisesRegex(ValueError, "configured desktop application missing"):
+            verify_entries(entries, "dwm")
+
+    def test_dwm_verifier_requires_matching_usable_musl_runtime(self):
+        self.build_loader()
+        entries = self.dwm_release_entries()
+        for path in (LIBC_SO, MUSL_INTERPRETER):
+            with self.subTest(path=path):
+                incomplete = entries.copy()
+                del incomplete[path]
+                with self.assertRaisesRegex(ValueError, "missing dynamic runtime"):
+                    verify_entries(incomplete, "dwm")
+        verify_entries(read_archive(pack(sorted(entries.items()))), "dwm")
+        entries[LIBC_SO] = b"wrong libc"
+        with self.assertRaisesRegex(ValueError, "differs"):
+            verify_entries(entries, "dwm")
+        entries[MUSL_INTERPRETER] = entries[LIBC_SO]
+        with self.assertRaisesRegex(ValueError, "invalid dynamic runtime"):
+            verify_entries(entries, "dwm")
+
+    def test_dwm_verifier_rejects_musl_with_external_dependency(self):
+        self.build_loader()
+        dependency = self.args.sysroot_dir / "lib/libc.so"
+        self.write("toolchain/libfixture.so", dependency.read_bytes())
+        self.build_loader("-Wl,--no-as-needed", str(self.root / "toolchain/libfixture.so"))
+        with self.assertRaisesRegex(ValueError, "external DT_NEEDED"):
+            verify_entries(self.dwm_release_entries(), "dwm")
+
+    def test_dwm_verifier_rejects_unmapped_dynamic_table(self):
+        self.build_loader()
+        entries = self.dwm_release_entries()
+        image = bytearray(entries[MUSL_INTERPRETER])
+        phoff, = struct.unpack_from("<Q", image, 32)
+        phsize, phnum = struct.unpack_from("<HH", image, 54)
+        offset = next(position for position in range(phoff, phoff + phnum * phsize, phsize)
+                      if struct.unpack_from("<I", image, position)[0] == 2)
+        struct.pack_into("<Q", image, offset + 16, 0)
+        entries[LIBC_SO] = entries[MUSL_INTERPRETER] = bytes(image)
+        with self.assertRaisesRegex(ValueError, "unmapped dynamic table"):
             verify_entries(entries, "dwm")
 
     def test_full_developer_profile_keeps_existing_smoke_fixtures(self):

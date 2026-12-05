@@ -10,6 +10,9 @@ Every new release contains two ISO files:
 Both images use the same kernel, native ABI and DUNITRD1 archive format. Minimal
 omits GUI executables, desktop services, themes, icons, fonts, wallpapers, Lua
 and compiler payloads. It does not remove kernel mechanisms or change the ABI.
+The DWM image includes the shared musl runtime at `/system/lib/libc.so` and
+`/system/lib/ld-musl-x86_64.so.1` for dynamic native C applications. Minimal
+ships the static base utilities without those runtime files.
 
 Both retain the live installer and BIOS/UEFI boot support. Minimal uses a 64 MiB
 FAT32 installer payload instead of DWM's 128 MiB payload. The in-OS installer
@@ -90,8 +93,11 @@ python3 tools/check_image_profile.py build/dunit_dwm.iso dwm
 
 The checker validates exact application and service sets, boot configuration,
 profile metadata, desktop registry executables and required runtime tools.
-It also extracts the installer's FAT image and compares its initrd byte for
-byte with the live initrd. Minimal rejects every extra payload file.
+For DWM it checks that the packaged musl loader and `libc.so` are byte-identical,
+have a valid native ELF entry point, and declare no interpreter or shared-library
+dependencies. The checker extracts the installer's FAT image and
+compares its initrd byte for byte with the live initrd. Minimal rejects every
+extra payload file.
 
 Release acceptance requires host composition checks, both BIOS/UEFI boots and
 production desktop interactions. Build sizes vary with payload and revision;
@@ -102,7 +108,8 @@ Historical validation is separate from a fresh run of the commands above.
 
 The GitHub workflow builds both editions and checks their contents, BIOS/UEFI
 boot behavior and the existing compiler-warning and boot-marker budgets before
-creating a release draft. It uploads only `dunit_dwm.iso` and
+creating a release draft. It also runs the native musl loader tests in the
+developer smoke image. It uploads only `dunit_dwm.iso` and
 `dunit_minimal.iso`, verifies that both named assets are present, then publishes
 the draft. A failed build or test prevents publication; a failed/incomplete
 upload leaves the release unpublished. Tags point to the exact tested commit.

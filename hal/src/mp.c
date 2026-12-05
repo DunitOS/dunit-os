@@ -75,6 +75,7 @@ uint64_t hal_mp_apic_physical(void) {
   x2 = (rdmsr(0x1b) & (1ull << 10)) != 0;
   return x2 ? 0 : rdmsr(0x1b) & 0xffffff000ull;
 }
+int hal_mp_uses_x2apic(void) { return x2; }
 static void apic_init(int bsp) {
   wrmsr(0x1b, rdmsr(0x1b) | (1ull << 11));
   store(0xf0, 0x100 | SPURIOUS);

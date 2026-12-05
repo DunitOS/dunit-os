@@ -22,6 +22,7 @@ const PAGE_SIZE: usize = 4096;
 const DATA_PAGES: usize = BLOCK_DMA_PAGES;
 const DATA_BUFFER_SIZE: usize = BLOCK_DMA_BUFFER_BYTES;
 const SECTOR_SIZE: usize = 512;
+const LBA48_SECTOR_LIMIT: u64 = 1 << 48;
 const TIMEOUT_SPINS: usize = if cfg!(test) { 64 } else { 10_000_000 };
 
 const HBA_CAP: usize = 0x00;
@@ -103,6 +104,7 @@ pub enum AhciError {
     NoCapacity,
     UnsupportedDevice,
     UnsupportedLba48,
+    CapacityExceedsLba48,
 }
 
 impl AhciError {
@@ -123,6 +125,7 @@ impl AhciError {
             Self::NoCapacity => "disk capacity is zero",
             Self::UnsupportedDevice => "non-ATA device",
             Self::UnsupportedLba48 => "LBA48 is not supported",
+            Self::CapacityExceedsLba48 => "disk capacity exceeds the LBA48 address range",
         }
     }
 
@@ -147,6 +150,7 @@ impl AhciError {
             13 => Some(Self::NoCapacity),
             14 => Some(Self::UnsupportedDevice),
             15 => Some(Self::UnsupportedLba48),
+            16 => Some(Self::CapacityExceedsLba48),
             _ => None,
         }
     }
@@ -458,6 +462,10 @@ fn identify(disk: &mut AhciDisk) -> Result<(), AhciError> {
         | ((identify_word(data, 103) as u64) << 48);
     if capacity == 0 {
         return Err(AhciError::NoCapacity);
+    }
+    // Capacity counts sectors. At the limit, the last LBA is still representable.
+    if capacity > LBA48_SECTOR_LIMIT {
+        return Err(AhciError::CapacityExceedsLba48);
     }
     disk.capacity_sectors = capacity;
     Ok(())

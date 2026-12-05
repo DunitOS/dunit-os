@@ -24,17 +24,20 @@ impl Packet {
         }
     }
     pub fn blob(to: u32, mut message: Message, bytes: &[u8]) -> NativeResult<Self> {
-        let body = encode_blob(message.arg0, message.arg1, bytes).map_err(invalid)?;
-        let bytes = body.as_slice();
-        let handle = OwnedHandle(checked(libdunit::handle_create_shared(bytes.len()))? as u32);
-        let mapped = checked(libdunit::handle_map(handle.raw(), 0, bytes.len()))?;
+        let header =
+            encode_blob_header(message.arg0, message.arg1, bytes.len()).map_err(invalid)?;
+        let len = header.len() + bytes.len();
+        let handle = OwnedHandle(checked(libdunit::handle_create_shared(len))? as u32);
+        let mapped = checked(libdunit::handle_map(handle.raw(), 0, len))? as *mut u8;
+        // The new mapping is private to the sender until the packet is sent.
         unsafe {
-            core::ptr::copy_nonoverlapping(bytes.as_ptr(), mapped as *mut u8, bytes.len());
+            core::ptr::copy_nonoverlapping(header.as_ptr(), mapped, header.len());
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), mapped.add(header.len()), bytes.len());
         }
-        let unmapped = libdunit::vm_unmap(mapped, (bytes.len() + 4095) & !4095);
+        let unmapped = libdunit::vm_unmap(mapped as usize, (len + 4095) & !4095);
         checked(unmapped)?;
         message.arg0 = 0;
-        message.arg1 = bytes.len() as u32;
+        message.arg1 = len as u32;
         Ok(Self::handle(
             to,
             message,
@@ -140,15 +143,28 @@ pub fn read_blob_limited(
         return Err(Error(libdunit::EINVAL));
     }
     let mapped = checked(libdunit::handle_map(handle.raw(), 0, len))?;
-    let mut bytes = Vec::with_capacity(len);
-    // Copy before decoding: the provider may retain a writable alias. Parsing
-    // and the durable clipboard always use this private, bounded snapshot.
-    for i in 0..len {
-        bytes.push(unsafe { core::ptr::read_volatile((mapped as *const u8).add(i)) });
-    }
+    let snapshot = unsafe { snapshot_blob(mapped as *const u8, len) };
     checked(libdunit::vm_unmap(mapped, (len + 4095) & !4095))?;
-    let (arg0, arg1, _) = decode_blob(&bytes).map_err(invalid)?;
+    let (arg0, arg1, body) = snapshot?;
     message.arg0 = arg0;
     message.arg1 = arg1;
-    Ok((message, bytes.split_off(BLOB_HEADER_LEN)))
+    Ok((message, body))
+}
+
+/// `mapped` must point to a live shared mapping with at least `len` readable bytes.
+unsafe fn snapshot_blob(mapped: *const u8, len: usize) -> NativeResult<(u32, u32, Vec<u8>)> {
+    if len <= BLOB_HEADER_LEN {
+        return Err(Error(libdunit::EINVAL));
+    }
+    // The provider may retain a writable alias. Read each byte into private
+    // storage so framing and payload parsing use only the snapshot.
+    let mut header = [0; BLOB_HEADER_LEN];
+    for (offset, byte) in header.iter_mut().enumerate() {
+        *byte = core::ptr::read_volatile(mapped.add(offset));
+    }
+    let (arg0, arg1) = decode_blob_header(&header, len).map_err(invalid)?;
+    let body = (BLOB_HEADER_LEN..len)
+        .map(|offset| core::ptr::read_volatile(mapped.add(offset)))
+        .collect();
+    Ok((arg0, arg1, body))
 }
