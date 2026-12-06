@@ -82,7 +82,6 @@ On 6 December 2026, `DunitOS-DWM-X390-Music.iso` loaded its live archive in
 Ventoy's default mode under QEMU/OVMF, reached the stock DWM desktop and
 played the 7.52-second demo through emulated Intel HDA. The copied image
 SHA-256 was `638216d0b50376478a08a784b4aa3fceab944f5face7e98d91453141b5029569`.
-Streaming on the physical X390 remains a separate test.
 
 On 6 December 2026, the X390 operator reached DWM from
 `DunitOS-DWM-X390-Born-2-Lose-Test.iso` and heard approximately one to three
@@ -92,8 +91,9 @@ The photo records the visible failure. The follow-up
 `DunitOS-DWM-X390-Born-2-Lose-HDA-Fix.iso` completed the full 183.205-second
 track in both channels after a Ventoy UEFI boot in QEMU. Its SHA-256 was
 `4ef7f67762ccbbaa6b482440ce07cec810c303655c43756d25405fd11bf5caad`.
-Retest continuous playback on the physical laptop and record the result
-separately.
+The same day, the operator reported uninterrupted MP3 playback with that
+image on the physical ThinkPad X390. The physical output connector and a
+serial capture were unavailable for this run.
 
 For emulation, run `python3 tools/test_audio_playback.py --uefi`. The test
 uses the shared QEMU harness and checks two 440 Hz stereo signals from the WAV
