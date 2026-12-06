@@ -157,6 +157,9 @@ pub enum VfsError {
     IoError,
     DirectoryNotEmpty,
     FileTooBig,
+    InvalidInput,
+    Busy,
+    WouldBlock,
 }
 
 impl fmt::Display for VfsError {
@@ -173,6 +176,9 @@ impl fmt::Display for VfsError {
             VfsError::IoError => write!(f, "I/O error"),
             VfsError::DirectoryNotEmpty => write!(f, "Directory not empty"),
             VfsError::FileTooBig => write!(f, "File too large"),
+            VfsError::InvalidInput => write!(f, "Invalid input"),
+            VfsError::Busy => write!(f, "Device busy"),
+            VfsError::WouldBlock => write!(f, "Operation would block"),
         }
     }
 }

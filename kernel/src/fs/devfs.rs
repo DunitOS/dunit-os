@@ -1,7 +1,8 @@
-//! Character devices mounted at `/dev` (`/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom`).
+//! Character devices mounted at `/dev`.
 use super::vfs::{
     DirEntry, FileHandle, FileStat, FileSystem, FileType, OpenFlags, Result, VfsError,
 };
+use crate::drivers::audio;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
@@ -12,6 +13,7 @@ enum DevNodeKind {
     Zero,
     Random,
     Urandom,
+    Audio,
 }
 
 impl DevNodeKind {
@@ -22,6 +24,7 @@ impl DevNodeKind {
             "zero" => Some(Self::Zero),
             "random" => Some(Self::Random),
             "urandom" => Some(Self::Urandom),
+            "audio" => Some(Self::Audio),
             _ => None,
         }
     }
@@ -29,7 +32,9 @@ impl DevNodeKind {
     fn file_type(self) -> FileType {
         match self {
             Self::Root => FileType::Directory,
-            Self::Null | Self::Zero | Self::Random | Self::Urandom => FileType::Device,
+            Self::Null | Self::Zero | Self::Random | Self::Urandom | Self::Audio => {
+                FileType::Device
+            }
         }
     }
 }
@@ -37,6 +42,21 @@ impl DevNodeKind {
 struct OpenDevHandle {
     kind: DevNodeKind,
     flags: OpenFlags,
+    output: Option<audio::Output>,
+}
+
+fn audio_error(error: audio::Error) -> VfsError {
+    match error {
+        audio::Error::Busy => VfsError::Busy,
+        audio::Error::WouldBlock => VfsError::WouldBlock,
+        audio::Error::InvalidPcm => VfsError::InvalidInput,
+        audio::Error::NoController | audio::Error::NoOutput => VfsError::NotFound,
+        audio::Error::Offline
+        | audio::Error::InvalidBar
+        | audio::Error::OutOfMemory
+        | audio::Error::Timeout(_)
+        | audio::Error::ControllerFault => VfsError::IoError,
+    }
 }
 
 /// Virtual character device filesystem providing POSIX standard `/dev` nodes.
@@ -55,8 +75,23 @@ impl DevFs {
 
     fn alloc_handle(&mut self, kind: DevNodeKind, flags: OpenFlags) -> Result<FileHandle> {
         let handle = self.next_handle;
+        let output = if kind == DevNodeKind::Audio {
+            if flags != OpenFlags::WRITE {
+                return Err(VfsError::InvalidInput);
+            }
+            Some(audio::Output::open().map_err(audio_error)?)
+        } else {
+            None
+        };
         self.next_handle = self.next_handle.checked_add(1).ok_or(VfsError::IoError)?;
-        self.handles.insert(handle, OpenDevHandle { kind, flags });
+        self.handles.insert(
+            handle,
+            OpenDevHandle {
+                kind,
+                flags,
+                output,
+            },
+        );
         Ok(handle)
     }
 
@@ -71,12 +106,13 @@ impl DevFs {
         self.alloc_handle(kind, flags)
     }
 
-    fn list_entries() -> [DirEntry; 4] {
+    fn list_entries() -> [DirEntry; 5] {
         [
             DirEntry::new("null", FileType::Device),
             DirEntry::new("zero", FileType::Device),
             DirEntry::new("random", FileType::Device),
             DirEntry::new("urandom", FileType::Device),
+            DirEntry::new("audio", FileType::Device),
         ]
     }
 }
@@ -93,7 +129,12 @@ impl FileSystem for DevFs {
         self.open_device_node(path, flags)
     }
 
-    fn cap_child(&mut self, parent: FileHandle, path: &str, flags: OpenFlags) -> Result<FileHandle> {
+    fn cap_child(
+        &mut self,
+        parent: FileHandle,
+        path: &str,
+        flags: OpenFlags,
+    ) -> Result<FileHandle> {
         if !super::file_cap::relative(path) {
             return Err(VfsError::InvalidPath);
         }
@@ -125,7 +166,10 @@ impl FileSystem for DevFs {
     }
 
     fn read(&mut self, handle: FileHandle, buf: &mut [u8]) -> Result<usize> {
-        let entry = self.handles.get(&handle).ok_or(VfsError::InvalidDescriptor)?;
+        let entry = self
+            .handles
+            .get(&handle)
+            .ok_or(VfsError::InvalidDescriptor)?;
         if !entry.flags.can_read() {
             return Err(VfsError::PermissionDenied);
         }
@@ -140,11 +184,15 @@ impl FileSystem for DevFs {
                 crate::entropy::fill_bytes(buf);
                 Ok(buf.len())
             }
+            DevNodeKind::Audio => Err(VfsError::PermissionDenied),
         }
     }
 
     fn write(&mut self, handle: FileHandle, buf: &[u8]) -> Result<usize> {
-        let entry = self.handles.get(&handle).ok_or(VfsError::InvalidDescriptor)?;
+        let entry = self
+            .handles
+            .get(&handle)
+            .ok_or(VfsError::InvalidDescriptor)?;
         if !entry.flags.can_write() {
             return Err(VfsError::PermissionDenied);
         }
@@ -158,7 +206,24 @@ impl FileSystem for DevFs {
                 }
                 Ok(buf.len())
             }
+            DevNodeKind::Audio => entry
+                .output
+                .as_ref()
+                .ok_or(VfsError::InvalidDescriptor)?
+                .write(buf)
+                .map_err(audio_error),
         }
+    }
+
+    fn fsync(&mut self, handle: FileHandle) -> Result<()> {
+        let entry = self
+            .handles
+            .get(&handle)
+            .ok_or(VfsError::InvalidDescriptor)?;
+        if let Some(output) = &entry.output {
+            output.drain().map_err(audio_error)?;
+        }
+        Ok(())
     }
 
     fn close(&mut self, handle: FileHandle) -> Result<()> {
@@ -208,6 +273,7 @@ impl FileSystem for DevFs {
     fn truncate(&mut self, path: &str) -> Result<()> {
         match DevNodeKind::from_relative(path) {
             Some(DevNodeKind::Root) => Err(VfsError::IsADirectory),
+            Some(DevNodeKind::Audio) => Err(VfsError::Unsupported),
             Some(_) => Ok(()),
             None => Err(VfsError::NotFound),
         }
@@ -222,15 +288,24 @@ impl FileSystem for DevFs {
     }
 
     fn seek(&mut self, handle: FileHandle, _offset: i64, _whence: u32) -> Result<u64> {
-        let entry = self.handles.get(&handle).ok_or(VfsError::InvalidDescriptor)?;
+        let entry = self
+            .handles
+            .get(&handle)
+            .ok_or(VfsError::InvalidDescriptor)?;
         if entry.kind == DevNodeKind::Root {
             return Err(VfsError::IsADirectory);
+        }
+        if entry.kind == DevNodeKind::Audio {
+            return Err(VfsError::Unsupported);
         }
         Ok(0)
     }
 
     fn stat_handle(&mut self, handle: FileHandle) -> Result<FileStat> {
-        let entry = self.handles.get(&handle).ok_or(VfsError::InvalidDescriptor)?;
+        let entry = self
+            .handles
+            .get(&handle)
+            .ok_or(VfsError::InvalidDescriptor)?;
         Ok(FileStat {
             file_type: entry.kind.file_type(),
             size: 0,

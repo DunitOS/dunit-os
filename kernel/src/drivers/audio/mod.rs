@@ -5,6 +5,9 @@
 
 mod codec;
 mod controller;
+mod stream;
+
+pub(crate) use stream::{service, Output};
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -20,6 +23,7 @@ static OFFLINE: AtomicBool = AtomicBool::new(false);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Busy,
+    WouldBlock,
     Offline,
     NoController,
     InvalidBar,
@@ -39,6 +43,18 @@ pub struct Playback {
 }
 
 struct Claim;
+
+impl Claim {
+    fn acquire() -> Result<Self, Error> {
+        BUSY.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .map_err(|_| Error::Busy)?;
+        let claim = Self;
+        if OFFLINE.load(Ordering::Relaxed) {
+            return Err(Error::Offline);
+        }
+        Ok(claim)
+    }
+}
 
 impl Drop for Claim {
     fn drop(&mut self) {
@@ -63,13 +79,11 @@ pub fn play(samples: &[i16]) -> Result<Playback, Error> {
     if samples.is_empty() || samples.len() > MAX_SAMPLES || samples.len() % CHANNELS != 0 {
         return Err(Error::InvalidPcm);
     }
-    BUSY.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .map_err(|_| Error::Busy)?;
-    let _claim = Claim;
-    if OFFLINE.load(Ordering::Relaxed) {
-        return Err(Error::Offline);
-    }
+    let _claim = Claim::acquire()?;
+    select(|device| controller::Controller::play(device, samples))
+}
 
+fn select<T>(mut open: impl FnMut(PciDevice) -> Result<T, Error>) -> Result<T, Error> {
     let snapshot = pci::snapshot();
     let mut last = Error::NoController;
     // Prefer the platform controller over discrete GPU HDMI controllers.
@@ -80,7 +94,7 @@ pub fn play(samples: &[i16]) -> Result<Playback, Error> {
             .flatten()
             .filter(|dev| is_hda(*dev) && ((dev.bus == 0) == platform))
         {
-            let result = controller::Controller::play(device, samples);
+            let result = open(device);
             if OFFLINE.load(Ordering::Relaxed) {
                 return Err(Error::Offline);
             }

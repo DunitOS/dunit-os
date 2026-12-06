@@ -1855,6 +1855,9 @@ fn vfs_error_to_errno(error: crate::fs::vfs::VfsError) -> i64 {
         crate::fs::vfs::VfsError::InvalidPath => EINVAL,
         crate::fs::vfs::VfsError::Unsupported => EOPNOTSUPP,
         crate::fs::vfs::VfsError::IoError => EIO,
+        crate::fs::vfs::VfsError::InvalidInput => EINVAL,
+        crate::fs::vfs::VfsError::Busy => EBUSY,
+        crate::fs::vfs::VfsError::WouldBlock => EAGAIN,
     }
 }
 

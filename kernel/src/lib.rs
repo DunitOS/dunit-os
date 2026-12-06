@@ -258,6 +258,9 @@ fn terminal_exec(console: &mut terminal::Console, cwd: &str, command_line: &str)
                 fs::vfs::VfsError::IoError => "I/O error",
                 fs::vfs::VfsError::DirectoryNotEmpty => "Directory not empty",
                 fs::vfs::VfsError::FileTooBig => "file too large",
+                fs::vfs::VfsError::InvalidInput => "invalid input",
+                fs::vfs::VfsError::Busy => "device busy",
+                fs::vfs::VfsError::WouldBlock => "operation would block",
             });
             console.write_str("\n");
         }

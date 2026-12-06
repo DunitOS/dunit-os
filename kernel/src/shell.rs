@@ -215,6 +215,9 @@ fn vfs_error_str(error: VfsError) -> &'static str {
         VfsError::IoError => "I/O error",
         VfsError::DirectoryNotEmpty => "Directory not empty",
         VfsError::FileTooBig => "file too large",
+        VfsError::InvalidInput => "invalid input",
+        VfsError::Busy => "device busy",
+        VfsError::WouldBlock => "operation would block",
     }
 }
 

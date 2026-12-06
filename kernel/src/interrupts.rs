@@ -20,6 +20,7 @@ pub(crate) fn service_deferred() {
     let work = DEFERRED.swap(0, Ordering::AcqRel);
     if work & TICK_WORK != 0 {
         crate::drivers::usb::xhci::poll();
+        crate::drivers::audio::service();
         crate::process::wake_expired_waiters();
     }
     if work & NETWORK_WORK != 0 {

@@ -38,6 +38,7 @@ const STREAM_ERRORS: u8 = (1 << 3) | (1 << 4);
 const STREAM_TAG: u8 = 1;
 const STREAM_FORMAT: u16 = 0x0011; // 48 kHz, 16-bit, two channels.
 const STREAM_STATUS: usize = 3;
+const STREAM_POSITION: usize = 4;
 const STREAM_LENGTH: usize = 8;
 const STREAM_LAST_VALID: usize = 0x0c;
 const STREAM_FMT: usize = 0x12;
@@ -103,10 +104,38 @@ pub(super) struct Controller {
     rirb_entries: u16,
     corb_write: u16,
     rirb_read: u16,
+    output_stream: usize,
+    address_limit: usize,
 }
 
 impl Controller {
     pub(super) fn play(device: PciDevice, samples: &[i16]) -> Result<Playback, Error> {
+        let (mut controller, mut playback) = Self::prepare(device)?;
+        let sample_bytes = core::mem::size_of_val(samples);
+        let padded = sample_bytes.next_multiple_of(128);
+        let descriptors = [padded, SILENCE_BYTES, SILENCE_BYTES];
+        controller.configure_stream(&descriptors, Some(1))?;
+        // The final silent descriptor allows time to stop before the engine
+        // wraps. The completion fence follows the first silent descriptor.
+        controller.copy_pcm(0, unsafe {
+            core::slice::from_raw_parts(samples.as_ptr().cast::<u8>(), sample_bytes)
+        });
+        controller.start_stream()?;
+        playback.frames = samples.len() / CHANNELS;
+        let timeout = (playback.frames as u64 * 1000).div_ceil(RATE as u64) + 1000;
+        let completed = wait(timeout, "playback", || {
+            controller.status() & (STREAM_COMPLETED | STREAM_ERRORS) != 0
+        });
+        let status = controller.status();
+        controller.stop_stream()?;
+        completed?;
+        if status & STREAM_ERRORS != 0 {
+            return Err(Error::ControllerFault);
+        }
+        Ok(playback)
+    }
+
+    pub(super) fn prepare(device: PciDevice) -> Result<(Self, Playback), Error> {
         let mut controller = Self::open(device)?;
         let state = controller.reset()?;
         let gcap = controller.read16(0);
@@ -114,36 +143,25 @@ impl Controller {
         if (gcap >> 12) == 0 || state == 0 {
             return Err(Error::NoOutput);
         }
-        let address_limit = if gcap & 1 == 0 {
+        controller.address_limit = if gcap & 1 == 0 {
             1usize << 32
         } else {
             usize::MAX
         };
-        controller.control = Some(DmaRegion::new(PAGE_SIZE, address_limit)?);
+        controller.output_stream = STREAM_BASE + STREAM_STRIDE * inputs;
+        controller.control = Some(DmaRegion::new(PAGE_SIZE, controller.address_limit)?);
         controller.start_rings()?;
         let route = codec::find_route(&mut controller, state)?;
         route.configure(&mut controller, STREAM_TAG, STREAM_FORMAT)?;
 
-        let stream = STREAM_BASE + STREAM_STRIDE * inputs;
-        controller.start_stream(stream, samples, address_limit)?;
-        let frames = samples.len() / CHANNELS;
-        let timeout = (frames as u64 * 1000).div_ceil(RATE as u64) + 1000;
-        let completed = wait(timeout, "playback", || {
-            controller.read8(stream + STREAM_STATUS) & (STREAM_COMPLETED | STREAM_ERRORS) != 0
-        });
-        let status = controller.read8(stream + STREAM_STATUS);
-        controller.stop_stream()?;
-        completed?;
-        if status & STREAM_ERRORS != 0 {
-            return Err(Error::ControllerFault);
-        }
-        Ok(Playback {
+        let playback = Playback {
             device,
             codec_id: route.codec_id,
             pin: route.pin(),
             converter: route.converter(),
-            frames,
-        })
+            frames: 0,
+        };
+        Ok((controller, playback))
     }
 
     fn open(device: PciDevice) -> Result<Self, Error> {
@@ -173,6 +191,8 @@ impl Controller {
             rirb_entries: 0,
             corb_write: 0,
             rirb_read: 0,
+            output_stream: 0,
+            address_limit: 0,
         })
     }
 
@@ -297,31 +317,26 @@ impl Controller {
         }
     }
 
-    fn start_stream(&mut self, stream: usize, samples: &[i16], limit: usize) -> Result<(), Error> {
-        let sample_bytes = core::mem::size_of_val(samples);
-        let padded = sample_bytes.next_multiple_of(128);
-        let length = padded + 2 * SILENCE_BYTES;
-        let pcm = DmaRegion::new(length, limit)?;
-        unsafe {
-            core::ptr::copy_nonoverlapping(samples.as_ptr().cast::<u8>(), pcm.ptr(0), sample_bytes);
-        }
+    pub(super) fn configure_stream(
+        &mut self,
+        lengths: &[usize],
+        completion: Option<usize>,
+    ) -> Result<(), Error> {
+        let length = lengths.iter().sum::<usize>();
+        let pcm = DmaRegion::new(length, self.address_limit)?;
         let control = self.control.as_ref().ok_or(Error::ControllerFault)?;
-        // Completion occurs after a silent period. The final silent descriptor
-        // gives the poller time to stop before the DMA engine wraps to samples.
-        let descriptors = [
-            (0, padded, 0),
-            (padded, SILENCE_BYTES, 1),
-            (padded + SILENCE_BYTES, SILENCE_BYTES, 0),
-        ];
-        for (index, (offset, size, completion)) in descriptors.into_iter().enumerate() {
+        let mut offset = 0;
+        for (index, &size) in lengths.iter().enumerate() {
             let address = pcm.bus_address(offset);
             let entry = BDL_OFFSET + index * 16;
             control.write(entry, address as u32);
             control.write(entry + 4, (address >> 32) as u32);
             control.write(entry + 8, size as u32);
-            control.write(entry + 12, completion);
+            control.write(entry + 12, u32::from(completion == Some(index)));
+            offset += size;
         }
 
+        let stream = self.output_stream;
         self.write8(stream, 0);
         wait(100, "stream idle", || self.read8(stream) & STREAM_RUN == 0)?;
         self.write8(stream, STREAM_RESET);
@@ -335,17 +350,49 @@ impl Controller {
         self.write8(stream + STREAM_STATUS, STREAM_COMPLETED | STREAM_ERRORS);
         self.write8(stream + 2, STREAM_TAG << 4);
         self.write32(stream + STREAM_LENGTH, length as u32);
-        self.write16(stream + STREAM_LAST_VALID, descriptors.len() as u16 - 1);
+        self.write16(stream + STREAM_LAST_VALID, lengths.len() as u16 - 1);
         self.write16(stream + STREAM_FMT, STREAM_FORMAT);
         self.write_address(stream + STREAM_BDL_BASE, control.bus_address(BDL_OFFSET));
         self.stream = Some(stream);
         self.pcm = Some(pcm);
+        Ok(())
+    }
+
+    pub(super) fn copy_pcm(&self, offset: usize, data: &[u8]) {
+        let pcm = self.pcm.as_ref().expect("configured PCM buffer");
+        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), pcm.ptr(offset), data.len()) };
+        fence(Ordering::SeqCst);
+    }
+
+    pub(super) fn clear_pcm(&self, offset: usize, count: usize) {
+        let pcm = self.pcm.as_ref().expect("configured PCM buffer");
+        unsafe { core::ptr::write_bytes(pcm.ptr(offset), 0, count) };
+        fence(Ordering::SeqCst);
+    }
+
+    pub(super) fn position(&self) -> Result<usize, Error> {
+        if self.status() & STREAM_ERRORS != 0 {
+            return Err(Error::ControllerFault);
+        }
+        Ok(self.read32(self.output_stream + STREAM_POSITION) as usize)
+    }
+
+    fn status(&self) -> u8 {
+        self.read8(self.output_stream + STREAM_STATUS)
+    }
+
+    pub(super) fn start_stream(&self) -> Result<(), Error> {
+        let stream = self.output_stream;
         fence(Ordering::SeqCst);
         self.write8(stream, STREAM_RUN);
         wait(100, "stream start", || self.read8(stream) & STREAM_RUN != 0)
     }
 
-    fn stop_stream(&mut self) -> Result<(), Error> {
+    pub(super) fn request_stop(&self) {
+        self.write8(self.output_stream, 0);
+    }
+
+    pub(super) fn stop_stream(&mut self) -> Result<(), Error> {
         if let Some(stream) = self.stream {
             self.write8(stream, 0);
             wait(100, "stream stop", || self.read8(stream) & STREAM_RUN == 0)?;
