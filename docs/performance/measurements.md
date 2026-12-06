@@ -185,3 +185,48 @@ replies and event handling; stderr is retained per workdir. The pipe transport
 supports hosts that disallow socket creation without introducing another runner.
 Raw images/logs/screenshots stay in build artifacts; committed JSON receipts
 remain the durable measurement record.
+
+## DWM cadence on KVM
+
+The 6 December 2026 UTC reference uses the DWM release composition, 1920×1080
+Bochs scanout, a 16 ms configured frame interval and the standard blur and
+animation settings. A Ryzen 5 5500 ran four KVM vCPUs with QEMU 11.1.4, 512 MiB
+and host affinity 0–5. Guest HPET reported 10 ns resolution and PIT events at
+100 Hz. Each of the five reference boots starts with a startup profile and a
+settled idle window of 128 iterations. The script then launches Calculator,
+Files and Terminal and drives a fixed 816-step horizontal drag with all three
+visible. Calculator moves by 288 pixels. A keypad patch must match at the new
+position and be absent at the old one. The first report can retain one input
+loss flag from startup. Subsequent reports require zero loss.
+
+```sh
+taskset -c 0-5 python3 tools/dwm_cadence.py --output build/performance/dwm-cadence
+```
+
+The first boot builds a DWM image with performance diagnostics enabled and
+validates the live and installer profiles. Subsequent boots reuse the same
+bytes. Supply `--iso` with that image to repeat the scene. Each run retains
+metadata, serial, screenshots and histograms. During the drag, reports with
+128 iterations, at least 128 pointer records and at least 64 adjacent frame
+gaps supply the active frame sample. The host input injection duration is
+recorded separately. The idle window published 6 out of 128 iterations in
+every boot. [Runner](../../tools/dwm_cadence.py) · [Raw measurements](op0-desktop-kvm-2026-12-06.json)
+
+| Series | Work p95 per boot (ms) | Publication gap p95 per boot (ms) | Median share of work over 16 ms |
+| --- | --- | --- | ---: |
+| Reference renderer | 17, 17, 17, 17, 17 | 29, 29, 29, 18, 29 | 87.2% |
+| Vertical blur loop experiment | 17, 17, 17, 17, 17 | 35, 34, 35, 35, 34 | 73.4% |
+
+Percentiles use nearest rank over the histogram buckets and report the whole
+millisecond upper bound. Reference composition averaged approximately 15 ms
+per published frame in the active windows. Full-screen redraws dominated the
+drag. The experimental blur loop fused each output with the corresponding
+rolling sum update. Both series had identical pixels over a 660×320 region
+covering the client stack before and after the drag. Publication tails grew
+consistently in the experiment, so the reference renderer was retained.
+
+WaitSet parking rounds timeouts to 100 Hz ticks. A small change in compositor
+work near the 16 ms deadline can change whether a frame waits for a timer
+tick. The active-window counts and these timings apply to the tested guest.
+Physical scanout, paired profiling overhead, and several clients publishing
+simultaneously remain unmeasured in this scene. [WaitSet timer conversion](../../kernel/src/process/parking.rs)

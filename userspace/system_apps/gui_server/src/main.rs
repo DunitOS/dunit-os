@@ -439,7 +439,6 @@ fn run_desktop_session(
         let frame_start=frame_runtime::monotonic_ns().unwrap_or_else(|error|{
             libdunit::println(&alloc::format!("gui_server: FAIL frame clock {}",error));libdunit::exit(1)
         });
-        let perf_work = performance.stamp();
         performance.queues();
         let animation_clock = animation_time_ms();
         let animation_now = animation_clock.unwrap_or(previous_animation_time);
@@ -1453,7 +1452,7 @@ fn run_desktop_session(
             bw, bh, damage_blocked || sw_cursor, overlay_open,
             &wins, &z, current_ws, clients, &effects,
             animation_now, &theme, &fx, damage_duration,
-            &mut damage_cache,
+            &mut damage_cache, &mut performance,
         );
         let shared_back_handle = scanout.shared_back_handle();
         let composition = if direct {
@@ -1562,7 +1561,7 @@ fn run_desktop_session(
         }}
         performance.finish(performance::Stage::FrameDone,perf_done);
         previous_animation_time = animation_now;
-        performance.finish(performance::Stage::Work,perf_work);
+        performance.finish_work(frame_start, render.frame_interval_ms);
         transfers.input(keyboard_lifecycle.current(),pressed_win.filter(|i|wins[*i].alive&&pointer.state.left()).map(|i|wins[i].pid));
         transfers.flush();
         let deadline=frame_pacing::FrameDeadline::new(frame_start,render.frame_interval_ms);
@@ -1578,7 +1577,7 @@ fn run_desktop_session(
         ticks += 1;
         // Report the average whole loop period (work plus deadline wait), not
         // pure compositing cost. The PIT-backed clock has 10 ms resolution.
-        // Optional PERF-SERVER diagnostics separate coarse elapsed stages.
+        // Optional PERF-SERVER diagnostics separate elapsed stages.
         if ticks == 20 {
             let mut st = libdunit::SystemStats::default();
             if libdunit::get_system_stats(&mut st) >= 0 {

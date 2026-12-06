@@ -114,8 +114,9 @@ throughput separately.
   fixed-work workloads. Validate the image, markers, platform and CPU topology
   across boots and retain each run with between-boot dispersion.
   [Reproduction](docs/performance/measurements.md#reproduction)
-- [ ] Specify idle/startup and multi-client scenes and freeze their input,
-  scene settings, load, display backend and assertions for OP9.
+- [x] Freeze cold startup, settled idle and a three-window drag at 1080p for
+  OP9. Record the fixed input, display backend and exact visible movement.
+  [DWM cadence reference](docs/performance/measurements.md#dwm-cadence-on-kvm)
 - [ ] Reuse `tools/performance_baseline.py` and the existing workload wrappers
   for one reference run that produces the OP9 evidence. Pin the KVM runner,
   image/profile, CPU topology and affinity. Repeat on the same runner to
@@ -469,7 +470,7 @@ candidate must share guest work and correctness assertions.
 | --- | --- | --- |
 | Dispatch and CPU scaling | [OP4 dispatch suite](docs/performance/smp.md#op4-verification) | Checked fixed work with enough runnable workers for each tested topology, worker overlap, `S(N)`, migration, and separate independent-job throughput. The two-worker OP4 fixture remains a correctness check. |
 | Boot, idle and deadlines | [OP5 idle checks](docs/performance/scheduler-profile.md#idle-and-deadline-checks) and OP2 clock checks | Cold boot readiness, idle CPU time and timer count, ordered deadline/remote-wake delivery and wake tails under load. |
-| Idle and loaded desktop | [OP5 loaded GUI](docs/performance/scheduler-profile.md#loaded-gui-acceptance) and [OP6 input pipeline](docs/performance/op6.md) | 1080p and a heavier supported mode, single and multiple active clients, per-event publication/frame tails, missed deadlines, queue loss and exact app state. |
+| Idle and loaded desktop | [DWM cadence reference](docs/performance/measurements.md#dwm-cadence-on-kvm), [OP5 loaded GUI](docs/performance/scheduler-profile.md#loaded-gui-acceptance) and [OP6 input pipeline](docs/performance/op6.md) | 1080p and a heavier supported mode, single and multiple active clients, per-event publication/frame tails, missed deadlines, queue loss and exact app state. |
 | Raster and display | [OP7 fixed raster scene](docs/performance/op7.md#fixed-game-and-native-raster-workers) and `tools/gpu_scanout_markers.json` | Pixel parity, worker and frame retirement, simulation/raster/publication split, and separate software and VirtIO-GPU 2D results. Retain the software path when evaluating the faster backend. |
 | Memory, filesystem and IPC | [OP8 benchmark recipes](docs/performance/op8.md) | RSS/pressure, `fsync` plus reboot readback, cross-client checksum and no leaked mappings or descriptors. Record lock and IRQ-off hotspots from the loaded runs. |
 

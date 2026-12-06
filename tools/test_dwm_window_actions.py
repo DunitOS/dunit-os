@@ -79,6 +79,9 @@ def actions(folder, scene="windows"):
         shot("quicksettings-dismissed")
 
     wait("gui_server: desktop ready")
+    if scene == "cadence":
+        # Leave a complete settled-boot window before injecting input.
+        wait("[PERF-CADENCE] seq=1 frames=")
     if scene == "quicksettings":
         quicksettings()
         return steps
@@ -88,6 +91,20 @@ def actions(folder, scene="windows"):
         click(x, 1034)
         wait(f"[GUI-PRESENT] app={app}")
     wait("gui_calc: surface presented OK")
+    if scene == "cadence":
+        click(102, 110)
+        click(220, 43)
+        shot("before-drag")
+        button(True)
+        steps.append({"measure_start": "window-drag"})
+        for sweep in range(17):
+            steps.append({"relative_motion": {
+                "x": 6 if sweep % 2 == 0 else -6, "repeat": 48, "interval": 0.01,
+            }})
+        steps.append({"measure_end": "window-drag"})
+        button(False)
+        shot("after-drag")
+        return steps
     shot("launched")
     if scene == "lifecycle":
         click(135, 43)

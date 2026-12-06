@@ -20,6 +20,7 @@ for source in tools/test_memory_host.rs tools/test_storage_host.rs tools/test_wi
     userspace/system_apps/gui_server/src/damage_plan.rs \
     userspace/system_apps/gui_server/src/cursor.rs \
     userspace/system_apps/gui_server/src/frame_pacing.rs \
+    userspace/system_apps/gui_server/src/performance.rs \
     userspace/system_apps/gui_server/src/input_lifecycle.rs \
     userspace/system_apps/gui_server/src/window_effects_tests.rs \
     userspace/system_apps/gui_server/src/animation.rs

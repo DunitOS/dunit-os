@@ -1,9 +1,59 @@
 //! Opt-in aggregate diagnostics, never a per-event serial trace.
-//! Guest time is PIT-derived (10ms currently): interval sums are useful, but a
-//! short syscall with IF masked can report zero. Host input-to-result timing
-//! must accompany these counters; stage clocks are not hardware timestamps.
+//! Guest timings use the monotonic clock, which has a PIT fallback. Successful
+//! display calls measure guest publication, before physical scanout.
 const REPORT_FRAMES: u64 = 128;
 const STAGES: usize = 7;
+const NS_PER_MS: u64 = 1_000_000;
+const TIMING_BINS: usize = 65;
+
+struct Histogram {
+    bins: [u16; TIMING_BINS],
+    max_ns: u64,
+}
+
+impl Default for Histogram {
+    fn default() -> Self {
+        Self { bins: [0; TIMING_BINS], max_ns: 0 }
+    }
+}
+
+impl Histogram {
+    fn record(&mut self, ns: u64) {
+        let bucket = ns.div_ceil(NS_PER_MS).min((TIMING_BINS - 1) as u64) as usize;
+        self.bins[bucket] += 1;
+        self.max_ns = self.max_ns.max(ns);
+    }
+}
+
+#[derive(Default)]
+struct Cadence {
+    work: Histogram,
+    gaps: Histogram,
+    work_late: u64,
+    gaps_over_two_periods: u64,
+    presented: u64,
+    current: Option<u64>,
+    previous: Option<u64>,
+}
+
+impl Cadence {
+    fn frame(&mut self, work_ns: Option<u64>, budget_ns: u64) {
+        if let Some(ns) = work_ns {
+            self.work.record(ns);
+            self.work_late += u64::from(ns > budget_ns);
+        }
+        let current = self.current.take();
+        if let Some(ns) = current {
+            self.presented += 1;
+            if let Some(gap) = self.previous.and_then(|last| ns.checked_sub(last)) {
+                self.gaps.record(gap);
+                self.gaps_over_two_periods += u64::from(gap > 2 * budget_ns);
+            }
+        }
+        self.previous = current;
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Stage {
     Work,
@@ -17,6 +67,7 @@ pub enum Stage {
 #[derive(Default)]
 struct Sample {
     frames: u64,
+    cadence: Cadence,
     elapsed: [u64; STAGES],
     max_work: u64,
     max_sleep: u64,
@@ -144,21 +195,7 @@ impl Profiler {
 impl Profiler {
     /// Disabled instrumentation performs no clock syscall.
     pub fn stamp(&self) -> Option<u64> {
-        if !self.enabled {
-            return None;
-        }
-        let mut time = [0u64; 2];
-        if libdunit::syscall2(
-            libdunit::SYSCALL_CLOCK_GET_TIME,
-            1,
-            time.as_mut_ptr() as usize,
-        ) < 0
-        {
-            return None;
-        }
-        time[0]
-            .checked_mul(1000)
-            .and_then(|ms| ms.checked_add(time[1] / 1_000_000))
+        self.enabled.then(crate::frame_runtime::monotonic_ns).and_then(Result::ok)
     }
     pub fn finish(&mut self, stage: Stage, start: Option<u64>) {
         if self.enabled {
@@ -178,10 +215,22 @@ impl Profiler {
         let present = self.sample.elapsed[Stage::Present as usize].saturating_sub(mark.1);
         self.sample.elapsed[Stage::Compose as usize] -= total.min(present);
     }
-    pub fn present(&mut self, start: Option<u64>, pixels: u64) {
+    pub fn finish_work(&mut self, start: u64, interval_ms: u32) {
         if self.enabled {
-            self.finish(Stage::Present, start);
+            let end = self.stamp();
+            self.record(Stage::Work, Some(start), end);
+            self.sample.cadence.frame(end.and_then(|ns| ns.checked_sub(start)),
+                                      u64::from(interval_ms) * NS_PER_MS);
+        }
+    }
+    pub fn present(&mut self, start: Option<u64>, pixels: u64, succeeded: bool) {
+        if self.enabled {
+            let end = self.stamp();
+            self.record(Stage::Present, start, end);
             self.presentation(pixels);
+            if succeeded {
+                self.sample.cadence.current = end;
+            }
         }
     }
     /// Snapshots are global IPC backlog, sampled at frame boundaries, not an
@@ -203,9 +252,19 @@ impl Profiler {
     }
     fn emit(&mut self) {
         let s = &self.sample;
+        let ms = |stage: Stage| s.elapsed[stage as usize] / NS_PER_MS;
         libdunit::println(&alloc::format!(
             "[PERF-SERVER] seq={} frames={} work_ms={} pump_ms={} input_ms={} compose_ms={} present_ms={} done_ms={} sleep_ms={} max_work_ms={} max_sleep_ms={} pointer={} wheel={} lost={} keys={} ipc_rx={} ipc_qmax={} ready_max={} full={} partial={} blocked={} present_calls={} present_pixels={} clock_failures={} commit_wakes={} partial_present_frames={} partial_texture_pixels={}",
-            self.sequence,s.frames,s.elapsed[Stage::Work as usize],s.elapsed[Stage::Pump as usize],s.elapsed[Stage::Input as usize],s.elapsed[Stage::Compose as usize],s.elapsed[Stage::Present as usize],s.elapsed[Stage::FrameDone as usize],s.elapsed[Stage::Sleep as usize],s.max_work,s.max_sleep,s.pointer,s.wheel,s.lost,s.keys,s.ipc_rx,s.ipc_qmax,s.ready_max,s.full,s.partial,s.blocked,s.present_calls,s.present_pixels,s.clock_failures,s.commit_wakes,s.partial_present_frames,s.partial_texture_pixels));
+            self.sequence,s.frames,ms(Stage::Work),ms(Stage::Pump),ms(Stage::Input),ms(Stage::Compose),ms(Stage::Present),ms(Stage::FrameDone),ms(Stage::Sleep),s.max_work/NS_PER_MS,s.max_sleep/NS_PER_MS,s.pointer,s.wheel,s.lost,s.keys,s.ipc_rx,s.ipc_qmax,s.ready_max,s.full,s.partial,s.blocked,s.present_calls,s.present_pixels,s.clock_failures,s.commit_wakes,s.partial_present_frames,s.partial_texture_pixels));
+        let c = &s.cadence;
+        let mut line = alloc::format!(
+            "[PERF-CADENCE] seq={} frames={} presented={} work_late={} gaps_over_two_periods={} work_max_ns={} gap_max_ns={} work_bins=",
+            self.sequence, s.frames, c.presented, c.work_late, c.gaps_over_two_periods,
+            c.work.max_ns, c.gaps.max_ns);
+        append_bins(&mut line, &c.work.bins);
+        line.push_str(" gap_bins=");
+        append_bins(&mut line, &c.gaps.bins);
+        libdunit::println(&line);
         self.reset();
     }
     pub fn flush(&mut self) {
@@ -214,6 +273,18 @@ impl Profiler {
         }
     }
 }
+
+#[cfg(not(test))]
+fn append_bins(line: &mut alloc::string::String, bins: &[u16; TIMING_BINS]) {
+    use core::fmt::Write;
+    for (index, count) in bins.iter().enumerate() {
+        if index != 0 {
+            line.push(',');
+        }
+        let _ = write!(line, "{count}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,5 +376,25 @@ mod tests {
         assert_eq!(p.sample.elapsed[Stage::Pump as usize], 10);
         p.record(Stage::Compose, Some(20), Some(20));
         p.record(Stage::FrameDone, Some(20), Some(20));
+    }
+
+    #[test]
+    fn cadence_counts_only_consecutive_publications_in_the_same_window() {
+        let mut p = Profiler::new(true);
+        let budget = 16 * NS_PER_MS;
+        for (work, presented) in [(2, Some(2)), (3, Some(23)), (1, None), (40, Some(140)),
+                                  (4, Some(177)), (80, Some(257))] {
+            p.sample.cadence.current = presented.map(|ms| ms * NS_PER_MS);
+            p.sample.cadence.frame(Some(work * NS_PER_MS), budget);
+        }
+        let c = &p.sample.cadence;
+        assert_eq!((c.presented, c.work_late, c.gaps_over_two_periods), (5, 2, 2));
+        assert_eq!((c.gaps.bins[21], c.gaps.bins[37], c.gaps.bins[64]), (1, 1, 1));
+        assert_eq!(c.gaps.bins.iter().sum::<u16>(), 3);
+        assert_eq!(c.gaps.max_ns, 80 * NS_PER_MS);
+        p.reset();
+        p.sample.cadence.current = Some(300 * NS_PER_MS);
+        p.sample.cadence.frame(Some(NS_PER_MS), budget);
+        assert_eq!(p.sample.cadence.gaps.bins.iter().sum::<u16>(), 0);
     }
 }

@@ -1363,7 +1363,7 @@ pub(super) fn paint(c: Context<'_>) {
         let bytes = unsafe { core::slice::from_raw_parts(back.as_ptr() as *const u8, back.len() * 4) };
         libdunit::fb_present(bytes, fb.width, fb.height, 0, 0)
     };
-    performance.present(perf_present, (fb.width as u64) * (fb.height as u64));
+    performance.present(perf_present, (fb.width as u64) * (fb.height as u64), present_result == 0);
     if present_result != 0 {
         libdunit::println("gui_server: FAIL framebuffer present");
         libdunit::exit(1);

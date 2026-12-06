@@ -144,6 +144,7 @@ impl Scanout {
         effects: &crate::Effects,
         duration: u32,
         damage_cache: &mut crate::damage_runtime::Cache,
+        performance: &mut crate::performance::Profiler,
     ) -> bool {
         if !self.hw_present_active || blocked || overlay_open {
             self.exit_direct(damage_cache);
@@ -215,7 +216,17 @@ impl Scanout {
             }
         }
         let slice = if rcount > 0 { &rects[..rcount] } else { &[] };
-        if libdunit::display_present_shared(handle, bw as u32, bh as u32, slice, None) == 0 {
+        let start = performance.stamp();
+        let result = libdunit::display_present_shared(handle, bw as u32, bh as u32, slice, None);
+        if performance.collecting() {
+            let pixels = if slice.is_empty() {
+                bw as u64 * bh as u64
+            } else {
+                slice.iter().map(|rect| u64::from(rect[2]) * u64::from(rect[3])).sum()
+            };
+            performance.present(start, pixels, result == 0);
+        }
+        if result == 0 {
             self.direct_active = true;
             self.direct_last = Some(key);
             if !self.direct_logged {

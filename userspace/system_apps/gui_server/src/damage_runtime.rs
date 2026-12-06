@@ -110,7 +110,7 @@ fn present_rect(
         let perf_present = performance.stamp();
         let rect = [[r.x as u32, r.y as u32, r.w, r.h]];
         let res = libdunit::display_present_shared(handle, bw as u32, bh as u32, &rect, None);
-        performance.present(perf_present, (r.w as u64) * (r.h as u64));
+        performance.present(perf_present, (r.w as u64) * (r.h as u64), res == 0);
         if res == 0 {
             return true;
         }
@@ -126,7 +126,7 @@ fn present_rect(
     };
     let perf_present = performance.stamp();
     let res = libdunit::fb_present(bytes, r.w, r.h, r.x as u32, r.y as u32);
-    performance.present(perf_present, (r.w as u64) * (r.h as u64));
+    performance.present(perf_present, (r.w as u64) * (r.h as u64), res == 0);
     res == 0
 }
 

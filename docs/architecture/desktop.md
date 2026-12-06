@@ -427,8 +427,8 @@ Both paths remain editable. Lua never rewrites privileged configuration.
 
 ## Diagnostics
 
-`[diagnostics] performance=true` enables one PERF-SERVER aggregate per 128
-completed iterations plus a final partial window. Absent/false performs no
+`[diagnostics] performance=true` enables PERF-SERVER and PERF-CADENCE aggregates
+per 128 completed iterations plus a final partial window. Absent/false performs no
 diagnostic clock/stats syscalls or reports. Reload validates it atomically;
 Settings-only saves preserve the table. Reporting itself costs time outside
 measured stage sums.
@@ -440,6 +440,15 @@ work, so stages are not exclusive CPU time. Maximum intervals also report.
 Counters cover pointer/wheel/loss/key/client IPC records, full/partial/blocked
 frames and present attempts/pixels. Sampled ipc_qmax/ready_max come from iteration
 SystemStats, not exact per-client peaks or kernel pointer depth.
+
+PERF-CADENCE counts iterations that successfully publish at least one display
+update. It records a work histogram and intervals between the last successful
+display calls in adjacent presenting iterations. A quiet iteration or a new
+report window ends the interval series. The histograms round up to whole
+milliseconds, with bucket 64 covering durations over 63 ms. Exact maxima are
+reported in nanoseconds. Late work exceeds the configured frame interval and
+a long publication gap exceeds twice that interval. The counters measure
+guest publication across the display backends. [DWM cadence measurements](../performance/measurements.md#dwm-cadence-on-kvm)
 
 `[diagnostics] damage_trace=true` enables the per-frame partial damage trace
 for pixel accounting tests. It defaults to false and can be reloaded.
