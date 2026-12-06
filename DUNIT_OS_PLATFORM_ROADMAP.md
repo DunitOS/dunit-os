@@ -186,9 +186,9 @@ GPU qualification belongs to the [bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMA
   samples through shaping, font fallback, wrapping and selection. Verify
   deterministic glyph positions and that cursor movement and selection follow
   cluster boundaries. [SDK scope](DUNIT_OS_TECHNICAL_ROADMAP.md#images-release-and-remaining-engineering-work)
-- [ ] **Audio service.** Choose the first PCM transport in
-  [M8](DUNIT_OS_TECHNICAL_ROADMAP.md#other-platform-services-and-packages) and
-  scope the capabilities for a userspace mixer. Verify two bounded streams,
+- [ ] **Audio service.** Build on the
+  [exclusive PCM output](docs/architecture/audio.md#pcm-device) and scope the
+  capabilities for a userspace mixer. Verify two bounded streams,
   correct mixing with a recorded waveform, underrun recovery, denial without
   authority and cleanup after client or device failure.
 - [ ] **Rich clipboard and file dialogs.** Build a porting adapter over the SDK's

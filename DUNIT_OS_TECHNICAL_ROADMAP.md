@@ -770,7 +770,12 @@ malformed-traffic containment all work; only permitted config/state survives reb
 
 ### Other platform services and packages
 
-- [ ] Provide HDA discovery/DMA, userspace mixing and per-app streams/permissions.
+- [x] Discover Intel HDA codecs and play bounded PCM through DMA. Confirmed an
+  audible test tone on the ThinkPad X390 with Realtek ALC257.
+  [Hardware record](docs/architecture/bare-metal-io.md#intel-hda-playback)
+- [x] Stream one PCM output and play WAV, MP3, FLAC and Ogg Vorbis from DWM
+  Terminal. [Playback and verification](docs/architecture/audio.md)
+- [ ] Provide capture, userspace mixing and per-app stream permissions.
 - [x] Bind one directly attached xHCI boot keyboard at startup and verify
   input with i8042 disabled in QEMU. [USB keyboard contract](tools/usb_keyboard_markers.json)
 - [x] Select the keyboard and pointer interfaces on one directly attached HID

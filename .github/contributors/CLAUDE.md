@@ -40,8 +40,12 @@ interface policy, and a separate browser network service owns HTTP/TLS policy.
 `gui_server` composes in software and can use VirtIO-GPU 2D scanout in QEMU.
 The directly attached xHCI HID boot path covers keyboard and pointer.
 
+Intel HDA provides exclusive PCM playback through `/dev/audio`. The DWM
+`play` command decodes music files in userspace. Capture and mixing remain
+open. [Audio architecture](../../docs/architecture/audio.md)
+
 Disk-backed root, process-image exec/fork, C++ SDK, release ABI qualification,
-audio, broader USB and advanced power services remain open. Check the
+broader USB and advanced power services remain open. Check the
 [technical roadmap](../../DUNIT_OS_TECHNICAL_ROADMAP.md),
 [platform roadmap](../../DUNIT_OS_PLATFORM_ROADMAP.md),
 [performance roadmap](../../DUNIT_OS_PERFORMANCE_ROADMAP.md) and
@@ -205,6 +209,9 @@ After relevant checks pass, complete the authorized commit/push workflow:
 
 Do not publish unverified code or red tests. Do not attribute another developer's
 commits to yourself or the user or revert them without an explicit decision.
+For work on behalf of coreformdev, use `coreformdev` as both author and
+committer with the maintainer's designated email. Set the identity for the
+commit command.
 Exclude build products, logs, images, backups (`*.bak`, `*.orig`) and temporary
 files from commits.
 

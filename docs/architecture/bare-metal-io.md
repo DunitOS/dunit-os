@@ -71,6 +71,18 @@ The same diagnostic is available to a system-control shell in DWM Terminal.
 `audio play /absolute/file.pcm` plays up to two seconds of raw 48 kHz stereo
 signed 16-bit little-endian PCM. Start with the test tone when qualifying
 an unfamiliar codec.
+To qualify streaming on the X390, select the DWM image in Ventoy's default
+mode, open Terminal from the dock and run `play /assets/audio/demo.ogg`.
+Record whether the full melody is audible and whether the prompt returns.
+Repeat with headphones to qualify that output separately. The DWM streaming
+test in QEMU verifies the PCM captured from the emulated HDA controller.
+[Music playback](audio.md)
+
+On 6 December 2026, `DunitOS-DWM-X390-Music.iso` loaded its live archive in
+Ventoy's default mode under QEMU/OVMF, reached the stock DWM desktop and
+played the 7.52-second demo through emulated Intel HDA. The copied image
+SHA-256 was `638216d0b50376478a08a784b4aa3fceab944f5face7e98d91453141b5029569`.
+Streaming on the physical X390 remains a separate test.
 
 For emulation, run `python3 tools/test_audio_playback.py --uefi`. The test
 uses the shared QEMU harness and checks two 440 Hz stereo signals from the WAV

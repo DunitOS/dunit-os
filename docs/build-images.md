@@ -4,7 +4,7 @@ Every new release contains two ISO files:
 
 | Image | Boot mode | Included software |
 | --- | --- | --- |
-| `dunit_dwm.iso` | DWM desktop | GUI apps, Settings, desktop profiles, Lua, native C toolchain and base utilities |
+| `dunit_dwm.iso` | DWM desktop | GUI apps, Settings, desktop profiles, Lua, native C toolchain, music playback and base utilities |
 | `dunit_minimal.iso` | Terminal | `dsh`, `dufetch`, `calc`, `fsck_dunit` and the command search path |
 
 Both images use the same kernel, native ABI and DUNITRD1 archive format. Minimal
@@ -13,6 +13,7 @@ and compiler payloads. It does not remove kernel mechanisms or change the ABI.
 The DWM image includes the shared musl runtime at `/system/lib/libc.so` and
 `/system/lib/ld-musl-x86_64.so.1` for dynamic native C applications. Minimal
 ships the static base utilities without those runtime files.
+[Music playback](architecture/audio.md)
 
 Both retain the live installer and BIOS/UEFI boot support. Minimal uses a 64 MiB
 FAT32 installer payload instead of DWM's 128 MiB payload. The in-OS installer
