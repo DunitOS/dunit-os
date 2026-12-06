@@ -30,6 +30,7 @@
     "icons/**/*",
     "wallpapers/**/*",
     "images/logo.*",
+    "audio/**/*",
     "tcc/**/*",
     "legal/**/*"
   ],
@@ -45,7 +46,8 @@
     "netd"
   ],
   "c_apps": [
-    "dwm_lua"
+    "dwm_lua",
+    "play"
   ],
   "installer_esp_mib": 128
 }

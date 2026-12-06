@@ -204,6 +204,9 @@ ifneq ($(WITH_TOOLCHAIN),false)
 	fi
 	@if [ -f $(MUSL_DIR)/tools/dunit/build-libc.sh ]; then set -e; \
 		CC=$(CC) python3 tools/ensure_musl_sysroot.py; \
+		CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -Os -ffunction-sections -fdata-sections \
+			-Wl,--gc-sections -I third_party/audio-decoding \
+			-o $(USERSPACE_BUILD_DIR)/play $(USERSPACE_DIR)/system_apps/play/main.c; \
 		python3 tools/ensure_c_ui.py --sysroot $(abspath $(MUSL_SYSROOT)); \
 		CC=$(CC) python3 tools/ensure_posix_sockets.py --sysroot $(abspath $(MUSL_SYSROOT)); \
 		for prog in $(MUSL_CTESTS); do \
