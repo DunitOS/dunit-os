@@ -30,12 +30,23 @@ application names, IDs, paths, icons, themes, panels, docks or launcher entries.
 Apps/assets come from initrd/filesystem, never kernel `include_bytes!`.
 
 AP application dispatch starts after boot hardware probes. Use the OP4
-workload matrix for concurrency claims. Root is MemFS and DunitFS mounts at
-`/persist`.
-Signals, process-image exec/fork, dynamic linking/TLS, networking, audio,
-complete USB and advanced power services have open gates. Check the
-[technical roadmap](../../DUNIT_OS_TECHNICAL_ROADMAP.md) and
-[performance roadmap](../../DUNIT_OS_PERFORMANCE_ROADMAP.md) before making claims.
+1/2/4/8-vCPU KVM workload matrix for concurrency claims. Root is initrd-backed
+MemFS, including on installed boots. DunitFS v2 mounts at `/persist`.
+
+The kernel supports the native musl interpreter, selected POSIX signals,
+descriptor passing over IPC and persistent WaitSets for `epoll`. The E1000
+driver owns DMA and bounded packet queues. `netd` owns network protocols and
+interface policy, and a separate browser network service owns HTTP/TLS policy.
+`gui_server` composes in software and can use VirtIO-GPU 2D scanout in QEMU.
+The directly attached xHCI HID boot path covers keyboard and pointer.
+
+Disk-backed root, process-image exec/fork, C++ SDK, release ABI qualification,
+audio, broader USB and advanced power services remain open. Check the
+[technical roadmap](../../DUNIT_OS_TECHNICAL_ROADMAP.md),
+[platform roadmap](../../DUNIT_OS_PLATFORM_ROADMAP.md),
+[performance roadmap](../../DUNIT_OS_PERFORMANCE_ROADMAP.md) and
+[bare-metal roadmap](../../DUNIT_OS_BARE_METAL_ROADMAP.md) before making claims.
+Use a dated run on the named machine and firmware for physical support claims.
 
 ## Autonomy and approval boundaries
 
@@ -114,9 +125,14 @@ kernel desktop.
 
 ## musl and TinyCC
 
-Target `x86_64-dunit`, static first. `tools/dunit/build-libc.sh <sysroot>` builds
-`libc.a`, crt objects and `dunit-cc` in `build/dunit-sysroot`; the driver emits
-static `ET_EXEC`. Regenerate the musl mapping through `gen_syscall_h.py`, never
+Target `x86_64-dunit`, static by default. The fork's `tools/dunit/build-libc.sh`
+builds `libc.a`, crt objects, `libc.so`, the interpreter and `dunit-cc` in the
+selected sysroot. The driver supports static `ET_EXEC`, shared objects and native
+dynamically linked ELF. The OS stages the interpreter at
+`/system/lib/ld-musl-x86_64.so.1` in the `full` and DWM profiles. Minimal ships
+static base utilities. Record the exact fork revisions when validating a build,
+and distinguish local checkouts from the pinned source of a release.
+Regenerate the musl mapping through `gen_syscall_h.py`, never
 hand-edit `arch/x86_64/bits/syscall.h`. After fork source changes, invalidate the
 generated `build/dunit-sysroot` and `build/dunit-musl-build` caches so tests cannot
 use old libc; retain fingerprint checks. New musl tests belong in
@@ -129,9 +145,9 @@ Never publish a pointer to a fork commit absent from its remote repository.
 
 ## Verification
 
-All OS builds, boots and runtime verification use `tools/qemu_test.py`.
-Do not run QEMU manually or create a competing runner. A quick kernel compile
-check is allowed before an expensive harness build, using exact Makefile flags
+Use `tools/qemu_test.py` for development builds and all QEMU boots and runtime
+verification. Do not run QEMU manually or create a competing runner. A quick
+kernel compile check is allowed before an expensive harness build, using exact Makefile flags
 (`-Zbuild-std`, `compiler-builtins-mem`, `json-target-spec`). Independent host/unit
 checks are allowed. Compilation alone proves no runtime claim.
 
@@ -140,8 +156,14 @@ python3 tools/qemu_test.py --build --markers-file tools/<suite>_markers.json \
   --post-boot-delay 3 --settle 4 --cmd-timeout 45 --timeout 220 --boot-timeout 120
 ```
 
-`--build` creates HAL, kernel, userspace and ISO; compatible follow-up checks
-can reuse `build/microkernel.iso`. Increase loaded-runner timeouts when needed.
+`--build` creates HAL, kernel, userspace and ISO. Compatible follow-up checks
+can reuse `build/microkernel.iso`. Release profiles use `--build --variant dwm`
+or `--build --variant minimal`. Run `tools/check_image_profile.py` on a release
+artifact and use the harness with `--uefi` to qualify its UEFI path. For physical
+live boot, use a release image and record its hash, firmware and serial or
+visible results. A user-authorized copy to a mounted Ventoy data filesystem is
+a file copy. Verify the destination checksum after flushing writes.
+Increase loaded-runner timeouts when needed.
 Use deterministic Terminal/GUI configs, never an interactive menu. The harness
 must complete and shut down QEMU without user participation.
 
@@ -155,8 +177,8 @@ mandatory marker baseline requires `[TERM-007] Starting main loop` and forbids
 
 Never weaken, suppress or rewrite tests/warnings/markers to pass. Removing tests
 is allowed only with removal of their subsystem, and must be reported. Inspect
-`build/qemu-serial.full.log` after each run for boot readiness, required/forbidden
-markers, exit statuses, faults and resource cleanup. `[USER-FAULT]` is expected
+`qemu-serial.full.log` in the run's work directory for boot readiness, required
+and forbidden markers, exit statuses, faults and resource cleanup. `[USER-FAULT]` is expected
 only in a test that checks it; unsupported calls returning documented `ENOSYS`
 are not false success. Diagnose failures, rerun after repair and report relevant
 serial evidence. Reading contracts or historical results is not a fresh test.
