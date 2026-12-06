@@ -568,29 +568,29 @@ fn report_ipc_state(screen_log: &impl Fn(&str, bool), stats: ipc::IpcStats) {
     screen_log(buf.as_str(), false);
 }
 
-/// Report the measured initrd file count. Applications and assets no longer have
-/// an embedded fallback — they live entirely in the Limine-loaded initrd archive
-/// — so a zero count is a hard failure (no apps/assets are available), not a
-/// benign "fall back to embedded" condition.
-fn report_initrd_state(screen_log: &impl Fn(&str, bool), file_count: usize) {
-    if file_count == 0 {
-        screen_log(
-            "[FAIL] Initrd: no archive loaded; /app and /assets are unavailable",
-            true,
-        );
-    } else {
-        let mut buf = FmtBuf::new();
-        buf.push_str("[ OK ] Initrd: ");
-        buf.push_u64(file_count as u64);
-        buf.push_str(" file(s) loaded");
-        screen_log(buf.as_str(), false);
+fn report_initrd_state(
+    screen_log: &impl Fn(&str, bool),
+    result: Result<usize, initrd::LoadError>,
+) {
+    let mut buf = FmtBuf::new();
+    match result {
+        Ok(file_count) => {
+            buf.push_str("[ OK ] Initrd: ");
+            buf.push_u64(file_count as u64);
+            buf.push_str(" file(s) loaded");
+            screen_log(buf.as_str(), false);
+        }
+        Err(error) => {
+            buf.push_str("[FAIL] Initrd: ");
+            buf.push_str(error.message());
+            screen_log(buf.as_str(), true);
+        }
     }
 }
 
 #[no_mangle]
 pub extern "C" fn kernel_main(
     fb_ptr: *const LimineFramebuffer,
-    _term_ptr: *const u8,
     terminal_mode: i32,
     hhdm_offset: u64,
     installer_payload: *const u8,

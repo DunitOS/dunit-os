@@ -6,14 +6,15 @@
 #   Live profile      = persistent root + installer + read-only recovery.
 #                       Its manifest is the Live Limine config itself
 #                       (limine*.conf), which lists every boot module:
-#                       initrd.img + installer-esp.img + installer-bios.bin.
+#                       root-archive.bin + installer-esp.img + installer-bios.bin.
 #   Installed profile = persistent root + first boot ONLY. The installer and
 #                       recovery payloads are Live-only and are NOT carried on an
 #                       installed system's ESP.
 #
 # This file is that installed-profile manifest: the authoritative allowlist of
 # boot-module basenames an installed image carries. tools/install_disk.py builds
-# an installed ESP's limine.conf by keeping only the `module_path:` lines whose
+# an installed ESP's limine.conf by mapping root-archive.bin to initrd.img and
+# keeping only the `module_path:` lines whose
 # basename appears below (and dropping every other module), so the Live→installed
 # split is declared here as data, not inferred from a filename substring.
 #

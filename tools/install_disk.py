@@ -339,12 +339,16 @@ def copy_boot_files(root: Path, fat_image: str, config: Path, profile: str = "fu
         return basename in installed_modules
 
     installed_config = root / "build/installed-limine.conf"
+    # Keep the installed ESP's existing archive path. The Live ISO uses a
+    # distinct filename for Ventoy compatibility.
+    config_lines = config.read_text(encoding="utf-8").splitlines(keepends=True)
+    installed_lines = (
+        line.replace("boot():/boot/root-archive.bin", "boot():/boot/initrd.img")
+        if line.lstrip().startswith("module_path:") else line
+        for line in config_lines
+    )
     installed_config.write_text(
-        "".join(
-            line
-            for line in config.read_text(encoding="utf-8").splitlines(keepends=True)
-            if keep_config_line(line)
-        ),
+        "".join(filter(keep_config_line, installed_lines)),
         encoding="utf-8",
     )
     files = [

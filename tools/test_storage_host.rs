@@ -1042,7 +1042,7 @@ mod initrd {
     fn every_truncation_is_rejected_and_complete_data_is_zero_copy() {
         let bytes = archive();
         for length in 0..bytes.len() {
-            assert!(parse_archive(&bytes[..length]).is_none());
+            assert!(matches!(parse_archive(&bytes[..length]), Err(LoadError::Truncated)));
         }
         let parsed = parse_archive(bytes).unwrap();
         assert_eq!(parsed.file_count(), 1);
@@ -1054,18 +1054,28 @@ mod initrd {
         let _test = crate::TEST_LOCK.lock().unwrap();
         let bytes = archive();
         set_module(bytes.as_ptr(), bytes.len());
-        assert_eq!(init(), 1);
+        assert_eq!(init(), Ok(1));
         let pointer = get_initrd().unwrap() as *const Initrd as usize;
         std::thread::scope(|scope| {
             for _ in 0..4 {
                 scope.spawn(move || {
                     for _ in 0..1000 {
-                        assert_eq!(init(), 1);
+                        assert_eq!(init(), Ok(1));
                         assert_eq!(file_count(), 1);
                         assert_eq!(get_initrd().unwrap() as *const Initrd as usize, pointer);
                     }
                 });
             }
         });
+    }
+
+    #[test]
+    fn rejects_an_unrecognizable_header_and_an_invalid_entry_name() {
+        let mut corrupted = archive().to_vec();
+        corrupted[0] = b'X';
+        assert!(matches!(parse_archive(Box::leak(corrupted.into_boxed_slice())), Err(LoadError::InvalidSignature)));
+        let mut corrupted = archive().to_vec();
+        corrupted[20] = 0xff;
+        assert!(matches!(parse_archive(Box::leak(corrupted.into_boxed_slice())), Err(LoadError::InvalidName)));
     }
 }

@@ -20,6 +20,10 @@ already derives the ESP partition size from the payload length. This preserves
 the existing filesystem format and installation path. The installer volume and
 kernel account for most of the Minimal ISO size, not its small userspace archive.
 
+The live ISO stores the DUNITRD1 archive at `/boot/root-archive.bin`. The
+alternate filename avoids a boot failure reproduced with Ventoy's default
+ISO mode. Installed ESPs keep `/boot/initrd.img`.
+
 ## Build
 
 Use the normal Linux build dependencies described in the README. The image

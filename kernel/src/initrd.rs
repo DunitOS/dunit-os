@@ -1,9 +1,32 @@
+use crate::sync::{OnceCell, SpinLock};
 use alloc::string::String;
 use alloc::vec::Vec;
-use crate::sync::{OnceCell, SpinLock};
 
 /// Archive magic. Must match the header written by tools/pack_initrd.py.
-const MAGIC: [u8; 8] = *b"DUNITRD1";
+/// The HAL uses the same signature to identify the module at handoff.
+#[no_mangle]
+pub static DUNIT_INITRD_MAGIC: [u8; 8] = *b"DUNITRD1";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadError {
+    MissingModule,
+    Truncated,
+    InvalidSignature,
+    InvalidName,
+    EmptyArchive,
+}
+
+impl LoadError {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::MissingModule => "Limine did not supply the archive",
+            Self::Truncated => "DUNITRD1 archive is truncated",
+            Self::InvalidSignature => "module signature is invalid (expected DUNITRD1)",
+            Self::InvalidName => "DUNITRD1 entry has an invalid UTF-8 name",
+            Self::EmptyArchive => "DUNITRD1 archive has no files",
+        }
+    }
+}
 
 /// One file unpacked from the initrd archive. `data` is a zero-copy slice into
 /// the Limine module memory (see `parse_module`); it is never heap-copied here.
@@ -45,23 +68,23 @@ impl Initrd {
 static MODULE: OnceCell<(usize, usize)> = OnceCell::new();
 
 pub fn set_module(ptr: *const u8, len: usize) {
-    assert!(MODULE.set((ptr as usize, len)).is_ok(), "initrd module already published");
+    assert!(
+        MODULE.set((ptr as usize, len)).is_ok(),
+        "initrd module already published"
+    );
 }
 
-static INITRD_INSTANCE: OnceCell<Initrd> = OnceCell::new();
+static INITRD_INSTANCE: OnceCell<Result<Initrd, LoadError>> = OnceCell::new();
 static INITRD_INIT: SpinLock<()> = SpinLock::new(());
 
 fn read_u32_le(buf: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([buf[at], buf[at + 1], buf[at + 2], buf[at + 3]])
 }
 
-/// Parse the DUNITRD1 archive from the Limine module memory. Returns `None` if
-/// no module was handed over or the archive is malformed/truncated; every
-/// length is bounds-checked against the module size before it is trusted.
-fn parse_module() -> Option<Initrd> {
-    let &(ptr, len) = MODULE.get()?;
-    if ptr == 0 || len < 12 {
-        return None;
+fn parse_module() -> Result<Initrd, LoadError> {
+    let &(ptr, len) = MODULE.get().ok_or(LoadError::MissingModule)?;
+    if ptr == 0 {
+        return Err(LoadError::MissingModule);
     }
     // SAFETY: see MODULE docs — module memory is never freed, so a slice of
     // the reported length is valid for 'static.
@@ -69,54 +92,60 @@ fn parse_module() -> Option<Initrd> {
     parse_archive(module)
 }
 
-fn parse_archive(module: &'static [u8]) -> Option<Initrd> {
-    let len = module.len();
-    if len < 12 { return None; }
-
-    if module[0..8] != MAGIC {
-        return None;
+fn parse_archive(module: &'static [u8]) -> Result<Initrd, LoadError> {
+    let (header, mut entries) = module.split_at_checked(12).ok_or(LoadError::Truncated)?;
+    if header[..8] != DUNIT_INITRD_MAGIC {
+        return Err(LoadError::InvalidSignature);
     }
-    let count = read_u32_le(module, 8) as usize;
+    let count = read_u32_le(header, 8) as usize;
+    if count == 0 {
+        return Err(LoadError::EmptyArchive);
+    }
+    if count > entries.len() / 8 {
+        return Err(LoadError::Truncated);
+    }
 
     let mut initrd = Initrd::new();
-    let mut off = 12usize;
     for _ in 0..count {
-        if off + 8 > len {
-            return None;
-        }
-        let name_len = read_u32_le(module, off) as usize;
-        let data_len = read_u32_le(module, off + 4) as usize;
-        off += 8;
-        if off + name_len > len || off + name_len + data_len > len {
-            return None;
-        }
-        let name = core::str::from_utf8(&module[off..off + name_len]).ok()?;
-        off += name_len;
-        let data = &module[off..off + data_len];
-        off += data_len;
-        initrd.files.push(InitrdFile { name: String::from(name), data });
+        let (lengths, rest) = entries.split_at_checked(8).ok_or(LoadError::Truncated)?;
+        let name_len = read_u32_le(lengths, 0) as usize;
+        let data_len = read_u32_le(lengths, 4) as usize;
+        let (name, rest) = rest
+            .split_at_checked(name_len)
+            .ok_or(LoadError::Truncated)?;
+        let (data, rest) = rest
+            .split_at_checked(data_len)
+            .ok_or(LoadError::Truncated)?;
+        let name = core::str::from_utf8(name).map_err(|_| LoadError::InvalidName)?;
+        entries = rest;
+        initrd.files.push(InitrdFile {
+            name: String::from(name),
+            data,
+        });
     }
-    Some(initrd)
+    Ok(initrd)
 }
 
 /// Parse the Limine-loaded initrd archive and return the number of files it
-/// yields. Returns 0 if no module was provided or the archive is malformed; the
-/// boot log reports that measured count. Called BEFORE `fs::vfs::init`, which
-/// populates the root MemFS from `get_initrd().entries()`.
-pub fn init() -> usize {
+/// yields. Cache the result before VFS populates the root MemFS.
+pub fn init() -> Result<usize, LoadError> {
     let _init = INITRD_INIT.lock();
-    if let Some(archive) = INITRD_INSTANCE.get() { return archive.file_count(); }
-    let initrd = parse_module().unwrap_or_else(Initrd::new);
-    let count = initrd.file_count();
-    assert!(INITRD_INSTANCE.set(initrd).is_ok());
-    count
+    if INITRD_INSTANCE.get().is_none() {
+        assert!(INITRD_INSTANCE.set(parse_module()).is_ok());
+    }
+    INITRD_INSTANCE
+        .get()
+        .unwrap()
+        .as_ref()
+        .map(Initrd::file_count)
+        .map_err(|&error| error)
 }
 
 /// Number of files currently held by the initrd store, or 0 before init.
 pub fn file_count() -> usize {
-    INITRD_INSTANCE.get().map(Initrd::file_count).unwrap_or(0)
+    get_initrd().map(Initrd::file_count).unwrap_or(0)
 }
 
 pub fn get_initrd() -> Option<&'static Initrd> {
-    INITRD_INSTANCE.get()
+    INITRD_INSTANCE.get()?.as_ref().ok()
 }

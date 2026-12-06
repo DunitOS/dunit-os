@@ -139,7 +139,7 @@ def verify_entries(entries: dict[str, bytes], name: str) -> None:
 def check_iso(iso: Path, profile: str) -> None:
     with tempfile.TemporaryDirectory(prefix="dunit-image-") as folder:
         dest = Path(folder)
-        for source, output in (("/boot/initrd.img", "initrd.img"),
+        for source, output in (("/boot/root-archive.bin", "initrd.img"),
                                ("/boot/limine/limine.conf", "limine.conf"),
                                ("/boot/installer-esp.img", "installer.img")):
             subprocess.run(["xorriso", "-osirrox", "on", "-indev", str(iso),

@@ -1,5 +1,7 @@
 #include <stdint.h>
 
+#include "limine.h"
+
 #define NULL ((void*)0)
 
 #define MEM_REGION_MAX 32
@@ -14,101 +16,7 @@ typedef struct {
 MemRegion boot_mem_regions[MEM_REGION_MAX];
 uint64_t boot_mem_region_count;
 
-struct limine_framebuffer {
-    void *address;
-    uint64_t width;
-    uint64_t height;
-    uint64_t pitch;
-    uint16_t bpp;
-    uint8_t memory_model;
-    uint8_t red_mask_size;
-    uint8_t red_mask_shift;
-    uint8_t green_mask_size;
-    uint8_t green_mask_shift;
-    uint8_t blue_mask_size;
-    uint8_t blue_mask_shift;
-    uint8_t unused[7];
-    uint64_t edid_size;
-    void *edid;
-    uint64_t mode_count;
-    void **modes;
-};
-
-struct limine_framebuffer_response {
-    uint64_t revision;
-    uint64_t framebuffer_count;
-    struct limine_framebuffer **framebuffers;
-};
-
-struct limine_terminal;
-
-typedef void (*limine_terminal_write)(struct limine_terminal *, const char *, uint64_t);
-
-struct limine_terminal {
-    uint64_t columns;
-    uint64_t rows;
-    struct limine_framebuffer *framebuffer;
-};
-
-struct limine_terminal_response {
-    uint64_t revision;
-    uint64_t terminal_count;
-    struct limine_terminal **terminals;
-    limine_terminal_write write;
-};
-
-struct limine_kernel_file {
-    uint64_t revision;
-    void *address;
-    uint64_t size;
-    char *path;
-    char *cmdline;
-    uint32_t media_type;
-    uint32_t unused;
-    uint32_t tftp_ip;
-    uint32_t tftp_port;
-    uint32_t partition_index;
-    uint32_t mbr_disk_id;
-    void *gpt_disk_uuid;
-    void *gpt_part_uuid;
-    void *part_uuid;
-};
-
-struct limine_kernel_file_response {
-    uint64_t revision;
-    struct limine_kernel_file *kernel_file;
-};
-
-struct limine_module_response {
-    uint64_t revision;
-    uint64_t module_count;
-    struct limine_kernel_file **modules;
-};
-
-struct limine_hhdm_response {
-    uint64_t revision;
-    uint64_t offset;
-};
-
-struct limine_memmap_entry {
-    uint64_t base;
-    uint64_t length;
-    uint64_t type;
-};
-
-struct limine_memmap_response {
-    uint64_t revision;
-    uint64_t entry_count;
-    struct limine_memmap_entry **entries;
-};
-
-struct limine_firmware_type_response {
-    uint64_t revision;
-    uint64_t firmware_type;
-};
-
 extern struct limine_framebuffer_response *get_framebuffer_response(void);
-extern struct limine_terminal_response *get_terminal_response(void);
 extern struct limine_kernel_file_response *get_kernel_file_response(void);
 extern struct limine_module_response *get_module_response(void);
 extern struct limine_hhdm_response *get_hhdm_response(void);
@@ -154,6 +62,30 @@ static int strstr_contains(const char *haystack, const char *needle) {
     return 0;
 }
 
+static int module_basename_is(const char *path, const char *name) {
+    if (!path) return 0;
+    const char *basename = path;
+    for (const char *p = path; *p; p++) {
+        if (*p == '/' || *p == '\\') basename = p + 1;
+    }
+    while (*basename && *basename == *name) {
+        basename++;
+        name++;
+    }
+    return *basename == *name;
+}
+
+extern const uint8_t DUNIT_INITRD_MAGIC[8];
+
+static int module_has_initrd_magic(const struct limine_file *module) {
+    if (module->size < sizeof(DUNIT_INITRD_MAGIC)) return 0;
+    const uint8_t *data = module->address;
+    for (unsigned i = 0; i < sizeof(DUNIT_INITRD_MAGIC); i++) {
+        if (data[i] != DUNIT_INITRD_MAGIC[i]) return 0;
+    }
+    return 1;
+}
+
 static int network_irq_test;
 int hal_network_irq_test_enabled(void) { return network_irq_test; }
 static int smp_disabled;
@@ -175,7 +107,6 @@ static int cmdline_has_token(const char *line, const char *token) {
 
 extern void kernel_main(
     struct limine_framebuffer *fb,
-    struct limine_terminal_response *term,
     int terminal_mode,
     uint64_t hhdm_offset,
     const void *installer_payload,
@@ -193,7 +124,6 @@ void boot_main(void) {
     serial_write("[BOOT] START\r\n");
 
     struct limine_framebuffer_response *fb_resp = get_framebuffer_response();
-    struct limine_terminal_response *term_resp = get_terminal_response();
     struct limine_kernel_file_response *kf_resp = get_kernel_file_response();
     struct limine_module_response *module_resp = get_module_response();
     struct limine_hhdm_response *hhdm_resp = get_hhdm_response();
@@ -258,53 +188,55 @@ void boot_main(void) {
         serial_write("[BOOT] framebuffer FAIL\r\n");
     }
 
-    // Boot modules are matched by basename substring, not by position: the Live
-    // ISO ships three (initrd.img + installer-esp.img + installer-bios.bin) while
-    // an installed system ships only initrd.img. Positional indexing would bind
-    // the wrong bytes to the wrong consumer whenever a module is absent.
-    const void *installer_payload = NULL;
-    uint64_t installer_payload_size = 0;
-    const void *bios_payload = NULL;
-    uint64_t bios_payload_size = 0;
-    const void *initrd_payload = NULL;
-    uint64_t initrd_payload_size = 0;
+    // Identify the initrd by its signature even if the loader reports a
+    // different filename. Keep an explicitly named module for error reporting
+    // when there is no signature match. Installer payloads keep their own names.
+    const struct limine_file *installer = NULL;
+    const struct limine_file *bios = NULL;
+    const struct limine_file *named_initrd = NULL;
+    const struct limine_file *archive = NULL;
     if (module_resp && module_resp->modules) {
         for (uint64_t i = 0; i < module_resp->module_count; i++) {
-            struct limine_kernel_file *m = module_resp->modules[i];
-            if (!m || !m->path) {
+            const struct limine_file *m = module_resp->modules[i];
+            if (!m || !m->address) {
                 continue;
             }
-            if (strstr_contains(m->path, "initrd.img")) {
-                initrd_payload = m->address;
-                initrd_payload_size = m->size;
-            } else if (strstr_contains(m->path, "installer-esp.img")) {
-                installer_payload = m->address;
-                installer_payload_size = m->size;
-            } else if (strstr_contains(m->path, "installer-bios.bin")) {
-                bios_payload = m->address;
-                bios_payload_size = m->size;
+            if (module_basename_is(m->path, "installer-esp.img")) {
+                installer = m;
+            } else if (module_basename_is(m->path, "installer-bios.bin")) {
+                bios = m;
+            } else {
+                int named = module_basename_is(m->path, "root-archive.bin") ||
+                            module_basename_is(m->path, "initrd.img");
+                if (named) named_initrd = m;
+                if ((!archive || named) && module_has_initrd_magic(m)) archive = m;
             }
         }
     }
-    serial_write(initrd_payload ? "[BOOT] initrd payload OK\r\n"
-                                : "[BOOT] initrd payload unavailable\r\n");
-    serial_write(installer_payload ? "[BOOT] installer payload OK\r\n"
-                                   : "[BOOT] installer payload unavailable\r\n");
-    serial_write(bios_payload ? "[BOOT] BIOS payload OK\r\n"
-                              : "[BOOT] BIOS payload unavailable\r\n");
+    const struct limine_file *initrd = archive ? archive : named_initrd;
+    if (archive) {
+        serial_write("[BOOT] initrd payload OK\r\n");
+    } else if (named_initrd) {
+        serial_write("[BOOT] initrd payload has no DUNITRD1 signature\r\n");
+    } else {
+        serial_write("[BOOT] initrd payload unavailable\r\n");
+    }
+    serial_write(installer ? "[BOOT] installer payload OK\r\n"
+                           : "[BOOT] installer payload unavailable\r\n");
+    serial_write(bios ? "[BOOT] BIOS payload OK\r\n"
+                      : "[BOOT] BIOS payload unavailable\r\n");
 
     serial_write("[BOOT] kernel handoff START\r\n");
     kernel_main(
         fb,
-        term_resp,
         terminal_mode,
         hhdm_offset,
-        installer_payload,
-        installer_payload_size,
-        bios_payload,
-        bios_payload_size,
-        initrd_payload,
-        initrd_payload_size
+        installer ? installer->address : NULL,
+        installer ? installer->size : 0,
+        bios ? bios->address : NULL,
+        bios ? bios->size : 0,
+        initrd ? initrd->address : NULL,
+        initrd ? initrd->size : 0
     );
     serial_write("[BOOT] kernel handoff FAIL\r\n");
 

@@ -110,7 +110,7 @@ $(BUILD_DIR):
 $(BUILD_DIR)/boot.o: $(HAL_DIR)/src/boot32.asm | $(BUILD_DIR)
 	$(AS) $(ASFLAGS) $< -o $@
 
-$(BUILD_DIR)/boot_main.o: $(HAL_DIR)/src/boot_main.c | $(BUILD_DIR)
+$(BUILD_DIR)/boot_main.o: $(HAL_DIR)/src/boot_main.c $(HAL_DIR)/src/limine.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/limine.o: $(HAL_DIR)/src/limine.c | $(BUILD_DIR)
@@ -312,10 +312,12 @@ iso: $(BUILD_DIR)/kernel.elf userspace
 	rm -rf $(ISO_DIR)
 	mkdir -p $(ISO_DIR)/boot/limine
 	cp $(BUILD_DIR)/kernel.elf $(ISO_DIR)/boot/
-	cp $(BUILD_DIR)/initrd.img $(ISO_DIR)/boot/
+	# The default Ventoy ISO mapping can corrupt the module named initrd.img.
+	cp $(BUILD_DIR)/initrd.img $(ISO_DIR)/boot/root-archive.bin
 	cp $(BUILD_DIR)/installer-esp.img $(ISO_DIR)/boot/
 	cp $(BUILD_DIR)/installer-bios.bin $(ISO_DIR)/boot/
-	cp $(LIMINE_CONFIG) $(ISO_DIR)/boot/limine/limine.conf
+	sed '/^[[:space:]]*module_path:/s@boot():/boot/initrd\.img$$@boot():/boot/root-archive.bin@' \
+		$(LIMINE_CONFIG) > $(ISO_DIR)/boot/limine/limine.conf
 ifneq ($(WITH_DESKTOP),false)
 	test -f assets/gui/background.png && cp assets/gui/background.png $(ISO_DIR)/boot/background.png || true
 	test -f assets/boot/limine.png && cp assets/boot/limine.png $(ISO_DIR)/boot/limine.png || true

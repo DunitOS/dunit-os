@@ -10,12 +10,6 @@ static volatile struct limine_framebuffer_request framebuffer_request = {
 };
 
 __attribute__((used, section(".limine_requests")))
-static volatile struct limine_terminal_request terminal_request = {
-    .id = LIMINE_TERMINAL_REQUEST,
-    .revision = 0
-};
-
-__attribute__((used, section(".limine_requests")))
 static volatile struct limine_kernel_file_request kernel_file_request = {
     .id = LIMINE_KERNEL_FILE_REQUEST,
     .revision = 0
@@ -79,10 +73,6 @@ static volatile LIMINE_REQUESTS_END_MARKER;
 
 struct limine_framebuffer_response *get_framebuffer_response(void) {
     return framebuffer_request.response;
-}
-
-struct limine_terminal_response *get_terminal_response(void) {
-    return terminal_request.response;
 }
 
 struct limine_kernel_file_response *get_kernel_file_response(void) {
