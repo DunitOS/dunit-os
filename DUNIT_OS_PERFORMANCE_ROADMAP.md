@@ -1,6 +1,6 @@
 # Dunit OS performance and SMP roadmap
 
-Updated 5 December 2026. OP1 and OP3 through OP7 are complete.
+Updated 7 December 2026. OP1 and OP3 through OP7 are complete.
 The [technical roadmap](DUNIT_OS_TECHNICAL_ROADMAP.md) owns the OS feature
 milestones. The [platform roadmap](DUNIT_OS_PLATFORM_ROADMAP.md) owns feature
 delivery for storage and graphics. The
@@ -38,7 +38,7 @@ guest publication latency and physical scanout as distinct measurements.
 | OP5 | Complete | [Scheduler and loaded GUI verification](docs/performance/scheduler-profile.md#loaded-gui-acceptance) |
 | OP6 | Complete | [Input, IPC and frame verification](docs/performance/op6.md) |
 | OP7 | Complete | [Software rendering and native raster verification](docs/performance/op7.md) |
-| OP8 | Partial | [Memory, IPC and filesystem measurements](docs/performance/op8.md), KVM comparisons and remaining contention work |
+| OP8 | Partial | [KVM storage and IPC reference](docs/performance/op8.md#kvm-storage-and-multipage-ipc-reference), remaining contention profiling and tuning |
 | OP9 | Open | Final correctness/scaling/performance and regression matrix |
 
 A completed subtask below is a narrow implementation with evidence. It does
@@ -439,15 +439,15 @@ native two-lane raster benchmark met the fixed-work goals. [Verification](docs/p
   ranges before writes and extent reuse. Verify native interleaved reads,
   coherence and VirtIO block traffic.
   [Interleaved DunitFS reads](docs/performance/op8.md#interleaved-dunitfs-reads)
-- [ ] Repeat the sequential/interleaved DunitFS, VFS-under-write-load and
+- [x] Repeat the sequential/interleaved DunitFS, VFS-under-write-load and
   multipage IPC fixtures on the KVM reference runner. Keep AHCI and VirtIO-blk
   results separate and record throughput, overlap tails, `fsync`, copied bytes
-  and final backing retirement. Measure guest RSS under the same workload when
-  comparing changes that keep extra buffers resident.
+  and final backing retirement. [KVM results](docs/performance/op8.md#kvm-storage-and-multipage-ipc-reference)
 - [ ] Profile shared-buffer publication and IPC with competing clients.
   Record lock wait/hold and IRQ-off intervals during large copy, syscall and
   driver paths. Trace cache-line contention only where available and record
-  the measured host/guest scope of the counters.
+  the measured host/guest scope of the counters. Measure guest RSS under the
+  same workload when comparing changes that keep extra buffers resident.
 - [ ] Fix the measured bottlenecks with bounded batching, locality or
   reclamation. Compare before/after at fixed work and check permission errors,
   partial I/O, file/cache coherence, disk format, `fsync` and reboot readback.

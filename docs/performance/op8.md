@@ -800,3 +800,68 @@ c10f772382e8eb0832a949222bf9c4ccf6751e02baaaccac89426e33e97bc270  baseline ISO
 3083a3f044c05330023fa4f1c9bbdcdb2a4363a2cf8bff4128ef857fb3fcc39b  updated ISO
 c5997dc49e9745eec42807e8dd7d2108370a14803615b8760cce2ea7297d6529  common kernel
 ```
+
+## KVM storage and multipage IPC reference
+
+The 6 December 2026 UTC series reused one full terminal smoke ISO from
+`dd1abe8` for all 24 checked boots. QEMU 11.1.4 used q35 with KVM, four
+dispatch CPUs, 512 MiB, and guest HPET. The Ryzen 5 5500 host restricted QEMU
+and its launcher to logical CPUs 0–5, one thread per physical core. QEMU used
+its default cache policy with disposable ext4-backed images. Each timed case
+keeps one warmup and five measured trials.
+[Raw trials and boot provenance](op8-kvm-2026-12-06.json)
+
+| Bus | Write 4 / 64 KiB (MiB/s) | Read 4 / 64 KiB (MiB/s) | Explicit `fsync` 4 / 64 KiB (ms) | Serial / interleaved read (ms) | VFS overlap p99 (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| AHCI | 6.17 / 82.07 | 53.48 / 732.79 | 2.005 / 1.998 | 1.804 / 1.925 | 14.28 |
+| VirtIO-blk | 7.22 / 100.47 | 104.58 / 1124.49 | 1.806 / 1.893 | 1.240 / 1.254 | 13.88 |
+
+Sequential throughput uses two MiB divided by the median elapsed transfer
+time. VFS overlap p99 is the median of per-trial p99 values for MemFS
+lookups overlapping disk writes. The median trials had 2,520 overlapping
+lookups on AHCI and 2,130 on VirtIO-blk. Both buses passed installer rollback,
+torn-commit recovery, clean fsck, and byte-for-byte checks after reboot.
+Read-ahead tests checked coherent writes, fsync and extent reuse. Read-ahead
+and VFS loaded tests each used a private copy and left the source disks
+byte-identical. The older TCG series used different hosts or backing setups.
+The KVM numbers describe this guest and host cache configuration.
+
+| IPC payload | Inline (µs) | Persistent mapping (µs) | Remap (µs) | Fresh object (µs) |
+| --- | ---: | ---: | ---: | ---: |
+| 16 KiB | 1153.39 | 96.55 | 115.63 | 132.31 |
+| 64 KiB | | 309.14 | 335.44 | 341.07 |
+
+The IPC table uses unprofiled median time per round trip. A separate set
+of boots enabled the profiler. Across the six trials at 16 KiB, inline IPC
+copied 48 MiB from userspace and 48 MiB to userspace. The reused-handle modes
+each copied 12 KiB in each direction for the 4-byte notifications at both
+payload sizes. Attached-handle transfers use a separate path outside those
+ordinary IPC counters. All cases checked peer identity, payloads, rights and
+worker exit. Profiled persistent mappings held 4 or 16 borrowed pages before
+cleanup. Every IPC case ended with zero borrowed pages in the parent. The
+shared backing retirement probe also passed as part of each smoke boot.
+The initial profiled boot passed guest checks, and the host parser rejected
+its two RSS records. The receipt retains that attempt separately from the
+repeated series with explicit pre- and post-cleanup checks.
+
+To reproduce, choose a fresh output directory and adjust the CPU affinity
+to the reference host. The AHCI command builds the shared smoke image.
+
+```sh
+out=build/performance/op8-kvm-reference
+run() { taskset -c 0-5 python3 "$@" --accel kvm --cpus 4; }
+run tools/dunitfs_bench.py --bus ahci --output "$out/ahci"
+iso=build/microkernel.iso
+for bus in ahci virtio; do
+    if [ "$bus" = virtio ]; then
+        run tools/dunitfs_bench.py --iso "$iso" --bus "$bus" --output "$out/$bus"
+    fi
+    disk="$out/$bus/setup/dunit-scratch.img"
+    run tools/dunitfs_bench.py --iso "$iso" --bus "$bus" --readahead-disk "$disk" \
+        --output "$out/$bus-readahead"
+    run tools/vfs_load_bench.py --iso "$iso" --bus "$bus" --disk "$disk" \
+        --path-waiter --output "$out/$bus-vfs"
+done
+run tools/ipc_copy_bench.py --iso "$iso" --multipage --output "$out/ipc"
+run tools/ipc_copy_bench.py --iso "$iso" --multipage --profile --output "$out/ipc-profiled"
+```

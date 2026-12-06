@@ -1,0 +1,3244 @@
+{
+  "schema_version": 1,
+  "source_commit": "dd1abe85007100b05a58add5c053d50e0ff6e0b1",
+  "benchmark_runner_patch_sha256": {
+    "storage_and_unprofiled_ipc": "7ad6be8cd98737bd981768212eac1666018b693550bb51b6569bfc9977059347",
+    "profiled_ipc": "5a0c3db9507523c690d9b7e62e0197986646c79843ed67812234dea15340475a"
+  },
+  "excluded_attempts": [
+    {
+      "case": "profiled inline-16384",
+      "reason": "The guest and copy counters passed. The host parser expected one RSS record and rejected the two snapshots.",
+      "serial_sha256": "1f289ef58ed53ec20468bc0c628d71f322af94d841700ffbbe8686bd0fa6e3f3"
+    }
+  ],
+  "host": {
+    "system": "Linux",
+    "release": "7.3.7-2-cachyos",
+    "cpu_model": "AMD Ryzen 5 5500",
+    "logical_cpus": 12,
+    "affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "cgroup": {
+      "cpu.max": null,
+      "cpuset.cpus.effective": "0-11",
+      "memory.max": null
+    },
+    "kvm_accessible": true,
+    "scratch_filesystem": "ext4",
+    "affinity_physical_cores": 6
+  },
+  "tools": {
+    "qemu": "QEMU emulator version 11.1.4\nCopyright (c) 2003-2026 Fabrice Bellard and the QEMU Project developers",
+    "rustc": "rustc 1.102.0-nightly (61893d563 2026-12-04)\nbinary: rustc\ncommit-hash: 61893d56367670287cae0462cb6618d050a27b2f\ncommit-date: 2026-12-04\nhost: x86_64-unknown-linux-gnu\nrelease: 1.102.0-nightly\nLLVM version: 23.1.7",
+    "cc": "cc (GCC) 16.2.1 20261122\nCopyright (C) 2026 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.",
+    "musl": "78efb09d71557b7b932fda61d0faa20c9fca93a2",
+    "tcc": "b975c7380d653eae72db3f2d74de0af49f5beb86"
+  },
+  "image": {
+    "path": "build/microkernel.iso",
+    "sha256": "de682e242fe82b5498d743d4d34b74b010b603c4d3e0c0e81e739379e0a76f68",
+    "bytes": 293785600,
+    "profile": "full",
+    "boot_config": "limine_test_terminal.conf",
+    "kernel_sha256": "67eaf31dead1b6b68fa663a7bd1265f5d33b094cf490d35f55bc20a398c85739",
+    "initrd_sha256": "47ac5f505d431466d7a172c34cc09513fe262ae4dddfe4a6ba5e1c558009acd1"
+  },
+  "fixture_sha256": {
+    "assets/tcc/performance_dunitfs.c": "8186e366b5ee491b7d9885f738c10c051b5ad6cab6ff3a6b77a105642f24b1bd",
+    "assets/tcc/performance_vfs_load.c": "e43419a9d20e12de5dbbc009f3c5c783c51c0e19dc5472a6fef9507d81d2cb64",
+    "assets/tcc/performance_ipc_copy.c": "0764af390d2a173fce837f364e5df3d9d284755f177e53f88938c18f696c3d53",
+    "tools/dunitfs_bench.py": "d3170f203adc63b8a2fbb2b12c110c35ecd134b7d0f26dbba419cf3915a3c53b",
+    "tools/vfs_load_bench.py": "69e50a1c36c7d304254c1036728b09c910e067b1b3931a82d33ea43dc2abbcdf",
+    "tools/ipc_copy_bench.py": "f814e5e6e65dad93e3bda606e6cd50d2e122e8632c2fe12fcce5a57e71951dc6"
+  },
+  "clock": {
+    "guest_source": "hpet",
+    "guest_resolution_ns": 10,
+    "guest_timer_event": "pit-100hz",
+    "host": "time.monotonic",
+    "physical_scanout_measured": false
+  },
+  "warmup_trial": 0,
+  "fs": {
+    "ahci": {
+      "prepared_disk_sha256": "e797b51bda40a2925af243f7c2deb854c7b43ccdfe78d512f34c5df9b336b1d5",
+      "sequential": {
+        "write": {
+          "4096": {
+            "trials": [
+              {
+                "trial": 0,
+                "bytes": 2097152,
+                "calls": 512,
+                "ns": 619277260,
+                "fsync_ns": 3039750
+              },
+              {
+                "trial": 1,
+                "bytes": 2097152,
+                "calls": 512,
+                "ns": 374845560,
+                "fsync_ns": 2160960
+              },
+              {
+                "trial": 2,
+                "bytes": 2097152,
+                "calls": 512,
+                "ns": 318581160,
+                "fsync_ns": 1948230
+              },
+              {
+                "trial": 3,
+                "bytes": 2097152,
+                "calls": 512,
+                "ns": 323543620,
+                "fsync_ns": 2004970
+              },
+              {
+                "trial": 4,
+                "bytes": 2097152,
+                "calls": 512,
+                "ns": 327401710,
+                "fsync_ns": 2149630
+              },
+              {
+                "trial": 5,
+                "bytes": 2097152,
+                "calls": 512,
+                "ns": 324108910,
+                "fsync_ns": 1997140
+              }
+            ],
+            "median_ns": 324108910,
+            "median_fsync_ns": 2004970
+          },
+          "65536": {
+            "trials": [
+              {
+                "trial": 0,
+                "bytes": 2097152,
+                "calls": 32,
+                "ns": 36585700,
+                "fsync_ns": 2133540
+              },
+              {
+                "trial": 1,
+                "bytes": 2097152,
+                "calls": 32,
+                "ns": 24877480,
+                "fsync_ns": 1962750
+              },
+              {
+                "trial": 2,
+                "bytes": 2097152,
+                "calls": 32,
+                "ns": 24683850,
+                "fsync_ns": 2064130
+              },
+              {
+                "trial": 3,
+                "bytes": 2097152,
+                "calls": 32,
+                "ns": 24369480,
+                "fsync_ns": 2346980
+              },
+              {
+                "trial": 4,
+                "bytes": 2097152,
+                "calls": 32,
+                "ns": 22630240,
+                "fsync_ns": 1958860
+              },
+              {
+                "trial": 5,
+                "bytes": 2097152,
+                "calls": 32,
+                "ns": 23071910,
+                "fsync_ns": 1998200
+              }
+            ],
+            "median_ns": 24369480,
+            "median_fsync_ns": 1998200
+          }
+        },
+        "read": {
+          "4096": {
+            "trials": [
+              {
+                "trial": 0,
+                "bytes": 2097152,
+                "calls": 512,
+                "ns": 39510370,
+                "fsync_ns": 0
+              },
+              {
+                "trial": 1,
+                "bytes": 2097152,
+                "calls": 512,
+                "ns": 36833690,
+                "fsync_ns": 0
+              },
+              {
+                "trial": 2,
+                "bytes": 2097152,
+                "calls": 512,
+                "ns": 37396300,
+                "fsync_ns": 0
+              },
+              {
+                "trial": 3,
+                "bytes": 2097152,
+                "calls": 512,
+                "ns": 37821770,
+                "fsync_ns": 0
+              },
+              {
+                "trial": 4,
+                "bytes": 2097152,
+                "calls": 512,
+                "ns": 37472980,
+                "fsync_ns": 0
+              },
+              {
+                "trial": 5,
+                "bytes": 2097152,
+                "calls": 512,
+                "ns": 36243010,
+                "fsync_ns": 0
+              }
+            ],
+            "median_ns": 37396300,
+            "median_fsync_ns": 0
+          },
+          "65536": {
+            "trials": [
+              {
+                "trial": 0,
+                "bytes": 2097152,
+                "calls": 32,
+                "ns": 4220490,
+                "fsync_ns": 0
+              },
+              {
+                "trial": 1,
+                "bytes": 2097152,
+                "calls": 32,
+                "ns": 2431040,
+                "fsync_ns": 0
+              },
+              {
+                "trial": 2,
+                "bytes": 2097152,
+                "calls": 32,
+                "ns": 2969760,
+                "fsync_ns": 0
+              },
+              {
+                "trial": 3,
+                "bytes": 2097152,
+                "calls": 32,
+                "ns": 2782930,
+                "fsync_ns": 0
+              },
+              {
+                "trial": 4,
+                "bytes": 2097152,
+                "calls": 32,
+                "ns": 2729290,
+                "fsync_ns": 0
+              },
+              {
+                "trial": 5,
+                "bytes": 2097152,
+                "calls": 32,
+                "ns": 2556380,
+                "fsync_ns": 0
+              }
+            ],
+            "median_ns": 2729290,
+            "median_fsync_ns": 0
+          }
+        }
+      },
+      "readahead": {
+        "serial": {
+          "trials": [
+            {
+              "trial": 0,
+              "bytes": 524288,
+              "calls": 1024,
+              "ns": 1893950
+            },
+            {
+              "trial": 1,
+              "bytes": 524288,
+              "calls": 1024,
+              "ns": 1817200
+            },
+            {
+              "trial": 2,
+              "bytes": 524288,
+              "calls": 1024,
+              "ns": 1800670
+            },
+            {
+              "trial": 3,
+              "bytes": 524288,
+              "calls": 1024,
+              "ns": 1803980
+            },
+            {
+              "trial": 4,
+              "bytes": 524288,
+              "calls": 1024,
+              "ns": 1756610
+            },
+            {
+              "trial": 5,
+              "bytes": 524288,
+              "calls": 1024,
+              "ns": 1878610
+            }
+          ],
+          "median_ns": 1803980
+        },
+        "interleaved": {
+          "trials": [
+            {
+              "trial": 0,
+              "bytes": 524288,
+              "calls": 1024,
+              "ns": 1931010
+            },
+            {
+              "trial": 1,
+              "bytes": 524288,
+              "calls": 1024,
+              "ns": 2138240
+            },
+            {
+              "trial": 2,
+              "bytes": 524288,
+              "calls": 1024,
+              "ns": 1895940
+            },
+            {
+              "trial": 3,
+              "bytes": 524288,
+              "calls": 1024,
+              "ns": 1927240
+            },
+            {
+              "trial": 4,
+              "bytes": 524288,
+              "calls": 1024,
+              "ns": 1924510
+            },
+            {
+              "trial": 5,
+              "bytes": 524288,
+              "calls": 1024,
+              "ns": 1813180
+            }
+          ],
+          "median_ns": 1924510
+        }
+      },
+      "vfs_path_waiter": {
+        "idle": {
+          "trials": [
+            {
+              "trial": 0,
+              "samples": 8192,
+              "overlap": 0,
+              "p95_ns": 10450,
+              "p99_ns": 15440,
+              "max_ns": 29900,
+              "overlap_p99_ns": 0,
+              "waiter_overlap": 0
+            },
+            {
+              "trial": 1,
+              "samples": 8192,
+              "overlap": 0,
+              "p95_ns": 11040,
+              "p99_ns": 14850,
+              "max_ns": 54280,
+              "overlap_p99_ns": 0,
+              "waiter_overlap": 0
+            },
+            {
+              "trial": 2,
+              "samples": 8192,
+              "overlap": 0,
+              "p95_ns": 11030,
+              "p99_ns": 14410,
+              "max_ns": 31580,
+              "overlap_p99_ns": 0,
+              "waiter_overlap": 0
+            },
+            {
+              "trial": 3,
+              "samples": 8192,
+              "overlap": 0,
+              "p95_ns": 11050,
+              "p99_ns": 14900,
+              "max_ns": 33710,
+              "overlap_p99_ns": 0,
+              "waiter_overlap": 0
+            },
+            {
+              "trial": 4,
+              "samples": 8192,
+              "overlap": 0,
+              "p95_ns": 9070,
+              "p99_ns": 15970,
+              "max_ns": 52400,
+              "overlap_p99_ns": 0,
+              "waiter_overlap": 0
+            },
+            {
+              "trial": 5,
+              "samples": 8192,
+              "overlap": 0,
+              "p95_ns": 10950,
+              "p99_ns": 13900,
+              "max_ns": 37860,
+              "overlap_p99_ns": 0,
+              "waiter_overlap": 0
+            }
+          ],
+          "medians": {
+            "overlap": 0,
+            "p95_ns": 11030,
+            "p99_ns": 14850,
+            "max_ns": 37860,
+            "overlap_p99_ns": 0,
+            "waiter_overlap": 0
+          }
+        },
+        "loaded": {
+          "trials": [
+            {
+              "trial": 0,
+              "samples": 8192,
+              "overlap": 2916,
+              "p95_ns": 10200,
+              "p99_ns": 13140,
+              "max_ns": 36670,
+              "overlap_p99_ns": 13300,
+              "waiter_overlap": 63
+            },
+            {
+              "trial": 1,
+              "samples": 8192,
+              "overlap": 2506,
+              "p95_ns": 10800,
+              "p99_ns": 14210,
+              "max_ns": 31430,
+              "overlap_p99_ns": 13030,
+              "waiter_overlap": 63
+            },
+            {
+              "trial": 2,
+              "samples": 8192,
+              "overlap": 2520,
+              "p95_ns": 11060,
+              "p99_ns": 14150,
+              "max_ns": 43800,
+              "overlap_p99_ns": 13610,
+              "waiter_overlap": 62
+            },
+            {
+              "trial": 3,
+              "samples": 8192,
+              "overlap": 2798,
+              "p95_ns": 10610,
+              "p99_ns": 15730,
+              "max_ns": 27840,
+              "overlap_p99_ns": 16020,
+              "waiter_overlap": 62
+            },
+            {
+              "trial": 4,
+              "samples": 8192,
+              "overlap": 2556,
+              "p95_ns": 10520,
+              "p99_ns": 14750,
+              "max_ns": 46780,
+              "overlap_p99_ns": 14280,
+              "waiter_overlap": 62
+            },
+            {
+              "trial": 5,
+              "samples": 8192,
+              "overlap": 2343,
+              "p95_ns": 10350,
+              "p99_ns": 13900,
+              "max_ns": 48120,
+              "overlap_p99_ns": 14470,
+              "waiter_overlap": 63
+            }
+          ],
+          "medians": {
+            "overlap": 2520,
+            "p95_ns": 10610,
+            "p99_ns": 14210,
+            "max_ns": 43800,
+            "overlap_p99_ns": 14280,
+            "waiter_overlap": 62
+          }
+        }
+      }
+    },
+    "virtio": {
+      "prepared_disk_sha256": "2dabf1dfe55dbaf86e2b19cd9774138e0fb7ae2976032304f4d1d2e7d592494f",
+      "sequential": {
+        "write": {
+          "4096": {
+            "trials": [
+              {
+                "trial": 0,
+                "bytes": 2097152,
+                "calls": 512,
+                "ns": 497628870,
+                "fsync_ns": 2798270
+              },
+              {
+                "trial": 1,
+                "bytes": 2097152,
+                "calls": 512,
+                "ns": 278692820,
+                "fsync_ns": 1822210
+              },
+              {
+                "trial": 2,
+                "bytes": 2097152,
+                "calls": 512,
+                "ns": 276462880,
+                "fsync_ns": 1805860
+              },
+              {
+                "trial": 3,
+                "bytes": 2097152,
+                "calls": 512,
+                "ns": 280934610,
+                "fsync_ns": 1768870
+              },
+              {
+                "trial": 4,
+                "bytes": 2097152,
+                "calls": 512,
+                "ns": 277185320,
+                "fsync_ns": 1846580
+              },
+              {
+                "trial": 5,
+                "bytes": 2097152,
+                "calls": 512,
+                "ns": 276253050,
+                "fsync_ns": 1706510
+              }
+            ],
+            "median_ns": 277185320,
+            "median_fsync_ns": 1805860
+          },
+          "65536": {
+            "trials": [
+              {
+                "trial": 0,
+                "bytes": 2097152,
+                "calls": 32,
+                "ns": 35285030,
+                "fsync_ns": 1848720
+              },
+              {
+                "trial": 1,
+                "bytes": 2097152,
+                "calls": 32,
+                "ns": 20279440,
+                "fsync_ns": 2014830
+              },
+              {
+                "trial": 2,
+                "bytes": 2097152,
+                "calls": 32,
+                "ns": 19760390,
+                "fsync_ns": 1893040
+              },
+              {
+                "trial": 3,
+                "bytes": 2097152,
+                "calls": 32,
+                "ns": 21741750,
+                "fsync_ns": 1992090
+              },
+              {
+                "trial": 4,
+                "bytes": 2097152,
+                "calls": 32,
+                "ns": 19669570,
+                "fsync_ns": 1621730
+              },
+              {
+                "trial": 5,
+                "bytes": 2097152,
+                "calls": 32,
+                "ns": 19905690,
+                "fsync_ns": 1805810
+              }
+            ],
+            "median_ns": 19905690,
+            "median_fsync_ns": 1893040
+          }
+        },
+        "read": {
+          "4096": {
+            "trials": [
+              {
+                "trial": 0,
+                "bytes": 2097152,
+                "calls": 512,
+                "ns": 19249920,
+                "fsync_ns": 0
+              },
+              {
+                "trial": 1,
+                "bytes": 2097152,
+                "calls": 512,
+                "ns": 19892670,
+                "fsync_ns": 0
+              },
+              {
+                "trial": 2,
+                "bytes": 2097152,
+                "calls": 512,
+                "ns": 21819110,
+                "fsync_ns": 0
+              },
+              {
+                "trial": 3,
+                "bytes": 2097152,
+                "calls": 512,
+                "ns": 18892420,
+                "fsync_ns": 0
+              },
+              {
+                "trial": 4,
+                "bytes": 2097152,
+                "calls": 512,
+                "ns": 19124700,
+                "fsync_ns": 0
+              },
+              {
+                "trial": 5,
+                "bytes": 2097152,
+                "calls": 512,
+                "ns": 18733470,
+                "fsync_ns": 0
+              }
+            ],
+            "median_ns": 19124700,
+            "median_fsync_ns": 0
+          },
+          "65536": {
+            "trials": [
+              {
+                "trial": 0,
+                "bytes": 2097152,
+                "calls": 32,
+                "ns": 1865820,
+                "fsync_ns": 0
+              },
+              {
+                "trial": 1,
+                "bytes": 2097152,
+                "calls": 32,
+                "ns": 1754280,
+                "fsync_ns": 0
+              },
+              {
+                "trial": 2,
+                "bytes": 2097152,
+                "calls": 32,
+                "ns": 1861340,
+                "fsync_ns": 0
+              },
+              {
+                "trial": 3,
+                "bytes": 2097152,
+                "calls": 32,
+                "ns": 1778590,
+                "fsync_ns": 0
+              },
+              {
+                "trial": 4,
+                "bytes": 2097152,
+                "calls": 32,
+                "ns": 1765680,
+                "fsync_ns": 0
+              },
+              {
+                "trial": 5,
+                "bytes": 2097152,
+                "calls": 32,
+                "ns": 1838430,
+                "fsync_ns": 0
+              }
+            ],
+            "median_ns": 1778590,
+            "median_fsync_ns": 0
+          }
+        }
+      },
+      "readahead": {
+        "serial": {
+          "trials": [
+            {
+              "trial": 0,
+              "bytes": 524288,
+              "calls": 1024,
+              "ns": 1424660
+            },
+            {
+              "trial": 1,
+              "bytes": 524288,
+              "calls": 1024,
+              "ns": 1287530
+            },
+            {
+              "trial": 2,
+              "bytes": 524288,
+              "calls": 1024,
+              "ns": 1202000
+            },
+            {
+              "trial": 3,
+              "bytes": 524288,
+              "calls": 1024,
+              "ns": 1240270
+            },
+            {
+              "trial": 4,
+              "bytes": 524288,
+              "calls": 1024,
+              "ns": 1243530
+            },
+            {
+              "trial": 5,
+              "bytes": 524288,
+              "calls": 1024,
+              "ns": 1183970
+            }
+          ],
+          "median_ns": 1240270
+        },
+        "interleaved": {
+          "trials": [
+            {
+              "trial": 0,
+              "bytes": 524288,
+              "calls": 1024,
+              "ns": 1411320
+            },
+            {
+              "trial": 1,
+              "bytes": 524288,
+              "calls": 1024,
+              "ns": 1263690
+            },
+            {
+              "trial": 2,
+              "bytes": 524288,
+              "calls": 1024,
+              "ns": 1237460
+            },
+            {
+              "trial": 3,
+              "bytes": 524288,
+              "calls": 1024,
+              "ns": 1217450
+            },
+            {
+              "trial": 4,
+              "bytes": 524288,
+              "calls": 1024,
+              "ns": 1254340
+            },
+            {
+              "trial": 5,
+              "bytes": 524288,
+              "calls": 1024,
+              "ns": 1321980
+            }
+          ],
+          "median_ns": 1254340
+        }
+      },
+      "vfs_path_waiter": {
+        "idle": {
+          "trials": [
+            {
+              "trial": 0,
+              "samples": 8192,
+              "overlap": 0,
+              "p95_ns": 8990,
+              "p99_ns": 14540,
+              "max_ns": 33600,
+              "overlap_p99_ns": 0,
+              "waiter_overlap": 0
+            },
+            {
+              "trial": 1,
+              "samples": 8192,
+              "overlap": 0,
+              "p95_ns": 8970,
+              "p99_ns": 14150,
+              "max_ns": 66130,
+              "overlap_p99_ns": 0,
+              "waiter_overlap": 0
+            },
+            {
+              "trial": 2,
+              "samples": 8192,
+              "overlap": 0,
+              "p95_ns": 9120,
+              "p99_ns": 15180,
+              "max_ns": 102770,
+              "overlap_p99_ns": 0,
+              "waiter_overlap": 0
+            },
+            {
+              "trial": 3,
+              "samples": 8192,
+              "overlap": 0,
+              "p95_ns": 9780,
+              "p99_ns": 15540,
+              "max_ns": 55860,
+              "overlap_p99_ns": 0,
+              "waiter_overlap": 0
+            },
+            {
+              "trial": 4,
+              "samples": 8192,
+              "overlap": 0,
+              "p95_ns": 11060,
+              "p99_ns": 15190,
+              "max_ns": 39420,
+              "overlap_p99_ns": 0,
+              "waiter_overlap": 0
+            },
+            {
+              "trial": 5,
+              "samples": 8192,
+              "overlap": 0,
+              "p95_ns": 9030,
+              "p99_ns": 14220,
+              "max_ns": 33100,
+              "overlap_p99_ns": 0,
+              "waiter_overlap": 0
+            }
+          ],
+          "medians": {
+            "overlap": 0,
+            "p95_ns": 9120,
+            "p99_ns": 15180,
+            "max_ns": 55860,
+            "overlap_p99_ns": 0,
+            "waiter_overlap": 0
+          }
+        },
+        "loaded": {
+          "trials": [
+            {
+              "trial": 0,
+              "samples": 8192,
+              "overlap": 2306,
+              "p95_ns": 10460,
+              "p99_ns": 13170,
+              "max_ns": 39570,
+              "overlap_p99_ns": 14590,
+              "waiter_overlap": 63
+            },
+            {
+              "trial": 1,
+              "samples": 8192,
+              "overlap": 2130,
+              "p95_ns": 9080,
+              "p99_ns": 15670,
+              "max_ns": 34010,
+              "overlap_p99_ns": 13820,
+              "waiter_overlap": 64
+            },
+            {
+              "trial": 2,
+              "samples": 8192,
+              "overlap": 2159,
+              "p95_ns": 10430,
+              "p99_ns": 13360,
+              "max_ns": 35140,
+              "overlap_p99_ns": 13880,
+              "waiter_overlap": 63
+            },
+            {
+              "trial": 3,
+              "samples": 8192,
+              "overlap": 2468,
+              "p95_ns": 9140,
+              "p99_ns": 14450,
+              "max_ns": 43950,
+              "overlap_p99_ns": 13880,
+              "waiter_overlap": 62
+            },
+            {
+              "trial": 4,
+              "samples": 8192,
+              "overlap": 2080,
+              "p95_ns": 9120,
+              "p99_ns": 14650,
+              "max_ns": 27820,
+              "overlap_p99_ns": 13900,
+              "waiter_overlap": 63
+            },
+            {
+              "trial": 5,
+              "samples": 8192,
+              "overlap": 2061,
+              "p95_ns": 9000,
+              "p99_ns": 14740,
+              "max_ns": 29520,
+              "overlap_p99_ns": 14670,
+              "waiter_overlap": 62
+            }
+          ],
+          "medians": {
+            "overlap": 2130,
+            "p95_ns": 9120,
+            "p99_ns": 14650,
+            "max_ns": 34010,
+            "overlap_p99_ns": 13880,
+            "waiter_overlap": 63
+          }
+        }
+      }
+    }
+  },
+  "ipc": {
+    "ipc": {
+      "inline-16384": {
+        "transport": "inline",
+        "payload_bytes": 16384,
+        "profiled": false,
+        "trials": [
+          {
+            "trial": 0,
+            "ns": 295177000,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2248344773738496
+          },
+          {
+            "trial": 1,
+            "ns": 295875610,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2259144374272000
+          },
+          {
+            "trial": 2,
+            "ns": 296559530,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2256988189671424
+          },
+          {
+            "trial": 3,
+            "ns": 294617050,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2234490104823808
+          },
+          {
+            "trial": 4,
+            "ns": 295268400,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2263042869903360
+          },
+          {
+            "trial": 5,
+            "ns": 295011770,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2250129860313088
+          }
+        ],
+        "median_round_trip_ns": 1153392.1875,
+        "copy_bytes_from_user": null,
+        "copy_bytes_to_user": null,
+        "rss_after_cleanup": {
+          "pid": 136,
+          "owned_pages": 36,
+          "borrowed_pages": 0,
+          "inaccessible_pages": 1,
+          "page_table_pages": 9,
+          "pmm_free_bytes": 208277504,
+          "rss_bytes": 147456
+        }
+      },
+      "shared-16384": {
+        "transport": "shared",
+        "payload_bytes": 16384,
+        "profiled": false,
+        "trials": [
+          {
+            "trial": 0,
+            "ns": 24632030,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2248344773738496
+          },
+          {
+            "trial": 1,
+            "ns": 24060470,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2259144374272000
+          },
+          {
+            "trial": 2,
+            "ns": 24715580,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2256988189671424
+          },
+          {
+            "trial": 3,
+            "ns": 24223860,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2234490104823808
+          },
+          {
+            "trial": 4,
+            "ns": 24993090,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2263042869903360
+          },
+          {
+            "trial": 5,
+            "ns": 25643880,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2250129860313088
+          }
+        ],
+        "median_round_trip_ns": 96545.234375,
+        "copy_bytes_from_user": null,
+        "copy_bytes_to_user": null,
+        "rss_after_cleanup": {
+          "pid": 136,
+          "owned_pages": 36,
+          "borrowed_pages": 0,
+          "inaccessible_pages": 1,
+          "page_table_pages": 9,
+          "pmm_free_bytes": 208277504,
+          "rss_bytes": 147456
+        }
+      },
+      "remap-16384": {
+        "transport": "remap",
+        "payload_bytes": 16384,
+        "profiled": false,
+        "trials": [
+          {
+            "trial": 0,
+            "ns": 29524550,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2248344773738496
+          },
+          {
+            "trial": 1,
+            "ns": 30087670,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2259144374272000
+          },
+          {
+            "trial": 2,
+            "ns": 29889030,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2256988189671424
+          },
+          {
+            "trial": 3,
+            "ns": 29602320,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2234490104823808
+          },
+          {
+            "trial": 4,
+            "ns": 28952990,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2263042869903360
+          },
+          {
+            "trial": 5,
+            "ns": 29325030,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2250129860313088
+          }
+        ],
+        "median_round_trip_ns": 115634.0625,
+        "copy_bytes_from_user": null,
+        "copy_bytes_to_user": null,
+        "rss_after_cleanup": {
+          "pid": 136,
+          "owned_pages": 36,
+          "borrowed_pages": 0,
+          "inaccessible_pages": 1,
+          "page_table_pages": 9,
+          "pmm_free_bytes": 208277504,
+          "rss_bytes": 147456
+        }
+      },
+      "fresh-16384": {
+        "transport": "fresh",
+        "payload_bytes": 16384,
+        "profiled": false,
+        "trials": [
+          {
+            "trial": 0,
+            "ns": 33406160,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2248344773738496
+          },
+          {
+            "trial": 1,
+            "ns": 33813950,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2259144374272000
+          },
+          {
+            "trial": 2,
+            "ns": 33893210,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2256988189671424
+          },
+          {
+            "trial": 3,
+            "ns": 33871880,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2234490104823808
+          },
+          {
+            "trial": 4,
+            "ns": 33667880,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2263042869903360
+          },
+          {
+            "trial": 5,
+            "ns": 33872110,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2250129860313088
+          }
+        ],
+        "median_round_trip_ns": 132312.03125,
+        "copy_bytes_from_user": null,
+        "copy_bytes_to_user": null,
+        "rss_after_cleanup": {
+          "pid": 136,
+          "owned_pages": 36,
+          "borrowed_pages": 0,
+          "inaccessible_pages": 1,
+          "page_table_pages": 9,
+          "pmm_free_bytes": 208277504,
+          "rss_bytes": 147456
+        }
+      },
+      "shared-65536": {
+        "transport": "shared",
+        "payload_bytes": 65536,
+        "profiled": false,
+        "trials": [
+          {
+            "trial": 0,
+            "ns": 79623300,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 8993258564747264
+          },
+          {
+            "trial": 1,
+            "ns": 79069060,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 9027065991397376
+          },
+          {
+            "trial": 2,
+            "ns": 78673490,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 9034697210855424
+          },
+          {
+            "trial": 3,
+            "ns": 79219250,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 8936938026696704
+          },
+          {
+            "trial": 4,
+            "ns": 79607770,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 9051408318201856
+          },
+          {
+            "trial": 5,
+            "ns": 79138690,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 9001248854310912
+          }
+        ],
+        "median_round_trip_ns": 309135.5078125,
+        "copy_bytes_from_user": null,
+        "copy_bytes_to_user": null,
+        "rss_after_cleanup": {
+          "pid": 136,
+          "owned_pages": 36,
+          "borrowed_pages": 0,
+          "inaccessible_pages": 1,
+          "page_table_pages": 9,
+          "pmm_free_bytes": 208277504,
+          "rss_bytes": 147456
+        }
+      },
+      "remap-65536": {
+        "transport": "remap",
+        "payload_bytes": 65536,
+        "profiled": false,
+        "trials": [
+          {
+            "trial": 0,
+            "ns": 84450660,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 8993258564747264
+          },
+          {
+            "trial": 1,
+            "ns": 86616630,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 9027065991397376
+          },
+          {
+            "trial": 2,
+            "ns": 85873530,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 9034697210855424
+          },
+          {
+            "trial": 3,
+            "ns": 85775600,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 8936938026696704
+          },
+          {
+            "trial": 4,
+            "ns": 86010870,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 9051408318201856
+          },
+          {
+            "trial": 5,
+            "ns": 85698330,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 9001248854310912
+          }
+        ],
+        "median_round_trip_ns": 335443.4765625,
+        "copy_bytes_from_user": null,
+        "copy_bytes_to_user": null,
+        "rss_after_cleanup": {
+          "pid": 136,
+          "owned_pages": 36,
+          "borrowed_pages": 0,
+          "inaccessible_pages": 1,
+          "page_table_pages": 9,
+          "pmm_free_bytes": 208277504,
+          "rss_bytes": 147456
+        }
+      },
+      "fresh-65536": {
+        "transport": "fresh",
+        "payload_bytes": 65536,
+        "profiled": false,
+        "trials": [
+          {
+            "trial": 0,
+            "ns": 86974160,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 8993258564747264
+          },
+          {
+            "trial": 1,
+            "ns": 87497540,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 9027065991397376
+          },
+          {
+            "trial": 2,
+            "ns": 87312800,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 9034697210855424
+          },
+          {
+            "trial": 3,
+            "ns": 87234770,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 8936938026696704
+          },
+          {
+            "trial": 4,
+            "ns": 88211970,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 9051408318201856
+          },
+          {
+            "trial": 5,
+            "ns": 87227700,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 9001248854310912
+          }
+        ],
+        "median_round_trip_ns": 341065.625,
+        "copy_bytes_from_user": null,
+        "copy_bytes_to_user": null,
+        "rss_after_cleanup": {
+          "pid": 136,
+          "owned_pages": 36,
+          "borrowed_pages": 0,
+          "inaccessible_pages": 1,
+          "page_table_pages": 9,
+          "pmm_free_bytes": 208277504,
+          "rss_bytes": 147456
+        }
+      }
+    },
+    "ipc-profiled": {
+      "inline-16384": {
+        "transport": "inline",
+        "payload_bytes": 16384,
+        "profiled": true,
+        "trials": [
+          {
+            "trial": 0,
+            "ns": 675957660,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2248344773738496
+          },
+          {
+            "trial": 1,
+            "ns": 675056930,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2259144374272000
+          },
+          {
+            "trial": 2,
+            "ns": 672923900,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2256988189671424
+          },
+          {
+            "trial": 3,
+            "ns": 669645210,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2234490104823808
+          },
+          {
+            "trial": 4,
+            "ns": 670441840,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2263042869903360
+          },
+          {
+            "trial": 5,
+            "ns": 666163590,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2250129860313088
+          }
+        ],
+        "median_round_trip_ns": 2618913.4375,
+        "copy_bytes_from_user": 50331648,
+        "copy_bytes_to_user": 50331648,
+        "rss_before_cleanup": {
+          "pid": 136,
+          "owned_pages": 41,
+          "borrowed_pages": 0,
+          "inaccessible_pages": 1,
+          "page_table_pages": 9,
+          "pmm_free_bytes": 208257024,
+          "rss_bytes": 167936
+        },
+        "rss_after_cleanup": {
+          "pid": 136,
+          "owned_pages": 36,
+          "borrowed_pages": 0,
+          "inaccessible_pages": 1,
+          "page_table_pages": 9,
+          "pmm_free_bytes": 208277504,
+          "rss_bytes": 147456
+        }
+      },
+      "shared-16384": {
+        "transport": "shared",
+        "payload_bytes": 16384,
+        "profiled": true,
+        "trials": [
+          {
+            "trial": 0,
+            "ns": 40186170,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2248344773738496
+          },
+          {
+            "trial": 1,
+            "ns": 40360060,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2259144374272000
+          },
+          {
+            "trial": 2,
+            "ns": 39531050,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2256988189671424
+          },
+          {
+            "trial": 3,
+            "ns": 40667960,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2234490104823808
+          },
+          {
+            "trial": 4,
+            "ns": 41789180,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2263042869903360
+          },
+          {
+            "trial": 5,
+            "ns": 39546690,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2250129860313088
+          }
+        ],
+        "median_round_trip_ns": 157656.484375,
+        "copy_bytes_from_user": 12288,
+        "copy_bytes_to_user": 12288,
+        "rss_before_cleanup": {
+          "pid": 136,
+          "owned_pages": 36,
+          "borrowed_pages": 4,
+          "inaccessible_pages": 1,
+          "page_table_pages": 9,
+          "pmm_free_bytes": 208261120,
+          "rss_bytes": 163840
+        },
+        "rss_after_cleanup": {
+          "pid": 136,
+          "owned_pages": 36,
+          "borrowed_pages": 0,
+          "inaccessible_pages": 1,
+          "page_table_pages": 9,
+          "pmm_free_bytes": 208277504,
+          "rss_bytes": 147456
+        }
+      },
+      "remap-16384": {
+        "transport": "remap",
+        "payload_bytes": 16384,
+        "profiled": true,
+        "trials": [
+          {
+            "trial": 0,
+            "ns": 43457070,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2248344773738496
+          },
+          {
+            "trial": 1,
+            "ns": 43923750,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2259144374272000
+          },
+          {
+            "trial": 2,
+            "ns": 43854600,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2256988189671424
+          },
+          {
+            "trial": 3,
+            "ns": 44237480,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2234490104823808
+          },
+          {
+            "trial": 4,
+            "ns": 43878500,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2263042869903360
+          },
+          {
+            "trial": 5,
+            "ns": 43653210,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2250129860313088
+          }
+        ],
+        "median_round_trip_ns": 171400.390625,
+        "copy_bytes_from_user": 12288,
+        "copy_bytes_to_user": 12288,
+        "rss_before_cleanup": {
+          "pid": 136,
+          "owned_pages": 36,
+          "borrowed_pages": 0,
+          "inaccessible_pages": 1,
+          "page_table_pages": 9,
+          "pmm_free_bytes": 208261120,
+          "rss_bytes": 147456
+        },
+        "rss_after_cleanup": {
+          "pid": 136,
+          "owned_pages": 36,
+          "borrowed_pages": 0,
+          "inaccessible_pages": 1,
+          "page_table_pages": 9,
+          "pmm_free_bytes": 208277504,
+          "rss_bytes": 147456
+        }
+      },
+      "fresh-16384": {
+        "transport": "fresh",
+        "payload_bytes": 16384,
+        "profiled": true,
+        "trials": [
+          {
+            "trial": 0,
+            "ns": 47811200,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2248344773738496
+          },
+          {
+            "trial": 1,
+            "ns": 46824320,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2259144374272000
+          },
+          {
+            "trial": 2,
+            "ns": 45594750,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2256988189671424
+          },
+          {
+            "trial": 3,
+            "ns": 45693000,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2234490104823808
+          },
+          {
+            "trial": 4,
+            "ns": 47814340,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2263042869903360
+          },
+          {
+            "trial": 5,
+            "ns": 46942280,
+            "rounds": 256,
+            "bytes": 8388608,
+            "checksum": 2250129860313088
+          }
+        ],
+        "median_round_trip_ns": 182907.5,
+        "copy_bytes_from_user": 0,
+        "copy_bytes_to_user": 0,
+        "rss_before_cleanup": {
+          "pid": 136,
+          "owned_pages": 36,
+          "borrowed_pages": 0,
+          "inaccessible_pages": 1,
+          "page_table_pages": 9,
+          "pmm_free_bytes": 208277504,
+          "rss_bytes": 147456
+        },
+        "rss_after_cleanup": {
+          "pid": 136,
+          "owned_pages": 36,
+          "borrowed_pages": 0,
+          "inaccessible_pages": 1,
+          "page_table_pages": 9,
+          "pmm_free_bytes": 208277504,
+          "rss_bytes": 147456
+        }
+      },
+      "shared-65536": {
+        "transport": "shared",
+        "payload_bytes": 65536,
+        "profiled": true,
+        "trials": [
+          {
+            "trial": 0,
+            "ns": 95695810,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 8993258564747264
+          },
+          {
+            "trial": 1,
+            "ns": 95291360,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 9027065991397376
+          },
+          {
+            "trial": 2,
+            "ns": 95211980,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 9034697210855424
+          },
+          {
+            "trial": 3,
+            "ns": 100687090,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 8936938026696704
+          },
+          {
+            "trial": 4,
+            "ns": 97490630,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 9051408318201856
+          },
+          {
+            "trial": 5,
+            "ns": 92481240,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 9001248854310912
+          }
+        ],
+        "median_round_trip_ns": 372231.875,
+        "copy_bytes_from_user": 12288,
+        "copy_bytes_to_user": 12288,
+        "rss_before_cleanup": {
+          "pid": 136,
+          "owned_pages": 36,
+          "borrowed_pages": 16,
+          "inaccessible_pages": 1,
+          "page_table_pages": 9,
+          "pmm_free_bytes": 208211968,
+          "rss_bytes": 212992
+        },
+        "rss_after_cleanup": {
+          "pid": 136,
+          "owned_pages": 36,
+          "borrowed_pages": 0,
+          "inaccessible_pages": 1,
+          "page_table_pages": 9,
+          "pmm_free_bytes": 208277504,
+          "rss_bytes": 147456
+        }
+      },
+      "remap-65536": {
+        "transport": "remap",
+        "payload_bytes": 65536,
+        "profiled": true,
+        "trials": [
+          {
+            "trial": 0,
+            "ns": 97944000,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 8993258564747264
+          },
+          {
+            "trial": 1,
+            "ns": 97990490,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 9027065991397376
+          },
+          {
+            "trial": 2,
+            "ns": 97657820,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 9034697210855424
+          },
+          {
+            "trial": 3,
+            "ns": 97388150,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 8936938026696704
+          },
+          {
+            "trial": 4,
+            "ns": 97305750,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 9051408318201856
+          },
+          {
+            "trial": 5,
+            "ns": 97549380,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 9001248854310912
+          }
+        ],
+        "median_round_trip_ns": 381052.265625,
+        "copy_bytes_from_user": 12288,
+        "copy_bytes_to_user": 12288,
+        "rss_before_cleanup": {
+          "pid": 136,
+          "owned_pages": 36,
+          "borrowed_pages": 0,
+          "inaccessible_pages": 1,
+          "page_table_pages": 9,
+          "pmm_free_bytes": 208211968,
+          "rss_bytes": 147456
+        },
+        "rss_after_cleanup": {
+          "pid": 136,
+          "owned_pages": 36,
+          "borrowed_pages": 0,
+          "inaccessible_pages": 1,
+          "page_table_pages": 9,
+          "pmm_free_bytes": 208277504,
+          "rss_bytes": 147456
+        }
+      },
+      "fresh-65536": {
+        "transport": "fresh",
+        "payload_bytes": 65536,
+        "profiled": true,
+        "trials": [
+          {
+            "trial": 0,
+            "ns": 101121670,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 8993258564747264
+          },
+          {
+            "trial": 1,
+            "ns": 100233120,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 9027065991397376
+          },
+          {
+            "trial": 2,
+            "ns": 100204650,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 9034697210855424
+          },
+          {
+            "trial": 3,
+            "ns": 102650010,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 8936938026696704
+          },
+          {
+            "trial": 4,
+            "ns": 100802110,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 9051408318201856
+          },
+          {
+            "trial": 5,
+            "ns": 100388670,
+            "rounds": 256,
+            "bytes": 33554432,
+            "checksum": 9001248854310912
+          }
+        ],
+        "median_round_trip_ns": 392143.2421875,
+        "copy_bytes_from_user": 0,
+        "copy_bytes_to_user": 0,
+        "rss_before_cleanup": {
+          "pid": 136,
+          "owned_pages": 36,
+          "borrowed_pages": 0,
+          "inaccessible_pages": 1,
+          "page_table_pages": 9,
+          "pmm_free_bytes": 208277504,
+          "rss_bytes": 147456
+        },
+        "rss_after_cleanup": {
+          "pid": 136,
+          "owned_pages": 36,
+          "borrowed_pages": 0,
+          "inaccessible_pages": 1,
+          "page_table_pages": 9,
+          "pmm_free_bytes": 208277504,
+          "rss_bytes": 147456
+        }
+      }
+    }
+  },
+  "boots": {
+    "ahci/setup": {
+      "started_utc": "2026-12-06T18:52:19.292354+00:00",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:build/performance/op8-kvm.MdOoHs/matrix/ahci/setup/qemu-serial.log",
+          "-qmp",
+          "stdio",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-smp",
+          "4",
+          "-drive",
+          "file=build/performance/op8-kvm.MdOoHs/matrix/ahci/setup/dunit-scratch.img,format=raw,if=ide"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "guest_commands": [],
+      "serial_evidence": [
+        "[TERM-007] Starting main loop",
+        "[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK",
+        "[DUNITFS] auto-mounted sda",
+        "[INSTALL-TEST] target=sda",
+        "[INSTALL-TEST] rollback restored ok",
+        "[INSTALL-TEST] OK"
+      ],
+      "result": {
+        "ok": true,
+        "reason": "completed",
+        "missing": [],
+        "forbidden": []
+      },
+      "marker_contract_sha256": "e2324fef0834b77af72acd6e1d90bc2e35291a76760022bf2065ae39c3a70038",
+      "serial_sha256": "98e77dcabeda8773f0273558c10b314025c2df7182c7aac543f056c7f794be8f"
+    },
+    "ahci/write": {
+      "started_utc": "2026-12-06T18:52:24.851483+00:00",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:build/performance/op8-kvm.MdOoHs/matrix/ahci/write/qemu-serial.log",
+          "-qmp",
+          "stdio",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-drive",
+          "file=build/performance/op8-kvm.MdOoHs/matrix/ahci/setup/dunit-scratch.img,format=raw,if=ide",
+          "-smp",
+          "4"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "guest_commands": [
+        "exec /system/bin/tcc /assets/tcc/performance_dunitfs.c -o /tmp/dunitfs-bench",
+        "exec /tmp/dunitfs-bench write",
+        "exec /app/musl_persist write"
+      ],
+      "serial_evidence": [
+        "[TERM-007] Starting main loop",
+        "[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK",
+        "[DUNITFS] auto-mounted sda",
+        "[DUNITFS-V2] torn-commit recovered",
+        "[FSCK-TEST] write rejected ok",
+        "[DUNITFS-BENCH] writes synced",
+        "[LIBC-DURABLE] saved bytes=131072 hash=b4c071280fb62325",
+        "[fsck.dunit] verdict=clean",
+        "[PROCESS-RUN] VFS handles clean"
+      ],
+      "result": {
+        "ok": true,
+        "reason": "completed",
+        "missing": [],
+        "forbidden": []
+      },
+      "marker_contract_sha256": "a2b81825e780954f5ded419dfe946dfd556d4df0f657ece998b8539ceb5de3c3",
+      "serial_sha256": "582bc65fcebbeb3184d9846fc2dfb73a8bf5f97d99ac2652f08c48f3badba223"
+    },
+    "ahci/read": {
+      "started_utc": "2026-12-06T18:52:47.969329+00:00",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:build/performance/op8-kvm.MdOoHs/matrix/ahci/read/qemu-serial.log",
+          "-qmp",
+          "stdio",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-drive",
+          "file=build/performance/op8-kvm.MdOoHs/matrix/ahci/setup/dunit-scratch.img,format=raw,if=ide",
+          "-smp",
+          "4"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "guest_commands": [
+        "exec /system/bin/tcc /assets/tcc/performance_dunitfs.c -o /tmp/dunitfs-bench",
+        "exec /tmp/dunitfs-bench read",
+        "exec /app/musl_persist verify"
+      ],
+      "serial_evidence": [
+        "[TERM-007] Starting main loop",
+        "[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK",
+        "[DUNITFS] auto-mounted sda",
+        "[DUNITFS-BENCH] persisted bytes verified",
+        "[LIBC-DURABLE] verified bytes=131072 hash=b4c071280fb62325",
+        "[fsck.dunit] verdict=clean",
+        "[PROCESS-RUN] VFS handles clean"
+      ],
+      "result": {
+        "ok": true,
+        "reason": "completed",
+        "missing": [],
+        "forbidden": []
+      },
+      "marker_contract_sha256": "2ee21667e72ffe7d1ece207edcc350411a242027431f7ea67f9e56b1b102e2ca",
+      "serial_sha256": "e0875f464ec837d6898c045ac4a0fa261bd4c1c21317c8957528b7b98726c413"
+    },
+    "ahci-readahead": {
+      "started_utc": "2026-12-06T18:53:09.141649+00:00",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:build/performance/op8-kvm.MdOoHs/matrix/ahci-readahead/qemu-serial.log",
+          "-qmp",
+          "stdio",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-drive",
+          "file=build/performance/op8-kvm.MdOoHs/matrix/ahci-readahead/scratch-77y65_ox/dunitfs.img,format=raw,if=ide",
+          "-smp",
+          "4"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "guest_commands": [
+        "exec /system/bin/tcc /assets/tcc/performance_dunitfs.c -o /tmp/dunitfs-bench",
+        "exec /tmp/dunitfs-bench readahead"
+      ],
+      "serial_evidence": [
+        "[TERM-007] Starting main loop",
+        "[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK",
+        "[DUNITFS] auto-mounted sda",
+        "[DUNITFS-READAHEAD] streams, patch, fsync and extent reuse verified",
+        "[PROCESS-RUN] VFS handles clean"
+      ],
+      "result": {
+        "ok": true,
+        "reason": "completed",
+        "missing": [],
+        "forbidden": []
+      },
+      "marker_contract_sha256": "4c6aec88a54dbb18133f150d4841361e3b61250b4a0c9bc1355dab3c48471260",
+      "serial_sha256": "93bd7103e407b93d3105df470379d030241376f56e6cd4c4bb88d22e327a9ba1"
+    },
+    "ahci-vfs": {
+      "started_utc": "2026-12-06T18:53:26.276770+00:00",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:build/performance/op8-kvm.MdOoHs/matrix/ahci-vfs/qemu-serial.log",
+          "-qmp",
+          "stdio",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-drive",
+          "file=build/performance/op8-kvm.MdOoHs/matrix/ahci-vfs/scratch-ujrbxc6o/dunitfs.img,format=raw,if=ide",
+          "-smp",
+          "4"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "guest_commands": [
+        "exec /system/bin/tcc /assets/tcc/performance_vfs_load.c -o /tmp/vfs-load",
+        "exec /tmp/vfs-load path-waiter"
+      ],
+      "serial_evidence": [
+        "[TERM-007] Starting main loop",
+        "[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK",
+        "[DUNITFS] auto-mounted sda",
+        "[VFS-LOAD] lookup and disk contents verified",
+        "[PROCESS-RUN] VFS handles clean"
+      ],
+      "result": {
+        "ok": true,
+        "reason": "completed",
+        "missing": [],
+        "forbidden": []
+      },
+      "marker_contract_sha256": "9b105f6975d1766c45c3a7d772a4a2694ed15cd500ec3fd0d092b5d21916d34b",
+      "serial_sha256": "895333483619bf10ba3fcc61c5a0f766b2e7b02144dd8a77952ea91487057eea"
+    },
+    "virtio/setup": {
+      "started_utc": "2026-12-06T18:53:44.751596+00:00",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:build/performance/op8-kvm.MdOoHs/matrix/virtio/setup/qemu-serial.log",
+          "-qmp",
+          "stdio",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-smp",
+          "4",
+          "-drive",
+          "file=build/performance/op8-kvm.MdOoHs/matrix/virtio/setup/dunit-scratch.img,format=raw,if=none,id=dunitscratch",
+          "-device",
+          "virtio-blk-pci,drive=dunitscratch,disable-modern=on,disable-legacy=off"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "guest_commands": [],
+      "serial_evidence": [
+        "[TERM-007] Starting main loop",
+        "[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK",
+        "[DUNITFS] auto-mounted vd0",
+        "[INSTALL-TEST] target=vd0",
+        "[INSTALL-TEST] rollback restored ok",
+        "[INSTALL-TEST] OK"
+      ],
+      "result": {
+        "ok": true,
+        "reason": "completed",
+        "missing": [],
+        "forbidden": []
+      },
+      "marker_contract_sha256": "ee09b0470c7f9cfbec5a6cef295d8ed7b66e64afa4f45821ce756df45635ff1b",
+      "serial_sha256": "d5ba16c23fdd016279b27d8e4893ad251e46a1c4d87172437e613b0cee971ead"
+    },
+    "virtio/write": {
+      "started_utc": "2026-12-06T18:53:52.178498+00:00",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:build/performance/op8-kvm.MdOoHs/matrix/virtio/write/qemu-serial.log",
+          "-qmp",
+          "stdio",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-drive",
+          "file=build/performance/op8-kvm.MdOoHs/matrix/virtio/setup/dunit-scratch.img,format=raw,if=none,id=dunitscratch",
+          "-device",
+          "virtio-blk-pci,drive=dunitscratch,disable-modern=on,disable-legacy=off",
+          "-smp",
+          "4"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "guest_commands": [
+        "exec /system/bin/tcc /assets/tcc/performance_dunitfs.c -o /tmp/dunitfs-bench",
+        "exec /tmp/dunitfs-bench write",
+        "exec /app/musl_persist write"
+      ],
+      "serial_evidence": [
+        "[TERM-007] Starting main loop",
+        "[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK",
+        "[DUNITFS] auto-mounted vd0",
+        "[DUNITFS-V2] torn-commit recovered",
+        "[FSCK-TEST] write rejected ok",
+        "[DUNITFS-BENCH] writes synced",
+        "[LIBC-DURABLE] saved bytes=131072 hash=b4c071280fb62325",
+        "[fsck.dunit] verdict=clean",
+        "[PROCESS-RUN] VFS handles clean"
+      ],
+      "result": {
+        "ok": true,
+        "reason": "completed",
+        "missing": [],
+        "forbidden": []
+      },
+      "marker_contract_sha256": "d83b227269b693f914a4c2c335564fef4c5656e063d6dd54b9e9aff439733db0",
+      "serial_sha256": "60fd3dd2b05584ed62a52c8e08bab76304bae2d8d1aa87566e6d87830d2e6ccb"
+    },
+    "virtio/read": {
+      "started_utc": "2026-12-06T18:54:14.728159+00:00",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:build/performance/op8-kvm.MdOoHs/matrix/virtio/read/qemu-serial.log",
+          "-qmp",
+          "stdio",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-drive",
+          "file=build/performance/op8-kvm.MdOoHs/matrix/virtio/setup/dunit-scratch.img,format=raw,if=none,id=dunitscratch",
+          "-device",
+          "virtio-blk-pci,drive=dunitscratch,disable-modern=on,disable-legacy=off",
+          "-smp",
+          "4"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "guest_commands": [
+        "exec /system/bin/tcc /assets/tcc/performance_dunitfs.c -o /tmp/dunitfs-bench",
+        "exec /tmp/dunitfs-bench read",
+        "exec /app/musl_persist verify"
+      ],
+      "serial_evidence": [
+        "[TERM-007] Starting main loop",
+        "[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK",
+        "[DUNITFS] auto-mounted vd0",
+        "[DUNITFS-BENCH] persisted bytes verified",
+        "[LIBC-DURABLE] verified bytes=131072 hash=b4c071280fb62325",
+        "[fsck.dunit] verdict=clean",
+        "[PROCESS-RUN] VFS handles clean"
+      ],
+      "result": {
+        "ok": true,
+        "reason": "completed",
+        "missing": [],
+        "forbidden": []
+      },
+      "marker_contract_sha256": "e81b3452af1fd6fbeb770e783e6598d741a46444e2105de797027cbdedcfdf25",
+      "serial_sha256": "3a2837f0890ab0377a0d377d992b15b93a29fff0eec1528b66f59d12862ef05d"
+    },
+    "virtio-readahead": {
+      "started_utc": "2026-12-06T18:54:35.558748+00:00",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:build/performance/op8-kvm.MdOoHs/matrix/virtio-readahead/qemu-serial.log",
+          "-qmp",
+          "stdio",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-drive",
+          "file=build/performance/op8-kvm.MdOoHs/matrix/virtio-readahead/scratch-eeziz5xy/dunitfs.img,format=raw,if=none,id=dunitscratch",
+          "-device",
+          "virtio-blk-pci,drive=dunitscratch,disable-modern=on,disable-legacy=off",
+          "-smp",
+          "4"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "guest_commands": [
+        "exec /system/bin/tcc /assets/tcc/performance_dunitfs.c -o /tmp/dunitfs-bench",
+        "exec /tmp/dunitfs-bench readahead"
+      ],
+      "serial_evidence": [
+        "[TERM-007] Starting main loop",
+        "[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK",
+        "[DUNITFS] auto-mounted vd0",
+        "[DUNITFS-READAHEAD] streams, patch, fsync and extent reuse verified",
+        "[PROCESS-RUN] VFS handles clean"
+      ],
+      "result": {
+        "ok": true,
+        "reason": "completed",
+        "missing": [],
+        "forbidden": []
+      },
+      "marker_contract_sha256": "34813f0d4c9f4a37cdd6daa05a38a21b86a11c53bc773253818c18835ba2bbd1",
+      "serial_sha256": "04578ace84dc36824c4ee74d0fd001e28232eff0b5db8650b44b46c74038519a"
+    },
+    "virtio-vfs": {
+      "started_utc": "2026-12-06T18:54:52.677481+00:00",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:build/performance/op8-kvm.MdOoHs/matrix/virtio-vfs/qemu-serial.log",
+          "-qmp",
+          "stdio",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-drive",
+          "file=build/performance/op8-kvm.MdOoHs/matrix/virtio-vfs/scratch-3j141bel/dunitfs.img,format=raw,if=none,id=dunitscratch",
+          "-device",
+          "virtio-blk-pci,drive=dunitscratch,disable-modern=on,disable-legacy=off",
+          "-smp",
+          "4"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "guest_commands": [
+        "exec /system/bin/tcc /assets/tcc/performance_vfs_load.c -o /tmp/vfs-load",
+        "exec /tmp/vfs-load path-waiter"
+      ],
+      "serial_evidence": [
+        "[TERM-007] Starting main loop",
+        "[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK",
+        "[DUNITFS] auto-mounted vd0",
+        "[VFS-LOAD] lookup and disk contents verified",
+        "[PROCESS-RUN] VFS handles clean"
+      ],
+      "result": {
+        "ok": true,
+        "reason": "completed",
+        "missing": [],
+        "forbidden": []
+      },
+      "marker_contract_sha256": "f2692906765c8d8caff7f2fa6dc2b6f67390715fa5828be26412f5008327fbcc",
+      "serial_sha256": "d072c38342e45369871e663f0424470ffdb597047a0b0e1ef73dc5224ab76f1f"
+    },
+    "ipc/inline-16384": {
+      "started_utc": "2026-12-06T18:55:15.416502+00:00",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:build/performance/op8-kvm.MdOoHs/matrix/ipc/inline-16384/qemu-serial.log",
+          "-qmp",
+          "stdio",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-smp",
+          "4"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "guest_commands": [
+        "exec /system/bin/tcc /assets/tcc/performance_ipc_copy.c -o /tmp/ipc-copy",
+        "exec /tmp/ipc-copy inline 16384"
+      ],
+      "serial_evidence": [
+        "[TERM-007] Starting main loop",
+        "[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK",
+        "[IPC-COPY-BENCH] mode=inline profile=0 all checks passed",
+        "[PROCESS-RUN] VFS handles clean",
+        "[USER-RSS] pid="
+      ],
+      "result": {
+        "ok": true,
+        "reason": "completed",
+        "missing": [],
+        "forbidden": []
+      },
+      "marker_contract_sha256": "2810a07dece77827e7d222d8e0c6ea3bdd0269fdb7cc8d551badb19f3a25b559",
+      "serial_sha256": "f0c8a8a4e58ec9072a98f6dbed0a3c5e4b92e9c4270469cceff665444630d5a3"
+    },
+    "ipc/shared-16384": {
+      "started_utc": "2026-12-06T18:55:33.532180+00:00",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:build/performance/op8-kvm.MdOoHs/matrix/ipc/shared-16384/qemu-serial.log",
+          "-qmp",
+          "stdio",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-smp",
+          "4"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "guest_commands": [
+        "exec /system/bin/tcc /assets/tcc/performance_ipc_copy.c -o /tmp/ipc-copy",
+        "exec /tmp/ipc-copy shared 16384"
+      ],
+      "serial_evidence": [
+        "[TERM-007] Starting main loop",
+        "[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK",
+        "[IPC-COPY-BENCH] mode=shared profile=0 all checks passed",
+        "[PROCESS-RUN] VFS handles clean",
+        "[USER-RSS] pid="
+      ],
+      "result": {
+        "ok": true,
+        "reason": "completed",
+        "missing": [],
+        "forbidden": []
+      },
+      "marker_contract_sha256": "b841ca48c7a668d936d0c735ec44cc2e7ff221f5fbe35c44e84d3e291515da78",
+      "serial_sha256": "64ab8925e71a5135812e4174a0887f035a72d69385b4cbbc738b92a6f0f81dd2"
+    },
+    "ipc/remap-16384": {
+      "started_utc": "2026-12-06T18:55:50.052182+00:00",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:build/performance/op8-kvm.MdOoHs/matrix/ipc/remap-16384/qemu-serial.log",
+          "-qmp",
+          "stdio",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-smp",
+          "4"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "guest_commands": [
+        "exec /system/bin/tcc /assets/tcc/performance_ipc_copy.c -o /tmp/ipc-copy",
+        "exec /tmp/ipc-copy remap 16384"
+      ],
+      "serial_evidence": [
+        "[TERM-007] Starting main loop",
+        "[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK",
+        "[IPC-COPY-BENCH] mode=remap profile=0 all checks passed",
+        "[PROCESS-RUN] VFS handles clean",
+        "[USER-RSS] pid="
+      ],
+      "result": {
+        "ok": true,
+        "reason": "completed",
+        "missing": [],
+        "forbidden": []
+      },
+      "marker_contract_sha256": "345b8e56fb38e02e7201635da25ab1895f5821d21ce313096974488568eddd91",
+      "serial_sha256": "928127d56e9dc00a16b8e90f4277e560129fd585ae992d16ab14a75dfb54c561"
+    },
+    "ipc/fresh-16384": {
+      "started_utc": "2026-12-06T18:56:06.495764+00:00",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:build/performance/op8-kvm.MdOoHs/matrix/ipc/fresh-16384/qemu-serial.log",
+          "-qmp",
+          "stdio",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-smp",
+          "4"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "guest_commands": [
+        "exec /system/bin/tcc /assets/tcc/performance_ipc_copy.c -o /tmp/ipc-copy",
+        "exec /tmp/ipc-copy fresh 16384"
+      ],
+      "serial_evidence": [
+        "[TERM-007] Starting main loop",
+        "[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK",
+        "[IPC-COPY-BENCH] mode=fresh profile=0 all checks passed",
+        "[PROCESS-RUN] VFS handles clean",
+        "[USER-RSS] pid="
+      ],
+      "result": {
+        "ok": true,
+        "reason": "completed",
+        "missing": [],
+        "forbidden": []
+      },
+      "marker_contract_sha256": "62e97064b9497de5454e67674a60a4b09f279db1181835880a25a5574f35cc92",
+      "serial_sha256": "aa20f9c78bac1761be40a24fda46e860c3fd462cd193b42575b817bacbae5280"
+    },
+    "ipc/shared-65536": {
+      "started_utc": "2026-12-06T18:56:22.936432+00:00",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:build/performance/op8-kvm.MdOoHs/matrix/ipc/shared-65536/qemu-serial.log",
+          "-qmp",
+          "stdio",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-smp",
+          "4"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "guest_commands": [
+        "exec /system/bin/tcc /assets/tcc/performance_ipc_copy.c -o /tmp/ipc-copy",
+        "exec /tmp/ipc-copy shared 65536"
+      ],
+      "serial_evidence": [
+        "[TERM-007] Starting main loop",
+        "[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK",
+        "[IPC-COPY-BENCH] mode=shared profile=0 all checks passed",
+        "[PROCESS-RUN] VFS handles clean",
+        "[USER-RSS] pid="
+      ],
+      "result": {
+        "ok": true,
+        "reason": "completed",
+        "missing": [],
+        "forbidden": []
+      },
+      "marker_contract_sha256": "ac3468471247b02134bea85b9b9a82a8838211444497a9919e3854ad4a96a710",
+      "serial_sha256": "498359cbab1b27411822e1e83551e7f1edaeec40356a07ba29d7cc5e7454456b"
+    },
+    "ipc/remap-65536": {
+      "started_utc": "2026-12-06T18:56:39.753902+00:00",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:build/performance/op8-kvm.MdOoHs/matrix/ipc/remap-65536/qemu-serial.log",
+          "-qmp",
+          "stdio",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-smp",
+          "4"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "guest_commands": [
+        "exec /system/bin/tcc /assets/tcc/performance_ipc_copy.c -o /tmp/ipc-copy",
+        "exec /tmp/ipc-copy remap 65536"
+      ],
+      "serial_evidence": [
+        "[TERM-007] Starting main loop",
+        "[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK",
+        "[IPC-COPY-BENCH] mode=remap profile=0 all checks passed",
+        "[PROCESS-RUN] VFS handles clean",
+        "[USER-RSS] pid="
+      ],
+      "result": {
+        "ok": true,
+        "reason": "completed",
+        "missing": [],
+        "forbidden": []
+      },
+      "marker_contract_sha256": "65a995d8c2ebee56dcaa63bfcc81170ceabe439bf9775af4557cf7554814c00a",
+      "serial_sha256": "4baf857656355f850cb48d54535eab9986cd57a72fe9d6f288ce015d2e1201b3"
+    },
+    "ipc/fresh-65536": {
+      "started_utc": "2026-12-06T18:56:56.518149+00:00",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:build/performance/op8-kvm.MdOoHs/matrix/ipc/fresh-65536/qemu-serial.log",
+          "-qmp",
+          "stdio",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-smp",
+          "4"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "guest_commands": [
+        "exec /system/bin/tcc /assets/tcc/performance_ipc_copy.c -o /tmp/ipc-copy",
+        "exec /tmp/ipc-copy fresh 65536"
+      ],
+      "serial_evidence": [
+        "[TERM-007] Starting main loop",
+        "[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK",
+        "[IPC-COPY-BENCH] mode=fresh profile=0 all checks passed",
+        "[PROCESS-RUN] VFS handles clean",
+        "[USER-RSS] pid="
+      ],
+      "result": {
+        "ok": true,
+        "reason": "completed",
+        "missing": [],
+        "forbidden": []
+      },
+      "marker_contract_sha256": "c19a25d4e3fcfdeb5f9dc407245025adbef8bf7dae06cf6ffb2e9b34ef7c566e",
+      "serial_sha256": "7fce1fda9238b3fc2fbdfa824e503cad840235b680e19d30f7773ca609498fce"
+    },
+    "ipc-profiled/inline-16384": {
+      "started_utc": "2026-12-06T18:59:34.401618+00:00",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:build/performance/op8-kvm.MdOoHs/matrix/ipc-profiled/inline-16384/qemu-serial.log",
+          "-qmp",
+          "stdio",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-smp",
+          "4"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "guest_commands": [
+        "exec /system/bin/tcc /assets/tcc/performance_ipc_copy.c -o /tmp/ipc-copy",
+        "exec /tmp/ipc-copy inline 16384 profile"
+      ],
+      "serial_evidence": [
+        "[TERM-007] Starting main loop",
+        "[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK",
+        "[IPC-COPY-BENCH] mode=inline profile=1 all checks passed",
+        "[PROCESS-RUN] VFS handles clean",
+        "[USER-RSS] pid="
+      ],
+      "result": {
+        "ok": true,
+        "reason": "completed",
+        "missing": [],
+        "forbidden": []
+      },
+      "marker_contract_sha256": "11f0f28d99de9fb1430a45ec6779290a21717bb872393c59e57bc9a538f39177",
+      "serial_sha256": "1b8ddbd46ba81a98480db1c63b09585ed9ce514e302cb67d94d1c119045ce2cf"
+    },
+    "ipc-profiled/shared-16384": {
+      "started_utc": "2026-12-06T18:59:55.492537+00:00",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:build/performance/op8-kvm.MdOoHs/matrix/ipc-profiled/shared-16384/qemu-serial.log",
+          "-qmp",
+          "stdio",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-smp",
+          "4"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "guest_commands": [
+        "exec /system/bin/tcc /assets/tcc/performance_ipc_copy.c -o /tmp/ipc-copy",
+        "exec /tmp/ipc-copy shared 16384 profile"
+      ],
+      "serial_evidence": [
+        "[TERM-007] Starting main loop",
+        "[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK",
+        "[IPC-COPY-BENCH] mode=shared profile=1 all checks passed",
+        "[PROCESS-RUN] VFS handles clean",
+        "[USER-RSS] pid="
+      ],
+      "result": {
+        "ok": true,
+        "reason": "completed",
+        "missing": [],
+        "forbidden": []
+      },
+      "marker_contract_sha256": "88a31698d1ffa128a7baded041f1e1088a8f539aa95795854a6df53fcb1806ab",
+      "serial_sha256": "c12332d88e63c072fb58529f592e6e2336c73b7fdd922aa965763712056abb34"
+    },
+    "ipc-profiled/remap-16384": {
+      "started_utc": "2026-12-06T19:00:12.807436+00:00",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:build/performance/op8-kvm.MdOoHs/matrix/ipc-profiled/remap-16384/qemu-serial.log",
+          "-qmp",
+          "stdio",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-smp",
+          "4"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "guest_commands": [
+        "exec /system/bin/tcc /assets/tcc/performance_ipc_copy.c -o /tmp/ipc-copy",
+        "exec /tmp/ipc-copy remap 16384 profile"
+      ],
+      "serial_evidence": [
+        "[TERM-007] Starting main loop",
+        "[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK",
+        "[IPC-COPY-BENCH] mode=remap profile=1 all checks passed",
+        "[PROCESS-RUN] VFS handles clean",
+        "[USER-RSS] pid="
+      ],
+      "result": {
+        "ok": true,
+        "reason": "completed",
+        "missing": [],
+        "forbidden": []
+      },
+      "marker_contract_sha256": "a8128ab67b7524a674cd2430f995ebd4de422b8ca6649a40cbd90ae833ce770b",
+      "serial_sha256": "3a9ada82ae8b8427bb86ee88e0cec84401f999733b709a9b368ada43ab3c6364"
+    },
+    "ipc-profiled/fresh-16384": {
+      "started_utc": "2026-12-06T19:00:30.051063+00:00",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:build/performance/op8-kvm.MdOoHs/matrix/ipc-profiled/fresh-16384/qemu-serial.log",
+          "-qmp",
+          "stdio",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-smp",
+          "4"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "guest_commands": [
+        "exec /system/bin/tcc /assets/tcc/performance_ipc_copy.c -o /tmp/ipc-copy",
+        "exec /tmp/ipc-copy fresh 16384 profile"
+      ],
+      "serial_evidence": [
+        "[TERM-007] Starting main loop",
+        "[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK",
+        "[IPC-COPY-BENCH] mode=fresh profile=1 all checks passed",
+        "[PROCESS-RUN] VFS handles clean",
+        "[USER-RSS] pid="
+      ],
+      "result": {
+        "ok": true,
+        "reason": "completed",
+        "missing": [],
+        "forbidden": []
+      },
+      "marker_contract_sha256": "05743a72a25178922d6f9bf7367df401f5b4d598019ae349794aff88c1501fbf",
+      "serial_sha256": "a566f5913da17de8361120c6fe5364ae239ad651d06874b0b8ae82757102c8e1"
+    },
+    "ipc-profiled/shared-65536": {
+      "started_utc": "2026-12-06T19:00:47.258729+00:00",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:build/performance/op8-kvm.MdOoHs/matrix/ipc-profiled/shared-65536/qemu-serial.log",
+          "-qmp",
+          "stdio",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-smp",
+          "4"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "guest_commands": [
+        "exec /system/bin/tcc /assets/tcc/performance_ipc_copy.c -o /tmp/ipc-copy",
+        "exec /tmp/ipc-copy shared 65536 profile"
+      ],
+      "serial_evidence": [
+        "[TERM-007] Starting main loop",
+        "[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK",
+        "[IPC-COPY-BENCH] mode=shared profile=1 all checks passed",
+        "[PROCESS-RUN] VFS handles clean",
+        "[USER-RSS] pid="
+      ],
+      "result": {
+        "ok": true,
+        "reason": "completed",
+        "missing": [],
+        "forbidden": []
+      },
+      "marker_contract_sha256": "ea90ac61e797a304cbc3917cb97d58fd8058df5ba142391dbeaa8c5ff89b2df2",
+      "serial_sha256": "82e31a2050be8b396709223a98778ab74b17c363edf0d8053cbe820783a8584b"
+    },
+    "ipc-profiled/remap-65536": {
+      "started_utc": "2026-12-06T19:01:04.868020+00:00",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:build/performance/op8-kvm.MdOoHs/matrix/ipc-profiled/remap-65536/qemu-serial.log",
+          "-qmp",
+          "stdio",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-smp",
+          "4"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "guest_commands": [
+        "exec /system/bin/tcc /assets/tcc/performance_ipc_copy.c -o /tmp/ipc-copy",
+        "exec /tmp/ipc-copy remap 65536 profile"
+      ],
+      "serial_evidence": [
+        "[TERM-007] Starting main loop",
+        "[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK",
+        "[IPC-COPY-BENCH] mode=remap profile=1 all checks passed",
+        "[PROCESS-RUN] VFS handles clean",
+        "[USER-RSS] pid="
+      ],
+      "result": {
+        "ok": true,
+        "reason": "completed",
+        "missing": [],
+        "forbidden": []
+      },
+      "marker_contract_sha256": "ae9e22c249023569f2f331f02e07b813cc4f5a023d22e682ce5e1a8fafdf725e",
+      "serial_sha256": "bb7e9e639ebdbd2c162f759ca7f7af9bcc211c3acf50c4138a2b2998dd179599"
+    },
+    "ipc-profiled/fresh-65536": {
+      "started_utc": "2026-12-06T19:01:22.359832+00:00",
+      "guest": {
+        "qemu_command": [
+          "qemu-system-x86_64",
+          "-no-reboot",
+          "-m",
+          "512M",
+          "-display",
+          "none",
+          "-serial",
+          "file:build/performance/op8-kvm.MdOoHs/matrix/ipc-profiled/fresh-65536/qemu-serial.log",
+          "-qmp",
+          "stdio",
+          "-vga",
+          "std",
+          "-global",
+          "VGA.vgamem_mb=32",
+          "-cdrom",
+          "build/microkernel.iso",
+          "-boot",
+          "d",
+          "-machine",
+          "q35,accel=kvm",
+          "-cpu",
+          "host",
+          "-smp",
+          "4"
+        ],
+        "machine": "q35,accel=kvm",
+        "requested_vcpus": 4,
+        "emulator_vcpus": 4,
+        "kernel_online_cpus": 4,
+        "kernel_scheduler": "smp",
+        "dispatch_cpus": 4
+      },
+      "guest_commands": [
+        "exec /system/bin/tcc /assets/tcc/performance_ipc_copy.c -o /tmp/ipc-copy",
+        "exec /tmp/ipc-copy fresh 65536 profile"
+      ],
+      "serial_evidence": [
+        "[TERM-007] Starting main loop",
+        "[REMOTE-GROUP] owner exit, AP sibling stop and shared backing retirement OK",
+        "[IPC-COPY-BENCH] mode=fresh profile=1 all checks passed",
+        "[PROCESS-RUN] VFS handles clean",
+        "[USER-RSS] pid="
+      ],
+      "result": {
+        "ok": true,
+        "reason": "completed",
+        "missing": [],
+        "forbidden": []
+      },
+      "marker_contract_sha256": "e9bf8696021971187da93597ec425f945f10a3113572fbfd8cecdb65de46231a",
+      "serial_sha256": "7a6e3c880bb0f7393fc21a5220d4fcdcca51c4cef914578624310f4ab83b07b8"
+    }
+  }
+}

@@ -17,6 +17,7 @@ READY = "[TERM-007] Starting main loop"
 FILE_BYTES = 2 * 1024 * 1024
 TRIALS = 6
 CHUNKS = (4096, 65536)
+DISK_DEVICES = {"ahci": "sda", "virtio": "vd0"}
 RECORD = (
     r"\[DUNITFS-BENCH\] mode=(write|read) chunk=(\d+) trial=(\d+) bytes=(\d+)"
     r" calls=(\d+) ns=(\d+) fsync_ns=(\d+)(?:\r?\n|$)"
@@ -47,7 +48,8 @@ def contract(mode, bus):
         persist: [{"wait_marker": "[EXEC] /app/musl_persist returned code=", "timeout": 60}],
     }
     spec["required"] += [
-        "[fsck.dunit] verdict=clean", compiled, exited, persisted, "[PROCESS-RUN] VFS handles clean",
+        f"[DUNITFS] auto-mounted {DISK_DEVICES[bus]}", "[fsck.dunit] verdict=clean",
+        compiled, exited, persisted, "[PROCESS-RUN] VFS handles clean",
         "[DUNITFS-BENCH] writes synced" if mode == "write" else "[DUNITFS-BENCH] persisted bytes verified",
     ]
     if mode == "write":
@@ -66,7 +68,7 @@ def contract(mode, bus):
 
 def readahead_contract(bus):
     run = "exec /tmp/dunitfs-bench readahead"
-    device = "vd0" if bus == "virtio" else "sda"
+    device = DISK_DEVICES[bus]
     return {
         "run": {
             "config": "limine_test_terminal.conf",
@@ -143,20 +145,22 @@ def virtio_read_counts(trace):
     return {"requests": requests, "sectors": sectors}
 
 
+def disk_args(bus, disk):
+    if bus == "virtio":
+        return [
+            "--qemu-arg=-drive", f"--qemu-arg=file={disk},format=raw,if=none,id=dunitscratch",
+            "--qemu-arg=-device",
+            "--qemu-arg=virtio-blk-pci,drive=dunitscratch,disable-modern=on,disable-legacy=off",
+        ]
+    return ["--qemu-arg=-drive", f"--qemu-arg=file={disk},format=raw,if=ide"]
+
+
 def run_phase(args, iso, folder, markers, disk=None, trace=None):
     folder.mkdir(parents=True, exist_ok=True)
     manifest = folder / "markers.json"
     manifest.write_text(json.dumps(markers, indent=2) + "\n")
     source = ["--iso", str(iso)] if iso else ["--build"]
-    drive = []
-    if disk is not None:
-        if args.bus == "virtio":
-            drive = [
-                "--qemu-arg=-drive", f"--qemu-arg=file={disk},format=raw,if=none,id=dunitscratch",
-                "--qemu-arg=-device", "--qemu-arg=virtio-blk-pci,drive=dunitscratch,disable-modern=on,disable-legacy=off",
-            ]
-        else:
-            drive = ["--qemu-arg=-drive", f"--qemu-arg=file={disk},format=raw,if=ide"]
+    drive = disk_args(args.bus, disk) if disk is not None else []
     tracing = []
     if trace is not None:
         events = folder / "events"
@@ -182,7 +186,7 @@ def main():
     parser.add_argument("--output", type=Path, default=ROOT / "build/performance/op8-dunitfs")
     parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg")
     parser.add_argument("--cpus", type=int, default=4)
-    parser.add_argument("--bus", choices=("ahci", "virtio"), default="ahci")
+    parser.add_argument("--bus", choices=DISK_DEVICES, default="ahci")
     parser.add_argument("--readahead-disk", type=Path,
                         help="benchmark read-ahead on a copy of a disk prepared by this tool")
     parser.add_argument("--trace-virtio-reads", action="store_true",

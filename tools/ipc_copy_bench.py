@@ -105,8 +105,20 @@ def verify(serial, mode, profiled, checksums, payload=PAGE_BYTES):
         "copy_bytes_from_user": totals[1] if totals else None,
         "copy_bytes_to_user": totals[3] if totals else None,
     }
-    if payload > PAGE_BYTES and not profiled:
-        released = snapshot(serial)
+    if payload > PAGE_BYTES:
+        if profiled:
+            # Reporting the copy counters also samples the parent before
+            # close_channel. The fixture takes a second sample after cleanup.
+            _, _, rss = serial.partition("[USER-RSS]")
+            before_record, marker, after_record = rss.partition("[USER-RSS]")
+            before = snapshot("[USER-RSS]" + before_record)
+            released = snapshot(marker + after_record)
+            expected_borrowed = payload // PAGE_BYTES if mode == "shared" else 0
+            if before["pid"] != released["pid"] or before["borrowed_pages"] != expected_borrowed:
+                raise ValueError("unexpected parent mappings before IPC cleanup")
+            result["rss_before_cleanup"] = before
+        else:
+            released = snapshot(serial)
         if released["borrowed_pages"] != 0:
             raise ValueError("shared mappings remain resident after IPC cleanup")
         result["rss_after_cleanup"] = released
@@ -122,13 +134,18 @@ def main():
     matrix.add_argument("--mapping-matrix", action="store_true",
                         help="compare reusable, remapped and fresh pages against inline IPC")
     matrix.add_argument("--multipage", action="store_true", help="compare 16 KiB and 64 KiB transfers")
+    parser.add_argument("--profile", action="store_true", help="enable copy counters in the selected payload matrix")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    if args.profile and not (args.mapping_matrix or args.multipage):
+        parser.error("--profile requires --mapping-matrix or --multipage")
     iso = args.iso.resolve() if args.iso else None
     if args.mapping_matrix or args.multipage:
         payloads = MULTIPAGE_PAYLOADS if args.multipage else MATRIX_PAYLOADS
         name = "op8-ipc-multipage" if args.multipage else "op8-ipc-mapping"
-        cases = [(f"{mode}-{payload}", mode, False, payload)
+        if args.profile:
+            name += "-profiled"
+        cases = [(f"{mode}-{payload}", mode, args.profile, payload)
                  for payload in payloads for mode in MATRIX_MODES
                  if mode != "inline" or payload <= MULTIPAGE_PAYLOADS[0]]
     else:

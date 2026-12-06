@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 
+from dunitfs_bench import DISK_DEVICES, disk_args
+
 ROOT = Path(__file__).resolve().parents[1]
 READY = "[TERM-007] Starting main loop"
 COMPILE = "exec /system/bin/tcc /assets/tcc/performance_vfs_load.c -o /tmp/vfs-load"
@@ -22,14 +24,14 @@ RECORD = (
 )
 
 
-def contract(path_waiter=False):
+def contract(path_waiter=False, bus="ahci"):
     run = f"{RUN} path-waiter" if path_waiter else RUN
     return {
         "run": {"cmd": [COMPILE, run], "command_actions": {
             COMPILE: [{"wait_marker": "[EXEC] /system/bin/tcc returned code=", "timeout": 60}],
             run: [{"wait_marker": "[EXEC] /tmp/vfs-load returned code=", "timeout": 90}],
         }},
-        "required": [READY, "[DUNITFS] auto-mounted sda", "[DUNITFS-V2] persist reboot verified",
+        "required": [READY, f"[DUNITFS] auto-mounted {DISK_DEVICES[bus]}", "[DUNITFS-V2] persist reboot verified",
                      "[EXEC] /system/bin/tcc returned code=0", "[EXEC] /tmp/vfs-load returned code=0",
                      "[VFS-LOAD] lookup and disk contents verified", "[PROCESS-RUN] VFS handles clean"],
         "forbidden": ["[PANIC]", "[VFS-LOAD] FAIL", "[PROCESS-RUN] VFS handles leaked",
@@ -66,22 +68,23 @@ def summarize(serial, path_waiter=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--iso", required=True, type=Path)
-    parser.add_argument("--disk", required=True, type=Path, help="prepared AHCI scratch image from dunitfs_bench.py")
+    parser.add_argument("--disk", required=True, type=Path, help="prepared scratch image from dunitfs_bench.py")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg")
+    parser.add_argument("--bus", choices=DISK_DEVICES, default="ahci")
     parser.add_argument("--path-waiter", action="store_true", help="also stat the DunitFS file while it is written")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     markers = output / "markers.json"
-    markers.write_text(json.dumps(contract(args.path_waiter), indent=2) + "\n")
+    markers.write_text(json.dumps(contract(args.path_waiter, args.bus), indent=2) + "\n")
     with tempfile.TemporaryDirectory(prefix="scratch-", dir=output) as scratch:
         disk = Path(scratch) / "dunitfs.img"
         shutil.copyfile(args.disk, disk)
         subprocess.run([
             sys.executable, str(ROOT / "tools/qemu_test.py"), "--iso", str(args.iso.resolve()),
-            "--qemu-arg=-drive", f"--qemu-arg=file={disk},format=raw,if=ide",
+            *disk_args(args.bus, disk),
             "--markers-file", str(markers), "--workdir", str(output),
             "--performance-record", str(output / "metadata.json"), "--qmp-transport", "stdio",
             "--accel", args.accel, "--cpus", str(args.cpus), "--boot-timeout", "150",
