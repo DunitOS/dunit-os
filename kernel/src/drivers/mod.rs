@@ -1,4 +1,5 @@
 pub mod ahci;
+pub mod audio;
 pub mod block;
 pub mod display;
 pub mod keyboard;

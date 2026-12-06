@@ -151,7 +151,7 @@ fn run(line: &str) {
         // owner of those drivers) via the `terminal_diag` gateway and printed
         // verbatim — identical output to kernel Terminal Mode, one source of truth.
         "lspci" | "usb" | "blk" | "lsblk" | "ahci" | "devs" | "blkread" | "blkwrite"
-        | "mkfs.dunit" | "mount.dunit" | "install.dunit" => run_diag(line),
+        | "mkfs.dunit" | "mount.dunit" | "install.dunit" | "audio" => run_diag(line),
         "exit" => process::exit(0),
         "exec" => {
             run_external(rest);
@@ -168,7 +168,7 @@ fn cmd_help() {
     out("filesystem: ls [path]  cd [path]  pwd  mkdir <dir>  touch <file>  cat <file>  rm <path>  tree [path]\n");
     out("text:       echo <text> [> file | >> file]\n");
     out("system:     uname [-a]  whoami  date  uptime  free  ps  top  dufetch\n");
-    out("hardware:   lspci  usb  devs  blk  lsblk  ahci  blkread  blkwrite\n");
+    out("hardware:   lspci  usb  devs  blk  lsblk  ahci  blkread  blkwrite  audio [test|play /file.pcm]\n");
     out("disk/fs:    mkfs.dunit  mount.dunit  install.dunit\n");
     out("control:    clear  help  exit\n");
     out("external: name [args] or exec name [args]; PATH search, explicit paths, quoted arguments\n");

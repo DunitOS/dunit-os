@@ -47,6 +47,36 @@ with visual corruption or stuck input. The existing QEMU scene is a reference
 for DWM behavior and assertions. [Desktop manual](desktop.md) ·
 [Window actions](../../tools/test_dwm_window_actions.py) · [USB driver](../../kernel/src/drivers/usb/mod.rs)
 
+### Intel HDA playback
+
+Boot the Minimal image in the machine's UEFI boot mode. On a ThinkPad X390,
+connect the Ventoy USB drive and use F12 to select it. At the prompt, run
+`audio` for the PCI controller count and `audio test` for a half-second tone.
+Repeat once with wired headphones connected if the machine has a headset jack.
+Record what was audible for each output. The `[HDA] PCM completed` line records
+the PCI controller, codec ID, pin and DAC. It establishes DMA progress. Record
+speaker or headphone output separately.
+
+On 6 December 2026, the ThinkPad X390 operator reported a usable Minimal
+session and audible playback after selecting
+`DunitOS-Minimal-X390-initrd-v2.iso` in Ventoy's default mode. The image
+SHA-256 was `6d90589831b96ba4610796a258851e86dd16dadf209d06a521a0d2cd46843da2`.
+Linux identified the analog codec as Realtek ALC257 (`10ec:0257`, subsystem
+`17aa:22ac`) and separately listed Intel Kabylake HDMI (`8086:280b`).
+The operator report did not identify the physical output connector or include
+a serial capture. DWM and the renamed live archive passed the Ventoy UEFI
+tests in QEMU and are separate physical acceptance rows.
+
+The same diagnostic is available to a system-control shell in DWM Terminal.
+`audio play /absolute/file.pcm` plays up to two seconds of raw 48 kHz stereo
+signed 16-bit little-endian PCM. Start with the test tone when qualifying
+an unfamiliar codec.
+
+For emulation, run `python3 tools/test_audio_playback.py --uefi`. The test
+uses the shared QEMU harness and checks two 440 Hz stereo signals from the WAV
+backend. A second run with `--reuse-image --controller intel-hda --codec hda-micro`
+exercises SeaBIOS and a speaker pin. [Driver](../../kernel/src/drivers/audio/mod.rs)
+
 ## BM5 wired interface and application I/O
 
 Start with the Intel `8086:100e` adapter on an isolated Ethernet link. Check

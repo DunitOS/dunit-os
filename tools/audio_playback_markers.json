@@ -1,0 +1,15 @@
+{
+  "description": "Play two bounded PCM transfers on Intel HDA. test_audio_playback.py also checks the audio recorded by QEMU.",
+  "run": {
+    "cmd": ["audio test", "audio test"]
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    {
+      "marker": "[HDA] PCM completed frames=24000",
+      "claim": "The codec routed the stream and the controller consumed PCM through the completion descriptor",
+      "source": "kernel/src/drivers/audio/controller.rs"
+    }
+  ],
+  "forbidden": ["[HDA] PCM failed", "[PANIC]", "[USER-FAULT]"]
+}

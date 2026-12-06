@@ -10,6 +10,8 @@ use crate::fs::vfs::{self, DirEntry, FileType, OpenFlags, VfsError};
 use crate::memory;
 use crate::process;
 
+mod audio;
+
 /// Canonical command-name registry used by terminal discovery/autocomplete.
 pub const COMMAND_NAMES: &[&str] = &[
     "help",
@@ -36,6 +38,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "install.dunit",
     "lspci",
     "usb",
+    "audio",
     "ps",
     "uname",
     "date",
@@ -1122,6 +1125,7 @@ fn cmd_help(out: &mut dyn ShellSink) {
     out.write_str("  install.dunit - Install Dunit OS to an AHCI disk\n");
     out.write_str("  lspci      - Show PCI devices\n");
     out.write_str("  usb        - Show USB/xHCI driver status\n");
+    out.write_str("  audio      - Show HDA status, play a test tone or play a PCM file\n");
     out.write_str("  ps         - Show process table records\n");
     out.write_str("  ps aux     - Show detailed process table records\n");
     out.write_str("  uname      - System name (uname -a for details)\n");
@@ -1154,6 +1158,7 @@ pub fn run_terminal_diag(out: &mut dyn ShellSink, line: &str) -> bool {
         "blk" => cmd_blk(out),
         "lsblk" => cmd_lsblk(out),
         "ahci" => cmd_ahci(out),
+        "audio" => audio::run(out, rest),
         "blkread" => cmd_blkread(out, rest),
         "blkwrite" => cmd_blkwrite(out, rest),
         "mkfs.dunit" => cmd_mkfs_dunit(out, rest),
@@ -1164,16 +1169,14 @@ pub fn run_terminal_diag(out: &mut dyn ShellSink, line: &str) -> bool {
     true
 }
 
-/// Whether a terminal-diag command line mutates persistent / block-device state
-/// (write sectors, make/mount a filesystem, run the installer) as opposed to a
-/// read-only diagnostic. The `terminal_diag` syscall requires the privileged
-/// capability for these; one source of truth shared with `run_terminal_diag`.
+/// Terminal diagnostics that write to devices require system-control authority.
 pub fn terminal_diag_is_mutating(line: &str) -> bool {
-    let cmd = line.trim().split_whitespace().next().unwrap_or("");
+    let mut tokens = line.split_whitespace();
+    let cmd = tokens.next().unwrap_or("");
     matches!(
         cmd,
         "blkwrite" | "mkfs.dunit" | "mount.dunit" | "install.dunit"
-    )
+    ) || (cmd == "audio" && matches!(tokens.next(), Some("test" | "play")))
 }
 
 /// Dispatch a command line shared by both terminals. `cwd` is owned by the
@@ -1206,6 +1209,11 @@ pub fn run_command(out: &mut dyn ShellSink, cwd: &mut String, line: &str) -> She
     }
 
     if handle_fs_command(out, cwd, trimmed) {
+        return ShellOutcome::Handled;
+    }
+
+    if trimmed.split_whitespace().next() == Some("audio") {
+        run_terminal_diag(out, trimmed);
         return ShellOutcome::Handled;
     }
 
