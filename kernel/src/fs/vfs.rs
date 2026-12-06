@@ -160,6 +160,7 @@ pub enum VfsError {
     InvalidInput,
     Busy,
     WouldBlock,
+    BrokenPipe,
 }
 
 impl fmt::Display for VfsError {
@@ -179,6 +180,7 @@ impl fmt::Display for VfsError {
             VfsError::InvalidInput => write!(f, "Invalid input"),
             VfsError::Busy => write!(f, "Device busy"),
             VfsError::WouldBlock => write!(f, "Operation would block"),
+            VfsError::BrokenPipe => write!(f, "Broken pipe"),
         }
     }
 }

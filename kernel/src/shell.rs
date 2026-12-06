@@ -218,6 +218,7 @@ fn vfs_error_str(error: VfsError) -> &'static str {
         VfsError::InvalidInput => "invalid input",
         VfsError::Busy => "device busy",
         VfsError::WouldBlock => "operation would block",
+        VfsError::BrokenPipe => "broken pipe",
     }
 }
 

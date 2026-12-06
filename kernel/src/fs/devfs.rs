@@ -49,6 +49,7 @@ fn audio_error(error: audio::Error) -> VfsError {
     match error {
         audio::Error::Busy => VfsError::Busy,
         audio::Error::WouldBlock => VfsError::WouldBlock,
+        audio::Error::Underrun => VfsError::BrokenPipe,
         audio::Error::InvalidPcm => VfsError::InvalidInput,
         audio::Error::NoController | audio::Error::NoOutput => VfsError::NotFound,
         audio::Error::Offline

@@ -44,9 +44,12 @@ const STREAM_LAST_VALID: usize = 0x0c;
 const STREAM_FMT: usize = 0x12;
 const STREAM_BDL_BASE: usize = 0x18;
 
-// One page contains up to 256 x u32 commands, 256 x u64 responses and the BDL.
+// One page contains the CORB, RIRB, 32 descriptors and 64 position slots.
 const RESPONSE_OFFSET: usize = 1024;
 const BDL_OFFSET: usize = 3072;
+const DMA_POSITION_OFFSET: usize = 3584;
+const DMA_POSITION_STRIDE: usize = 8;
+const POSITION_ENABLE: u32 = 1;
 const SILENCE_BYTES: usize = 4 * PAGE_SIZE;
 const POLL_LIMIT: usize = 30_000_000;
 
@@ -322,6 +325,9 @@ impl Controller {
         lengths: &[usize],
         completion: Option<usize>,
     ) -> Result<(), Error> {
+        if !(2..=(DMA_POSITION_OFFSET - BDL_OFFSET) / 16).contains(&lengths.len()) {
+            return Err(Error::InvalidPcm);
+        }
         let length = lengths.iter().sum::<usize>();
         let pcm = DmaRegion::new(length, self.address_limit)?;
         let control = self.control.as_ref().ok_or(Error::ControllerFault)?;
@@ -370,15 +376,33 @@ impl Controller {
         fence(Ordering::SeqCst);
     }
 
-    pub(super) fn position(&self) -> Result<usize, Error> {
-        if self.status() & STREAM_ERRORS != 0 {
-            return Err(Error::ControllerFault);
-        }
-        Ok(self.read32(self.output_stream + STREAM_POSITION) as usize)
+    fn position_offset(&self) -> usize {
+        let stream_index = (self.output_stream - STREAM_BASE) / STREAM_STRIDE;
+        DMA_POSITION_OFFSET + stream_index * DMA_POSITION_STRIDE
     }
 
-    fn status(&self) -> u8 {
+    pub(super) fn enable_position_buffer(&self) {
+        let control = self.control.as_ref().expect("configured DMA control page");
+        control.write(self.position_offset(), 0);
+        let address = control.bus_address(DMA_POSITION_OFFSET);
+        fence(Ordering::SeqCst);
+        self.write32(POSITION_BASE + 4, (address >> 32) as u32);
+        self.write32(POSITION_BASE, address as u32 | POSITION_ENABLE);
+    }
+
+    pub(super) fn positions(&self) -> (usize, usize) {
+        let control = self.control.as_ref().expect("configured DMA control page");
+        let dma = control.read(self.position_offset()) as usize;
+        let link = self.read32(self.output_stream + STREAM_POSITION) as usize;
+        (dma, link)
+    }
+
+    pub(super) fn status(&self) -> u8 {
         self.read8(self.output_stream + STREAM_STATUS)
+    }
+
+    pub(super) fn stream_faulted(&self) -> bool {
+        self.status() & STREAM_ERRORS != 0 || self.read8(self.output_stream) & STREAM_RUN == 0
     }
 
     pub(super) fn start_stream(&self) -> Result<(), Error> {
@@ -396,6 +420,7 @@ impl Controller {
         if let Some(stream) = self.stream {
             self.write8(stream, 0);
             wait(100, "stream stop", || self.read8(stream) & STREAM_RUN == 0)?;
+            self.write32(POSITION_BASE, 0);
             self.write8(stream + STREAM_STATUS, STREAM_COMPLETED | STREAM_ERRORS);
             self.stream = None;
         }

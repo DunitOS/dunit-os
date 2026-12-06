@@ -2,15 +2,10 @@
 
 use crate::{clock, sync::SpinLock};
 
-use super::{controller::Controller, controller_count, select, Claim, Error, CHANNELS, RATE};
+use super::cursor::{Cursor, FRAME_BYTES, PERIOD, PERIODS, RING, SAFE_LEAD};
+use super::{controller::Controller, controller_count, select, Claim, Error};
 
-const FRAME_BYTES: usize = CHANNELS * core::mem::size_of::<i16>();
-const PERIOD: usize = 4096;
-const PERIODS: usize = 16;
-const RING: usize = PERIOD * PERIODS;
-const SAFE_LEAD: usize = 2 * PERIOD;
 const START_LEAD: usize = RING / 2;
-const RING_TIME_NS: u64 = (RING as u64 * 1_000_000_000) / (RATE * FRAME_BYTES) as u64;
 
 static SESSION: SpinLock<Option<Result<Stream, Error>>> = SpinLock::new(None);
 
@@ -70,9 +65,7 @@ struct Stream {
     controller: Controller,
     written: u64,
     consumed: u64,
-    last_position: usize,
-    last_poll: u64,
-    last_progress: u64,
+    cursor: Cursor,
     running: bool,
     drain_target: Option<u64>,
     error: Option<Error>,
@@ -82,13 +75,12 @@ impl Stream {
     fn new() -> Result<Self, Error> {
         let (mut controller, _) = select(Controller::prepare)?;
         controller.configure_stream(&[PERIOD; PERIODS], None)?;
+        controller.enable_position_buffer();
         Ok(Self {
             controller,
             written: 0,
             consumed: 0,
-            last_position: 0,
-            last_poll: 0,
-            last_progress: 0,
+            cursor: Cursor::new(0),
             running: false,
             drain_target: None,
             error: None,
@@ -100,15 +92,21 @@ impl Stream {
             return self.fail(error);
         }
         self.running = true;
-        self.last_poll = clock::monotonic_ns();
-        self.last_progress = self.last_poll;
+        self.cursor = Cursor::new(clock::monotonic_ns());
         Ok(())
     }
 
     fn fail(&mut self, error: Error) -> Result<(), Error> {
+        let status = self.controller.status();
         self.controller.request_stop();
         self.running = false;
         self.error = Some(error);
+        let (dma, link) = self.controller.positions();
+        crate::serial::write_record(|out| {
+            let _ = write!(out,
+                "[HDA] stream stopped: {error:?} sts={status:#04x} dma={dma} link={link} written={} consumed={}\r\n",
+                self.written, self.consumed);
+        });
         Err(error)
     }
 
@@ -119,26 +117,16 @@ impl Stream {
         if !self.running {
             return Ok(());
         }
-        let now = clock::monotonic_ns();
-        // After a full ring time a modulo cursor cannot distinguish wraps.
-        if now.saturating_sub(self.last_poll) >= RING_TIME_NS {
-            return self.fail(Error::Timeout("audio cursor observation"));
+        if self.controller.stream_faulted() {
+            return self.fail(Error::ControllerFault);
         }
-        self.last_poll = now;
-        let position = match self.controller.position() {
-            Ok(value) if value < RING && value % FRAME_BYTES == 0 => value,
-            Ok(_) => return self.fail(Error::ControllerFault),
-            Err(error) => return self.fail(error),
+        let (dma, link) = self.controller.positions();
+        let Some(advance) = self.cursor.observe(dma, link, clock::monotonic_ns()) else {
+            return self.fail(Error::Timeout("audio DMA position"));
         };
-        let advance = (position + RING - self.last_position) % RING;
         if advance == 0 {
-            if now.saturating_sub(self.last_progress) >= 750_000_000 {
-                return self.fail(Error::Timeout("audio DMA progress"));
-            }
             return Ok(());
         }
-        self.last_progress = now;
-        self.last_position = position;
 
         let first_retired = self.consumed / PERIOD as u64;
         self.consumed += advance as u64;
@@ -149,10 +137,10 @@ impl Stream {
                 return Ok(());
             }
         } else if self.consumed + PERIOD as u64 >= self.written {
-            return self.fail(Error::Timeout("audio underrun"));
+            return self.fail(Error::Underrun);
         }
-        // Clear old periods after the link retires them. The producer and DMA
-        // keep a two-period gap, so recycled samples cannot leak into silence.
+        // Clear retired periods. The producer and DMA keep a two-period gap,
+        // so recycled samples cannot leak into silence.
         for period in first_retired..self.consumed / PERIOD as u64 {
             self.controller
                 .clear_pcm((period % PERIODS as u64) as usize * PERIOD, PERIOD);

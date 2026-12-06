@@ -84,6 +84,17 @@ played the 7.52-second demo through emulated Intel HDA. The copied image
 SHA-256 was `638216d0b50376478a08a784b4aa3fceab944f5face7e98d91453141b5029569`.
 Streaming on the physical X390 remains a separate test.
 
+On 6 December 2026, the X390 operator reached DWM from
+`DunitOS-DWM-X390-Born-2-Lose-Test.iso` and heard approximately one to three
+seconds of MP3 playback before `play: PCM write: I/O error`. The image hash
+was `0ac37ec9f83eb578c1c60cfe01c51e7f5fa5e21e79521993d8021c47f80839b9`.
+The photo records the visible failure. The follow-up
+`DunitOS-DWM-X390-Born-2-Lose-HDA-Fix.iso` completed the full 183.205-second
+track in both channels after a Ventoy UEFI boot in QEMU. Its SHA-256 was
+`4ef7f67762ccbbaa6b482440ce07cec810c303655c43756d25405fd11bf5caad`.
+Retest continuous playback on the physical laptop and record the result
+separately.
+
 For emulation, run `python3 tools/test_audio_playback.py --uefi`. The test
 uses the shared QEMU harness and checks two 440 Hz stereo signals from the WAV
 backend. A second run with `--reuse-image --controller intel-hda --codec hda-micro`

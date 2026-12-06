@@ -5,6 +5,7 @@
 
 mod codec;
 mod controller;
+mod cursor;
 mod stream;
 
 pub(crate) use stream::{service, Output};
@@ -24,6 +25,7 @@ static OFFLINE: AtomicBool = AtomicBool::new(false);
 pub enum Error {
     Busy,
     WouldBlock,
+    Underrun,
     Offline,
     NoController,
     InvalidBar,

@@ -31,9 +31,14 @@ short writes and retry `EAGAIN` after a short sleep. `fsync` begins the final
 drain and returns `EAGAIN` until playback completes. Close releases the session.
 Closing early, including process exit, cancels queued audio.
 
-The kernel owns codec routing, buffer descriptors and a 64 KiB DMA ring.
-The deferred PIT path monitors link position and retires consumed periods.
-An underrun or controller fault stops the stream and makes I/O return an error.
+The kernel owns codec routing, buffer descriptors and a 128 KiB DMA ring.
+The deferred PIT path retires consumed periods using the HDA DMA position
+buffer. It falls back to the link position register if the DMA position does
+not advance at startup. Position updates are checked against elapsed time so
+an isolated backward reading cannot retire a complete buffer. An underrun
+ends the session with `EPIPE`. A stalled cursor or controller fault ends it
+with `EIO`. The Terminal reports the number of frames submitted before an
+error, and the kernel serial log records the cursor and stream status.
 Driver teardown waits for DMA quiescence before releasing pages. The existing
 one-shot hardware diagnostic shares the same controller setup and exclusion.
 Mixing multiple clients, capture and interrupt-driven playback remain open.
@@ -43,3 +48,7 @@ Run `python3 tools/test_audio_music.py` with FFmpeg available to check
 playback from DWM Terminal. The test creates 44.1 kHz files in four formats
 and examines QEMU's recorded PCM for uninterrupted resampled output.
 [Native music test](../../tools/test_audio_music.py)
+
+Run the host cursor regressions with `rustc --edition=2021 --test
+tools/test_hda_cursor_host.rs -o /tmp/test-hda-cursor` and
+`/tmp/test-hda-cursor`.

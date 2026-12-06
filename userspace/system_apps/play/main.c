@@ -22,6 +22,7 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -33,7 +34,7 @@ static int wait_for_audio(void)
     return nanosleep(&delay, NULL);
 }
 
-static int write_frames(int fd, const int16_t *samples, size_t frames)
+static int write_frames(int fd, const int16_t *samples, size_t frames, uint64_t *submitted)
 {
     const unsigned char *bytes = (const unsigned char *)samples;
     size_t remaining = frames * CHANNELS * sizeof(*samples);
@@ -42,6 +43,7 @@ static int write_frames(int fd, const int16_t *samples, size_t frames)
         if (count > 0) {
             bytes += count;
             remaining -= (size_t)count;
+            *submitted += (size_t)count / (CHANNELS * sizeof(*samples));
         } else if (count < 0 && errno == EAGAIN) {
             if (wait_for_audio() < 0)
                 return -1;
@@ -63,6 +65,11 @@ static int drain(int fd)
     return 0;
 }
 
+static const char *pcm_error(void)
+{
+    return errno == EPIPE ? "audio buffer underrun" : strerror(errno);
+}
+
 static int play(const char *path, int fd, ma_decoder *decoder)
 {
     int16_t pcm[BLOCK_FRAMES * CHANNELS];
@@ -74,11 +81,11 @@ static int play(const char *path, int fd, ma_decoder *decoder)
             fprintf(stderr, "play: %s: %s\n", path, ma_result_description(result));
             return 1;
         }
-        if (write_frames(fd, pcm, (size_t)frames) < 0) {
-            perror("play: PCM write");
+        if (write_frames(fd, pcm, (size_t)frames, &total) < 0) {
+            fprintf(stderr, "play: PCM write after %" PRIu64 " submitted frames: %s\n",
+                    total, pcm_error());
             return 1;
         }
-        total += frames;
         if (result == MA_AT_END || frames == 0)
             break;
     }
@@ -87,7 +94,8 @@ static int play(const char *path, int fd, ma_decoder *decoder)
         return 1;
     }
     if (drain(fd) < 0) {
-        perror("play: PCM drain");
+        fprintf(stderr, "play: PCM drain after %" PRIu64 " submitted frames: %s\n",
+                total, pcm_error());
         return 1;
     }
     printf("play: %s: completed %" PRIu64 " frames at %d Hz\n", path, total, RATE);
