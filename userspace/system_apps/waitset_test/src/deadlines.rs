@@ -5,6 +5,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use libdunit::wait_set::{wait, Event, Interest, ELAPSED};
 
 const WORKERS: usize = 4;
+const MAX_SAMPLED_CPUS: usize = 8;
 const TRIALS: usize = 6;
 const WAITS: usize = 16;
 const DELAYS_MS: [u64; 4] = [13, 17, 23, 29];
@@ -16,14 +17,14 @@ static PROGRESS: [AtomicU64; WORKERS] = [const { AtomicU64::new(0) }; WORKERS];
 struct Snapshot {
     ns: u64,
     pit: u64,
-    lapic: [u64; WORKERS],
+    lapic: [u64; MAX_SAMPLED_CPUS],
 }
 
 impl Snapshot {
     fn take(cpus: usize) -> Self {
         let ns = now();
         let pit = irq_count(0);
-        let mut lapic = [0; WORKERS];
+        let mut lapic = [0; MAX_SAMPLED_CPUS];
         for (cpu, count) in lapic[..cpus].iter_mut().enumerate() {
             *count = irq_count(cpu + 1);
         }
@@ -100,7 +101,7 @@ impl<const N: usize> Trial<N> {
     }
 
     fn report(&self, scene: &str, index: usize, cpus: usize) {
-        let lapic: [u64; WORKERS] =
+        let lapic: [u64; MAX_SAMPLED_CPUS] =
             core::array::from_fn(|i| self.after.lapic[i] - self.before.lapic[i]);
         let record = format!(
             "[DEADLINE] {{\"scene\":\"{scene}\",\"trial\":{index},\"span_ns\":{},\"pit\":{},\"lapic\":{:?},\"worker_chunks\":{:?},\"overshoot_ns\":{:?}}}\n",
@@ -115,6 +116,12 @@ impl<const N: usize> Trial<N> {
             "deadline record",
         );
     }
+}
+
+pub(super) fn run_idle(cpus: usize) {
+    require((1..=MAX_SAMPLED_CPUS).contains(&cpus), "idle CPU count");
+    Trial::measure(cpus, [1003]).report("idle", 0, cpus);
+    libdunit::println("[DEADLINE] idle wait delivered");
 }
 
 pub(super) fn run(cpus: usize) {

@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""Measure checked CPU scaling, terminal boot and idle via the QEMU harness."""
+
+import argparse
+from collections import Counter
+from itertools import pairwise
+import json
+import os
+from pathlib import Path
+import re
+from statistics import median
+import subprocess
+import sys
+
+from deadline_bench import READY, WAKE_LIMIT_NS
+from test_smp_dispatch import read_manifest
+from test_smp_boot import verify_hardware
+from dunit_cli import ROOT
+
+TOPOLOGIES = (1, 2, 4, 8)
+LANES = 8
+ITERATIONS = 1 << 24
+TRIALS = 6
+IDLE_SECONDS = 5
+COMPILE = "exec /system/bin/tcc /assets/tcc/smp_scaling.c -o /tmp/scale"
+
+
+def manifest(cpus, mode):
+    dispatch = 1 if mode == "parked" else cpus
+    run = f"exec /tmp/scale {dispatch}" + (" plain" if mode == "production" else "")
+    if mode == "production":
+        suite = read_manifest("registry_production")
+    else:
+        suite = read_manifest("irq_progress" if mode == "parked" else "waitset")
+        idle = f"exec /app/waitset_test idle {cpus}"
+        suite["run"]["cmd"].insert(0, idle)
+        suite["required"] += [
+            "[DEADLINE] idle wait delivered", f"[CLOCK-SMP] bracketed_cpus={cpus}",
+            "[CLOCK-PROBE] IRQ-off counter progress >=2000000 ns, PIT delivery unchanged OK",
+        ]
+        if cpus > 1:
+            suite["required"].append("[REMOTE-STOP] AP CPL3 IPI stop, root restore and wait publication OK")
+    suite["run"]["cmd"] += [COMPILE, run]
+    suite["required"] += [
+        READY, "[CLOCK] source=hpet", "[SMP-SCALING] all checks passed",
+        "[PROCESS-RUN] VFS handles clean",
+    ]
+    suite["forbidden"] += [
+        "[PANIC]", "[SMP-SCALING] FAIL", "[PROCESS-RUN] VFS handles leaked",
+        {"marker": "[USER-FAULT]", "after": READY},
+    ]
+    if dispatch > 1:
+        suite["required"].append(f"[SMP-DISPATCH] dispatch_cpus={dispatch}")
+    else:
+        suite["forbidden"].append("[SMP-DISPATCH]")
+    actions = suite["run"].setdefault("command_actions", {})
+    for command in suite["run"]["cmd"]:
+        exit_marker = f"[EXEC] {command.split()[1]} returned code=0"
+        actions.setdefault(command, [{"wait_marker": exit_marker, "timeout": 100}])
+        suite["required"].append(exit_marker)
+    return suite
+
+
+def max_overlapping_cpus(intervals):
+    events = []
+    for start, end, first, last in intervals:
+        if first == last:
+            events.extend(((start, 1, first), (end, -1, first)))
+    active = Counter()
+    peak = 0
+    for _, change, cpu in sorted(events):
+        active[cpu] += change
+        if not active[cpu]:
+            del active[cpu]
+        peak = max(peak, len(active))
+    return peak
+
+
+def scaling_trials(serial, dispatch, trace):
+    records = re.split(r"^\[STDOUT\] \[SMP-SCALING\] scene=", serial, flags=re.M)
+    if len(records) != TRIALS * 2 + 1:
+        raise ValueError("wrong number of scaling trials")
+    trials = []
+    seen = {"fixed": set(), "jobs": set()}
+    for part, expected in zip(records[1:], ((s, i) for i in range(TRIALS)
+                                            for s in ("fixed", "jobs")), strict=True):
+        header = re.fullmatch(r"(\w+) trial=(\d+) workers=(\d+) work=(\d+) begin=(\d+) end=(\d+)",
+                              part.splitlines()[0])
+        if not header:
+            raise ValueError("malformed scaling trial")
+        scene = header[1]
+        index, workers, work, started, ended = map(int, header.groups()[1:])
+        if ((scene, index) != expected or workers != (LANES if scene == "fixed" else dispatch)
+                or work != workers * ITERATIONS or not 0 < started < ended):
+            raise ValueError("scaling trial does not match the requested work")
+        rows = re.findall(r"^\[STDOUT\] \[SMP-LANE\] lane=(\d+) sum=(\d+) "
+                          r"a=([\d,-]+) b=([\d,-]+)$", part, flags=re.M)
+        if [int(row[0]) for row in rows] != list(range(workers)):
+            raise ValueError("missing or duplicate worker lanes")
+        lanes = []
+        migrations = 0
+        for lane, checksum, first, second in rows:
+            first_step = int(lane) * ITERATIONS
+            expected_sum = ITERATIONS * (2 * first_step + ITERATIONS - 1 + 255) // 2
+            if int(checksum) != expected_sum:
+                raise ValueError("incorrect lane checksum")
+            slices = [list(map(int, item.split(","))) for item in (first, second)]
+            previous = started
+            cpus = []
+            for start, end, cpu0, cpu1 in slices:
+                if not previous <= start < end <= ended:
+                    raise ValueError("invalid lane timestamps")
+                previous = end
+                cpus += [cpu0, cpu1]
+            if trace and any(cpu not in range(dispatch) for cpu in cpus):
+                raise ValueError(f"worker ran outside {dispatch} dispatch CPUs: {cpus}")
+            if not trace and cpus != [-1] * 4:
+                raise ValueError("production worker unexpectedly used smoke tracing")
+            if trace:
+                migrations += sum(before != after for before, after in pairwise(cpus))
+                if index:
+                    seen[scene].update(cpus)
+            lanes.append(slices)
+        peak = max_overlapping_cpus([span for lane in lanes for span in lane]) if trace else None
+        trials.append({
+            "scene": scene, "trial": index, "workers": workers, "iterations": work,
+            "begin_ns": started, "elapsed_ns": ended - started,
+            "observed_migrations": migrations if trace else None,
+            "overlapping_cpus": peak, "lanes": lanes,
+        })
+    if trace:
+        for scene, cpus in seen.items():
+            if cpus != set(range(dispatch)):
+                raise ValueError(f"{scene}: only used CPUs {sorted(cpus)} of {dispatch}")
+            if dispatch > 1 and max(t["overlapping_cpus"] for t in trials
+                                    if t["scene"] == scene and t["trial"]) < 2:
+                raise ValueError(f"{scene}: no cross-CPU overlap observed")
+    return trials
+
+
+def guest_idle(serial, online):
+    rows = re.findall(r"^\[STDOUT\] \[DEADLINE\] (\{[^\n]+\})$", serial, re.M)
+    if len(rows) != 1:
+        raise ValueError("missing isolated guest idle trial")
+    row = json.loads(rows[0])
+    if ((row["scene"], row["trial"]) != ("idle", 0)
+            or row["pit"] <= 0 or row["span_ns"] < 1_003_000_000
+            or len(row["lapic"]) != online or row["lapic"][0] != 0
+            or any(count > 1 for count in row["lapic"])
+            or len(row["overshoot_ns"]) != 1 or not 0 <= row["overshoot_ns"][0] < WAKE_LIMIT_NS
+            or any(row["worker_chunks"])):
+        raise ValueError(f"unexpected guest idle IRQ or wake counts: {row}")
+    return row
+
+
+def verify(serial, metadata, online, mode, host_cpus, accel):
+    dispatch = 1 if mode == "parked" else online
+    guest = metadata["guest"]
+    measurement = metadata["measurements"]
+    idle = measurement["idle_vcpus"]
+    if (not metadata["result"]["ok"]
+            or any(guest.get(field) != online for field in (
+                "requested_vcpus", "emulator_vcpus", "kernel_online_cpus"))
+            or f"accel={accel}" not in guest["machine"].split(",")
+            or guest.get("dispatch_cpus") != dispatch
+            or metadata["clock"]["guest_source"] != "hpet"
+            or guest["vcpu_host_cpus"] != host_cpus
+            or [(cpu["index"], cpu["host_affinity"]) for cpu in idle["vcpus"]]
+                != [(i, [cpu]) for i, cpu in enumerate(host_cpus)]
+            or idle["wall_ns"] < IDLE_SECONDS * 1_000_000_000
+            or not measurement["launch_to_ready_wall_ms"] > 0):
+        raise ValueError("boot, clock, topology or idle metadata mismatch")
+    verify_hardware(serial, online)
+    after_exit = serial.split("[EXEC] /tmp/scale returned code=0", 1)[1]
+    if "[PROCESS-RUN] VFS handles clean" not in after_exit:
+        raise ValueError("missing scaling process retirement")
+    trace = mode != "production"
+    return {
+        "metadata": metadata,
+        "guest_idle": guest_idle(serial, online) if trace else None,
+        "trials": scaling_trials(serial, dispatch, trace),
+    }
+
+
+def summarize(results, accel, mode):
+    totals = {}
+    for n, boots in results.items():
+        dispatch = 1 if mode == "parked" else n
+        groups = {scene: [t["elapsed_ns"] for boot in boots for t in boot["trials"]
+                          if t["trial"] and t["scene"] == scene] for scene in ("fixed", "jobs")}
+        fixed = groups["fixed"]
+        totals[n] = {
+            "fixed_median_ns": median(fixed),
+            "fixed_range_ns": [min(fixed), max(fixed)],
+            "jobs_per_second": dispatch * 1e9 / median(groups["jobs"]),
+            "boot_ready_ms": [b["metadata"]["measurements"]["launch_to_ready_wall_ms"] for b in boots],
+        }
+    if accel == "kvm" and mode == "dispatch" and 1 in totals:
+        for n, row in totals.items():
+            row["speedup"] = totals[1]["fixed_median_ns"] / row["fixed_median_ns"]
+            row["efficiency"] = row["speedup"] / n
+    return totals
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--iso", type=Path, help="reuse an ISO with the matching boot mode and fixture")
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--accel", choices=("kvm", "tcg"), required=True)
+    parser.add_argument("--mode", choices=("dispatch", "parked", "production"), default="dispatch")
+    parser.add_argument("--cpus", type=int, nargs="+", choices=TOPOLOGIES)
+    parser.add_argument("--host-cpus", type=int, nargs="+", required=True)
+    parser.add_argument("--boots", type=int, default=1)
+    args = parser.parse_args()
+    topologies = args.cpus or (TOPOLOGIES if args.mode == "dispatch" else (4,))
+    if len(set(topologies)) != len(topologies) or not 1 <= args.boots <= 20:
+        parser.error("use distinct topologies and 1–20 cold boots per size")
+    if args.mode != "dispatch" and tuple(topologies) != (4,):
+        parser.error("parked and production checks use four hardware vCPUs")
+    if (len(args.host_cpus) < max(topologies) or len(set(args.host_cpus)) != len(args.host_cpus)
+            or not set(args.host_cpus).issubset(os.sched_getaffinity(0))):
+        parser.error("provide enough distinct allowed host CPU IDs")
+    output = args.output.resolve()
+    iso = args.iso.resolve() if args.iso else None
+    results = {n: [] for n in topologies}
+    image_hash = None
+    for boot in range(args.boots):
+        sizes = topologies if boot % 2 == 0 else reversed(topologies)
+        for n in sizes:
+            folder = output / f"{n}cpu-{boot + 1:02d}"
+            folder.mkdir(parents=True, exist_ok=True)
+            markers = folder / "markers.json"
+            markers.write_text(json.dumps(manifest(n, args.mode), indent=2) + "\n")
+            metadata_path = folder / "metadata.json"
+            host_cpus = args.host_cpus[:n]
+            command = [
+                sys.executable, str(ROOT / "tools/qemu_test.py"),
+                *(["--iso", str(iso)] if iso else ["--build"]),
+                "--markers-file", str(markers), "--workdir", str(folder),
+                "--performance-record", str(metadata_path), "--qmp-transport", "stdio",
+                "--accel", args.accel, "--cpus", str(n),
+                "--pin-vcpus", ",".join(map(str, host_cpus)), "--idle-vcpu-seconds", str(IDLE_SECONDS),
+                "--post-boot-delay", "2", "--boot-timeout", "150", "--cmd-timeout", "120",
+                "--timeout", "360",
+            ]
+            print(f"[SMP-SCALING] {args.mode} {args.accel} {n} vCPUs, boot {boot + 1}", flush=True)
+            with (folder / "run.log").open("w") as log:
+                subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
+            if iso is None:
+                iso = ROOT / "build/microkernel.iso"
+            metadata = json.loads(metadata_path.read_text())
+            sha = metadata["image"]["sha256"]
+            if image_hash is None:
+                image_hash = sha
+            elif sha != image_hash:
+                raise ValueError("the boot series changed ISO")
+            serial = (folder / "qemu-serial.full.log").read_text()
+            results[n].append(verify(serial, metadata, n, args.mode, host_cpus, args.accel))
+            (output / "results.json").write_text(json.dumps(results, indent=2) + "\n")
+    summary = summarize(results, args.accel, args.mode)
+    (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    for n, row in summary.items():
+        print(f"{n} vCPUs: {row['fixed_median_ns'] / 1e6:.2f} ms fixed, "
+              f"{row['jobs_per_second']:.1f} independent jobs/s", flush=True)
+
+
+if __name__ == "__main__":
+    main()

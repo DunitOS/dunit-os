@@ -810,13 +810,13 @@ def run(args: argparse.Namespace) -> RunResult:
     metadata = None
     metadata_path = getattr(args, "performance_record", None)
     result = RunResult(ok=False, reason="", booted=False, iso=str(image))
-    launch_started = time.monotonic()
     try:
         if metadata_path:
             from performance_metadata import collect
 
             metadata = collect(REPO_ROOT, image, qemu_cmd, args.image_profile)
         with (workdir / "qemu-stderr.log").open("wb") as qemu_stderr:
+            launch_started = time.monotonic()
             proc = subprocess.Popen(
                 qemu_cmd, cwd=REPO_ROOT, stderr=qemu_stderr,
                 stdout=subprocess.PIPE if qmp_transport == "stdio" else subprocess.DEVNULL,
@@ -853,10 +853,16 @@ def run(args: argparse.Namespace) -> RunResult:
     try:
         qmp.connect(timeout=min(20.0, args.timeout))
         serial.open(timeout=min(20.0, args.timeout))
+        vcpus = None
         if metadata is not None:
             cpus_reply = qmp.execute("query-cpus-fast")
             if isinstance(cpus_reply.get("return"), list):
                 metadata["guest"]["emulator_vcpus"] = len(cpus_reply["return"])
+            if getattr(args, "pin_vcpus", None):
+                from performance_metadata import place_vcpus
+
+                vcpus = place_vcpus(proc.pid, cpus_reply.get("return", []), args.pin_vcpus)
+                metadata["guest"]["vcpu_host_cpus"] = args.pin_vcpus
 
         if args.interactive:
             # Human-in-the-loop mode: a real QEMU window is open on the user's
@@ -897,6 +903,12 @@ def run(args: argparse.Namespace) -> RunResult:
         # The terminal drains its i8042 buffer right before the loop starts, so
         # give it a beat before typing or the first keystrokes get discarded.
         time.sleep(args.post_boot_delay)
+        if idle_seconds := getattr(args, "idle_vcpu_seconds", None):
+            from performance_metadata import idle_vcpu_sample
+
+            if remaining() <= idle_seconds:
+                raise RuntimeError("insufficient run budget for idle vCPU measurement")
+            metadata["measurements"]["idle_vcpus"] = idle_vcpu_sample(proc.pid, vcpus, idle_seconds)
         serial.pump()
         for command in args.cmd or []:
             if remaining() <= 1.0:
@@ -1101,6 +1113,9 @@ def main() -> int:
         help="QEMU acceleration (default auto: kvm if /dev/kvm writable)",
     )
     parser.add_argument("--cpus", type=int, help="explicit guest vCPU count (1..256)")
+    parser.add_argument("--pin-vcpus", help="host CPU IDs in guest vCPU order (Linux, requires --cpus and --performance-record)")
+    parser.add_argument("--idle-vcpu-seconds", type=float,
+                        help="sample Linux vCPU runtime before the first terminal command (requires --pin-vcpus)")
     parser.add_argument("--net-test", action="store_true",
                         help="attach the local bounded Ethernet test peer and reference E1000")
     parser.add_argument("--net-live", action="store_true",
@@ -1180,6 +1195,20 @@ def main() -> int:
                         help="serial substring that must NOT appear (repeatable); merged with --markers-file")
     args = parser.parse_args()
 
+    if args.pin_vcpus is not None:
+        if not sys.platform.startswith("linux") or args.interactive or not args.performance_record:
+            parser.error("--pin-vcpus requires a Linux automated run with --performance-record")
+        try:
+            args.pin_vcpus = [int(cpu) for cpu in args.pin_vcpus.split(",")]
+        except ValueError:
+            parser.error("--pin-vcpus requires comma-separated host CPU IDs")
+        if (len(set(args.pin_vcpus)) != args.cpus or len(args.pin_vcpus) != args.cpus
+                or not set(args.pin_vcpus).issubset(os.sched_getaffinity(0))):
+            parser.error("--pin-vcpus requires one distinct allowed host CPU per --cpus")
+    if args.idle_vcpu_seconds is not None and (
+        not args.pin_vcpus or not 0 < args.idle_vcpu_seconds <= 60
+    ):
+        parser.error("--idle-vcpu-seconds requires --pin-vcpus and a time in (0, 60]")
     if args.image_profile!="full" and (not args.build or args.variant):
         parser.error("--image-profile requires a developer --build (without --variant)")
     if args.initrd_overlay and (not args.build or args.variant):

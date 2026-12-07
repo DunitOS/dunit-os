@@ -7,6 +7,7 @@ from pathlib import Path
 import platform
 import re
 import subprocess
+import time
 
 
 def command(args, cwd=None):
@@ -59,6 +60,42 @@ def guest_cpu_state(serial):
         "kernel_scheduler": "smp" if dispatch else boot[2],
         "dispatch_cpus": int(dispatch[1] if dispatch else boot[3]),
     }
+
+
+def place_vcpus(pid, qmp_cpus, host_cpus):
+    """Use the native thread IDs reported by this QEMU instance."""
+    vcpus = sorted((entry["cpu-index"], entry["thread-id"]) for entry in qmp_cpus)
+    if ([index for index, _ in vcpus] != list(range(len(host_cpus)))
+            or len({tid for _, tid in vcpus}) != len(host_cpus)
+            or not all((Path(f"/proc/{pid}/task") / str(tid)).is_dir() for _, tid in vcpus)):
+        raise ValueError("QEMU did not report one local vCPU thread per host placement")
+    for (_, tid), cpu in zip(vcpus, host_cpus, strict=True):
+        os.sched_setaffinity(tid, {cpu})
+    return vcpus
+
+
+def idle_vcpu_sample(pid, vcpus, seconds):
+    """Measure an input-free window with Linux scheduler runtime counters."""
+    def snapshot():
+        out = []
+        for index, tid in vcpus:
+            schedstat = Path(f"/proc/{pid}/task/{tid}/schedstat")
+            runtime_ns = int(schedstat.read_text().split()[0])
+            out.append((index, runtime_ns, sorted(os.sched_getaffinity(tid))))
+        return out
+
+    started = time.monotonic_ns()
+    before = snapshot()
+    time.sleep(seconds)
+    after = snapshot()
+    elapsed = time.monotonic_ns() - started
+    rows = []
+    for (index, start_ns, start_affinity), (_, end_ns, end_affinity) in zip(before, after, strict=True):
+        runtime_ns = end_ns - start_ns
+        if start_affinity != end_affinity or not 0 <= runtime_ns <= elapsed:
+            raise ValueError(f"unstable idle sample for vCPU {index}")
+        rows.append({"index": index, "host_affinity": end_affinity, "runtime_ns": runtime_ns})
+    return {"wall_ns": elapsed, "vcpus": rows}
 
 
 def collect(root, image, qemu_command, profile):

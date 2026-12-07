@@ -1,0 +1,129 @@
+# OP9 CPU scaling, cold boot and terminal idle
+
+## Work and timing
+
+The fixed-work scene runs eight pthreads at every topology. Each thread
+checks the sum of a distinct range of 16,777,216 integer iterations, for
+134,217,728 iterations per trial. The independent-job scene runs one job
+of the same size per dispatch CPU. The group time covers barrier release,
+worker computation and joins. Thread creation and serial output occur
+outside that interval. Every boot retains one warmup and five measured
+trials per scene. [Guest fixture](../../assets/tcc/smp_scaling.c)
+
+Smoke workers sample the dispatch CPU before and after each half of their
+range. The verifier checks the lane checksums and timestamps, validates
+every sampled CPU against the boot topology, and checks that both scenes
+reach every dispatch CPU in the measured trials. The reported overlap
+counts distinct CPUs in intersecting work intervals with matching endpoint
+CPU IDs. Migration counts are observed changes between consecutive
+samples. Preemption can occur inside either of the two sampled intervals
+per worker. Production runs the same arithmetic and checksums with the
+smoke CPU probes disabled. [Matrix driver](../../tools/smp_scaling_bench.py)
+
+## Boot and idle
+
+QEMU reports its vCPU thread IDs through QMP. The runner assigns each vCPU
+a distinct allowed host CPU and verifies its affinity in the idle sample.
+The cold-boot interval begins immediately before spawning QEMU and ends
+when the harness sees the terminal-ready serial marker. Image hashing
+and metadata collection finish before this interval. QMP setup and
+marker polling occur within it. A two-second settle precedes the
+five-second input-free idle window. Linux `schedstat` supplies the
+scheduled runtime of each vCPU thread.
+Host emulator I/O threads and energy use are outside that measurement.
+[QEMU harness](../../tools/qemu_test.py),
+[Host measurements](../../tools/performance_metadata.py)
+
+The guest IRQ sample is a separate, 1,003 ms absolute WaitSet sleep.
+It records delivered BSP PIT and per-CPU LAPIC timer interrupts, validates
+the elapsed token, and checks for early or missed wakes. The run then
+verifies readiness and exercises the CPU workload. The parked image uses
+`smp=off` on four vCPUs and retains the existing IRQ/IPI progress contract.
+The production image uses `limine_sdk_terminal.conf` and verifies the
+production core, IPC and clock contracts. The production idle measurement
+uses the host vCPU counters. [WaitSet idle fixture](../../userspace/system_apps/waitset_test/src/deadlines.rs),
+[Parked IRQ checks](../../tools/irq_progress_markers.json),
+[Production checks](../../tools/registry_production_markers.json)
+
+## 7 December 2026 KVM results
+
+Three fresh VM launches per topology used the same full terminal smoke
+ISO, SeaBIOS, QEMU 11.1.4 q35/KVM, 512 MiB, standard VGA and 10 ns HPET
+on a Ryzen 5 5500. The host filesystem cache stayed warm between launches.
+The harness pinned guest vCPU `i` to host logical CPU `i`. CPUs 0–5 use
+separate physical cores, and CPUs 6 and 7 share cores with CPUs 0 and 1.
+Each median pools 15 timed trials across the three launches.
+[Raw trial samples and provenance](op9-cpu-kvm-tcg-2026-12-07.json)
+
+| vCPUs | Fixed median (ms) | Fixed min–max (ms) | Speedup | Efficiency | Independent jobs/s |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 235.49 | 234.32–236.96 | 1.00× | 100.0% | 34.0 |
+| 2 | 122.99 | 119.22–126.99 | 1.91× | 95.7% | 65.6 |
+| 4 | 64.57 | 63.16–66.85 | 3.65× | 91.2% | 120.1 |
+| 8 | 43.11 | 41.62–43.48 | 5.46× | 68.3% | 184.7 |
+
+The fixed workload meets the provisional 2- and 4-vCPU speedup targets.
+Each measured fixed trial showed overlapping intervals on all requested
+CPUs. The 1/2/4/8-vCPU fixed trials recorded 0/30/50/2 CPU changes at the
+sample boundaries. The independent rate uses dispatch CPU count divided
+by median group time for that scene.
+
+| vCPUs | Launch to ready range (ms) | BSP scheduled runtime in 5 s idle (ms) | Guest PIT deliveries per sleep |
+| ---: | ---: | ---: | ---: |
+| 1 | 2,890–2,947 | 17.06–19.49 | 101 |
+| 2 | 2,941–2,994 | 17.24–20.04 | 101–102 |
+| 4 | 2,944–2,991 | 14.73–20.37 | 101 |
+| 8 | 3,044–3,092 | 16.90–17.47 | 102 |
+
+All secondary vCPU threads recorded zero scheduled runtime in the
+five-second host windows. In the separate guest sleep windows the BSP
+LAPIC stayed at zero. Two eight-vCPU runs each observed a single AP timer
+delivery. All twelve timer waits delivered the expected elapsed event.
+
+## TCG correctness and fallback
+
+One TCG boot at each topology repeated the same checked work and CPU
+coverage with the same ISO and host affinity. The fixed-work medians at
+1/2/4/8 vCPUs were 1,474/739/357/298 ms. Terminal readiness ranged from
+4.64 to 5.25 s. The BSP recorded 19.34–22.10 ms of scheduled runtime in
+the five-second windows, and all secondary vCPU threads recorded zero.
+The isolated guest waits recorded 102–103 PIT interrupts and zero LAPIC
+timer interrupts.
+
+The two `smp=off` KVM boots used the same kernel and initrd hashes as the
+dispatch image. Four vCPUs came online and all worker samples came from the
+BSP. The fixed median was 236.02 ms and the one-job rate was 33.8 jobs/s.
+The guest delivered 101–102 PIT interrupts and zero LAPIC timer interrupts
+in each idle wait. Both boots passed the IRQ fixture that wakes a halted AP
+through the ready-queue publication path.
+
+The two production KVM boots both reached the terminal in 2.39 s and
+ran four dispatch CPUs. The fixed median was 64.38 ms. Idle BSP runtime
+was 14.78–18.27 ms, with zero on the APs. A separate production boot with
+`hpet=off` reported 10 ms PIT clock steps and passed the musl monotonic
+clock and sleep checks with four dispatch CPUs.
+
+The original OP4 matrix passed on 1/2/4/8 KVM vCPUs, including the
+two-worker overlap and GPR/SIMD/TLS checks, futex, pthread lifecycle,
+IPC descriptor passing and WaitSet. The original OP2 deadline workload
+also passed with four dispatch CPUs. The QEMU harness and baseline
+host tests and the generated ABI check passed.
+
+## Reproduction
+
+```sh
+out=build/performance/op9-cpu
+taskset -c 0-7 python3 tools/smp_scaling_bench.py --output "$out/kvm" \
+  --accel kvm --host-cpus 0 1 2 3 4 5 6 7 --boots 3
+cp build/microkernel.iso "$out/dispatch.iso"
+taskset -c 0-7 python3 tools/smp_scaling_bench.py --output "$out/tcg" \
+  --iso "$out/dispatch.iso" --accel tcg --host-cpus 0 1 2 3 4 5 6 7
+for mode in parked production; do
+  taskset -c 0-7 python3 tools/smp_scaling_bench.py --output "$out/$mode" \
+    --mode "$mode" --accel kvm --host-cpus 0 1 2 3 --boots 2
+done
+```
+
+The harness retains each boot's markers, serial output and monotonic
+samples. On a different host, substitute CPU IDs with the documented
+physical-core and SMT placement for that host.

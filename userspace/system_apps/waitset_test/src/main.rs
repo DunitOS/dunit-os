@@ -127,11 +127,16 @@ extern "C" fn worker(mode: usize) -> ! {
 }
 #[no_mangle]
 pub extern "C" fn _start(argc: usize, argv: libdunit::RawArgv) -> ! {
-    if unsafe { libdunit::argv_get(argc, argv, 1) } == Some("deadlines") {
+    let mode = unsafe { libdunit::argv_get(argc, argv, 1) };
+    if matches!(mode, Some("deadlines" | "idle")) {
         let cpus = unsafe { libdunit::argv_get(argc, argv, 2) }
             .and_then(|arg| arg.parse().ok())
             .unwrap_or_else(|| fail("missing deadline CPU count"));
-        deadlines::run(cpus);
+        if mode == Some("idle") {
+            deadlines::run_idle(cpus);
+        } else {
+            deadlines::run(cpus);
+        }
         libdunit::exit(0);
     }
     let fds = pipe();
