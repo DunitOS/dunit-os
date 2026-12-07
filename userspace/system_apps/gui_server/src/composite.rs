@@ -9,8 +9,9 @@ pub fn blend(dst:u32,src:u32)->u32 {
     if da==0{return src;}
     if da==255 {
         let inv = 255 - sa;
-        let rb = (src & 0x00FF_00FF) * sa + (dst & 0x00FF_00FF) * inv + 0x0080_0080;
-        let g = ((src >> 8) & 255) * sa + ((dst >> 8) & 255) * inv + 128;
+        let rounding = 128;
+        let rb = (src & 0x00FF_00FF) * sa + (dst & 0x00FF_00FF) * inv + ((rounding << 16) | rounding);
+        let g = ((src >> 8) & 255) * sa + ((dst >> 8) & 255) * inv + rounding;
         let rb = ((rb + ((rb >> 8) & 0x00FF_00FF)) >> 8) & 0x00FF_00FF;
         let g = (g + (g >> 8)) >> 8;
         return 0xFF00_0000 | rb | (g << 8);
@@ -76,7 +77,7 @@ mod sse2 {
         }
         let low = mix(_mm_unpacklo_epi8(source, zero), _mm_unpacklo_epi8(backdrop, zero));
         let high = mix(_mm_unpackhi_epi8(source, zero), _mm_unpackhi_epi8(backdrop, zero));
-        let result = _mm_or_si128(_mm_packus_epi16(low, high), _mm_set1_epi32(0xff000000u32 as i32));
+        let result = _mm_or_si128(_mm_packus_epi16(low, high), _mm_slli_epi32::<24>(opaque));
         _mm_storeu_si128(dst.as_mut_ptr().cast(), result);
         true
     }

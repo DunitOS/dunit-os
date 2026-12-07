@@ -7,6 +7,21 @@ class Source(unittest.TestCase):
     def test_private_color(self):self.assertTrue(inspect_source('fill_rect(b,w,h,x,y,a,b,0xff123456);','main.rs'))
     def test_mask_is_not_a_color(self):self.assertEqual(inspect_source('let c=0xff000000 | (theme.panel & 0x00ffffff);','main.rs'),[])
     def test_black_is_still_a_private_color(self):self.assertTrue(inspect_source('fill_rect(b,w,h,x,y,a,b,0xff000000);','main.rs'))
+    def test_typed_private_colors(self):
+        for literal in ("0xff12_3456u32", "0xff00_0000_u32", "0x0012_3456u64"):
+            with self.subTest(literal=literal):
+                self.assertTrue(inspect_source(f"let color = {literal};", "main.rs"))
+
+    def test_wide_hash_constants(self):
+        source = "seed.wrapping_mul(0x1000_0000_01B3 ^ 0xcbf2_9ce4_8422_2325u64);"
+        self.assertEqual(inspect_source(source, "desktop_painter.rs"), [])
+
+    def test_packed_channel_mask_requires_a_bitwise_operation(self):
+        mask = "0x00FF_00FFu32"
+        self.assertEqual(inspect_source(f"let rb = (src & {mask}) + ({mask} & dst);", "composite.rs"), [])
+        self.assertTrue(inspect_source(f"let color = {mask};", "composite.rs"))
+        self.assertTrue(inspect_source(f"let color = left || {mask};", "composite.rs"))
+
     def test_literal_size(self):self.assertTrue(inspect_source('fill_rrect(b,w,h,x,y,18,h,r,RR_ALL,c);','main.rs'))
     def test_literal_assignment(self):
         self.assertTrue(inspect_source("let padding=8;","shell_runtime.rs"))

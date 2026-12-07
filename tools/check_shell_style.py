@@ -13,6 +13,14 @@ GEOMETRY={'fill_rect':range(3,7),'fill_rect_alpha':range(3,7),
           'draw_soft_shadow':range(4,11),'blit_icon':range(6,10),'shade':range(1,2)}
 PAINTERS={'main.rs','window_model.rs','window_painter.rs','shell_runtime.rs','shell_text.rs','shell_layout.rs','desktop_motion.rs','protocol_runtime.rs'}
 
+HEX_LITERAL = re.compile(r'\b0x([0-9a-fA-F_]+)(?:[iu](?:8|16|32|64|128|size))?\b')
+# These constants select packed ARGB fields when used with a bitwise operator.
+PIXEL_MASK_OPERATORS = {
+    0x00FF_FFFF: "&|",
+    0x00FF_00FF: "&",
+    0xFF00_0000: "&|",
+}
+
 def production(source):
     source=source.split('#[cfg(test)]',1)[0]
     return re.sub(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"',lambda m:'\n'*m[0].count('\n') if m[0].startswith(('/',)) else '""',source)
@@ -32,11 +40,22 @@ def arguments(source,start):
 def inspect_source(source,name):
     code=production(source);errors=[]
     def fail(position,why):errors.append(f'{name}:{code[:position].count(chr(10))+1}: {why}')
-    for m in re.finditer(r'\b0x[0-9a-fA-F_]{6,}\b',code):
-        value=int(m[0].replace('_',''),16)
-        before=code[:m.start()].rstrip();after=code[m.end():].lstrip()
-        if value not in (0xffffff,0xff000000) or not (before.endswith(('&','|')) or after.startswith('|')):
-            fail(m.start(),'private color; use resolved theme data')
+    for match in HEX_LITERAL.finditer(code):
+        digits = match[1].replace('_', '')
+        if len(digits) < 6:
+            continue
+        value = int(digits, 16)
+        if value > 0xFFFF_FFFF:
+            continue
+        operators = PIXEL_MASK_OPERATORS.get(value, "")
+        if operators:
+            before = code[:match.start()].rstrip()
+            after = code[match.end():].lstrip()
+            if any((before.endswith(op) and not before.endswith(op * 2))
+                   or (after.startswith(op) and not after.startswith(op * 2))
+                   for op in operators):
+                continue
+        fail(match.start(), 'private color; use resolved theme data')
     if name in PAINTERS:
         for m in re.finditer(r'\b('+ '|'.join(GEOMETRY)+r')\s*\(',code):
             if code[max(0,m.start()-4):m.start()].strip()=='fn':continue
