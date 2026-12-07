@@ -1,0 +1,217 @@
+{
+  "date_utc": "2026-12-07",
+  "base_commit": "65740d16af75c015a53bf33ee7d4a649ad05424d",
+  "dunit_musl": "78efb09d71557b7b932fda61d0faa20c9fca93a2",
+  "dunit_tcc": "b975c7380d653eae72db3f2d74de0af49f5beb86",
+  "host": {
+    "cpu": "AMD Ryzen 5 5500",
+    "os": "7.3.7-2-cachyos",
+    "affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "scratch_backing": "ext4"
+  },
+  "guest": {
+    "machine": "q35,accel=kvm",
+    "firmware": "BIOS",
+    "vcpus": 4,
+    "memory_mib": 512,
+    "clock": "hpet",
+    "clock_resolution_ns": 10
+  },
+  "toolchain": {
+    "qemu": "QEMU emulator version 11.1.4",
+    "rustc": "rustc 1.102.0-nightly (61893d563 2026-12-04)",
+    "cc": "cc (GCC) 16.2.1 20261122"
+  },
+  "workload": {
+    "original_bytes": 2097152,
+    "shrunken_bytes": 1572881,
+    "grown_bytes": 2097143,
+    "trial_zero_is_warmup": true,
+    "timing_columns": [
+      "shrink",
+      "grow"
+    ],
+    "scratch_disk_mib": 256
+  },
+  "images": {
+    "baseline": {
+      "iso_sha256": "38e1b14146b0d5017b44eafc4250be6d6628b69829f8d339cfeb67e894ea593e",
+      "kernel_sha256": "916a68114b6cfe44c5aff317c8b348151fa8ae951664592f4b7dcedc700eaabb",
+      "initrd_sha256": "2b1a6da4568fbe27ece8ccdf491c92f710a9a5a20e47bec32ca5788cd895024a"
+    },
+    "candidate": {
+      "iso_sha256": "17016934e1c1d128c0aa5bb47ade5954b4aaaf7e42accf9a8a4d58da9dc20085",
+      "kernel_sha256": "b22b26e40656db81c341577379bd21b1c220e07edfd97811df80ba6c3c593b92",
+      "initrd_sha256": "2b1a6da4568fbe27ece8ccdf491c92f710a9a5a20e47bec32ca5788cd895024a"
+    }
+  },
+  "runs": [
+    {
+      "series": 1,
+      "bus": "ahci",
+      "image": "baseline",
+      "directory": "baseline-ahci",
+      "passed_boots_started_utc": {
+        "setup": "2026-12-07T06:42:36.449734+00:00",
+        "write": "2026-12-07T06:42:41.915058+00:00",
+        "read": "2026-12-07T06:43:07.717832+00:00"
+      },
+      "median_ns": [47913140, 642533210],
+      "trials_ns": [
+        [54398920, 631575610],
+        [46961060, 645062490],
+        [46735570, 642533210],
+        [50192310, 641557000],
+        [47913140, 648131230],
+        [50577910, 639991920]
+      ]
+    },
+    {
+      "series": 1,
+      "bus": "virtio",
+      "image": "baseline",
+      "directory": "baseline-virtio",
+      "passed_boots_started_utc": {
+        "setup": "2026-12-07T06:43:28.736883+00:00",
+        "write": "2026-12-07T06:43:38.606737+00:00",
+        "read": "2026-12-07T06:44:04.202948+00:00"
+      },
+      "median_ns": [45234960, 618453300],
+      "trials_ns": [
+        [47167130, 607412400],
+        [51003950, 618453300],
+        [45234960, 619144660],
+        [48408350, 606269340],
+        [45092740, 608251290],
+        [44827340, 621246330]
+      ]
+    },
+    {
+      "series": 1,
+      "bus": "ahci",
+      "image": "candidate",
+      "directory": "candidate-ahci",
+      "passed_boots_started_utc": {
+        "setup": "2026-12-07T06:45:47.446549+00:00",
+        "write": "2026-12-07T06:45:52.910080+00:00",
+        "read": "2026-12-07T06:46:14.701520+00:00"
+      },
+      "median_ns": [5167290, 20081110],
+      "trials_ns": [
+        [4980570, 21524850],
+        [4931120, 19418200],
+        [7094080, 21329770],
+        [5735710, 20779420],
+        [5167290, 19382550],
+        [4938090, 20081110]
+      ]
+    },
+    {
+      "series": 1,
+      "bus": "virtio",
+      "image": "candidate",
+      "directory": "candidate-virtio",
+      "passed_boots_started_utc": {
+        "setup": "2026-12-07T06:46:53.121661+00:00",
+        "write": "2026-12-07T06:47:02.993543+00:00",
+        "read": "2026-12-07T06:47:24.787983+00:00"
+      },
+      "median_ns": [4946770, 19185110],
+      "trials_ns": [
+        [4510540, 20554460],
+        [4722190, 19431330],
+        [5566530, 19032190],
+        [5744310, 19185110],
+        [4946770, 19107540],
+        [4783450, 19330790]
+      ]
+    },
+    {
+      "series": 2,
+      "bus": "virtio",
+      "image": "candidate",
+      "directory": "candidate-virtio-repeat",
+      "passed_boots_started_utc": {
+        "setup": "2026-12-07T06:48:20.181281+00:00",
+        "write": "2026-12-07T06:48:30.165887+00:00",
+        "read": "2026-12-07T06:48:51.962709+00:00"
+      },
+      "median_ns": [4814170, 20106570],
+      "trials_ns": [
+        [4597930, 18985100],
+        [6106030, 20106570],
+        [4956190, 20160410],
+        [4814170, 18583810],
+        [4749020, 21064580],
+        [4712080, 19736520]
+      ]
+    },
+    {
+      "series": 2,
+      "bus": "virtio",
+      "image": "baseline",
+      "directory": "baseline-virtio-repeat",
+      "passed_boots_started_utc": {
+        "setup": "2026-12-07T06:49:12.891174+00:00",
+        "write": "2026-12-07T06:49:22.719379+00:00",
+        "read": "2026-12-07T06:49:48.321937+00:00"
+      },
+      "median_ns": [48443270, 607356980],
+      "trials_ns": [
+        [50092000, 614935020],
+        [46462850, 618478730],
+        [49541200, 609894290],
+        [48443270, 607356980],
+        [49150760, 605515540],
+        [44121160, 604896000]
+      ]
+    },
+    {
+      "series": 2,
+      "bus": "ahci",
+      "image": "candidate",
+      "directory": "candidate-ahci-repeat",
+      "passed_boots_started_utc": {
+        "setup": "2026-12-07T06:50:09.252268+00:00",
+        "write": "2026-12-07T06:50:14.669560+00:00",
+        "read": "2026-12-07T06:50:36.558296+00:00"
+      },
+      "median_ns": [5072900, 20514630],
+      "trials_ns": [
+        [7807030, 23373850],
+        [5151410, 20514630],
+        [4614210, 20153770],
+        [4717740, 24000240],
+        [5191080, 20666110],
+        [5072900, 20034840]
+      ]
+    },
+    {
+      "series": 2,
+      "bus": "ahci",
+      "image": "baseline",
+      "directory": "baseline-ahci-repeat",
+      "passed_boots_started_utc": {
+        "setup": "2026-12-07T06:50:57.426956+00:00",
+        "write": "2026-12-07T06:51:02.890749+00:00",
+        "read": "2026-12-07T06:51:28.706336+00:00"
+      },
+      "median_ns": [48511530, 641219090],
+      "trials_ns": [
+        [48145150, 642010490],
+        [49558690, 641219090],
+        [49007930, 638947130],
+        [48511530, 639494820],
+        [47079600, 643034840],
+        [48175080, 646886170]
+      ]
+    }
+  ]
+}

@@ -207,8 +207,10 @@ pub(super) fn zero_partition_blocks(
     if count == 0 {
         return Ok(());
     }
-    let batch_bytes = (count as usize * BLOCK_SIZE).min(MAX_IO_BATCH_BLOCKS * BLOCK_SIZE);
-    let zeros = alloc::vec![0u8; batch_bytes];
+    let batch_bytes = count.min(MAX_IO_BATCH_BLOCKS as u64) as usize * BLOCK_SIZE;
+    let mut zeros = Vec::new();
+    zeros.try_reserve_exact(batch_bytes).map_err(|_| DunitFsError::Io)?;
+    zeros.resize(batch_bytes, 0u8);
     let mut done_blocks = 0u64;
     while done_blocks < count {
         let chunk_blocks = (count - done_blocks).min(MAX_IO_BATCH_BLOCKS as u64);

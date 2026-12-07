@@ -54,9 +54,9 @@ static int fileop_mkstemp(void)
 	return 1;
 }
 
-/* Exercise ftruncate on DunitFS (/persist) too, not just MemFS (/tmp): the
- * extent-based shrink (read+free+rewrite) and grow (zero-extend) are a distinct
- * code path. Returns 1 OK, 0 FAIL, -1 SKIP (if /persist is not writable here). */
+/* Exercise DunitFS extent-based shrink and zero extension under /persist.
+ * The /tmp case above exercises MemFS. Returns 1 on success, 0 on failure,
+ * and -1 if the test cannot open a writable file on /persist. */
 static int fileop_ftruncate_persist(void)
 {
 	int fd = open("/persist/ft_persist.tmp", O_RDWR | O_CREAT | O_TRUNC, 0600);

@@ -1,4 +1,4 @@
-//! Exercises the actual VFS, MemFS and open-description capabilities.
+//! Exercises VFS open descriptions and capabilities over MemFS and DunitFS.
 extern crate alloc;
 #[path = "../kernel/src/sync.rs"]
 mod actual_sync;
@@ -8,6 +8,58 @@ mod sync {
 mod serial {
     pub fn serial_write(_: &str) {}
 }
+use serial::serial_write;
+mod clock {
+    pub fn monotonic_ns() -> u64 {
+        0
+    }
+}
+mod drivers {
+    #[allow(dead_code)]
+    pub mod audio {
+        pub enum Error {
+            Busy,
+            WouldBlock,
+            Underrun,
+            InvalidPcm,
+            NoController,
+            NoOutput,
+            Offline,
+            InvalidBar,
+            OutOfMemory,
+            Timeout(&'static str),
+            ControllerFault,
+        }
+        pub struct Output;
+        impl Output {
+            pub fn open() -> Result<Self, Error> {
+                unreachable!("host VFS fixtures do not open audio")
+            }
+            pub fn write(&self, _: &[u8]) -> Result<usize, Error> {
+                unreachable!("host VFS fixtures do not write audio")
+            }
+            pub fn drain(&self) -> Result<(), Error> {
+                unreachable!("host VFS fixtures do not drain audio")
+            }
+        }
+    }
+    pub mod block {
+        include!("../kernel/src/drivers/block.rs");
+    }
+    pub mod registry {
+        include!("../kernel/src/drivers/registry.rs");
+    }
+}
+#[path = "../kernel/src/storage/gpt.rs"]
+mod gpt;
+#[path = "../kernel/src/storage/policy.rs"]
+mod policy;
+mod storage {
+    pub(crate) use crate::{gpt, policy};
+}
+#[path = "../kernel/src/fs/dunitfs.rs"]
+mod dunitfs;
+mod dunitfs_resize_host;
 mod initrd {
     pub struct Entry {
         pub name: alloc::string::String,
@@ -39,7 +91,7 @@ mod page_cache {
     pub fn invalidate_file(_: usize, _: u64) {}
 }
 mod fs {
-    pub use crate::memfs;
+    pub use crate::{memfs, vfs};
 }
 use vfs::{FileSystem, FileType, OpenFlags as F, VfsError as E};
 // The real kernel is UP; its VFS resolve scratch buffer is shared.

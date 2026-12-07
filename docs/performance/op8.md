@@ -868,3 +868,67 @@ run tools/ipc_copy_bench.py --iso "$iso" --multipage --profile --output "$out/ip
 
 The [competing-pair series](op8-contention.md) records the later lock and
 syscall measurements, inbox sharding, and bulk storage profiles.
+
+## DunitFS file resize
+
+The 7 December 2026 UTC series times native `ftruncate` including its
+metadata commit. Every trial writes and syncs a patterned 2 MiB file, shrinks
+it to 1,572,881 bytes, then grows it to 2,097,143 bytes. Both boundaries cut
+through sectors. Prefix verification, zero-extension readback, EOF checks,
+and explicit `fsync` run outside the timed calls. Each boot keeps one warmup
+and five measured trials.
+
+| Bus | Series | Shrink before → after (ms) | Grow before → after (ms) |
+| --- | ---: | ---: | ---: |
+| AHCI | 1 | 47.913 → 5.167 | 642.533 → 20.081 |
+| AHCI | 2 | 48.512 → 5.073 | 641.219 → 20.515 |
+| VirtIO-blk | 1 | 45.235 → 4.947 | 618.453 → 19.185 |
+| VirtIO-blk | 2 | 48.443 → 4.814 | 607.357 → 20.107 |
+
+Medians come from QEMU 11.1.4 q35 KVM with BIOS, four dispatch CPUs, 512 MiB,
+and guest HPET. The Ryzen 5 5500 host restricted the launcher and guest
+threads to logical CPUs 0–5. Each group used a fresh 256 MiB raw image on
+ext4 and QEMU's default cache policy. The baseline used the kernel at
+`65740d1` and the same initrd as the candidate, including the benchmark
+source. Series 2 reversed both bus order and the order of baseline and
+candidate within each bus. [Raw trials and build hashes](op8-resize-kvm-2026-12-07.json)
+
+Shrink keeps the allocated prefix and releases the suffix. It drops the
+old full-prefix buffer and skips payload I/O. Growth reserves the required
+extents once, preserves the live bytes in the old EOF sector, and zeroes
+following blocks with transfers of up to 64 KiB. Seeked writes also clear
+gaps before publishing a larger size. A failure during allocation or data
+I/O returns the newly reserved blocks to the allocator. DunitFS v2 writes
+payloads in place and publishes metadata through its two-slot commit.
+
+The host fixture uses the real VFS and DunitFS over a memory block device.
+It checks a fragmented shrink with metadata writes alone and verifies
+suffix reuse after partial allocation and a short second DMA batch. It
+checks the remaining prefix, the seeked-write gap, the interposed file,
+read-ahead and the mapping cache key after a short overwrite. Closing all
+open descriptions and a clean fsck complete the fixture.
+
+All 24 measurement boots passed their installer, resize or reboot
+contracts. Write boots exercised torn-commit recovery and explicit
+`fsync`. Read boots verified exact persisted bytes and `EACCES` for
+`ftruncate` on a read-only descriptor. Both checked a clean fsck.
+The native musl file-ops suite passed on a separate AHCI scratch copy
+and emitted `[FILEOPS] ftruncate_persist OK`. Both buses also passed the
+4 and 64 KiB sequential I/O fixture and the interleaved read-ahead,
+cross-sector write and extent reuse checks.
+
+To reproduce, build a baseline with the benchmark changes in
+`assets/tcc/performance_dunitfs.c` and `tools/dunitfs_bench.py` applied
+to the base commit. The harness builds the image when `--iso` is omitted.
+Keep each resulting full smoke ISO for reuse and run with fresh output
+directories.
+
+```sh
+out=build/performance/op8-resize
+for version in baseline candidate; do
+    for bus in ahci virtio; do
+        taskset -c 0-5 python3 tools/dunitfs_bench.py --resize --accel kvm --cpus 4 \
+            --iso "$version.iso" --bus "$bus" --output "$out/$version-$bus"
+    done
+done
+```

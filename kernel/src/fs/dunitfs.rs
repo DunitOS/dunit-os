@@ -10,6 +10,8 @@ use crate::fs::vfs::{
     VirtualFileSystem,
 };
 
+#[path = "dunitfs_file.rs"]
+mod file;
 #[path = "dunitfs_io.rs"]
 mod io;
 
@@ -664,56 +666,6 @@ impl DunitFs {
         self.handles.iter().position(|entry| entry.0 == handle)
     }
 
-    /// Освобождает все блоки узла в bitmap и обнуляет его экстенты.
-    fn free_extents(&mut self, index: usize) {
-        let Some(node) = self.nodes[index].as_mut() else {
-            return;
-        };
-        let extents = node.extents;
-        let count = node.extent_count;
-        node.extents = [(0, 0); MAX_EXTENTS];
-        node.extent_count = 0;
-        for (start, len) in &extents[..count] {
-            self.readahead.invalidate(*start, *len);
-            for block in *start..start + len {
-                bit_clear(&mut self.bitmap, block);
-            }
-        }
-    }
-
-    /// Гарантирует, что узлу выделено не менее `needed` блоков, расширяя его
-    /// экстенты через bitmap (first-fit). Соседние прогоны сливаются в один
-    /// экстент; при исчерпании слотов экстентов возвращает ошибку (ENOSPC).
-    fn ensure_blocks(&mut self, index: usize, needed: u64) -> Result<()> {
-        let have = self.nodes[index].as_ref().ok_or(VfsError::NotFound)?.allocated_blocks();
-        if needed <= have {
-            return Ok(());
-        }
-        let mut remaining = needed - have;
-        while remaining > 0 {
-            let (start, len) =
-                alloc_run(&self.bitmap, &self.geom, remaining).ok_or(VfsError::IoError)?;
-            let node = self.nodes[index].as_mut().unwrap();
-            if node.extent_count > 0 {
-                let last = &mut node.extents[node.extent_count - 1];
-                if last.0 + last.1 == start {
-                    last.1 += len;
-                    mark_used(&mut self.bitmap, start, len);
-                    remaining -= len;
-                    continue;
-                }
-            }
-            if node.extent_count == MAX_EXTENTS {
-                return Err(VfsError::IoError);
-            }
-            node.extents[node.extent_count] = (start, len);
-            node.extent_count += 1;
-            mark_used(&mut self.bitmap, start, len);
-            remaining -= len;
-        }
-        Ok(())
-    }
-
     fn read_node(&mut self, index: usize, offset: usize, output: &mut [u8]) -> Result<usize> {
         let (size, extents, extent_count) = {
             let node = self
@@ -752,59 +704,6 @@ impl DunitFs {
             done += count;
         }
         Ok(length)
-    }
-
-    /// Пишет данные в файл. Непрерывные полные блоки объединяются в один
-    /// пакетный трансфер; метаданные (размер/экстенты/bitmap/mtime) помечаются
-    /// `dirty` и фиксируются при `fsync`/`close`.
-    fn write_node(&mut self, index: usize, offset: usize, input: &[u8]) -> Result<usize> {
-        self.ensure_writable()?;
-        let end = offset.checked_add(input.len()).ok_or(VfsError::IoError)?;
-        let needed = (end as u64).div_ceil(BLOCK_SIZE as u64);
-        self.ensure_blocks(index, needed)?;
-        let (extents, extent_count) = {
-            let node = self.nodes[index].as_ref().unwrap();
-            (node.extents, node.extent_count)
-        };
-        let mut done = 0usize;
-        let mut sector = [0u8; BLOCK_SIZE];
-        while done < input.len() {
-            let position = offset + done;
-            let logical = (position / BLOCK_SIZE) as u64;
-            let within = position % BLOCK_SIZE;
-            let remaining = input.len() - done;
-            let (physical, run_blocks) =
-                extent_run(&extents[..extent_count], logical).ok_or(VfsError::IoError)?;
-            if within == 0 && remaining >= BLOCK_SIZE {
-                let batch_blocks = (remaining / BLOCK_SIZE)
-                    .min(run_blocks as usize)
-                    .min(io::MAX_IO_BATCH_BLOCKS);
-                let batch_bytes = batch_blocks * BLOCK_SIZE;
-                // A device can change some blocks before returning an error.
-                self.readahead.invalidate(physical, batch_blocks as u64);
-                io::write_partition_blocks(
-                    self.device,
-                    self.partition_start,
-                    self.geom.total_blocks,
-                    physical,
-                    &input[done..done + batch_bytes],
-                )
-                .map_err(|_| VfsError::IoError)?;
-                done += batch_bytes;
-                continue;
-            }
-            let count = remaining.min(BLOCK_SIZE - within);
-            self.read_data_block(physical, &mut sector)?;
-            sector[within..within + count].copy_from_slice(&input[done..done + count]);
-            self.write_raw(physical, &sector)?;
-            done += count;
-        }
-        let node = self.nodes[index].as_mut().unwrap();
-        node.size = node.size.max(end as u64);
-        node.mtime_ns = clock::monotonic_ns();
-        self.cache_ids[index] = NEXT_DUNITFS_CACHE_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        self.dirty = true;
-        Ok(input.len())
     }
 
     fn create_node(&mut self, path: &str, file_type: FileType) -> Result<()> {
@@ -1110,46 +1009,7 @@ impl FileSystem for DunitFs {
         if meta.file_type != FileType::File {
             return Err(VfsError::IsADirectory);
         }
-        let cur = meta.size as usize;
-        let target = len as usize;
-        if target == cur {
-            return Ok(());
-        }
-        if target < cur {
-            // Shrink: keep [0, target), drop the rest. Read the retained prefix
-            // (extents still valid), free the extents, rewrite the prefix, then
-            // set the size explicitly — free_extents leaves node.size stale and
-            // write_node only ever grows it.
-            let mut keep = vec![0u8; target];
-            if target > 0 {
-                self.read_node(node, 0, &mut keep)?;
-            }
-            self.free_extents(node);
-            if target > 0 {
-                self.write_node(node, 0, &keep)?;
-            }
-            {
-                let node = self.nodes[node].as_mut().unwrap();
-                node.size = target as u64;
-                node.mtime_ns = clock::monotonic_ns();
-            }
-            self.cache_ids[self.handles[hidx].1.node] =
-                NEXT_DUNITFS_CACHE_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        } else {
-            // Grow: zero-extend from cur to target. write_node allocates the new
-            // blocks, preserves the existing data and advances the size.
-            let mut remaining = target - cur;
-            let mut offset = cur;
-            let zeros = [0u8; 4096];
-            while remaining > 0 {
-                let chunk = remaining.min(zeros.len());
-                self.write_node(node, offset, &zeros[..chunk])?;
-                offset += chunk;
-                remaining -= chunk;
-            }
-        }
-        self.dirty = true;
-        self.commit()
+        self.resize_node(node, len)
     }
 
     fn cache_identity(&mut self, handle: FileHandle) -> Option<u64> {
@@ -1208,7 +1068,7 @@ impl FileSystem for DunitFs {
         if self.nodes[index].as_ref().unwrap().file_type != FileType::File {
             return Err(VfsError::IsADirectory);
         }
-        self.free_extents(index);
+        self.trim_extents(index, 0);
         self.nodes[index] = None;
         self.handles.retain(|entry| entry.1.node != index);
         self.dirty = true;
@@ -1239,7 +1099,7 @@ impl FileSystem for DunitFs {
         if self.nodes[index].as_ref().unwrap().file_type != FileType::File {
             return Err(VfsError::IsADirectory);
         }
-        self.free_extents(index);
+        self.trim_extents(index, 0);
         let node = self.nodes[index].as_mut().unwrap();
         node.size = 0;
         node.mtime_ns = clock::monotonic_ns();

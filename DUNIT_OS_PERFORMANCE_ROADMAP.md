@@ -453,6 +453,10 @@ native two-lane raster benchmark met the fixed-work goals. [Verification](docs/p
   shards. Verify prepared capability delivery, retry and resource retirement
   and compare fixed work with and without profiling.
   [Paired IPC series](docs/performance/op8-contention.md#7-december-2026-kvm-results)
+- [x] Shrink DunitFS files by retaining their prefix extents and batch zero
+  extension within the 64 KiB DMA limit. Verify fragmented allocation,
+  failed growth rollback, read-ahead coherence, and persistence on AHCI and
+  VirtIO-blk. [Resize measurements](docs/performance/op8.md#dunitfs-file-resize)
 - [ ] Use fixed-work evidence to address remaining IPC and I/O throughput
   bottlenecks with bounded batching, locality or reclamation. Profile
   controller-local lock wait/hold where it affects the result, and record the

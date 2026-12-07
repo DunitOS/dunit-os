@@ -1,10 +1,12 @@
 /* Fixed-work DunitFS sequential I/O and explicit fsync timing. */
 #include <dunit/syscall.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -176,11 +178,79 @@ static void run_readahead(void) {
     puts("[DUNITFS-READAHEAD] streams, patch, fsync and extent reuse verified");
 }
 
+enum { RESIZE_PREFIX = 1536 * 1024 + 17, RESIZE_GROWN = FILE_BYTES - 9, RESIZE_CHUNK = 65536 };
+static const char resize_path[] = "/persist/op8-resize.dat";
+
+static void verify_resize(int fd, size_t length) {
+    struct stat st;
+    require(fstat(fd, &st) == 0 && st.st_size == (off_t)length, "resize length");
+    require(lseek(fd, 0, SEEK_SET) == 0, "rewind resized file");
+    for (size_t offset = 0; offset < length;) {
+        size_t remaining = length - offset;
+        /* Request a full chunk at the unaligned EOF to exercise a short read. */
+        size_t count = remaining < RESIZE_CHUNK ? remaining : RESIZE_CHUNK;
+        size_t request = FILE_BYTES - offset >= RESIZE_CHUNK ? RESIZE_CHUNK : FILE_BYTES - offset;
+        require(transfer(SYS_READ, fd, received + offset, request) == (long)count, "read resized file");
+        offset += count;
+    }
+    require(read(fd, received, 1) == 0 && !memcmp(received, expected, length), "resize bytes and EOF");
+}
+
+static void run_resize(int saving) {
+    int fd = open(resize_path, saving ? O_RDWR | O_CREAT : O_RDONLY, 0600);
+    require(fd >= 0, "open resize file");
+    if (!saving) {
+        fill_expected(0, TRIALS - 1);
+        memset(expected + RESIZE_PREFIX, 0, RESIZE_GROWN - RESIZE_PREFIX);
+        verify_resize(fd, RESIZE_GROWN);
+        errno = 0;
+        require(ftruncate(fd, RESIZE_PREFIX) == -1 && errno == EACCES, "read-only resize denied");
+        require(close(fd) == 0, "close resize reader");
+        puts("[DUNITFS-RESIZE] reboot bytes and read-only fd verified");
+        return;
+    }
+
+    for (unsigned trial = 0; trial < TRIALS; ++trial) {
+        fill_expected(0, trial);
+        require(lseek(fd, 0, SEEK_SET) == 0, "rewind preparation");
+        for (size_t offset = 0; offset < FILE_BYTES; offset += RESIZE_CHUNK)
+            require(transfer(SYS_WRITE, fd, expected + offset, RESIZE_CHUNK) == RESIZE_CHUNK,
+                    "prepare resize bytes");
+        require(fsync(fd) == 0, "sync original size");
+        uint64_t start = now_ns();
+        require(ftruncate(fd, RESIZE_PREFIX) == 0, "shrink file");
+        uint64_t shrink = now_ns() - start;
+        require(lseek(fd, 0, SEEK_CUR) == FILE_BYTES, "shrink preserves offset");
+        verify_resize(fd, RESIZE_PREFIX);
+        start = now_ns();
+        require(ftruncate(fd, RESIZE_GROWN) == 0, "grow file");
+        uint64_t grow = now_ns() - start;
+        require(lseek(fd, 0, SEEK_CUR) == RESIZE_PREFIX, "growth preserves offset");
+        require(fsync(fd) == 0, "sync resized file");
+        memset(expected + RESIZE_PREFIX, 0, RESIZE_GROWN - RESIZE_PREFIX);
+        verify_resize(fd, RESIZE_GROWN);
+        char record[160];
+        int size = snprintf(record, sizeof record,
+            "[DUNITFS-RESIZE] trial=%u prefix=%u grown=%u shrink_ns=%llu grow_ns=%llu\n",
+            trial, (unsigned)RESIZE_PREFIX, (unsigned)RESIZE_GROWN,
+            (unsigned long long)shrink, (unsigned long long)grow);
+        require(size > 0 && (size_t)size < sizeof record && write(1, record, size) == size,
+                "write resize sample");
+    }
+    require(close(fd) == 0, "close resize writer");
+    puts("[DUNITFS-RESIZE] prefix, zero extension and fsync verified");
+}
+
 int main(int argc, char **argv) {
     require(argc == 2 || (argc == 3 && !strcmp(argv[2], "profile")), "mode argument");
     if (!strcmp(argv[1], "readahead")) {
         require(argc == 2, "read-ahead mode argument");
         run_readahead();
+        return 0;
+    }
+    if (!strcmp(argv[1], "resize-write") || !strcmp(argv[1], "resize-read")) {
+        require(argc == 2, "resize mode argument");
+        run_resize(!strcmp(argv[1], "resize-write"));
         return 0;
     }
     int saving = strcmp(argv[1], "write") == 0;

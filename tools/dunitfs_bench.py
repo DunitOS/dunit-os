@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure sequential and interleaved DunitFS reads, writes and persistence."""
+"""Measure DunitFS reads, writes, file resize and persistence."""
 
 import argparse
 import json
@@ -17,6 +17,8 @@ READY = "[TERM-007] Starting main loop"
 FILE_BYTES = 2 * 1024 * 1024
 TRIALS = 6
 CHUNKS = (4096, 65536)
+RESIZE_PREFIX = 1536 * 1024 + 17
+RESIZE_GROWN = FILE_BYTES - 9
 DISK_DEVICES = {"ahci": "sda", "virtio": "vd0"}
 RECORD = (
     r"\[DUNITFS-BENCH\] mode=(write|read) chunk=(\d+) trial=(\d+) bytes=(\d+)"
@@ -27,9 +29,13 @@ READAHEAD_RECORD = (
     r" calls=(\d+) ns=(\d+)(?:\r?\n|$)"
 )
 VIRTIO_READ_EVENT = "virtio_blk_handle_read"
+RESIZE_RECORD = (
+    r"\[DUNITFS-RESIZE\] trial=(\d+) prefix=(\d+) grown=(\d+)"
+    r" shrink_ns=(\d+) grow_ns=(\d+)(?:\r?\n|$)"
+)
 
 
-def contract(mode, bus, profile=False):
+def contract(mode, bus, profile=False, resize=False):
     if mode == "setup":
         suite = "m7_installer_virtio" if bus == "virtio" else "m6_installer"
         return json.loads((ROOT / f"tools/{suite}_markers.json").read_text())
@@ -37,6 +43,11 @@ def contract(mode, bus, profile=False):
     spec = json.loads((ROOT / f"tools/{suite}_markers.json").read_text())
     spec.pop("description", None)
     run = f"exec /tmp/dunitfs-bench {mode}"
+    success = "[DUNITFS-BENCH] writes synced" if mode == "write" else "[DUNITFS-BENCH] persisted bytes verified"
+    if resize:
+        run = f"exec /tmp/dunitfs-bench resize-{mode}"
+        success = ("[DUNITFS-RESIZE] prefix, zero extension and fsync verified" if mode == "write"
+                   else "[DUNITFS-RESIZE] reboot bytes and read-only fd verified")
     if profile:
         run += " profile"
         spec["required"].append("[IO-PROFILE]")
@@ -53,7 +64,7 @@ def contract(mode, bus, profile=False):
     spec["required"] += [
         f"[DUNITFS] auto-mounted {DISK_DEVICES[bus]}", "[fsck.dunit] verdict=clean",
         compiled, exited, persisted, "[PROCESS-RUN] VFS handles clean",
-        "[DUNITFS-BENCH] writes synced" if mode == "write" else "[DUNITFS-BENCH] persisted bytes verified",
+        success,
     ]
     if mode == "write":
         spec["required"] += [
@@ -134,6 +145,20 @@ def readahead_samples(serial):
             for mode, trials in modes.items()}
 
 
+def resize_samples(serial):
+    rows = [tuple(map(int, row)) for row in re.findall(RESIZE_RECORD, serial)]
+    if (serial.count("[DUNITFS-RESIZE] trial=") != len(rows)
+            or [row[0] for row in rows] != list(range(TRIALS))
+            or any((prefix, grown) != (RESIZE_PREFIX, RESIZE_GROWN) or min(shrink, grow) <= 0
+                   for _, prefix, grown, shrink, grow in rows)):
+        raise ValueError("missing or inconsistent resize work")
+    trials = [{"trial": index, "shrink_ns": shrink, "grow_ns": grow}
+              for index, _, _, shrink, grow in rows]
+    return {"prefix_bytes": RESIZE_PREFIX, "grown_bytes": RESIZE_GROWN, "trials": trials,
+            "median_shrink_ns": median(trial["shrink_ns"] for trial in trials[1:]),
+            "median_grow_ns": median(trial["grow_ns"] for trial in trials[1:])}
+
+
 def virtio_read_counts(trace):
     requests = sectors = 0
     with trace.open() as events:
@@ -195,11 +220,14 @@ def main():
     parser.add_argument("--trace-virtio-reads", action="store_true",
                         help="count VirtIO block reads across the read-ahead boot")
     parser.add_argument("--profile", action="store_true", help="profile the sequential I/O syscalls")
+    parser.add_argument("--resize", action="store_true", help="measure file shrink and zero extension")
     args = parser.parse_args()
     if args.trace_virtio_reads and (args.bus != "virtio" or not args.readahead_disk):
         parser.error("--trace-virtio-reads requires --bus virtio and --readahead-disk")
     if args.profile and args.readahead_disk:
         parser.error("--profile requires a sequential I/O run")
+    if args.resize and (args.readahead_disk or args.profile):
+        parser.error("--resize selects its own workload")
     output = args.output.resolve()
     iso = args.iso.resolve() if args.iso else None
     if args.readahead_disk:
@@ -220,12 +248,15 @@ def main():
     results = {}
     for mode in ("setup", "write", "read"):
         folder = output / mode
-        serial, metadata = run_phase(args, iso, folder, contract(mode, args.bus, args.profile),
+        serial, metadata = run_phase(args, iso, folder, contract(mode, args.bus, args.profile, args.resize),
                                      None if mode == "setup" else disk)
         if iso is None:
             iso = ROOT / "build/microkernel.iso"
         results[mode] = {"metadata": metadata}
-        if mode != "setup":
+        if args.resize:
+            if mode == "write":
+                results[mode]["resize"] = resize_samples(serial)
+        elif mode != "setup":
             results[mode]["chunks"] = samples(serial, mode)
             if args.profile:
                 from ipc_contention_bench import profiles
