@@ -35,10 +35,7 @@ def manifest(cpus):
     }
 
 
-def verify(serial, cpus):
-    text = Path(serial).read_text()
-    if "[SMP-DISPATCH]" in text:
-        raise ValueError("the AP hardware probe requires a BSP-only application scheduler")
+def verify_hardware(text, cpus):
     rows = re.findall(
         r"\[SMP\] cpu=(\d+) apic=(\d+) ready=(\d+) ipi=(\d+) timer=(\d+) work=(\d+)",
         text,
@@ -55,6 +52,14 @@ def verify(serial, cpus):
             raise ValueError("missing actual timer/IPI progress")
         if work != (0 if i == 0 else 2147450880 * (i + 1)):
             raise ValueError("AP work checksum mismatch")
+    return values
+
+
+def verify(serial, cpus):
+    text = Path(serial).read_text()
+    if "[SMP-DISPATCH]" in text:
+        raise ValueError("the AP hardware probe requires a BSP-only application scheduler")
+    values = verify_hardware(text, cpus)
     if "[PERF-CORE] all checks passed" not in text:
         raise ValueError("UP runtime regression")
     return {

@@ -32,7 +32,7 @@ guest publication latency and physical scanout as distinct measurements.
 | --- | --- | --- |
 | OP0 | Partial | Calibrated KVM reference matrix, telemetry and regression budgets |
 | OP1 | Complete | [Entry and execution ownership](docs/performance/op3-verification.md), [idle and deadline checks](docs/performance/scheduler-profile.md#idle-and-deadline-checks) |
-| OP2 | Partial | Precise timer/deadline policy and remaining APIC, firmware and hardware coverage |
+| OP2 | Partial | [Timer policy and BIOS/UEFI deadline measurements](docs/performance/op2.md), remaining x2APIC and physical qualification |
 | OP3 | Complete | [Verification report](docs/performance/op3-verification.md) |
 | OP4 | Complete | [Concurrent dispatch verification](docs/performance/smp.md#op4-verification) |
 | OP5 | Complete | [Scheduler and loaded GUI verification](docs/performance/scheduler-profile.md#loaded-gui-acceptance) |
@@ -170,10 +170,11 @@ application execution. An audit alone does not fix its listed races.
 - [x] Verify PIT fallback and separate clock/event metadata.
 - [x] Exercise AP timer, IPI and dispatch behavior on 1/2/4/8 KVM vCPUs in
   the [OP4 workload matrix](docs/performance/smp.md#op4-verification).
-- [ ] Specify the deadline/event policy for BSP and APs. Record granularity,
+- [x] Specify the deadline/event policy for BSP and APs. Record granularity,
   deadline overshoot, missed wakes and idle interrupt counts under load and
   with HPET disabled. Use the clock and scheduler suites to check timers,
-  remote wakeups and the fallback on BIOS and UEFI.
+  remote wakeups and the fallback on BIOS and UEFI. The
+  [OP2 KVM report](docs/performance/op2.md) records all eight configurations.
 - [ ] Record xAPIC and x2APIC boot behavior for the firmware/CPU combinations
   in scope. Run the AP/EOI/IPI and timer checks for supported modes and
   document limitations. The [bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMAP.md)
@@ -469,7 +470,7 @@ candidate must share guest work and correctness assertions.
 | Scene | Existing entry point | Evidence to retain |
 | --- | --- | --- |
 | Dispatch and CPU scaling | [OP4 dispatch suite](docs/performance/smp.md#op4-verification) | Checked fixed work with enough runnable workers for each tested topology, worker overlap, `S(N)`, migration, and separate independent-job throughput. The two-worker OP4 fixture remains a correctness check. |
-| Boot, idle and deadlines | [OP5 idle checks](docs/performance/scheduler-profile.md#idle-and-deadline-checks) and OP2 clock checks | Cold boot readiness, idle CPU time and timer count, ordered deadline/remote-wake delivery and wake tails under load. |
+| Boot, idle and deadlines | [OP5 idle checks](docs/performance/scheduler-profile.md#idle-and-deadline-checks) and [OP2 deadline matrix](docs/performance/op2.md) | Cold boot readiness, idle CPU time and timer count, ordered deadline/remote-wake delivery and wake tails under load. |
 | Idle and loaded desktop | [DWM cadence reference](docs/performance/measurements.md#dwm-cadence-on-kvm), [OP5 loaded GUI](docs/performance/scheduler-profile.md#loaded-gui-acceptance) and [OP6 input pipeline](docs/performance/op6.md) | 1080p and a heavier supported mode, single and multiple active clients, per-event publication/frame tails, missed deadlines, queue loss and exact app state. |
 | Raster and display | [OP7 fixed raster scene](docs/performance/op7.md#fixed-game-and-native-raster-workers) and `tools/gpu_scanout_markers.json` | Pixel parity, worker and frame retirement, simulation/raster/publication split, and separate software and VirtIO-GPU 2D results. Retain the software path when evaluating the faster backend. |
 | Memory, filesystem and IPC | [OP8 benchmark recipes](docs/performance/op8.md) | RSS/pressure, `fsync` plus reboot readback, cross-client checksum and no leaked mappings or descriptors. Record lock and IRQ-off hotspots from the loaded runs. |
@@ -500,7 +501,7 @@ and scanout claims require the evidence defined by the bare-metal roadmap.
 
 The completed SMP implementation followed CPU-local entry, isolated AP bring-up,
 pre-dispatch ownership checks, concurrent dispatch and scheduling profiles.
-The remaining software closure work is to calibrate OP0, finish the timer/APIC
+The remaining software closure work is to calibrate OP0, finish the APIC mode
 coverage in OP2, and measure and address the selected OP8 bottlenecks. These
 investigations can run in parallel. OP9 uses their evidence and repeats the
 mandatory scenes and regression contracts against the integrated candidate.

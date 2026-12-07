@@ -77,6 +77,20 @@ extern "C" {
 pub extern "C" fn kernel_mp_ticks() -> u64 {
     crate::clock::monotonic_ticks()
 }
+
+#[cfg(feature = "boot-smoke-tests")]
+pub(crate) fn timer_irq_count(counter: u64) -> Option<u64> {
+    let Some(cpu) = counter.checked_sub(1) else {
+        return Some(crate::clock::pit_interrupts());
+    };
+    if cpu >= unsafe { hal_mp_count() } {
+        return None;
+    }
+    let mut state = [0u64; 5];
+    unsafe { hal_mp_snapshot(cpu, state.as_mut_ptr()) };
+    Some(state[3])
+}
+
 pub fn prepare_multiprocessor() {
     let phys = unsafe { hal_mp_apic_physical() };
     let mapped = if phys != 0 {

@@ -1,5 +1,9 @@
 #![no_std]
 #![no_main]
+extern crate alloc;
+
+mod deadlines;
+
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use libdunit::wait_set::*;
@@ -122,7 +126,14 @@ extern "C" fn worker(mode: usize) -> ! {
     libdunit::thread_exit(0)
 }
 #[no_mangle]
-pub extern "C" fn _start() -> ! {
+pub extern "C" fn _start(argc: usize, argv: libdunit::RawArgv) -> ! {
+    if unsafe { libdunit::argv_get(argc, argv, 1) } == Some("deadlines") {
+        let cpus = unsafe { libdunit::argv_get(argc, argv, 2) }
+            .and_then(|arg| arg.parse().ok())
+            .unwrap_or_else(|| fail("missing deadline CPU count"));
+        deadlines::run(cpus);
+        libdunit::exit(0);
+    }
     let fds = pipe();
     FD.store(fds[1], Ordering::SeqCst);
     let mut output = [Event::default(); 4];

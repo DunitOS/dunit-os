@@ -554,7 +554,7 @@ pub extern "C" fn syscall_handler(
         Syscall::GetPid => sys_get_pid(),
         Syscall::KillProcess => sys_kill_process(arg0 as u32),
         Syscall::Sleep => sys_sleep(arg0),
-        Syscall::DebugLog => sys_debug_log(arg0),
+        Syscall::DebugLog => sys_debug_log(arg0, arg1),
         #[cfg(feature = "boot-smoke-tests")]
         Syscall::SmokeDone => sys_smoke_done(arg0 as i32),
         Syscall::GetCwd => sys_getcwd(arg0 as *mut u8, arg1 as usize),
@@ -2562,7 +2562,7 @@ fn sys_futex_wake(addr: u64, count: u64) -> i64 {
     crate::process::futex_wake(addr, count as usize) as i64
 }
 
-fn sys_debug_log(code: u64) -> i64 {
+fn sys_debug_log(code: u64, _arg: u64) -> i64 {
     match code {
         #[cfg(feature = "boot-smoke-tests")]
         5 => crate::cpu::reschedule::debug_log(),
@@ -2576,6 +2576,8 @@ fn sys_debug_log(code: u64) -> i64 {
         9 => crate::process::scheduler_profile::begin_pipeline(),
         #[cfg(feature = "boot-smoke-tests")]
         10 => crate::process::pipeline_profile::report_rss(),
+        #[cfg(feature = "boot-smoke-tests")]
+        11 => crate::cpu::timer_irq_count(_arg).map_or(EINVAL, |count| count as i64),
         #[cfg(feature = "boot-smoke-tests")]
         1 => {
             syscall_log!("[SYSCALL-TEST] userspace syscall OK\r\n");
