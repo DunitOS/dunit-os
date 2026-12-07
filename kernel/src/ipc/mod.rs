@@ -1,42 +1,14 @@
 use crate::process::ProcessId;
-use crate::sync::{SpinLock, SpinLockGuard};
+use crate::sync::SpinLock;
+#[cfg(not(all(feature = "boot-smoke-tests", target_os = "none")))]
+use crate::sync::SpinLockGuard;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
-use core::ops::{Deref, DerefMut};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 pub const MAX_MESSAGE_SIZE: usize = 256;
 pub const MAX_QUEUE_MESSAGES: usize = 128;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SharedMemoryId(pub u64);
-
-pub struct SharedMemoryRegion {
-    pub id: SharedMemoryId,
-    pub physical_addr: u64,
-    pub size: usize,
-    pub owners: Vec<ProcessId>,
-}
-
-impl SharedMemoryRegion {
-    pub fn new(id: SharedMemoryId, physical_addr: u64, size: usize) -> Self {
-        Self {
-            id,
-            physical_addr,
-            size,
-            owners: Vec::new(),
-        }
-    }
-
-    pub fn add_owner(&mut self, pid: ProcessId) {
-        if !self.owners.contains(&pid) {
-            self.owners.push(pid);
-        }
-    }
-
-    pub fn remove_owner(&mut self, pid: ProcessId) {
-        self.owners.retain(|&p| p != pid);
-    }
-}
+const SHARD_COUNT: usize = 16;
 
 #[derive(Debug, Clone, Copy)]
 pub enum MessageType {
@@ -118,11 +90,9 @@ pub enum IpcError {
     AttachmentRequired,
 }
 
-pub struct IpcManager {
-    shared_regions: BTreeMap<SharedMemoryId, SharedMemoryRegion>,
+pub(crate) struct InboxShard {
     message_queues: BTreeMap<ProcessId, VecDeque<Message>>,
     next_message_sequence: u64,
-    next_shared_id: u64,
 }
 
 #[repr(C)]
@@ -134,66 +104,15 @@ pub struct IpcStats {
     pub max_queue_messages: u64,
 }
 
-impl IpcManager {
-    pub const fn new() -> Self {
+impl InboxShard {
+    const fn new() -> Self {
         Self {
-            shared_regions: BTreeMap::new(),
             message_queues: BTreeMap::new(),
             next_message_sequence: 0,
-            next_shared_id: 1,
         }
     }
 
-    pub fn create_shared_memory(&mut self, size: usize) -> Option<SharedMemoryId> {
-        use crate::memory::pmm::get_pmm;
-
-        let pmm = get_pmm()?;
-        let num_pages = (size + 4095) / 4096;
-
-        let mut physical_frames = Vec::new();
-        for _ in 0..num_pages {
-            match pmm.alloc_frame() {
-                Some(frame) => physical_frames.push(frame),
-                None => {
-                    for frame in physical_frames {
-                        pmm.free_frame(frame);
-                    }
-                    return None;
-                }
-            }
-        }
-
-        let id = SharedMemoryId(self.next_shared_id);
-        self.next_shared_id += 1;
-
-        let physical_addr = physical_frames[0].as_usize() as u64;
-        let region = SharedMemoryRegion::new(id, physical_addr, size);
-        self.shared_regions.insert(id, region);
-
-        Some(id)
-    }
-
-    pub fn attach_shared_memory(&mut self, id: SharedMemoryId, pid: ProcessId) -> Option<u64> {
-        let region = self.shared_regions.get_mut(&id)?;
-        region.add_owner(pid);
-        Some(region.physical_addr)
-    }
-
-    pub fn detach_shared_memory(&mut self, id: SharedMemoryId, pid: ProcessId) {
-        if let Some(region) = self.shared_regions.get_mut(&id) {
-            region.remove_owner(pid);
-
-            if region.owners.is_empty() {
-                self.shared_regions.remove(&id);
-            }
-        }
-    }
-
-    pub fn get_shared_region(&self, id: SharedMemoryId) -> Option<&SharedMemoryRegion> {
-        self.shared_regions.get(&id)
-    }
-
-    pub fn send_message(&mut self, target: ProcessId, mut msg: Message) -> Result<(), IpcError> {
+    fn send_message(&mut self, target: ProcessId, mut msg: Message) -> Result<(), IpcError> {
         if !crate::process::process_exists(target) {
             return Err(IpcError::InvalidTarget);
         }
@@ -208,9 +127,11 @@ impl IpcManager {
         }
         self.next_message_sequence = self
             .next_message_sequence
-            .checked_add(1)
+            .checked_add(SHARD_COUNT as u64)
             .expect("IPC sequence exhausted");
-        msg.sequence = self.next_message_sequence;
+        // Each shard owns a distinct residue class. A reservation from a
+        // different shard cannot match this queue head.
+        msg.sequence = self.next_message_sequence + shard_index(target) as u64;
         #[cfg(feature = "boot-smoke-tests")]
         {
             msg.queued_at = crate::process::pipeline_profile::IPC.pushed(queue.len() + 1);
@@ -219,32 +140,15 @@ impl IpcManager {
         Ok(())
     }
 
-    pub fn receive_message(&mut self, pid: ProcessId) -> Option<Message> {
-        take_message(self.message_queues.get_mut(&pid)?)
-    }
-
-    pub fn has_messages(&self, pid: ProcessId) -> bool {
+    fn has_messages(&self, pid: ProcessId) -> bool {
         self.message_queues
             .get(&pid)
             .map(|q| !q.is_empty())
             .unwrap_or(false)
     }
 
-    pub fn clear_messages(&mut self, pid: ProcessId) -> Option<VecDeque<Message>> {
+    fn clear_messages(&mut self, pid: ProcessId) -> Option<VecDeque<Message>> {
         self.message_queues.remove(&pid)
-    }
-
-    pub fn stats(&self) -> IpcStats {
-        let mut queued_messages = 0u64;
-        for queue in self.message_queues.values() {
-            queued_messages += queue.len() as u64;
-        }
-        IpcStats {
-            queue_count: self.message_queues.len() as u64,
-            queued_messages,
-            shared_regions: self.shared_regions.len() as u64,
-            max_queue_messages: MAX_QUEUE_MESSAGES as u64,
-        }
     }
 }
 
@@ -255,31 +159,28 @@ fn take_message(queue: &mut VecDeque<Message>) -> Option<Message> {
     Some(message)
 }
 
-// Registry ownership is bounded by an actual guard; no static mutable reference.
-static IPC_MANAGER_INSTANCE: SpinLock<Option<IpcManager>> = SpinLock::new(None);
-pub struct IpcGuard(SpinLockGuard<'static, Option<IpcManager>>);
-impl Deref for IpcGuard {
-    type Target = IpcManager;
-    fn deref(&self) -> &IpcManager {
-        self.0.as_ref().expect("initialized IPC guard")
-    }
-}
-impl DerefMut for IpcGuard {
-    fn deref_mut(&mut self) -> &mut IpcManager {
-        self.0.as_mut().expect("initialized IPC guard")
-    }
+// Keep neighboring shards on separate cache lines. All send, receive and
+// cleanup operations acquire only the shard for the destination inbox.
+#[repr(align(64))]
+struct Shard(SpinLock<InboxShard>);
+static INBOXES: [Shard; SHARD_COUNT] =
+    [const { Shard(SpinLock::new(InboxShard::new())) }; SHARD_COUNT];
+static INITIALIZED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(all(feature = "boot-smoke-tests", target_os = "none"))]
+pub(crate) mod profile;
+#[cfg(all(feature = "boot-smoke-tests", target_os = "none"))]
+type InboxGuard = profile::Guard<'static, InboxShard>;
+#[cfg(not(all(feature = "boot-smoke-tests", target_os = "none")))]
+type InboxGuard = SpinLockGuard<'static, InboxShard>;
+
+fn shard_index(pid: ProcessId) -> usize {
+    (pid.0 % SHARD_COUNT as u64) as usize
 }
 
-/// Initialize the IPC manager and return its measured startup stats. At init
-/// there are no message queues (they are created lazily per target PID on the
-/// first `send`) and no shared-memory regions, so the boot log can report the
-/// real counts instead of claiming queues/shared memory were pre-created.
+/// Initialize IPC and report the empty inboxes. Queues are created on send.
 pub fn init() -> IpcStats {
-    {
-        let mut manager = IPC_MANAGER_INSTANCE.lock();
-        assert!(manager.is_none(), "IPC initialized twice");
-        *manager = Some(IpcManager::new());
-    }
+    assert!(!INITIALIZED.swap(true, Ordering::AcqRel), "IPC initialized twice");
     let stats = ipc_stats();
     crate::memory::serial_write(
         "[IPC] manager ready: bounded byte message queues (lazy per-PID)\r\n",
@@ -287,13 +188,21 @@ pub fn init() -> IpcStats {
     stats
 }
 
-pub fn get_ipc_manager() -> Option<IpcGuard> {
-    let guard = IPC_MANAGER_INSTANCE.lock();
-    if guard.is_none() {
-        None
-    } else {
-        Some(IpcGuard(guard))
-    }
+fn lock_shard(index: usize) -> InboxGuard {
+    let lock = &INBOXES[index].0;
+    #[cfg(all(feature = "boot-smoke-tests", target_os = "none"))]
+    let guard = profile::lock(lock, profile::Kind::Inbox);
+    #[cfg(not(all(feature = "boot-smoke-tests", target_os = "none")))]
+    let guard = lock.lock();
+    guard
+}
+
+pub(crate) fn inbox(pid: ProcessId) -> Option<InboxGuard> {
+    INITIALIZED.load(Ordering::Acquire).then(|| lock_shard(shard_index(pid)))
+}
+
+pub fn has_messages(pid: ProcessId) -> bool {
+    inbox(pid).is_some_and(|shard| shard.has_messages(pid))
 }
 
 pub fn send_bytes(sender: ProcessId, target: ProcessId, data: &[u8]) -> Result<(), IpcError> {
@@ -309,7 +218,7 @@ pub fn send_bytes(sender: ProcessId, target: ProcessId, data: &[u8]) -> Result<(
         ) {
             return Ok(Err(IpcError::InvalidTarget));
         }
-        let result = get_ipc_manager()
+        let result = inbox(target)
             .ok_or(IpcError::Unavailable)
             .and_then(|mut manager| {
                 manager.send_message(
@@ -333,7 +242,7 @@ pub fn recv_bytes_with_sender(
     pid: ProcessId,
     out: &mut [u8],
 ) -> Result<(ProcessId, usize), IpcError> {
-    let mut manager = get_ipc_manager().ok_or(IpcError::Unavailable)?;
+    let mut manager = inbox(pid).ok_or(IpcError::Unavailable)?;
     let queue = manager
         .message_queues
         .get_mut(&pid)
@@ -354,9 +263,24 @@ pub fn recv_bytes_with_sender(
 }
 
 pub fn ipc_stats() -> IpcStats {
-    get_ipc_manager()
-        .map(|manager| manager.stats())
-        .unwrap_or_default()
+    if !INITIALIZED.load(Ordering::Acquire) {
+        return IpcStats::default();
+    }
+    // The diagnostic snapshot acquires shards in index order. The data path
+    // never holds two inbox locks simultaneously.
+    let shards: [InboxGuard; SHARD_COUNT] = core::array::from_fn(lock_shard);
+    IpcStats {
+        queue_count: shards.iter().map(|shard| shard.message_queues.len() as u64).sum(),
+        queued_messages: shards
+            .iter()
+            .flat_map(|shard| shard.message_queues.values())
+            .map(|queue| queue.len() as u64)
+            .sum(),
+        // The legacy stats field counted the unused IPC allocator. Live shared
+        // frame objects are owned by the VM registry.
+        shared_regions: 0,
+        max_queue_messages: MAX_QUEUE_MESSAGES as u64,
+    }
 }
 
 /// Authenticated attachment metadata is supplied only by the atomic handle syscall.
@@ -377,7 +301,7 @@ pub fn send_attached(
     ) {
         return Err(IpcError::InvalidTarget);
     }
-    get_ipc_manager()
+    inbox(target.pid)
         .ok_or(IpcError::Unavailable)?
         .send_message(target.pid, message)?;
     Ok(()) // caller notifies only after releasing the target task transaction
@@ -397,7 +321,7 @@ pub fn send_fd_attached(
     ) {
         return Err((IpcError::InvalidTarget, fd_attachments));
     }
-    let mut manager = match get_ipc_manager() {
+    let mut manager = match inbox(target.pid) {
         Some(manager) => manager,
         None => return Err((IpcError::Unavailable, fd_attachments)),
     };
@@ -418,7 +342,7 @@ pub fn send_fd_attached(
 }
 
 pub fn clear_messages_for_process(pid: ProcessId) {
-    let drained = get_ipc_manager().and_then(|mut ipc| ipc.clear_messages(pid));
+    let drained = inbox(pid).and_then(|mut shard| shard.clear_messages(pid));
     if let Some(queue) = drained {
         for msg in queue {
             if !msg.fd_attachments.is_empty() {
@@ -429,7 +353,7 @@ pub fn clear_messages_for_process(pid: ProcessId) {
 }
 
 pub fn peek_attached(pid: ProcessId) -> Result<Message, IpcError> {
-    get_ipc_manager()
+    inbox(pid)
         .ok_or(IpcError::Unavailable)?
         .message_queues
         .get(&pid)
@@ -450,7 +374,7 @@ pub(crate) fn commit_attached<E>(
     packet: &Message,
     publish: impl FnOnce() -> Result<(), E>,
 ) -> Result<Result<Message, E>, IpcError> {
-    let mut manager = get_ipc_manager().ok_or(IpcError::Unavailable)?;
+    let mut manager = inbox(pid).ok_or(IpcError::Unavailable)?;
     let queue = manager
         .message_queues
         .get_mut(&pid)

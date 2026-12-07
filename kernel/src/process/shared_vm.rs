@@ -14,6 +14,17 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static OBJECTS: SpinLock<BTreeMap<u64, SharedObject>> =
     SpinLock::new(BTreeMap::new());
 
+#[cfg(all(feature = "boot-smoke-tests", target_os = "none"))]
+fn objects() -> crate::ipc::profile::Guard<'static, BTreeMap<u64, SharedObject>> {
+    use crate::ipc::profile;
+    profile::lock(&OBJECTS, profile::Kind::SharedRegistry)
+}
+
+#[cfg(not(all(feature = "boot-smoke-tests", target_os = "none")))]
+fn objects() -> crate::sync::SpinLockGuard<'static, BTreeMap<u64, SharedObject>> {
+    OBJECTS.lock()
+}
+
 pub(crate) struct SharedBacking {
     frames: Vec<PhysicalAddress>,
 }
@@ -45,7 +56,7 @@ pub(super) enum Pin {
 }
 
 pub(super) fn pin(id: u64, pin: Pin) -> Result<Arc<SharedBacking>, ProcessError> {
-    let mut objects = OBJECTS.lock();
+    let mut objects = objects();
     let object = objects.get_mut(&id).ok_or(ProcessError::InvalidMemoryRange)?;
     let count = match pin {
         Pin::Device => 1,
@@ -56,17 +67,17 @@ pub(super) fn pin(id: u64, pin: Pin) -> Result<Arc<SharedBacking>, ProcessError>
 }
 
 pub(super) fn frame_count(id: u64) -> Option<usize> {
-    OBJECTS.lock().get(&id).map(|object| object.backing.frames.len())
+    objects().get(&id).map(|object| object.backing.frames.len())
 }
 
 pub(super) fn retain_handle(id: u64) {
-    if let Some(object) = OBJECTS.lock().get_mut(&id) {
+    if let Some(object) = objects().get_mut(&id) {
         object.refs += 1;
     }
 }
 
 pub(super) fn detach(id: u64, count: usize) -> Option<Arc<SharedBacking>> {
-    let mut objects = OBJECTS.lock();
+    let mut objects = objects();
     let object = objects.get_mut(&id)?;
     object.refs -= count;
     if object.refs != 0 {
@@ -105,7 +116,7 @@ fn prepare(length: usize) -> Result<Arc<SharedBacking>, ProcessError> {
 /// Register zeroed frames with one reference for the calling owner or handle.
 fn publish(backing: Arc<SharedBacking>) -> u64 {
     let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
-    OBJECTS.lock().insert(id, SharedObject { backing, refs: 1 });
+    objects().insert(id, SharedObject { backing, refs: 1 });
     id
 }
 

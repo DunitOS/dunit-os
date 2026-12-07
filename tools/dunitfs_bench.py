@@ -29,7 +29,7 @@ READAHEAD_RECORD = (
 VIRTIO_READ_EVENT = "virtio_blk_handle_read"
 
 
-def contract(mode, bus):
+def contract(mode, bus, profile=False):
     if mode == "setup":
         suite = "m7_installer_virtio" if bus == "virtio" else "m6_installer"
         return json.loads((ROOT / f"tools/{suite}_markers.json").read_text())
@@ -37,6 +37,9 @@ def contract(mode, bus):
     spec = json.loads((ROOT / f"tools/{suite}_markers.json").read_text())
     spec.pop("description", None)
     run = f"exec /tmp/dunitfs-bench {mode}"
+    if profile:
+        run += " profile"
+        spec["required"].append("[IO-PROFILE]")
     persist = spec["run"]["cmd"][0]
     compiled = "[EXEC] /system/bin/tcc returned code=0"
     exited = "[EXEC] /tmp/dunitfs-bench returned code=0"
@@ -191,9 +194,12 @@ def main():
                         help="benchmark read-ahead on a copy of a disk prepared by this tool")
     parser.add_argument("--trace-virtio-reads", action="store_true",
                         help="count VirtIO block reads across the read-ahead boot")
+    parser.add_argument("--profile", action="store_true", help="profile the sequential I/O syscalls")
     args = parser.parse_args()
     if args.trace_virtio_reads and (args.bus != "virtio" or not args.readahead_disk):
         parser.error("--trace-virtio-reads requires --bus virtio and --readahead-disk")
+    if args.profile and args.readahead_disk:
+        parser.error("--profile requires a sequential I/O run")
     output = args.output.resolve()
     iso = args.iso.resolve() if args.iso else None
     if args.readahead_disk:
@@ -214,12 +220,17 @@ def main():
     results = {}
     for mode in ("setup", "write", "read"):
         folder = output / mode
-        serial, metadata = run_phase(args, iso, folder, contract(mode, args.bus), None if mode == "setup" else disk)
+        serial, metadata = run_phase(args, iso, folder, contract(mode, args.bus, args.profile),
+                                     None if mode == "setup" else disk)
         if iso is None:
             iso = ROOT / "build/microkernel.iso"
         results[mode] = {"metadata": metadata}
         if mode != "setup":
             results[mode]["chunks"] = samples(serial, mode)
+            if args.profile:
+                from ipc_contention_bench import profiles
+                expected = {"bulk_write", "fsync"} if mode == "write" else {"bulk_read"}
+                results[mode]["profiles"] = profiles(serial, args.cpus, expected)
     (output / "results.json").write_text(json.dumps(results, indent=2) + "\n")
 
 

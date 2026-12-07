@@ -13,7 +13,7 @@ class IpcLock(unittest.TestCase):
         source=(ROOT/'tools/test_ipc_lock_host.rs.in').read_text()
         for key,path in [('SYNC','kernel/src/sync.rs'),('IPC','kernel/src/ipc/mod.rs')]:
             source=source.replace('@'+key+'@',json.dumps(str(ROOT/path)))
-        source=source.replace('@NEGATIVE@',"let _escaped: &'static mut ipc::IpcManager = &mut *ipc::get_ipc_manager().unwrap();" if negative else '')
+        source=source.replace('@NEGATIVE@',"let _escaped: &'static mut ipc::InboxShard = &mut *ipc::inbox(ProcessId(100)).unwrap();" if negative else '')
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'ipc.rs';path.write_text(source)
             result=subprocess.run([os.environ.get('RUSTC','rustc'),'--edition=2021',str(path),'-O','-o',str(path.with_suffix(''))],capture_output=True,text=True)

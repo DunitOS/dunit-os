@@ -526,6 +526,8 @@ pub extern "C" fn syscall_handler(
             return ENOSYS;
         }
     };
+    #[cfg(all(feature = "boot-smoke-tests", target_os = "none"))]
+    let _io_sample = crate::ipc::profile::Call::begin(&syscall, arg2);
 
     match syscall {
         Syscall::Exit => sys_exit(arg0 as i32),
@@ -2528,7 +2530,7 @@ fn sys_wait_event(timeout_ms: u64) -> i64 {
         return EINVAL;
     };
     let checkpoint = crate::process::wait_checkpoint();
-    if crate::ipc::get_ipc_manager().map(|manager| manager.has_messages(pid)).unwrap_or(false) {
+    if crate::ipc::has_messages(pid) {
         return 0;
     }
     let deadline = (timeout_ms != 0).then(|| crate::clock::Deadline::after_ms(timeout_ms).tick());
@@ -2578,6 +2580,10 @@ fn sys_debug_log(code: u64, _arg: u64) -> i64 {
         10 => crate::process::pipeline_profile::report_rss(),
         #[cfg(feature = "boot-smoke-tests")]
         11 => crate::cpu::timer_irq_count(_arg).map_or(EINVAL, |count| count as i64),
+        #[cfg(all(feature = "boot-smoke-tests", target_os = "none"))]
+        12 => crate::ipc::profile::begin(),
+        #[cfg(all(feature = "boot-smoke-tests", target_os = "none"))]
+        13 => crate::ipc::profile::report(),
         #[cfg(feature = "boot-smoke-tests")]
         1 => {
             syscall_log!("[SYSCALL-TEST] userspace syscall OK\r\n");

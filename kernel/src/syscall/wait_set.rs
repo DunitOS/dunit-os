@@ -108,10 +108,7 @@ pub(super) fn wait(
             IPC => {
                 let pid = crate::process::with_current_process(|process| process.pid).unwrap();
                 ipc_owner = Some(pid);
-                if crate::ipc::get_ipc_manager()
-                    .map(|ipc| ipc.has_messages(pid))
-                    .unwrap_or(false)
-                {
+                if crate::ipc::has_messages(pid) {
                     READ
                 } else {
                     0

@@ -30,12 +30,6 @@ mod fs {pub mod vfs {
 }}
 mod memory {
     pub fn serial_write(_: &str) {}
-    pub mod pmm {
-        pub struct Pmm;pub struct Frame;
-        impl Frame {pub fn as_usize(&self)->usize {0}}
-        impl Pmm {pub fn alloc_frame(&self)->Option<Frame> {None}pub fn free_frame(&self,_:Frame) {}}
-        pub fn get_pmm()->Option<Pmm> {None}
-    }
 }
 #[path=@IPC@]mod ipc;
 fn main() {
@@ -79,8 +73,23 @@ fn main() {
     assert_eq!(stale.err(),Some(IpcError::NoMessage));
     let second=peek_attached(ProcessId(100)).unwrap();assert_eq!(second.attachment,8);assert_eq!(&second.data[..second.len],b"second");
     commit_attached(ProcessId(100),&second,||Ok::<(),()>(())).unwrap().unwrap();
+    // Equal shard-local sequences on different shards must not authenticate
+    // a packet against the wrong queue. Colliding PIDs still have separate FIFOs.
+    for pid in [96, 97, 80] {
+        let mut target = Process {pid: ProcessId(pid), state: ProcessState::Ready};
+        send_attached(ProcessId(1), &mut target, b"distinct inbox", pid as u32).unwrap();
+    }
+    let packet = peek_attached(ProcessId(96)).unwrap();
+    for pid in [97, 80] {
+        let other = commit_attached::<()>(ProcessId(pid), &packet, || panic!("published from another inbox"));
+        assert_eq!(other.err(), Some(IpcError::NoMessage));
+        assert_eq!(peek_attached(ProcessId(pid)).unwrap().attachment, pid as u32);
+        clear_messages_for_process(ProcessId(pid));
+    }
+    assert_eq!(ipc_stats().queued_messages, 1);
+    clear_messages_for_process(ProcessId(96));
     for _ in 0..MAX_QUEUE_MESSAGES {send_bytes(ProcessId(1),ProcessId(100),b"x").unwrap();}
     assert_eq!(send_bytes(ProcessId(1),ProcessId(100),b"x"),Err(IpcError::QueueFull));
-    get_ipc_manager().unwrap().clear_messages(ProcessId(100));assert_eq!(ipc_stats().queued_messages,0);
+    clear_messages_for_process(ProcessId(100));assert_eq!(ipc_stats().queued_messages,0);
     println!("IPC: 8000 ordered sends/receives, bounded FIFO, attachment identity, error preservation and reentrant wakes OK");
 }

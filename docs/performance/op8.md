@@ -865,3 +865,6 @@ done
 run tools/ipc_copy_bench.py --iso "$iso" --multipage --output "$out/ipc"
 run tools/ipc_copy_bench.py --iso "$iso" --multipage --profile --output "$out/ipc-profiled"
 ```
+
+The [competing-pair series](op8-contention.md) records the later lock and
+syscall measurements, inbox sharding, and bulk storage profiles.

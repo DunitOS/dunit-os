@@ -93,7 +93,7 @@ pub(super) fn stamp() -> Option<u64> {
 
 // TSC samples bracket work on one CPU. Wake timestamps cross CPUs and
 // therefore use the validated global clock instead.
-pub(super) fn local_ticks() -> u64 {
+pub(crate) fn local_ticks() -> u64 {
     let (lo, hi): (u32, u32);
     unsafe {
         core::arch::asm!(

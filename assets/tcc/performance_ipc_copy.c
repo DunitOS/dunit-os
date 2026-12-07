@@ -2,6 +2,7 @@
 #include <dunit/errno.h>
 #include <dunit/rights.h>
 #include <dunit/syscall.h>
+#include <inttypes.h>
 #include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -13,7 +14,7 @@
 
 enum {
     PAGE_BYTES = 4096, CHUNK_BYTES = 256, ROUNDS = 256, TRIALS = 6,
-    INLINE_MAX = 16 * 1024, SHARED_MAX = 64 * 1024,
+    INLINE_MAX = 16 * 1024, SHARED_MAX = 64 * 1024, MAX_CLIENTS = 3,
 };
 enum { READY = 0x65ad, READ_MAP = DUNIT_RIGHT_READ | DUNIT_RIGHT_MAP };
 enum Transport { INLINE, SHARED, REMAP, FRESH };
@@ -61,7 +62,7 @@ static void send(uint32_t peer, const void *data, size_t size) {
         fail("send", result);
 }
 
-static void receive(uint32_t peer, void *data, size_t size, uint32_t *attachment) {
+static uint32_t receive(uint32_t peer, void *data, size_t size, uint32_t *attachment) {
     uint64_t deadline = now() + 10000000000ull;
     for (;;) {
         uint32_t sender = 0;
@@ -69,8 +70,8 @@ static void receive(uint32_t peer, void *data, size_t size, uint32_t *attachment
             ? native_call(SYS_IPC_RECEIVE_HANDLE, (long)data, size, (long)&sender,
                           (long)attachment, 0, 0)
             : call3(SYS_RECEIVE_MESSAGE_FROM, (long)data, size, (long)&sender);
-        if (result == (long)size && sender == peer)
-            return;
+        if (result == (long)size && (peer == 0 || sender == peer))
+            return sender;
         if (result != -DUNIT_EAGAIN || now() >= deadline)
             fail("receive", result);
         result = call3(SYS_WAIT_EVENT, 1000, 0, 0);
@@ -297,13 +298,154 @@ static void report(unsigned trial, size_t payload, uint64_t elapsed, uint64_t ch
     write_record(record, sizeof record, len);
 }
 
+static pid_t spawn_lane(const char *role, const char *transport, size_t bytes) {
+    char parent[24], size_text[24];
+    snprintf(parent, sizeof parent, "%u", (unsigned)getpid());
+    snprintf(size_text, sizeof size_text, "%u", (unsigned)bytes);
+    char *args[] = {"/tmp/ipc-copy", (char *)role, (char *)transport, parent, size_text, NULL};
+    pid_t peer;
+    int error = posix_spawn(&peer, args[0], NULL, NULL, args, environ);
+    if (error)
+        fail("spawn", error);
+    return peer;
+}
+
+static void start_channel(struct Channel *channel, const char *transport) {
+    if (channel->transport == FRESH)
+        enable_attachments();
+    uint32_t peer = spawn_lane("worker", transport, channel->bytes);
+    channel->peer = peer;
+    if (reuses_handle(channel->transport)) {
+        expect_word(peer, READY);
+        channel->handle = call3(SYS_HANDLE_CREATE_SHARED, channel->bytes, 0, 0);
+        if (channel->handle <= 0)
+            fail("create shared handle", channel->handle);
+        if (channel->transport == SHARED)
+            channel->mapping = map_handle(channel->handle, channel->bytes);
+        uint32_t field = 0;
+        attach(peer, channel->handle, READ_MAP | DUNIT_RIGHT_WRITE, &field, sizeof field);
+    }
+    expect_word(peer, READY);
+}
+
+struct Trial {
+    uint64_t ns;
+    uint64_t checksum;
+};
+
+static struct Trial exchange(const struct Channel *channel, uint32_t *local, unsigned trial) {
+    uint64_t started = now(), checksum = 0;
+    for (uint32_t i = 0; i < ROUNDS; ++i) {
+        uint32_t sequence = trial * ROUNDS + i;
+        send_page(channel, local, sequence, 0);
+        checksum += receive_page(channel, local, sequence, 1);
+    }
+    return (struct Trial) {now() - started, checksum};
+}
+
+static void join_lane(pid_t pid) {
+    int status = 0;
+    if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status))
+        fail("worker exit", status);
+}
+
+static void rss(void) {
+    if (call3(SYS_DEBUG_LOG, 10, 0, 0))
+        fail("report client RSS", -1);
+}
+
+static int client(struct Channel channel, const char *transport, uint32_t parent) {
+    uint32_t *local = inline_buffer(&channel);
+    start_channel(&channel, transport);
+    rss();
+    send_word(parent, READY);
+    for (unsigned trial = 0; trial < TRIALS; ++trial) {
+        expect_word(parent, trial + 1);
+        struct Trial sample = exchange(&channel, local, trial);
+        send(parent, &sample, sizeof sample);
+    }
+    expect_word(parent, 0);
+    join_lane(channel.peer);
+    close_channel(&channel);
+    free(local);
+    rss();
+    return 0;
+}
+
+static unsigned lane_index(const pid_t *pids, unsigned clients, uint32_t sender) {
+    for (unsigned lane = 0; lane < clients; ++lane)
+        if ((uint32_t)pids[lane] == sender)
+            return lane;
+    fail("unexpected client", sender);
+    return 0;
+}
+
+static int group(const char *transport, size_t bytes, unsigned clients, int profile) {
+    pid_t pids[MAX_CLIENTS];
+    if (!clients || clients > MAX_CLIENTS)
+        fail("clients", clients);
+    for (unsigned i = 0; i < clients; ++i)
+        pids[i] = spawn_lane("client", transport, bytes);
+    unsigned ready = 0;
+    for (unsigned i = 0; i < clients; ++i) {
+        uint32_t word = 0;
+        unsigned lane = lane_index(pids, clients, receive(0, &word, sizeof word, NULL));
+        if (word != READY || (ready & (1u << lane)))
+            fail("client readiness", word);
+        ready |= 1u << lane;
+    }
+    if (profile && call3(SYS_DEBUG_LOG, 12, 0, 0))
+        fail("begin I/O profile", -1);
+    for (unsigned trial = 0; trial < TRIALS; ++trial) {
+        struct Trial samples[MAX_CLIENTS] = {0};
+        uint64_t started = now();
+        for (unsigned i = 0; i < clients; ++i)
+            send_word(pids[i], trial + 1);
+        for (unsigned i = 0; i < clients; ++i) {
+            struct Trial sample;
+            unsigned lane = lane_index(pids, clients, receive(0, &sample, sizeof sample, NULL));
+            if (!sample.ns || samples[lane].ns)
+                fail("duplicate or empty client result", lane);
+            samples[lane] = sample;
+        }
+        uint64_t elapsed = now() - started;
+        char record[160];
+        for (unsigned i = 0; i < clients; ++i) {
+            int len = snprintf(record, sizeof record,
+                "[IPC-LANE] trial=%u lane=%u pid=%u ns=%" PRIu64 " checksum=%" PRIu64 "\n",
+                trial, i, (unsigned)pids[i], samples[i].ns, samples[i].checksum);
+            write_record(record, sizeof record, len);
+        }
+        int len = snprintf(record, sizeof record, "[IPC-GROUP] trial=%u ns=%" PRIu64 "\n", trial, elapsed);
+        write_record(record, sizeof record, len);
+    }
+    if (profile && call3(SYS_DEBUG_LOG, 13, 0, 0))
+        fail("report I/O profile", -1);
+    for (unsigned i = 0; i < clients; ++i)
+        send_word(pids[i], 0);
+    for (unsigned i = 0; i < clients; ++i)
+        join_lane(pids[i]);
+    char record[100];
+    int len = snprintf(record, sizeof record, "[IPC-GROUP] mode=%s clients=%u profile=%d all checks passed\n",
+                       transport, clients, profile);
+    write_record(record, sizeof record, len);
+    return 0;
+}
+
 int main(int argc, char **argv) {
-    if (argc == 5 && !strcmp(argv[1], "worker"))
-        return worker((struct Channel) {
-            .peer = (uint32_t)strtoul(argv[3], NULL, 10),
-            .transport = mode(argv[2]),
-            .bytes = payload_size(argv[4]),
-        });
+    if (argc == 5 && (!strcmp(argv[1], "worker") || !strcmp(argv[1], "client"))) {
+        uint32_t parent = (uint32_t)strtoul(argv[3], NULL, 10);
+        struct Channel channel = {
+            .peer = parent, .transport = mode(argv[2]), .bytes = payload_size(argv[4]),
+        };
+        return !strcmp(argv[1], "worker") ? worker(channel) : client(channel, argv[2], parent);
+    }
+    if ((argc == 5 || argc == 6) && !strcmp(argv[1], "group")) {
+        mode(argv[2]);
+        if (argc == 6 && strcmp(argv[5], "profile"))
+            fail("profile argument", -1);
+        return group(argv[2], payload_size(argv[3]), strtoul(argv[4], NULL, 10), argc == 6);
+    }
     if (argc < 2 || argc > 4)
         fail("arguments", argc);
     int profile = argc > 2 && !strcmp(argv[argc - 1], "profile");
@@ -315,43 +457,14 @@ int main(int argc, char **argv) {
         .bytes = size_arg == 3 ? payload_size(argv[2]) : PAGE_BYTES,
     };
     uint32_t *local = inline_buffer(&channel);
-    if (channel.transport == FRESH)
-        enable_attachments();
-    char parent[24], size_text[24];
-    snprintf(parent, sizeof parent, "%u", (unsigned)getpid());
-    snprintf(size_text, sizeof size_text, "%u", (unsigned)channel.bytes);
-    char *args[] = {"/tmp/ipc-copy", "worker", argv[1], parent, size_text, NULL};
-    pid_t peer;
-    int error = posix_spawn(&peer, args[0], NULL, NULL, args, environ);
-    if (error)
-        fail("spawn", error);
-    channel.peer = peer;
-
-    if (reuses_handle(channel.transport)) {
-        expect_word(peer, READY);
-        channel.handle = call3(SYS_HANDLE_CREATE_SHARED, channel.bytes, 0, 0);
-        if (channel.handle <= 0)
-            fail("create shared handle", channel.handle);
-        if (channel.transport == SHARED)
-            channel.mapping = map_handle(channel.handle, channel.bytes);
-        uint32_t field = 0;
-        attach(peer, channel.handle, READ_MAP | DUNIT_RIGHT_WRITE, &field, sizeof field);
-    }
-    expect_word(peer, READY);
+    start_channel(&channel, argv[1]);
     if (profile && call3(SYS_DEBUG_LOG, 9, 0, 0))
         fail("begin profile", -1);
     for (unsigned trial = 0; trial < TRIALS; ++trial) {
-        uint64_t start = now(), checksum = 0;
-        for (uint32_t i = 0; i < ROUNDS; ++i) {
-            uint32_t sequence = trial * ROUNDS + i;
-            send_page(&channel, local, sequence, 0);
-            checksum += receive_page(&channel, local, sequence, 1);
-        }
-        report(trial, channel.bytes, now() - start, checksum);
+        struct Trial sample = exchange(&channel, local, trial);
+        report(trial, channel.bytes, sample.ns, sample.checksum);
     }
-    int status = 0;
-    if (waitpid(peer, &status, 0) != peer || !WIFEXITED(status) || WEXITSTATUS(status))
-        fail("worker exit", status);
+    join_lane(channel.peer);
     if (profile && call3(SYS_DEBUG_LOG, 8, 0, 0))
         fail("report profile", -1);
     close_channel(&channel);

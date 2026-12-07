@@ -38,7 +38,7 @@ guest publication latency and physical scanout as distinct measurements.
 | OP5 | Complete | [Scheduler and loaded GUI verification](docs/performance/scheduler-profile.md#loaded-gui-acceptance) |
 | OP6 | Complete | [Input, IPC and frame verification](docs/performance/op6.md) |
 | OP7 | Complete | [Software rendering and native raster verification](docs/performance/op7.md) |
-| OP8 | Partial | [KVM storage and IPC reference](docs/performance/op8.md#kvm-storage-and-multipage-ipc-reference), remaining contention profiling and tuning |
+| OP8 | Partial | [KVM storage and IPC reference](docs/performance/op8.md#kvm-storage-and-multipage-ipc-reference), [IPC contention and inbox sharding](docs/performance/op8-contention.md), remaining throughput tuning |
 | OP9 | Open | Final correctness/scaling/performance and regression matrix |
 
 A completed subtask below is a narrow implementation with evidence. It does
@@ -445,14 +445,20 @@ native two-lane raster benchmark met the fixed-work goals. [Verification](docs/p
   multipage IPC fixtures on the KVM reference runner. Keep AHCI and VirtIO-blk
   results separate and record throughput, overlap tails, `fsync`, copied bytes
   and final backing retirement. [KVM results](docs/performance/op8.md#kvm-storage-and-multipage-ipc-reference)
-- [ ] Profile shared-buffer publication and IPC with competing clients.
-  Record lock wait/hold and IRQ-off intervals during large copy, syscall and
-  driver paths. Trace cache-line contention only where available and record
-  the measured host/guest scope of the counters. Measure guest RSS under the
-  same workload when comparing changes that keep extra buffers resident.
-- [ ] Fix the measured bottlenecks with bounded batching, locality or
-  reclamation. Compare before/after at fixed work and check permission errors,
-  partial I/O, file/cache coherence, disk format, `fsync` and reboot readback.
+- [x] Profile shared-buffer publication and IPC with competing pairs. Record
+  inbox and shared-registry lock wait/hold, syscall and Rust IRQ-off intervals,
+  including bulk DunitFS I/O over AHCI and VirtIO-blk, and guest RSS around
+  each transport. [Counter scope and validation](docs/performance/op8-contention.md)
+- [x] Reduce cross-inbox lock contention by placing recipient FIFOs in bounded
+  shards. Verify prepared capability delivery, retry and resource retirement
+  and compare fixed work with and without profiling.
+  [Paired IPC series](docs/performance/op8-contention.md#7-december-2026-kvm-results)
+- [ ] Use fixed-work evidence to address remaining IPC and I/O throughput
+  bottlenecks with bounded batching, locality or reclamation. Profile
+  controller-local lock wait/hold where it affects the result, and record the
+  host/guest scope of any available cache-line counters. Compare before/after
+  and verify permission errors, partial I/O, file/cache coherence, disk
+  format, `fsync` and reboot readback.
 
 OP8 closes with repeatable gains on the selected fixed workloads, bounded
 memory and contention under load, and passing fsck/recovery, stop/start

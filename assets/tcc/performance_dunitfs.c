@@ -177,17 +177,22 @@ static void run_readahead(void) {
 }
 
 int main(int argc, char **argv) {
-    require(argc == 2, "mode argument");
+    require(argc == 2 || (argc == 3 && !strcmp(argv[2], "profile")), "mode argument");
     if (!strcmp(argv[1], "readahead")) {
+        require(argc == 2, "read-ahead mode argument");
         run_readahead();
         return 0;
     }
     int saving = strcmp(argv[1], "write") == 0;
     require(saving || strcmp(argv[1], "read") == 0, "known mode");
+    if (argc == 3)
+        require(transfer(SYS_DEBUG_LOG, 12, NULL, 0) == 0, "start I/O profiler");
     for (unsigned trial = 0; trial < TRIALS; ++trial) {
         run_trial(saving, trial % 2, trial);
         run_trial(saving, 1 - trial % 2, trial);
     }
+    if (argc == 3)
+        require(transfer(SYS_DEBUG_LOG, 13, NULL, 0) == 0, "report I/O profiler");
     puts(saving ? "[DUNITFS-BENCH] writes synced" : "[DUNITFS-BENCH] persisted bytes verified");
     return 0;
 }

@@ -257,9 +257,7 @@ fn probe_candidate(owner: ProcessId, cand: &PoppedCandidate) -> (u32, u64, bool)
             _ => (0, 0, true),
         },
         IPC => {
-            let has = crate::ipc::get_ipc_manager()
-                .map(|ipc| ipc.has_messages(owner))
-                .unwrap_or(false);
+            let has = crate::ipc::has_messages(owner);
             (if has { READ } else { 0 }, 0, false)
         }
         PROCESS => match process::child_exit_snapshot(ProcessId(cand.object)) {

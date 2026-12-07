@@ -143,9 +143,7 @@ mod ipc {
             packet.clone()
         }))
     }
-    pub struct Manager;
-    impl Manager {pub fn has_messages(&self,_:process::ProcessId)->bool {false}}
-    pub fn get_ipc_manager()->Option<Manager> {Some(Manager)}
+    pub fn has_messages(_:process::ProcessId)->bool {false}
 }
 mod syscall {
     use super::*;use alloc::vec::Vec;
