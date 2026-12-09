@@ -6,7 +6,7 @@ fn arm(child: ProcessId) -> Result<(), ProcessError> {
         record.state = ProcessState::Blocked;
         process.state = ProcessState::Blocked;
         record.wait_generation = Some(WAIT_QUEUE.lock().push(WaitEntry {
-            entity: child, key: WaitKey::WaitSet { inbox: None, indirect: false }, deadline: None,
+            entity: child, key: WaitKey::WaitSet { inbox: None, indirect: false }, deadline_ns: None,
         }));
         Ok(())
     })

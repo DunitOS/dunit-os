@@ -829,30 +829,43 @@ pub extern "C" fn kernel_main(
     entropy::init();
     screen_log(if clock::is_high_resolution() {"[ OK ] Clocksource: HPET; timer events: PIT 100 Hz"} else {"[ OK ] Clocksource: PIT fallback (100 Hz)"}, false);
 
-    if terminal_mode == 0 {
-        unsafe {
-            // 0xF8 = 11111000: IRQ0 (PIT), IRQ1 (keyboard) enabled; rest masked
-            hal::hal_outb(0x21, 0xF8);
-            hal::hal_outb(0xA1, 0xEF);
+    #[cfg(feature = "boot-smoke-tests")]
+    let mask_pit = unsafe {
+        extern "C" {
+            fn hal_bsp_pit_irq_masked() -> i32;
         }
-        serial_write("[IRQ] GUI: IRQ0 PIT, IRQ1 keyboard, IRQ12 mouse enabled\r\n");
-        screen_log("[ OK ] IRQ 0: PIT timer enabled (~100 Hz)", false);
-        screen_log("[ OK ] IRQ 1: Keyboard interrupt enabled", false);
-        screen_log("[ OK ] IRQ 12: PS/2 mouse interrupt enabled", false);
-    } else {
-        unsafe {
-            // 0xF8 = 11111000: IRQ0 (PIT), IRQ1 (keyboard) enabled; rest masked
-            hal::hal_outb(0x21, 0xF8);
-            hal::hal_outb(0xA1, 0xEF);
-        }
-        serial_write("[IRQ] Terminal: IRQ0 PIT, IRQ1 keyboard, IRQ12 mouse enabled\r\n");
-        screen_log("[ OK ] IRQ 0: PIT timer enabled (~100 Hz)", false);
-        screen_log("[ OK ] IRQ 1: Keyboard interrupt enabled", false);
-        screen_log("[ OK ] IRQ 12: PS/2 mouse wheel interrupt enabled", false);
+        hal_bsp_pit_irq_masked() != 0
+    };
+    #[cfg(not(feature = "boot-smoke-tests"))]
+    let mask_pit = false;
+
+    unsafe {
+        // Keep the PIT hardware running. The diagnostic masks only its IRQ0.
+        hal::hal_outb(0x21, if mask_pit { 0xF9 } else { 0xF8 });
+        hal::hal_outb(0xA1, 0xEF);
     }
+    if mask_pit {
+        serial_write("[CLOCK-PROBE] PIT IRQ0 masked for BSP LAPIC watchdog\r\n");
+        screen_log("[ OK ] IRQ 0: PIT masked for timer smoke test", false);
+    } else {
+        serial_write(if terminal_mode == 0 {
+            "[IRQ] GUI: IRQ0 PIT, IRQ1 keyboard, IRQ12 mouse enabled\r\n"
+        } else {
+            "[IRQ] Terminal: IRQ0 PIT, IRQ1 keyboard, IRQ12 mouse enabled\r\n"
+        });
+        screen_log("[ OK ] IRQ 0: PIT timer enabled (~100 Hz)", false);
+    }
+    screen_log("[ OK ] IRQ 1: Keyboard interrupt enabled", false);
+    screen_log(if terminal_mode == 0 {
+        "[ OK ] IRQ 12: PS/2 mouse interrupt enabled"
+    } else {
+        "[ OK ] IRQ 12: PS/2 mouse wheel interrupt enabled"
+    }, false);
     screen_log("[ OK ] Hardware interrupts configured", false);
 
+    drivers::init_persistent_storage();
     cpu::start_multiprocessor();
+    drivers::probe_wifi_firmware();
     #[cfg(feature = "boot-smoke-tests")]
     clock::run_clock_probe();
     #[cfg(feature = "boot-smoke-tests")]

@@ -43,7 +43,11 @@ fn write_output(data: &[u8]) -> Result<()> {
 }
 
 fn out(s: &str) {
-    if write_output(s.as_bytes()).is_err() {
+    out_bytes(s.as_bytes());
+}
+
+fn out_bytes(bytes: &[u8]) {
+    if write_output(bytes).is_err() {
         process::exit(1);
     }
 }
@@ -146,6 +150,11 @@ fn run(line: &str) {
         "poweroff" | "shutdown" => {
             out("shutdown not implemented: ACPI/QEMU shutdown device unavailable\n")
         }
+        "touchpad" | "i2c" => match rest {
+            "" => run_diag(line),
+            "poll" | "test" => cmd_touchpad_poll(),
+            _ => out("Usage: touchpad [poll]\n"),
+        },
         // Privileged hardware/block/fs-admin diagnostics: a userspace shell can't
         // touch PCI/AHCI/block itself, so these are rendered by the kernel (the
         // owner of those drivers) via the `terminal_diag` gateway and printed
@@ -169,6 +178,7 @@ fn cmd_help() {
     out("text:       echo <text> [> file | >> file]\n");
     out("system:     uname [-a]  whoami  date  uptime  free  ps  top  dufetch\n");
     out("hardware:   lspci  usb  devs  blk  lsblk  ahci  blkread  blkwrite  audio [test|play /file.pcm]\n");
+    out("input:      touchpad [poll] (alias i2c)\n");
     out("disk/fs:    mkfs.dunit  mount.dunit  install.dunit\n");
     out("control:    clear  help  exit\n");
     out("external: name [args] or exec name [args]; PATH search, explicit paths, quoted arguments\n");
@@ -492,22 +502,48 @@ fn cmd_top() {
     ));
 }
 
-/// Render a PRIVILEGED diagnostic by asking the kernel (which owns the hardware)
-/// through the `terminal_diag` gateway, then print its text verbatim — identical
-/// output to kernel Terminal Mode. 16 KiB covers the largest listing.
+/// Read kernel-rendered hardware and administration diagnostics.
+fn read_diag(line: &str, buf: &mut [u8]) -> Option<usize> {
+    match system::terminal_diagnostic(line, buf) {
+        Ok(n) => Some(n),
+        Err(error) => {
+            out(&format!(
+                "dsh: {}: diagnostic unavailable (err {})\n",
+                line,
+                error.raw_os_error()
+            ));
+            None
+        }
+    }
+}
+
 fn run_diag(line: &str) {
     let mut buf = alloc::vec![0u8; 16384];
-    match system::terminal_diagnostic(line, &mut buf) {
-        Ok(n) => {
-            if io::stdout().write_all(&buf[..n]).is_err() {
-                process::exit(1);
-            }
-        }
-        Err(error) => out(&format!(
-            "dsh: {}: diagnostic unavailable (err {})\n",
-            line,
-            error.raw_os_error()
-        )),
+    if let Some(n) = read_diag(line, &mut buf) {
+        out_bytes(&buf[..n]);
+    }
+}
+
+fn cmd_touchpad_poll() {
+    let mut buf = [0u8; 128];
+    let Some(n) = read_diag("touchpad snapshot", &mut buf) else {
+        return;
+    };
+    if n == 0 {
+        run_diag("touchpad");
+        return;
+    }
+
+    out("Before ");
+    out_bytes(&buf[..n]);
+    out("Touch or scroll during the next 3 seconds.\n");
+    if let Err(error) = time::sleep(Duration::from_secs(3)) {
+        out(&format!("touchpad: sample interrupted ({})\n", error));
+        return;
+    }
+    if let Some(n) = read_diag("touchpad snapshot", &mut buf) {
+        out("After ");
+        out_bytes(&buf[..n]);
     }
 }
 

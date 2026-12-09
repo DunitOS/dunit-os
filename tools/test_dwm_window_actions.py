@@ -15,7 +15,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def actions(folder, scene="windows"):
+def actions(folder, scene="windows", *, resolution=(1920, 1080)):
     steps = []
 
     def wait(marker, occurrences=1):
@@ -87,8 +87,11 @@ def actions(folder, scene="windows"):
         return steps
     if scene == "lifecycle":
         shot("clean-desktop")
+    dock_x = (resolution[0] - 1920) // 2
+    dock_y = resolution[1] - 46
     for x, app in ((870, "gui_calc"), (990, "gui_files"), (1050, "gui_terminal")):
-        click(x, 1034)
+        # The default dock is centered on the bottom edge in both modes.
+        click(x + dock_x, dock_y)
         wait(f"[GUI-PRESENT] app={app}")
     wait("gui_calc: surface presented OK")
     if scene == "cadence":

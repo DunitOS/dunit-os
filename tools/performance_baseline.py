@@ -303,7 +303,7 @@ def summarize_boots(boots, accel, cpus):
         "interpretation": (
             "Each observation represents a fresh guest boot. UI and core scenes use each "
             "boot's median excluding warmups, with one wheel burst per boot. Readiness "
-            "includes harness startup and metadata collection. Host cache state and "
+            "runs from QEMU launch to observation of the ready marker. Host cache state and "
             "per-event and physical scanout latency are unmeasured."
         ),
     }
@@ -332,7 +332,11 @@ def run_boot(folder, args, reuse_image):
     ]
     if args.qmp_transport is not None:
         command.extend(["--qmp-transport", args.qmp_transport])
-    if reuse_image:
+    if args.pin_vcpus:
+        command += ["--pin-vcpus", args.pin_vcpus]
+    if args.iso:
+        command += ["--iso", str(args.iso.resolve())]
+    elif reuse_image:
         command.append("--reuse-image")
     with (folder / "timing.log").open("w") as log:
         subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
@@ -345,7 +349,10 @@ def main():
     parser.add_argument("--cpus", type=int, default=1)
     parser.add_argument("--boots", type=int, default=1, help="number of fresh guest boots")
     parser.add_argument("--report-only", action="store_true")
-    parser.add_argument("--reuse-image", action="store_true")
+    image = parser.add_mutually_exclusive_group()
+    image.add_argument("--reuse-image", action="store_true")
+    image.add_argument("--iso", type=Path, help="reuse an ISO containing this baseline fixture")
+    parser.add_argument("--pin-vcpus", help="comma-separated host CPU IDs in guest order")
     parser.add_argument("--pipeline", action="store_true")
     parser.add_argument("--batch-input", action="store_true")
     parser.add_argument("--qmp-transport", choices=("unix", "stdio"))

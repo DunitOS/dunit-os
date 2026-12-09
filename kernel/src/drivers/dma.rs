@@ -1,4 +1,4 @@
-//! Private contiguous DMA backing for the E1000 bring-up path.
+//! Private contiguous device DMA backing.
 //! Publication transfers access to hardware; Drop cannot free published pages.
 use crate::memory::{
     pmm::{get_pmm, PhysicalAddress},
@@ -13,11 +13,17 @@ pub(super) struct DmaRegion {
 }
 impl DmaRegion {
     pub(super) fn allocate(bytes: usize) -> Option<Self> {
+        Self::allocate_below(bytes, usize::MAX)
+    }
+
+    pub(super) fn allocate_below(bytes: usize, max_phys_end: usize) -> Option<Self> {
         let pages = bytes.checked_add(4095)? / 4096;
         if pages == 0 {
             return None;
         }
-        let physical = get_pmm()?.alloc_contiguous(pages)?.as_usize();
+        let physical = get_pmm()?
+            .alloc_contiguous_below(pages, max_phys_end)?
+            .as_usize();
         let virtual_address = vmm::phys_to_virt(physical);
         unsafe {
             core::ptr::write_bytes(virtual_address as *mut u8, 0, pages * 4096);
@@ -50,7 +56,6 @@ impl Drop for DmaRegion {
     fn drop(&mut self) {
         if self.published {
             // Uncertain device ownership deliberately retains the allocation.
-            // Controller recovery/final DMA retirement is a separate N0 gate.
             return;
         }
         if let Some(pmm) = get_pmm() {

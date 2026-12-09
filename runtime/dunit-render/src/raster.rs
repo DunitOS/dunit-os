@@ -50,19 +50,27 @@ pub fn rr_cov(px: i32, py: i32, x: i32, y: i32, w: i32, h: i32, r: i32, corners:
     }
     let r8 = (r * 8) as i64;
     let r2 = r8 * r8;
+    // The samples in a corner pixel all lie on the same side of each axis.
+    // Reflect into one quadrant and test the extreme sample distances first.
+    let dx = ((i64::from(px) - i64::from(cx)) * 8 + 4).abs();
+    let dy = ((i64::from(py) - i64::from(cy)) * 8 + 4).abs();
+    let near_x = dx - 3;
+    let near_y = dy - 3;
+    let nearest = near_x * near_x + near_y * near_y;
+    if nearest > r2 {
+        return 0;
+    }
+    // For each axis, (d + 3)^2 - (d - 3)^2 = 12*d.
+    if nearest + 12 * (dx + dy) <= r2 {
+        return 255;
+    }
+
     let mut inside = 0u32;
-    let mut sy = 0;
-    while sy < 4 {
-        let dy = (py * 8 + (sy * 2 + 1) - cy * 8) as i64;
-        let mut sx = 0;
-        while sx < 4 {
-            let dx = (px * 8 + (sx * 2 + 1) - cx * 8) as i64;
-            if dx * dx + dy * dy <= r2 {
-                inside += 1;
-            }
-            sx += 1;
+    for sample_y in [dy - 3, dy - 1, dy + 1, dy + 3] {
+        let y2 = sample_y * sample_y;
+        for sample_x in [dx - 3, dx - 1, dx + 1, dx + 3] {
+            inside += u32::from(sample_x * sample_x + y2 <= r2);
         }
-        sy += 1;
     }
     inside * 255 / 16
 }

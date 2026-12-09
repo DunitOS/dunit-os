@@ -42,7 +42,7 @@ pub fn run_execution_ownership_smoke() -> bool {
             record.wait_generation = Some(WAIT_QUEUE.lock().push(WaitEntry {
                 entity: pid,
                 key: WaitKey::Timer,
-                deadline: Some(0),
+                deadline_ns: Some(0),
             }));
             Ok(())
         })?;
@@ -129,7 +129,7 @@ fn check_group_cancel() -> Result<(), ProcessError> {
             WAIT_QUEUE.lock().push(WaitEntry {
                 entity: tid,
                 key: WaitKey::Timer,
-                deadline: None,
+                deadline_ns: None,
             })
         });
         process_table().push(ProcessRecord {
@@ -153,7 +153,7 @@ fn check_group_cancel() -> Result<(), ProcessError> {
     let unrelated_gen = WAIT_QUEUE.lock().push(WaitEntry {
         entity: unrelated,
         key: WaitKey::Timer,
-        deadline: None,
+        deadline_ns: None,
     });
     insert_process_record(
         unrelated,
@@ -233,7 +233,7 @@ fn check_group_cancel() -> Result<(), ProcessError> {
     })?;
     fds.release();
     // A stale registration may remain after its task was already readied.
-    WAIT_QUEUE.lock().push(WaitEntry { entity: tid_returned, key: WaitKey::Timer, deadline: None });
+    WAIT_QUEUE.lock().push(WaitEntry { entity: tid_returned, key: WaitKey::Timer, deadline_ns: None });
     cleanup_owned_threads(owner)?;
     if wait_queue::wake_matching(&WAIT_QUEUE, |entry| entry.entity == tid_returned, 1, |_, _| {}) != 0 {
         return Err(ProcessError::NotRunnable);

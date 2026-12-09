@@ -490,6 +490,9 @@ unsafe fn transfer(
         return Err(BlockError::BufferTooSmall);
     }
     let sectors = (length / SECTOR_SIZE) as u64;
+    #[cfg(all(feature = "boot-smoke-tests", target_os = "none"))]
+    let mut disks = crate::ipc::profile::lock(&DISKS, crate::ipc::profile::Kind::AhciTransfer);
+    #[cfg(not(all(feature = "boot-smoke-tests", target_os = "none")))]
     let mut disks = DISKS.lock();
     let result = unsafe {
         let Some(disk) = disks.get_mut(index).and_then(Option::as_mut) else {

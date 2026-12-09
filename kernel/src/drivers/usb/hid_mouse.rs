@@ -17,11 +17,39 @@ pub struct HidPointerLayout {
     pub x: HidAxis,
     pub y: HidAxis,
     pub wheel: Option<HidAxis>,
+    packet_len: usize,
 }
 
 impl HidPointerLayout {
     pub fn is_absolute(&self) -> bool {
         !self.x.relative && !self.y.relative
+    }
+
+    pub(crate) fn packet_len(&self) -> usize {
+        self.packet_len
+    }
+
+    pub(crate) fn decode_complete_relative_packet(
+        &self,
+        packet: &[u8],
+    ) -> Option<(i32, i32, u8, i32)> {
+        if packet.len() < self.packet_len
+            || self.report_id.is_some_and(|id| packet.first() != Some(&id))
+            || !self.x.relative
+            || !self.y.relative
+        {
+            return None;
+        }
+        Some(self.read_fields(packet))
+    }
+
+    fn read_fields(&self, packet: &[u8]) -> (i32, i32, u8, i32) {
+        let buttons =
+            read_bits_unsigned(packet, self.buttons_offset_bits, self.buttons_count.min(8)) as u8;
+        let x = read_axis(packet, self.x);
+        let y = read_axis(packet, self.y);
+        let wheel = self.wheel.map_or(0, |axis| read_axis(packet, axis));
+        (x, y, buttons, wheel)
     }
 }
 
@@ -49,14 +77,7 @@ pub fn handle_hid_pointer_packet(layout: &HidPointerLayout, packet: &[u8]) {
         }
     }
 
-    let buttons = if layout.buttons_count > 0 {
-        read_bits_unsigned(packet, layout.buttons_offset_bits, layout.buttons_count.min(8)) as u8
-    } else {
-        0
-    };
-    let raw_x = read_axis(packet, layout.x);
-    let raw_y = read_axis(packet, layout.y);
-    let wheel = layout.wheel.map_or(0, |axis| read_axis(packet, axis));
+    let (raw_x, raw_y, buttons, wheel) = layout.read_fields(packet);
 
     if layout.is_absolute() {
         let (max_x, max_y) = crate::input::mouse_bounds();
@@ -132,6 +153,14 @@ struct ReportPartial {
 }
 
 pub fn parse_hid_pointer_report(desc: &[u8]) -> Option<HidPointerLayout> {
+    parse_pointer_report(desc, false)
+}
+
+pub(crate) fn parse_hid_mouse_report(desc: &[u8]) -> Option<HidPointerLayout> {
+    parse_pointer_report(desc, true)
+}
+
+fn parse_pointer_report(desc: &[u8], relative_mouse_only: bool) -> Option<HidPointerLayout> {
     let mut global = GlobalState::default();
     let mut stack = [GlobalState::default(); 4];
     let mut sp = 0usize;
@@ -140,8 +169,10 @@ pub fn parse_hid_pointer_report(desc: &[u8]) -> Option<HidPointerLayout> {
     let mut usage_len = 0usize;
     let mut usage_min: Option<u32> = None;
     let mut usage_max: Option<u32> = None;
+    let mut collection_depth = 0usize;
+    let mut mouse_application = false;
 
-    let mut reports = [ReportPartial::default(); 8];
+    let mut reports = [ReportPartial::default(); 32];
     let mut i = 0usize;
 
     while i < desc.len() {
@@ -231,15 +262,32 @@ pub fn parse_hid_pointer_report(desc: &[u8]) -> Option<HidPointerLayout> {
                 _ => {}
             },
             0 => {
+                if tag == 10 {
+                    collection_depth += 1;
+                    if collection_depth == 1 {
+                        mouse_application = uval == 1 && usage_len > 0 && usages[0] == 0x0001_0002;
+                    }
+                } else if tag == 12 {
+                    collection_depth = collection_depth.saturating_sub(1);
+                    if collection_depth == 0 {
+                        mouse_application = false;
+                    }
+                }
                 if tag == 8 {
-                    let slot_idx = find_or_init_report_slot(&mut reports, global.report_id);
-                    if let Some(slot) = reports.get_mut(slot_idx) {
+                    if let Some(slot) = find_or_init_report_slot(&mut reports, global.report_id)
+                        .and_then(|index| reports.get_mut(index))
+                    {
                         let is_const = (uval & 1) != 0;
                         let is_var = (uval & 2) != 0;
                         let is_rel = (uval & 4) != 0;
                         let count = global.report_count as usize;
                         let bits = global.report_size as u16;
-                        if !is_const && is_var && bits > 0 && bits <= 32 {
+                        if !is_const
+                            && is_var
+                            && bits > 0
+                            && bits <= 32
+                            && (!relative_mouse_only || mouse_application)
+                        {
                             for idx in 0..count {
                                 let usage = if idx < usage_len {
                                     usages[idx]
@@ -320,6 +368,9 @@ pub fn parse_hid_pointer_report(desc: &[u8]) -> Option<HidPointerLayout> {
     let mut fallback: Option<HidPointerLayout> = None;
     for r in reports.iter().filter(|r| r.active) {
         if let (Some(x), Some(y)) = (r.x, r.y) {
+            if relative_mouse_only && !(x.relative && y.relative) {
+                continue;
+            }
             if !x.relative && x.logical_max <= x.logical_min {
                 continue;
             }
@@ -333,6 +384,7 @@ pub fn parse_hid_pointer_report(desc: &[u8]) -> Option<HidPointerLayout> {
                 x,
                 y,
                 wheel: r.wheel,
+                packet_len: usize::from(r.bit_pos).div_ceil(8),
             };
             if layout.is_absolute() {
                 return Some(layout);
@@ -345,10 +397,10 @@ pub fn parse_hid_pointer_report(desc: &[u8]) -> Option<HidPointerLayout> {
     fallback
 }
 
-fn find_or_init_report_slot(reports: &mut [ReportPartial; 8], id: Option<u8>) -> usize {
+fn find_or_init_report_slot(reports: &mut [ReportPartial; 32], id: Option<u8>) -> Option<usize> {
     for (idx, r) in reports.iter().enumerate() {
         if r.active && r.report_id == id {
-            return idx;
+            return Some(idx);
         }
     }
     for (idx, r) in reports.iter_mut().enumerate() {
@@ -356,10 +408,10 @@ fn find_or_init_report_slot(reports: &mut [ReportPartial; 8], id: Option<u8>) ->
             r.active = true;
             r.report_id = id;
             r.bit_pos = if id.is_some() { 8 } else { 0 };
-            return idx;
+            return Some(idx);
         }
     }
-    0
+    None
 }
 
 #[cfg(test)]

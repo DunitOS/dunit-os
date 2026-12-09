@@ -2516,8 +2516,8 @@ fn sys_sleep(ms: u64) -> i64 {
         return 0;
     }
 
-    let deadline = crate::clock::Deadline::after_ms(ms).tick();
-    match crate::process::block_current(None, Some(deadline), None) {
+    let deadline_ns = crate::clock::Deadline::after_ms(ms).at_ns();
+    match crate::process::block_current(None, Some(deadline_ns), None) {
         Ok(()) => USER_CONTEXT_RETURN_MAGIC,
         Err(error) => process_error_to_errno(error),
     }
@@ -2533,8 +2533,8 @@ fn sys_wait_event(timeout_ms: u64) -> i64 {
     if crate::ipc::has_messages(pid) {
         return 0;
     }
-    let deadline = (timeout_ms != 0).then(|| crate::clock::Deadline::after_ms(timeout_ms).tick());
-    match crate::process::block_current(Some(pid), deadline, Some(checkpoint)) {
+    let deadline_ns = (timeout_ms != 0).then(|| crate::clock::Deadline::after_ms(timeout_ms).at_ns());
+    match crate::process::block_current(Some(pid), deadline_ns, Some(checkpoint)) {
         Ok(()) => USER_CONTEXT_RETURN_MAGIC,
         Err(error) => process_error_to_errno(error),
     }
@@ -2547,8 +2547,8 @@ fn sys_futex_wait(addr: u64, expected: u64, timeout_ms: u64) -> i64 {
     if addr % 4 != 0 || !is_valid_user_pointer(addr, 4) {
         return EINVAL;
     }
-    let deadline = (timeout_ms != 0).then(|| crate::clock::Deadline::after_ms(timeout_ms).tick());
-    match crate::process::futex_wait(addr, expected as u32, deadline) {
+    let deadline_ns = (timeout_ms != 0).then(|| crate::clock::Deadline::after_ms(timeout_ms).at_ns());
+    match crate::process::futex_wait(addr, expected as u32, deadline_ns) {
         Ok(crate::process::FutexWaitOutcome::Parked) => USER_CONTEXT_RETURN_MAGIC,
         Ok(crate::process::FutexWaitOutcome::ValueMismatch) => EAGAIN,
         Err(crate::process::ProcessError::InvalidMemoryRange) => EFAULT,

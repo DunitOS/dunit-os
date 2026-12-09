@@ -5,7 +5,7 @@ use crate::drivers::pci::{self, PciBar, PciDevice};
 use crate::memory::pmm::{get_pmm, PhysicalAddress};
 use crate::memory::vmm;
 
-use super::{codec, Error, Playback, CHANNELS, OFFLINE, RATE};
+use super::{codec, Error, Playback, AMD_VENDOR_ID, CHANNELS, OFFLINE, RATE};
 
 const PAGE_SIZE: usize = 4096;
 const PCI_MEMORY_SPACE: u16 = 1 << 1;
@@ -148,6 +148,9 @@ impl Controller {
         }
         controller.address_limit = if gcap & 1 == 0 {
             1usize << 32
+        } else if device.vendor_id == AMD_VENDOR_ID {
+            // AMD HDA controllers with the 64OK bit can have a 40-bit DMA limit.
+            1usize << 40
         } else {
             usize::MAX
         };

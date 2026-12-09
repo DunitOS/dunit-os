@@ -1,0 +1,700 @@
+//! Run the boot inventory against host PCI and archive fixtures.
+
+use std::{collections::BTreeSet, fs, path::PathBuf, process::Command};
+
+#[path = "../kernel/src/drivers/wifi/firmware.rs"]
+mod firmware;
+#[path = "../kernel/src/drivers/wifi/gen2_context.rs"]
+mod gen2_context;
+#[path = "../kernel/src/drivers/wifi/intel_csr.rs"]
+mod intel_csr;
+#[path = "../kernel/src/drivers/wifi/profiles.rs"]
+mod profiles;
+#[path = "../kernel/src/drivers/wifi.rs"]
+mod wifi;
+
+use firmware::{inspect, Error, Layout};
+
+mod drivers {
+    pub mod pci {
+        pub const SO_BAR: usize = 0x1_f100_0000;
+        pub const QU_BAR: usize = 0xf102_0000;
+        pub const QUZ_BAR: usize = 0xf104_0000;
+        pub const INVALID_CSR_BAR: usize = 0xf106_0000;
+        pub const FAILED_MAPPING_BAR: usize = 0xf108_0000;
+
+        #[derive(Clone, Copy)]
+        pub struct Capabilities {
+            pub first_pointer: u8,
+        }
+
+        #[derive(Clone, Copy)]
+        pub struct PciDevice {
+            pub bus: u8,
+            pub device: u8,
+            pub function: u8,
+            pub vendor_id: u16,
+            pub device_id: u16,
+            pub class_code: u8,
+            pub subclass: u8,
+            pub header_type: u8,
+            pub capabilities: Capabilities,
+        }
+
+        #[allow(dead_code)]
+        pub enum PciBar {
+            None,
+            Memory32(u32),
+            Memory64(u64),
+            Io(u32),
+        }
+
+        pub fn fixture_device(
+            device: u8,
+            vendor_id: u16,
+            device_id: u16,
+            subclass: u8,
+        ) -> PciDevice {
+            PciDevice {
+                bus: 0,
+                device,
+                function: 3,
+                vendor_id,
+                device_id,
+                class_code: 0x02,
+                subclass,
+                header_type: 0x80,
+                capabilities: Capabilities {
+                    first_pointer: 0x40,
+                },
+            }
+        }
+
+        pub fn for_each_device(mut callback: impl FnMut(PciDevice)) {
+            for (device, vendor_id, device_id, subclass) in [
+                (0x14, 0x8086, 0x51f0, 0x80),
+                (0x15, 0x8086, 0x51f1, 0x80),
+                (0x16, 0x14c3, 0x0608, 0x80),
+                (0x17, 0x8086, 0x100e, 0x00),
+                (0x18, 0x8086, 0xa0f0, 0x80),
+                (0x19, 0x8086, 0xa0f0, 0x80),
+            ] {
+                callback(fixture_device(device, vendor_id, device_id, subclass));
+            }
+        }
+
+        pub fn command(device: PciDevice) -> u16 {
+            assert_eq!(device.vendor_id, 0x8086);
+            assert_ne!(device.device_id, 0x100e);
+            match device.device {
+                0x1a => 0,
+                0x1b => u16::MAX,
+                _ => 2,
+            }
+        }
+
+        pub fn read_bar_decoded(device: PciDevice, index: u8) -> PciBar {
+            assert_eq!(index, 0);
+            match device.device {
+                0x14 => PciBar::Memory64(SO_BAR as u64),
+                0x18 => PciBar::Memory32(QU_BAR as u32),
+                0x19 => PciBar::Memory32(QUZ_BAR as u32),
+                0x1e => PciBar::Memory32(INVALID_CSR_BAR as u32),
+                0x1f => PciBar::Memory32(FAILED_MAPPING_BAR as u32),
+                _ => panic!("unexpected BAR decode for PCI device {:02x}", device.device),
+            }
+        }
+
+        pub fn read_config(_bus: u8, device: u8, _function: u8, offset: u8) -> u32 {
+            assert_ne!(device, 0x17, "wired devices must not be probed");
+            match offset {
+                0x08 => 0x0280_0001,
+                0x2c => match device {
+                    0x14 | 0x18 | 0x19 => 0x0074_8086,
+                    0x15 => 0x0094_8086,
+                    0x16 => 0xe0c7_105b,
+                    0x1a => 0x0084_8086,
+                    _ => unreachable!(),
+                },
+                0x40 => match device {
+                    0x14 | 0x15 | 0x18 | 0x19 | 0x1d | 0x1e | 0x1f => 0x01,
+                    0x1c => 0x4005,
+                    _ => panic!("unexpected capability read for PCI device {device:02x}"),
+                },
+                0x44 => match device {
+                    0x15 => 3,
+                    0x14 | 0x18 | 0x19 | 0x1d | 0x1e | 0x1f => 0,
+                    _ => panic!("unexpected power state read for PCI device {device:02x}"),
+                },
+                0x10 => match device {
+                    0x14 => SO_BAR as u32 | 4,
+                    0x18 => QU_BAR as u32,
+                    0x19 => QUZ_BAR as u32,
+                    0x1d => 0x0101,
+                    0x1e => INVALID_CSR_BAR as u32,
+                    0x1f => FAILED_MAPPING_BAR as u32,
+                    _ => panic!("unexpected BAR read for PCI device {device:02x}"),
+                },
+                _ => panic!("unexpected PCI read at {offset:02x}"),
+            }
+        }
+    }
+}
+
+mod memory {
+    pub mod vmm {
+        use crate::drivers::pci::{FAILED_MAPPING_BAR, INVALID_CSR_BAR, QUZ_BAR, QU_BAR, SO_BAR};
+        use std::cell::Cell;
+
+        const fn register_page(hw_rev: u32, hw_rf_id: u32) -> [u32; 1024] {
+            let mut page = [0; 1024];
+            page[0x28 / 4] = hw_rev;
+            page[0x9c / 4] = hw_rf_id;
+            page
+        }
+
+        static SO_CSR: [u32; 1024] = register_page(0x370, 0x10_a100);
+        static QU_CSR: [u32; 1024] = register_page(0x332, 0x10_a100);
+        static QUZ_CSR: [u32; 1024] = register_page(0x351, 0);
+        static INVALID_CSR: [u32; 1024] = register_page(u32::MAX, u32::MAX);
+
+        thread_local! {
+            static MAPPED: Cell<Option<usize>> = const { Cell::new(None) };
+        }
+
+        pub fn map_mmio_region(physical: usize, length: usize) -> Option<usize> {
+            assert_eq!(length, 4096);
+            let page = match physical {
+                SO_BAR => &SO_CSR,
+                QU_BAR => &QU_CSR,
+                QUZ_BAR => &QUZ_CSR,
+                INVALID_CSR_BAR => &INVALID_CSR,
+                FAILED_MAPPING_BAR => return None,
+                _ => panic!("unexpected CSR mapping at {physical:x}"),
+            };
+            let base = page.as_ptr() as usize;
+            assert_eq!(MAPPED.replace(Some(base)), None);
+            Some(base)
+        }
+
+        pub fn unmap_mmio_region(base: usize, length: usize) -> bool {
+            assert_eq!(length, 4096);
+            assert_eq!(MAPPED.replace(None), Some(base));
+            true
+        }
+
+        pub fn assert_unmapped() {
+            assert_eq!(MAPPED.get(), None);
+        }
+    }
+}
+
+mod initrd {
+    use std::sync::OnceLock;
+
+    pub struct File {
+        pub name: String,
+        pub data: &'static [u8],
+    }
+
+    pub struct Initrd(pub Vec<File>);
+
+    impl Initrd {
+        pub fn entries(&self) -> &[File] {
+            &self.0
+        }
+    }
+
+    pub static ARCHIVE: OnceLock<Initrd> = OnceLock::new();
+
+    pub fn get_initrd() -> Option<&'static Initrd> {
+        ARCHIVE.get()
+    }
+}
+
+mod serial {
+    use std::{fmt::Write, sync::Mutex};
+
+    pub static LOG: Mutex<String> = Mutex::new(String::new());
+
+    pub fn write_record(write: impl FnOnce(&mut dyn Write)) {
+        write(&mut *LOG.lock().unwrap());
+    }
+}
+
+const BUILD: u32 = 0x0abc_def0;
+const CPU_SEPARATOR: u32 = 0xffff_cccc;
+const PAGING_SEPARATOR: u32 = 0xaaaa_bbbb;
+
+fn append_tlv(bytes: &mut Vec<u8>, kind: u32, body: &[u8]) {
+    bytes.extend_from_slice(&kind.to_le_bytes());
+    bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(body);
+    bytes.resize(bytes.len().next_multiple_of(4), 0);
+}
+
+fn header(api: u32) -> Vec<u8> {
+    let mut bytes = vec![0; 88];
+    bytes[4..8].copy_from_slice(&0x0a4c_5749u32.to_le_bytes());
+    bytes[72..76].copy_from_slice(&api.to_le_bytes());
+    bytes[76..80].copy_from_slice(&BUILD.to_le_bytes());
+    bytes
+}
+
+fn metadata(bytes: &mut Vec<u8>, api: u32, paging_bytes: u32) {
+    append_tlv(bytes, 27, &2u32.to_le_bytes());
+    append_tlv(bytes, 32, &paging_bytes.to_le_bytes());
+    let version = [api.to_le_bytes(), BUILD.to_le_bytes(), 0u32.to_le_bytes()].concat();
+    append_tlv(bytes, 36, &version);
+}
+
+fn append_section(bytes: &mut Vec<u8>, kind: u32, address: u32, payload: &[u8]) {
+    let mut section = address.to_le_bytes().to_vec();
+    section.extend_from_slice(payload);
+    append_tlv(bytes, kind, &section);
+}
+
+fn append_runtime(bytes: &mut Vec<u8>, paging_size: usize) {
+    append_section(bytes, 19, 0x0040_0000, &[6, 0, 0, 0]);
+    append_section(bytes, 19, CPU_SEPARATOR, &[0; 4]);
+    append_section(bytes, 19, 0x8040_0000, &[6, 0, 0, 0]);
+    append_section(bytes, 19, PAGING_SEPARATOR, &[0; 4]);
+    append_section(bytes, 19, 0, &[6, 0, 0, 0]);
+    append_section(bytes, 19, 0x0100_0000, &vec![0; paging_size]);
+}
+
+fn image(api: u32, layout: Layout) -> Vec<u8> {
+    let mut bytes = header(api);
+    metadata(&mut bytes, api, 4096);
+    append_tlv(&mut bytes, 0x10_0001, &[1, 2, 3]);
+    append_runtime(&mut bytes, 4096);
+    if layout == Layout::SeparateInit {
+        append_section(&mut bytes, 19, CPU_SEPARATOR, &[0; 4]);
+        append_section(&mut bytes, 20, 0x0040_0000, &[6, 0, 0, 0]);
+    }
+    bytes
+}
+
+#[test]
+fn accepts_unified_and_separate_init_containers() {
+    for (api, layout) in [
+        (46, Layout::SeparateInit),
+        (77, Layout::Unified),
+        (89, Layout::Unified),
+    ] {
+        let info = inspect(&image(api, layout), api, layout).unwrap();
+        assert_eq!(info.api, api);
+        assert_eq!(info.build, BUILD);
+        assert_eq!(info.runtime_sections, 2);
+        assert_eq!(
+            info.init_sections,
+            usize::from(layout == Layout::SeparateInit)
+        );
+        assert_eq!(info.paging_bytes, 4096);
+    }
+}
+
+#[test]
+fn rejects_versions_headers_and_malformed_metadata() {
+    let mut bytes = image(77, Layout::Unified);
+    assert_eq!(inspect(&bytes, 89, Layout::Unified), Err(Error::Version));
+    bytes[0] = 1;
+    assert_eq!(inspect(&bytes, 77, Layout::Unified), Err(Error::Header));
+    bytes[0] = 0;
+
+    append_tlv(&mut bytes, 27, &2u32.to_le_bytes());
+    assert_eq!(inspect(&bytes, 77, Layout::Unified), Err(Error::Metadata));
+}
+
+#[test]
+fn bounds_input_records_sections_and_padded_reads() {
+    let long = vec![0; 4 * 1024 * 1024 + 1];
+    assert_eq!(inspect(&long, 77, Layout::Unified), Err(Error::TooLarge));
+    assert_eq!(
+        inspect(&long[..87], 77, Layout::Unified),
+        Err(Error::Truncated)
+    );
+
+    let valid = image(77, Layout::Unified);
+    let mut truncated = valid.clone();
+    append_tlv(&mut truncated, 0x10_0001, &[1, 2, 3]);
+    truncated.pop();
+    assert_eq!(
+        inspect(&truncated, 77, Layout::Unified),
+        Err(Error::Truncated)
+    );
+
+    let mut length_overflow = valid.clone();
+    length_overflow.extend_from_slice(&19u32.to_le_bytes());
+    length_overflow.extend_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(
+        inspect(&length_overflow, 77, Layout::Unified),
+        Err(Error::Truncated)
+    );
+
+    let mut address_overflow = valid.clone();
+    append_section(&mut address_overflow, 20, u32::MAX, &[6, 0, 0, 0]);
+    assert_eq!(
+        inspect(&address_overflow, 77, Layout::Unified),
+        Err(Error::Section)
+    );
+
+    let mut too_many = valid;
+    for _ in 0..1024 {
+        append_tlv(&mut too_many, 0x10_0000, &[]);
+    }
+    assert_eq!(
+        inspect(&too_many, 77, Layout::Unified),
+        Err(Error::TooLarge)
+    );
+}
+
+#[test]
+fn requires_cpu_order_paging_size_and_the_profile_init_layout() {
+    assert_eq!(
+        inspect(&image(77, Layout::Unified), 77, Layout::SeparateInit),
+        Err(Error::Layout)
+    );
+    assert_eq!(
+        inspect(&image(46, Layout::SeparateInit), 46, Layout::Unified),
+        Err(Error::Layout)
+    );
+
+    let mut wrong_paging_size = header(77);
+    metadata(&mut wrong_paging_size, 77, 8192);
+    append_runtime(&mut wrong_paging_size, 4096);
+    assert_eq!(
+        inspect(&wrong_paging_size, 77, Layout::Unified),
+        Err(Error::Layout)
+    );
+
+    let mut backwards = header(77);
+    metadata(&mut backwards, 77, 4096);
+    append_section(&mut backwards, 19, PAGING_SEPARATOR, &[0; 4]);
+    append_runtime(&mut backwards, 4096);
+    assert_eq!(inspect(&backwards, 77, Layout::Unified), Err(Error::Layout));
+}
+
+#[test]
+fn confines_cnvi_candidates_to_known_subsystem_ids() {
+    let qu = profiles::lookup(0x8086, 0xa0f0, 0x8086, 0x0074).unwrap();
+    let names: Vec<&str> = qu.firmware.iter().map(|item| item.path).collect();
+    assert!(names
+        .iter()
+        .any(|name| name.ends_with("iwlwifi-Qu-b0-hr-b0-77.ucode")));
+    assert!(names
+        .iter()
+        .any(|name| name.ends_with("iwlwifi-Qu-c0-hr-b0-77.ucode")));
+    assert!(names
+        .iter()
+        .any(|name| name.ends_with("iwlwifi-QuZ-a0-hr-b0-77.ucode")));
+    assert_eq!(names.len(), 3);
+    assert!(profiles::lookup(0x8086, 0x51f0, 0x8086, 0x0094)
+        .unwrap()
+        .firmware
+        .is_empty());
+    assert!(profiles::lookup(0x8086, 0x51f0, 0x1462, 0x0074)
+        .unwrap()
+        .firmware
+        .is_empty());
+    assert!(profiles::lookup(0x8086, 0x51f1, 0x8086, 0x0094)
+        .unwrap()
+        .firmware
+        .is_empty());
+    assert_eq!(
+        profiles::lookup(0x14c3, 0x0608, 0x105b, 0xe0c7)
+            .unwrap()
+            .name,
+        "MediaTek MT7921"
+    );
+    assert!(profiles::lookup(0x8086, 0x100e, 0, 0).is_none());
+}
+
+#[test]
+fn intel_csr_requires_memory_decode_d0_and_a_valid_bar() {
+    use drivers::pci::fixture_device;
+    use intel_csr::ProbeError;
+
+    for (device, expected) in [
+        (0x1a, ProbeError::MemoryDecodingDisabled),
+        (0x1b, ProbeError::PciConfigUnavailable),
+        (0x15, ProbeError::PowerStateNotD0(3)),
+        (0x1c, ProbeError::PowerStateUnknown),
+        (0x1d, ProbeError::InvalidBar0),
+        (0x1e, ProbeError::InvalidRevision),
+        (0x1f, ProbeError::MapBar0),
+    ] {
+        let device = fixture_device(device, 0x8086, 0xa0f0, 0x80);
+        assert_eq!(intel_csr::probe(device, true), Err(expected));
+        memory::vmm::assert_unmapped();
+    }
+
+    let ax201 = fixture_device(0x18, 0x8086, 0xa0f0, 0x80);
+    let revision_only = intel_csr::probe(ax201, false).unwrap();
+    assert_eq!(revision_only.hw_revision, 0x332);
+    assert_eq!(revision_only.rf_id, None);
+    let with_rf_id = intel_csr::probe(ax201, true).unwrap();
+    assert_eq!(with_rf_id.rf_id, Some(0x10_a100));
+    memory::vmm::assert_unmapped();
+}
+
+#[test]
+fn matches_ax201_with_known_csr_revision_and_hr2_radio() {
+    use profiles::MatchError;
+
+    let qu = profiles::lookup(0x8086, 0xa0f0, 0x8086, 0x0074)
+        .unwrap()
+        .csr
+        .unwrap();
+    assert!(qu.reads_rf_id());
+    assert!(!profiles::lookup(0x8086, 0x2723, 0x8086, 0x0084)
+        .unwrap()
+        .csr
+        .unwrap()
+        .reads_rf_id());
+    let hr2 = Some(0x10_a100);
+    for (revision, expected) in [
+        (0x331, "iwlwifi-Qu-b0-hr-b0-77.ucode"),
+        (0x332, "iwlwifi-Qu-c0-hr-b0-77.ucode"),
+        (0x351, "iwlwifi-QuZ-a0-hr-b0-77.ucode"),
+    ] {
+        let spec = qu.match_firmware(revision, hr2).unwrap().unwrap();
+        assert!(spec.path.ends_with(expected));
+    }
+    assert!(matches!(
+        qu.match_firmware(0x331, None),
+        Err(MatchError::MissingRfId)
+    ));
+    for rf_id in [0x10_5100, 0x10_10_a100] {
+        assert!(matches!(
+            qu.match_firmware(0x331, Some(rf_id)),
+            Err(MatchError::UnexpectedRfId)
+        ));
+    }
+    assert!(matches!(
+        qu.match_firmware(0x370, hr2),
+        Err(MatchError::UnsupportedRevision)
+    ));
+}
+
+#[test]
+fn matches_gen2_boot_target_and_reads_one_archive_candidate() {
+    use drivers::pci::fixture_device;
+    use wifi::ArchiveError;
+
+    let qu = fixture_device(0x18, 0x8086, 0xa0f0, 0x80);
+    let target = wifi::gen2_target(qu).unwrap();
+    assert!(target.integrated());
+    assert!(wifi::gen2_in_d0(qu));
+    assert!(!wifi::gen2_in_d0(fixture_device(
+        0x15, 0x8086, 0x51f1, 0x80
+    )));
+    let read_qu = |offset| match offset {
+        0x28 => 0x332,
+        0x9c => 0x10_a100,
+        _ => panic!("unexpected CSR offset {offset:x}"),
+    };
+    let (revision, path) = target.resolve(read_qu).unwrap();
+    assert_eq!(revision, 0x332);
+    assert!(path.ends_with("iwlwifi-Qu-c0-hr-b0-77.ucode"));
+    assert!(target
+        .resolve(|offset| if offset == 0x9c { 0 } else { read_qu(offset) })
+        .is_none());
+
+    let ax200 = wifi::gen2_target(fixture_device(0x1a, 0x8086, 0x2723, 0x80)).unwrap();
+    assert!(!ax200.integrated());
+    let (_, cc_path) = ax200
+        .resolve(|offset| {
+            assert_eq!(offset, 0x28);
+            0x340
+        })
+        .unwrap();
+    assert!(cc_path.ends_with("iwlwifi-cc-a0-77.ucode"));
+    assert!(ax200.resolve(|_| 0x370).is_none());
+    for (device, vendor, id, subclass) in [
+        (0x14, 0x8086, 0x51f0, 0x80),
+        (0x15, 0x8086, 0x51f1, 0x80),
+        (0x16, 0x14c3, 0x0608, 0x80),
+        (0x17, 0x8086, 0x100e, 0x00),
+    ] {
+        assert!(wifi::gen2_target(fixture_device(device, vendor, id, subclass)).is_none());
+    }
+
+    let mut bytes = image(77, Layout::Unified);
+    append_tlv(&mut bytes, 23, &0x0033_0018u32.to_le_bytes());
+    append_tlv(&mut bytes, 48, &[1, 0, 99, 6]);
+    let bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());
+    let mut archive = initrd::Initrd(vec![initrd::File {
+        name: path.into(),
+        data: bytes,
+    }]);
+    assert!(target.has_archive_candidate(&archive));
+    assert!(!ax200.has_archive_candidate(&archive));
+    assert!(matches!(
+        wifi::firmware_bytes(&archive, cc_path),
+        Err(ArchiveError::Missing)
+    ));
+    let found = wifi::firmware_bytes(&archive, path).unwrap();
+    let sections = wifi::firmware::gen2_sections(found, 77).unwrap();
+    assert_eq!(sections.phy_config(), 0x0033_0018);
+    assert!(!sections.nvm_v4());
+    assert!(!sections.lar_supported());
+    assert!(!sections.supports_passive_scan());
+    let sections: Vec<_> = sections.collect();
+    assert_eq!(sections.len(), 4);
+    assert_eq!(sections[0].image, wifi::firmware::Gen2Image::Lmac);
+    assert_eq!(sections[3].data.len(), 4096);
+    archive.0.push(initrd::File {
+        name: path.into(),
+        data: bytes,
+    });
+    assert!(matches!(
+        wifi::firmware_bytes(&archive, path),
+        Err(ArchiveError::Duplicate)
+    ));
+}
+
+#[test]
+fn boot_reads_the_matched_archive_entry_and_reports_an_inactive_transport() {
+    let mut files = Vec::new();
+    for (device, suffix) in [
+        (0x51f0, "so-a0-hr-b0-89.ucode"),
+        (0xa0f0, "Qu-c0-hr-b0-77.ucode"),
+    ] {
+        let profile = profiles::lookup(0x8086, device, 0x8086, 0x0074).unwrap();
+        let spec = profile
+            .firmware
+            .iter()
+            .find(|spec| spec.path.ends_with(suffix))
+            .unwrap();
+        files.push(initrd::File {
+            name: spec.path.into(),
+            data: Box::leak(image(spec.api, spec.layout).into_boxed_slice()),
+        });
+    }
+    assert!(initrd::ARCHIVE.set(initrd::Initrd(files)).is_ok());
+    wifi::init();
+    memory::vmm::assert_unmapped();
+    let log = serial::LOG.lock().unwrap();
+    assert!(log.contains(
+        "8086:51f0 subsystem=8086:0074 revision=01 profile=Intel AX201 So transport=unavailable"
+    ));
+    assert!(log.contains("iwlwifi-so-a0-hr-b0-89.ucode layout=valid api=89"));
+    assert!(log.contains(
+        "8086:51f1 subsystem=8086:0094 revision=01 profile=Intel CNVi transport=unavailable"
+    ));
+    assert!(log.contains("Intel CSR unavailable reason=PowerStateNotD0(3)"));
+    assert!(log.contains("Intel CSR hw-rev=00000370 hw-rf-id=0010a100"));
+    assert!(log.contains("Intel CSR hw-rev=00000332 hw-rf-id=0010a100"));
+    assert!(log.contains("Intel CSR hw-rev=00000351 hw-rf-id=unavailable"));
+    assert!(log.contains("firmware match unresolved reason=MissingRfId"));
+    assert!(log.contains("iwlwifi-Qu-c0-hr-b0-77.ucode layout=valid api=77"));
+    assert!(log.contains("14c3:0608"));
+    assert!(!log.contains("8086:100e"));
+    assert_eq!(log.matches("firmware matched=").count(), 2);
+    assert_eq!(log.matches("firmware candidate=").count(), 3);
+}
+
+#[test]
+#[ignore = "requires an installed linux-firmware Intel directory"]
+fn validates_installed_ucode() {
+    let directory = PathBuf::from(std::env::var_os("DUNIT_TEST_WIFI_FIRMWARE_DIR").unwrap());
+    let mut seen = BTreeSet::new();
+    let mut gen2_contexts = 0;
+    for (device, subdevice) in [
+        (0x9df0, 0x0034),
+        (0x2723, 0x0084),
+        (0xa0f0, 0x0074),
+        (0x51f0, 0x0074),
+    ] {
+        let profile = profiles::lookup(0x8086, device, 0x8086, subdevice).unwrap();
+        for spec in profile.firmware {
+            if !seen.insert(spec.path) {
+                continue;
+            }
+            let filename = spec.path.rsplit('/').next().unwrap();
+            let path = directory.join(filename);
+            let bytes = if path.is_file() {
+                fs::read(path).unwrap()
+            } else {
+                let packed = directory.join(format!("{filename}.zst"));
+                let file = fs::File::open(&packed)
+                    .unwrap_or_else(|error| panic!("{}: {error}", packed.display()));
+                let output = Command::new("zstd")
+                    .arg("-dc")
+                    .stdin(file)
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "missing or invalid {}",
+                    packed.display()
+                );
+                output.stdout
+            };
+            let info = inspect(&bytes, spec.api, spec.layout)
+                .unwrap_or_else(|error| panic!("{filename}: {error:?}"));
+            println!("{filename} {info:?}");
+            if info.api == 77 {
+                check_gen2_context(filename, &bytes, &info);
+                gen2_contexts += 1;
+            }
+        }
+    }
+    assert_eq!(seen.len(), 6);
+    assert_eq!(gen2_contexts, 4);
+}
+
+fn check_gen2_context(filename: &str, bytes: &[u8], info: &firmware::FirmwareInfo) {
+    let sections = firmware::gen2_sections(bytes, info.api).unwrap();
+    assert_eq!(sections.phy_config(), 0x0033_0018);
+    assert!(sections.nvm_v4());
+    assert!(sections.lar_supported());
+    assert!(sections.supports_passive_scan(), "{filename}");
+    let mut map = gen2_context::DramMap::new();
+    let mut address = 0x10_0000;
+    let mut counts = [0; 3];
+    for section in sections {
+        map.push(section.image, address, section.data.len())
+            .unwrap();
+        address += (section.data.len() as u64).next_multiple_of(4096);
+        counts[section.image as usize] += 1;
+    }
+    assert_eq!(counts[0] + counts[1], info.runtime_sections);
+    let queues = gen2_context::Queues {
+        free_rbd: 0x20_000,
+        used_rbd: 0x21_000,
+        rbd_status: 0x21_800,
+        command: 0x22_000,
+    };
+    let mut context = [0; gen2_context::CONTEXT_BYTES];
+    gen2_context::write(&mut context, 0x340, queues, &map).unwrap();
+    println!(
+        "{filename} Gen2 context bytes={} LMAC/UMAC/paging={counts:?} scan=v15",
+        context.len()
+    );
+}
+
+#[test]
+fn gen2_nvm_capabilities_follow_their_tlv_word_indexes() {
+    let mut bytes = image(77, Layout::Unified);
+    append_tlv(&mut bytes, 23, &0x0033_0018u32.to_le_bytes());
+    append_tlv(&mut bytes, 48, &[1, 0, 99, 6]);
+    append_tlv(&mut bytes, 29, &[0, 0, 0, 0, 0, 0, 1, 0]);
+    append_tlv(&mut bytes, 30, &[1, 0, 0, 0, 2, 0, 0, 0]);
+    let sections = firmware::gen2_sections(&bytes, 77).unwrap();
+    assert!(!sections.nvm_v4());
+    assert!(!sections.lar_supported());
+
+    append_tlv(&mut bytes, 29, &[1, 0, 0, 0, 0, 0, 1, 0]);
+    append_tlv(&mut bytes, 30, &[0, 0, 0, 0, 2, 0, 0, 0]);
+    let sections = firmware::gen2_sections(&bytes, 77).unwrap();
+    assert!(sections.nvm_v4());
+    assert!(sections.lar_supported());
+
+    append_tlv(&mut bytes, 29, &[0; 4]);
+    assert_eq!(
+        firmware::gen2_sections(&bytes, 77).err(),
+        Some(Error::Metadata)
+    );
+}

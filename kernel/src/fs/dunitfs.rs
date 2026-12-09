@@ -10,6 +10,9 @@ use crate::fs::vfs::{
     VirtualFileSystem,
 };
 
+#[path = "dunitfs_crc.rs"]
+mod checksum;
+use checksum::crc32;
 #[path = "dunitfs_file.rs"]
 mod file;
 #[path = "dunitfs_io.rs"]
@@ -1375,17 +1378,6 @@ fn put_u32(data: &mut [u8], offset: usize, value: u32) {
 
 fn put_u64(data: &mut [u8], offset: usize, value: u64) {
     data[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
-}
-
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xffff_ffffu32;
-    for byte in data {
-        crc ^= *byte as u32;
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
-        }
-    }
-    !crc
 }
 
 // ====================================================================

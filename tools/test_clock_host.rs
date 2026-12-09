@@ -32,7 +32,7 @@ fn utc_validity_and_monotonic_progress_are_distinct() {
     assert_eq!(clock::realtime(),Some((1720000000,0)));
     let deadline=clock::Deadline::after_ms(10);assert!(!deadline.expired());
     for _ in 0..101 {clock::on_tick();}
-    assert!(deadline.expired());assert_eq!(deadline.tick(),1);
+    assert!(deadline.expired());assert_eq!(deadline.at_ns(),10_000_000);
     assert_eq!(clock::monotonic_ns(),1010000000);
     assert_eq!(clock::realtime(),Some((1720000001,10000000)));
 }
@@ -141,4 +141,60 @@ fn fadt_rejects_unsupported_gas_flags_and_invalid_tables() {
     tables.remove(&0x3000);
     assert_eq!(find_reset(&tables), None);
     assert_eq!(acpi::reset_register(), None);
+}
+
+#[test]
+fn aml_collection_puts_dsdt_first_and_rejects_an_incomplete_namespace() {
+    let mut fadt = sdt(b"FACP", 148);
+    fadt[8] = 3;
+    fadt[140..148].copy_from_slice(&0x4000u64.to_le_bytes());
+    let mut tables = acpi_fixture(true, fadt);
+    let mut dsdt = sdt(b"DSDT", 36);
+    sum_fix(&mut dsdt, 9);
+    tables.insert(0x4000, dsdt);
+
+    let mut pointers = vec![];
+    for i in 0..63u8 {
+        let address = 0x5000 + u64::from(i) * 0x1000;
+        let mut ssdt = sdt(b"SSDT", 37);
+        ssdt[36] = i;
+        sum_fix(&mut ssdt, 9);
+        tables.insert(address, ssdt);
+        pointers.push(address);
+    }
+    pointers.extend([0x3000, 0x3000, 0x5000]);
+    let root_for = |pointers: &[u64]| {
+        let mut root = sdt(b"XSDT", 36 + pointers.len() * 8);
+        for (entry, address) in root[36..].chunks_exact_mut(8).zip(pointers) {
+            entry.copy_from_slice(&address.to_le_bytes());
+        }
+        sum_fix(&mut root, 9);
+        root
+    };
+    tables.insert(0x2000, root_for(&pointers));
+
+    let collect = |tables: &std::collections::BTreeMap<u64, Vec<u8>>| {
+        acpi_tables::aml_tables(0x1000, |addr, size| {
+            Some(tables.get(&addr)?.get(..size)?.to_vec())
+        })
+    };
+    let aml = collect(&tables).unwrap();
+    assert_eq!(aml.len(), 64);
+    assert_eq!(&aml[0][..4], b"DSDT");
+    for (index, ssdt) in aml[1..].iter().enumerate() {
+        assert_eq!(&ssdt[..4], b"SSDT");
+        assert_eq!(ssdt[36], index as u8);
+    }
+
+    tables.get_mut(&0x5000).unwrap()[9] ^= 1;
+    assert!(collect(&tables).is_none());
+    tables.get_mut(&0x5000).unwrap()[9] ^= 1;
+
+    let extra_ssdt = 0x5000 + 63 * 0x1000;
+    let mut ssdt = sdt(b"SSDT", 36);
+    sum_fix(&mut ssdt, 9);
+    tables.insert(extra_ssdt, ssdt);
+    pointers.push(extra_ssdt);
+    tables.insert(0x2000, root_for(&pointers));
+    assert!(collect(&tables).is_none());
 }

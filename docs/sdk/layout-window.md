@@ -94,13 +94,13 @@ Close the window on `WindowEvent::CloseRequested`. The existing wait-set and
 single-session restrictions still apply; see [window.md](layout-window.md#native-windows).
 
 Damage now reaches the native compositor through the existing gui-v1 ATTACH
-rectangles. Presentation keeps two shared backings at most. A backing becomes
-writable again only after BUFFER_RELEASE and completed DESTROY_BUFFER. Before
-reuse, the adapter repairs the union of the previous published damage and the
-current damage from its private canvas. Fresh backings and new geometry need a
-full copy. Every published backing therefore contains a complete valid image;
-damage is not permission to leave the rest uninitialized. Unchanged views skip
-copying, import and commit entirely.
+rectangles. Presentation keeps at most two shared backings and imports each one
+once for the current size. The SDK waits for BUFFER_RELEASE of the exact commit
+before reusing that backing. Before reuse, the adapter repairs the union of the
+previous published damage and the current damage from its private canvas.
+Fresh backings and new geometry need a full copy. Every published backing
+contains a complete valid image. Unchanged views skip copying, import and
+commit entirely.
 
 The compositor snapshots only accepted committed images, honors stride/offset,
 and copies only declared damage into its CPU texture. Imports and pending

@@ -50,7 +50,7 @@ const MAX_CONTROLLERS: usize = 4;
 const MAX_HID_POINTERS: usize = 4;
 const MAX_HID_ENDPOINTS: usize = MAX_HID_POINTERS + 1;
 const MAX_HID_REPORT_BYTES: usize = 64;
-const TIMEOUT_SPINS: usize = 1_000_000;
+const TIMEOUT_SPINS: usize = 25_000_000;
 const XHCI_MMIO_MAP_SIZE: usize = 0x10000;
 const PAGE_SIZE: usize = 4096;
 const TRB_SIZE: usize = 16;
@@ -66,6 +66,8 @@ const TRB_TYPE_ENABLE_SLOT_COMMAND: u32 = 9;
 const TRB_TYPE_ADDRESS_DEVICE_COMMAND: u32 = 11;
 const TRB_TYPE_CONFIGURE_ENDPOINT_COMMAND: u32 = 12;
 const TRB_TYPE_EVALUATE_CONTEXT_COMMAND: u32 = 13;
+const TRB_TYPE_RESET_ENDPOINT_COMMAND: u32 = 14;
+const TRB_TYPE_SET_TR_DEQUEUE_POINTER_COMMAND: u32 = 16;
 const TRB_TYPE_TRANSFER_EVENT: u32 = 32;
 const TRB_TYPE_COMMAND_COMPLETION_EVENT: u32 = 33;
 const TRB_TYPE_PORT_STATUS_CHANGE_EVENT: u32 = 34;
@@ -81,13 +83,117 @@ static XHCI_FOUND: AtomicUsize = AtomicUsize::new(0);
 static XHCI_INITIALIZED: AtomicUsize = AtomicUsize::new(0);
 static XHCI_CONNECTED_PORTS: AtomicUsize = AtomicUsize::new(0);
 static XHCI_LAST_ERROR: AtomicUsize = AtomicUsize::new(0);
+static XHCI_COMMAND_ERROR: AtomicUsize = AtomicUsize::new(0);
+static XHCI_SCRATCHPADS: AtomicUsize = AtomicUsize::new(0);
+static XHCI_BOUND_MICE: AtomicUsize = AtomicUsize::new(0);
+static XHCI_BOUND_KEYBOARDS: AtomicUsize = AtomicUsize::new(0);
+static XHCI_EVENTS_SEEN: AtomicUsize = AtomicUsize::new(0);
+static XHCI_MOUSE_PACKETS: AtomicUsize = AtomicUsize::new(0);
+static XHCI_POLL_CALLS: AtomicUsize = AtomicUsize::new(0);
+static XHCI_LAST_TRB_CODE: AtomicUsize = AtomicUsize::new(0);
+static XHCI_LAST_MOUSE_LEN: AtomicUsize = AtomicUsize::new(0);
+static XHCI_LAST_MOUSE_PKT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+const DIAG_CAP: usize = 4096;
+
+struct DiagLog {
+    buf: [u8; DIAG_CAP],
+    len: usize,
+}
+
+impl DiagLog {
+    const fn new() -> Self {
+        Self {
+            buf: [0; DIAG_CAP],
+            len: 0,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    fn push_str(&mut self, s: &str) {
+        let bytes = s.as_bytes();
+        let avail = DIAG_CAP.saturating_sub(self.len);
+        let take = bytes.len().min(avail);
+        if take > 0 {
+            self.buf[self.len..self.len + take].copy_from_slice(&bytes[..take]);
+            self.len += take;
+        }
+    }
+
+    fn push_dec(&mut self, mut val: usize) {
+        let mut tmp = [0u8; 20];
+        let mut i = tmp.len();
+        if val == 0 {
+            self.push_str("0");
+            return;
+        }
+        while val > 0 {
+            i -= 1;
+            tmp[i] = b'0' + (val % 10) as u8;
+            val /= 10;
+        }
+        if let Ok(s) = core::str::from_utf8(&tmp[i..]) {
+            self.push_str(s);
+        }
+    }
+
+    fn push_hex(&mut self, val: u64, digits: usize) {
+        let mut tmp = [0u8; 16];
+        let n = digits.clamp(1, 16);
+        for idx in 0..n {
+            let nibble = ((val >> ((n - 1 - idx) * 4)) & 0xF) as u8;
+            tmp[idx] = if nibble < 10 {
+                b'0' + nibble
+            } else {
+                b'a' + (nibble - 10)
+            };
+        }
+        if let Ok(s) = core::str::from_utf8(&tmp[..n]) {
+            self.push_str(s);
+        }
+    }
+}
+
+static DIAG_LOG: SpinLock<DiagLog> = SpinLock::new(DiagLog::new());
+
+pub(super) fn diag_str(s: &str) {
+    DIAG_LOG.lock().push_str(s);
+}
+
+pub(super) fn diag_dec(val: usize) {
+    DIAG_LOG.lock().push_dec(val);
+}
+
+pub(super) fn diag_hex(val: u64, digits: usize) {
+    DIAG_LOG.lock().push_hex(val, digits);
+}
+
+pub fn copy_diagnostics(out: &mut [u8]) -> usize {
+    let guard = DIAG_LOG.lock();
+    let count = guard.len.min(out.len());
+    out[..count].copy_from_slice(&guard.buf[..count]);
+    count
+}
 
 #[derive(Clone, Copy)]
 pub struct XhciStatus {
     pub found: usize,
     pub initialized: usize,
     pub connected_ports: usize,
+    pub scratchpad_buffers: usize,
+    pub bound_mice: usize,
+    pub bound_keyboards: usize,
+    pub poll_calls: usize,
+    pub events_seen: usize,
+    pub mouse_packets: usize,
+    pub last_trb_code: usize,
+    pub last_mouse_len: usize,
+    pub last_mouse_pkt: u64,
     pub last_error: Option<XhciError>,
+    pub command_error: Option<XhciError>,
 }
 
 #[derive(Clone, Copy)]
@@ -98,6 +204,7 @@ struct XhciController {
     cap_length: usize,
     max_slots: u8,
     max_ports: u8,
+    scratchpad_buffers: usize,
     context_size: usize,
     doorbell_offset: u32,
     runtime_offset: u32,
@@ -133,6 +240,10 @@ impl RingProducer {
             index: 0,
             cycle: 1,
         }
+    }
+
+    fn current_dequeue_phys(&self) -> u64 {
+        self.page.phys + (self.index * TRB_SIZE) as u64
     }
 
     fn enqueue(&mut self, parameter: u64, status: u32, control_flags: u32) -> u64 {
@@ -253,6 +364,26 @@ impl EventConsumer {
     }
 }
 
+fn recover_halted_ep0(doorbells: usize, rings: &mut XhciRings, slot_id: u8, ep0: &RingProducer) {
+    let slot = u32::from(slot_id) << 24;
+    let dci1 = 1u32 << 16;
+    let _ = send_command(
+        doorbells,
+        rings,
+        0,
+        0,
+        trb_type(TRB_TYPE_RESET_ENDPOINT_COMMAND) | slot | dci1,
+    );
+    let deq = ep0.current_dequeue_phys() | u64::from(ep0.cycle);
+    let _ = send_command(
+        doorbells,
+        rings,
+        deq,
+        0,
+        trb_type(TRB_TYPE_SET_TR_DEQUEUE_POINTER_COMMAND) | slot | dci1,
+    );
+}
+
 enum HidKind {
     BootMouse,
     Report(super::hid_mouse::HidPointerLayout),
@@ -299,6 +430,7 @@ impl HidEndpoint {
     }
 
     fn complete(&mut self, doorbells: usize, code: u8, residual: usize) {
+        XHCI_LAST_TRB_CODE.store(code as usize, Ordering::Relaxed);
         if let Some(received) = transfer_length(code, self.report_bytes, residual) {
             let mut packet = [0; MAX_HID_REPORT_BYTES];
             unsafe {
@@ -311,8 +443,14 @@ impl HidEndpoint {
             let packet = &packet[..received];
             match &mut self.kind {
                 HidKind::Keyboard(keyboard) => keyboard.handle_report(packet),
-                HidKind::BootMouse => super::hid_mouse::handle_boot_mouse_packet(packet),
+                HidKind::BootMouse => {
+                    XHCI_MOUSE_PACKETS.fetch_add(1, Ordering::Relaxed);
+                    record_mouse_pkt(packet);
+                    super::hid_mouse::handle_boot_mouse_packet(packet);
+                }
                 HidKind::Report(layout) if packet.len() >= 3 => {
+                    XHCI_MOUSE_PACKETS.fetch_add(1, Ordering::Relaxed);
+                    record_mouse_pkt(packet);
                     super::hid_mouse::handle_hid_pointer_packet(layout, packet);
                 }
                 HidKind::Report(_) => {}
@@ -373,9 +511,23 @@ pub fn init() {
     let mut found = 0usize;
     let mut initialized = 0usize;
     let mut connected_ports = 0usize;
+    let mut total_mice = 0usize;
+    let mut total_keyboards = 0usize;
+    let mut total_scratchpads = 0usize;
     let mut pointer_absolute: Option<bool> = None;
     let mut keyboard_bound = false;
     XHCI_LAST_ERROR.store(0, Ordering::Relaxed);
+    XHCI_COMMAND_ERROR.store(0, Ordering::Relaxed);
+    XHCI_SCRATCHPADS.store(0, Ordering::Relaxed);
+    XHCI_BOUND_MICE.store(0, Ordering::Relaxed);
+    XHCI_BOUND_KEYBOARDS.store(0, Ordering::Relaxed);
+    XHCI_EVENTS_SEEN.store(0, Ordering::Relaxed);
+    XHCI_MOUSE_PACKETS.store(0, Ordering::Relaxed);
+    XHCI_POLL_CALLS.store(0, Ordering::Relaxed);
+    XHCI_LAST_TRB_CODE.store(0, Ordering::Relaxed);
+    XHCI_LAST_MOUSE_LEN.store(0, Ordering::Relaxed);
+    XHCI_LAST_MOUSE_PKT.store(0, Ordering::Relaxed);
+    DIAG_LOG.lock().clear();
 
     pci::scan(|dev| {
         if found >= MAX_CONTROLLERS {
@@ -402,9 +554,28 @@ pub fn init() {
         write_hex(dev.device_id as u64, 4);
         serial_write("\r\n");
 
+        diag_str("ctrl ");
+        diag_hex(dev.bus as u64, 2);
+        diag_str(":");
+        diag_hex(dev.device as u64, 2);
+        diag_str(".");
+        diag_hex(dev.function as u64, 1);
+        diag_str(" ");
+        diag_hex(dev.vendor_id as u64, 4);
+        diag_str(":");
+        diag_hex(dev.device_id as u64, 4);
+
         match bring_up_controller(dev) {
             Ok(controller) => {
                 initialized += 1;
+                total_scratchpads += controller.scratchpad_buffers;
+                diag_str(" OK ports=");
+                diag_dec(controller.max_ports as usize);
+                diag_str(" sp=");
+                diag_dec(controller.scratchpad_buffers);
+                diag_str(" csz=");
+                diag_dec(controller.context_size);
+                diag_str("\n");
                 log_controller(controller);
                 connected_ports += log_ports(controller);
                 match setup_and_enumerate(controller, !keyboard_bound) {
@@ -429,6 +600,8 @@ pub fn init() {
                             guard.controllers[idx] = Some(active);
                             guard.count += 1;
                             keyboard_bound |= keyboards != 0;
+                            total_mice += pointers;
+                            total_keyboards += keyboards;
                             serial_write("[USB:xHCI] polling active hid_mice=");
                             write_dec(pointers);
                             serial_write(" hid_keyboards=");
@@ -448,6 +621,10 @@ pub fn init() {
                         let _ = vmm::unmap_mmio_region(controller.mmio_virt, XHCI_MMIO_MAP_SIZE);
                     }
                     Err(error) => {
+                        XHCI_COMMAND_ERROR.store(error.code(), Ordering::Relaxed);
+                        diag_str("  enum ERR ");
+                        diag_str(error.as_str());
+                        diag_str("\n");
                         serial_write("[USB:xHCI] command path failed: ");
                         serial_write(error.as_str());
                         serial_write("\r\n");
@@ -459,6 +636,9 @@ pub fn init() {
             }
             Err(error) => {
                 XHCI_LAST_ERROR.store(error.code(), Ordering::Relaxed);
+                diag_str(" ERR ");
+                diag_str(error.as_str());
+                diag_str("\n");
                 serial_write("[USB:xHCI] init failed: ");
                 serial_write(error.as_str());
                 serial_write("\r\n");
@@ -479,9 +659,13 @@ pub fn init() {
     XHCI_FOUND.store(found, Ordering::Relaxed);
     XHCI_INITIALIZED.store(initialized, Ordering::Relaxed);
     XHCI_CONNECTED_PORTS.store(connected_ports, Ordering::Relaxed);
+    XHCI_SCRATCHPADS.store(total_scratchpads, Ordering::Relaxed);
+    XHCI_BOUND_MICE.store(total_mice, Ordering::Relaxed);
+    XHCI_BOUND_KEYBOARDS.store(total_keyboards, Ordering::Relaxed);
 }
 
 pub fn poll() {
+    XHCI_POLL_CALLS.fetch_add(1, Ordering::Relaxed);
     let Some(mut guard) = ACTIVE_XHCI.try_lock() else {
         return;
     };
@@ -491,11 +675,12 @@ pub fn poll() {
             continue;
         };
         let mut drained = 0usize;
-        while drained < 32 {
+        while drained < 128 {
             let Some(ev) = ctrl.events.pop() else {
                 break;
             };
             drained += 1;
+            XHCI_EVENTS_SEEN.fetch_add(1, Ordering::Relaxed);
             let ev_type = (ev.control >> 10) & 0x3F;
             if ev_type == TRB_TYPE_PORT_STATUS_CHANGE_EVENT {
                 let port = (ev.parameter >> 24) as u8;
@@ -531,8 +716,26 @@ pub fn status() -> XhciStatus {
         found: XHCI_FOUND.load(Ordering::Relaxed),
         initialized: XHCI_INITIALIZED.load(Ordering::Relaxed),
         connected_ports: XHCI_CONNECTED_PORTS.load(Ordering::Relaxed),
+        scratchpad_buffers: XHCI_SCRATCHPADS.load(Ordering::Relaxed),
+        bound_mice: XHCI_BOUND_MICE.load(Ordering::Relaxed),
+        bound_keyboards: XHCI_BOUND_KEYBOARDS.load(Ordering::Relaxed),
+        poll_calls: XHCI_POLL_CALLS.load(Ordering::Relaxed),
+        events_seen: XHCI_EVENTS_SEEN.load(Ordering::Relaxed),
+        mouse_packets: XHCI_MOUSE_PACKETS.load(Ordering::Relaxed),
+        last_trb_code: XHCI_LAST_TRB_CODE.load(Ordering::Relaxed),
+        last_mouse_len: XHCI_LAST_MOUSE_LEN.load(Ordering::Relaxed),
+        last_mouse_pkt: XHCI_LAST_MOUSE_PKT.load(Ordering::Relaxed),
         last_error: XhciError::from_code(XHCI_LAST_ERROR.load(Ordering::Relaxed)),
+        command_error: XhciError::from_code(XHCI_COMMAND_ERROR.load(Ordering::Relaxed)),
     }
+}
+
+fn record_mouse_pkt(packet: &[u8]) {
+    let len = packet.len().min(8);
+    let mut raw = [0u8; 8];
+    raw[..len].copy_from_slice(&packet[..len]);
+    XHCI_LAST_MOUSE_PKT.store(u64::from_le_bytes(raw), Ordering::Relaxed);
+    XHCI_LAST_MOUSE_LEN.store(packet.len(), Ordering::Relaxed);
 }
 
 fn bring_up_controller(dev: PciDevice) -> Result<XhciController, XhciError> {
@@ -555,6 +758,8 @@ fn bring_up_controller(dev: PciDevice) -> Result<XhciController, XhciError> {
         let hccparams1 = read32(mmio_virt, CAP_HCCPARAMS1);
         let max_slots = (hcsparams1 & 0xFF) as u8;
         let max_ports = ((hcsparams1 >> 24) & 0xFF) as u8;
+        let scratchpad_buffers = ((((hcsparams2 >> 21) & 0x1F) << 5)
+            | ((hcsparams2 >> 27) & 0x1F)) as usize;
         let context_size = if (hccparams1 & (1 << 2)) != 0 { 64 } else { 32 };
         if version < 0x0090 && !hcsparams_look_valid(hcsparams1) {
             serial_write("[USB:xHCI] unsupported version raw=");
@@ -588,6 +793,7 @@ fn bring_up_controller(dev: PciDevice) -> Result<XhciController, XhciError> {
         serial_write("\r\n");
 
         let op = mmio_virt + cap_length;
+        claim_bios_ownership(mmio_virt, hccparams1);
         halt_controller(op)?;
         reset_controller(op)?;
 
@@ -602,6 +808,7 @@ fn bring_up_controller(dev: PciDevice) -> Result<XhciController, XhciError> {
             cap_length,
             max_slots,
             max_ports,
+            scratchpad_buffers,
             context_size,
             doorbell_offset,
             runtime_offset,
@@ -754,6 +961,7 @@ fn log_ports(controller: XhciController) -> usize {
     let ports = (controller.max_ports as usize).min(32);
 
     let mut connected = 0usize;
+    let mut powered_on = false;
     let mut port_index = 0usize;
     while port_index < ports {
         let portsc_offset = OP_PORTS_BASE + port_index * OP_PORT_STRIDE;
@@ -765,11 +973,19 @@ fn log_ports(controller: XhciController) -> usize {
                 portsc_offset,
                 (portsc & !PORTSC_CHANGE_BITS) | PORTSC_PORT_POWER,
             );
+            powered_on = true;
             portsc = read32(op, portsc_offset);
         }
 
         if (portsc & PORTSC_CURRENT_CONNECT_STATUS) != 0 {
             connected += 1;
+            diag_str("  port ");
+            diag_dec(port_index + 1);
+            diag_str(" spd=");
+            diag_dec(((portsc >> 10) & 0xF) as usize);
+            diag_str(" sc=");
+            diag_hex(portsc as u64, 8);
+            diag_str("\n");
             serial_write("[USB:xHCI] port ");
             write_dec(port_index + 1);
             serial_write(" connected enabled=");
@@ -786,6 +1002,39 @@ fn log_ports(controller: XhciController) -> usize {
         }
 
         port_index += 1;
+    }
+
+    if powered_on || connected == 0 {
+        spin_pause(4_000_000);
+        if connected == 0 {
+            for port_index in 0..ports {
+                let portsc_offset = OP_PORTS_BASE + port_index * OP_PORT_STRIDE;
+                let portsc = read32(op, portsc_offset);
+                if (portsc & PORTSC_CURRENT_CONNECT_STATUS) != 0 {
+                    connected += 1;
+                    diag_str("  port ");
+                    diag_dec(port_index + 1);
+                    diag_str(" settled spd=");
+                    diag_dec(((portsc >> 10) & 0xF) as usize);
+                    diag_str(" sc=");
+                    diag_hex(portsc as u64, 8);
+                    diag_str("\n");
+                    serial_write("[USB:xHCI] port ");
+                    write_dec(port_index + 1);
+                    serial_write(" settled enabled=");
+                    serial_write(if (portsc & PORTSC_PORT_ENABLED) != 0 {
+                        "yes"
+                    } else {
+                        "no"
+                    });
+                    serial_write(" speed=");
+                    write_dec(((portsc >> 10) & 0xF) as usize);
+                    serial_write(" portsc=");
+                    write_hex(portsc as u64, 8);
+                    serial_write("\r\n");
+                }
+            }
+        }
     }
 
     serial_write("[USB:xHCI] connected ports=");
@@ -805,6 +1054,7 @@ fn setup_and_enumerate(
 
     let mut rings = allocate_rings(interrupter)?;
     initialize_rings(&rings);
+    setup_scratchpads(&rings, controller.scratchpad_buffers)?;
 
     write64(op, OP_DCBAAP, rings.dcbaa.phys);
     write64(op, OP_CRCR, rings.cmd.page.phys | 1);
@@ -832,8 +1082,18 @@ fn setup_and_enumerate(
         if (portsc & PORTSC_CURRENT_CONNECT_STATUS) == 0 {
             continue;
         }
-        let Ok(speed) = reset_port(op, portsc_off) else {
-            continue;
+        let speed = match reset_port(op, portsc_off) {
+            Ok(speed) => speed,
+            Err(err) => {
+                diag_str("  port ");
+                diag_dec(port_idx + 1);
+                diag_str(" reset ERR ");
+                diag_str(err.as_str());
+                diag_str(" sc=");
+                diag_hex(read32(op, portsc_off) as u64, 8);
+                diag_str("\n");
+                continue;
+            }
         };
         if pointer_count == MAX_HID_POINTERS && (!allow_keyboard || keyboard_count != 0) {
             break;
@@ -849,10 +1109,32 @@ fn setup_and_enumerate(
         ) {
             Ok(endpoints) => endpoints,
             Err(XhciError::CommandTimeout) => return Err(XhciError::CommandTimeout),
-            _ => continue,
+            Err(err) => {
+                diag_str("  port ");
+                diag_dec(port_idx + 1);
+                diag_str(" cfg ERR ");
+                diag_str(err.as_str());
+                diag_str("\n");
+                continue;
+            }
         };
         for ep in port_endpoints.into_iter().flatten() {
             let index = pointer_count + keyboard_count;
+            diag_str("  bound p=");
+            diag_dec(port_idx + 1);
+            diag_str(" ");
+            diag_str(match ep.kind.pointer_absolute() {
+                Some(true) => "tablet",
+                Some(false) => "mouse",
+                None => "kbd",
+            });
+            diag_str(" slot=");
+            diag_dec(ep.slot_id as usize);
+            diag_str(" dci=");
+            diag_dec(ep.dci as usize);
+            diag_str(" bytes=");
+            diag_dec(ep.report_bytes);
+            diag_str("\n");
             serial_write(match ep.kind.pointer_absolute() {
                 Some(true) => "[USB:xHCI] HID tablet bound port=",
                 Some(false) => "[USB:xHCI] HID mouse bound port=",
@@ -907,6 +1189,7 @@ fn reset_port(op: usize, portsc_off: usize) -> Result<u8, XhciError> {
         portsc_off,
         (post & PORTSC_PORT_POWER) | PORTSC_CHANGE_BITS,
     );
+    spin_pause(500_000);
     let speed = ((post >> 10) & 0xF) as u8;
     if speed == 0 {
         return Err(XhciError::CommandFailed);
@@ -967,6 +1250,20 @@ fn initialize_rings(rings: &XhciRings) {
     write32(rings.erst.virt, 12, 0);
 }
 
+fn setup_scratchpads(rings: &XhciRings, count: usize) -> Result<(), XhciError> {
+    if count == 0 {
+        return Ok(());
+    }
+    let bounded = count.min(PAGE_SIZE / 8);
+    let array = alloc_dma_page()?;
+    for idx in 0..bounded {
+        let buf = alloc_dma_page()?;
+        write64(array.virt, idx * 8, buf.phys);
+    }
+    write64(rings.dcbaa.virt, 0, array.phys);
+    Ok(())
+}
+
 fn alloc_dma_page() -> Result<DmaPage, XhciError> {
     let pmm = get_pmm().ok_or(XhciError::DmaAlloc)?;
     let PhysicalAddress(phys) = pmm.alloc_frame().ok_or(XhciError::DmaAlloc)?;
@@ -1003,6 +1300,42 @@ fn trb_type(trb_type: u32) -> u32 {
 
 fn ring_doorbell(doorbells: usize, target: usize, value: u32) {
     write32(doorbells, target * 4, value);
+}
+
+fn spin_pause(spins: usize) {
+    for _ in 0..spins {
+        unsafe {
+            core::arch::asm!("pause", options(nomem, nostack, preserves_flags));
+        }
+    }
+}
+
+fn claim_bios_ownership(mmio_virt: usize, hccparams1: u32) {
+    let mut offset = ((hccparams1 >> 16) as usize) * 4;
+    for _ in 0..64 {
+        if offset == 0 || offset + 8 > XHCI_MMIO_MAP_SIZE {
+            break;
+        }
+        let cap = read32(mmio_virt, offset);
+        if (cap & 0xFF) == 1 {
+            if (cap & (1 << 16)) != 0 {
+                write32(mmio_virt, offset, cap | (1 << 24));
+                let _ = wait_until(
+                    || (read32(mmio_virt, offset) & (1 << 16)) == 0,
+                    XhciError::HaltTimeout,
+                );
+                serial_write("[USB:xHCI] BIOS handoff complete\r\n");
+            }
+            // Clear SMI enables and RW1C status flags in USBLEGCTLSTS.
+            write32(mmio_virt, offset + 4, 0xE000_0000);
+            break;
+        }
+        let next = ((cap >> 8) & 0xFF) as usize * 4;
+        if next == 0 {
+            break;
+        }
+        offset = offset.saturating_add(next);
+    }
 }
 
 fn wait_until<F: Fn() -> bool>(condition: F, timeout_error: XhciError) -> Result<(), XhciError> {

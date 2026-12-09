@@ -1,5 +1,5 @@
 {
-  "description": "GUI supervisor launches the sealed boot service test. The isolated E1000 peer validates actual Ethernet ARP, ICMP, UDP DNS, TCP DNS and interleaved passive TCP streams twice across a native service exit and restart.",
+  "description": "GUI supervisor launches the sealed boot service test. The isolated peer validates Ethernet ARP, ICMP, UDP DNS, TCP DNS and interleaved passive TCP streams twice across a native service exit and restart.",
   "run": {
     "config": "limine_test_gui.conf",
     "initrd_overlay": "tests/fixtures/net-live",

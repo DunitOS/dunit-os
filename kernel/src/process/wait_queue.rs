@@ -37,7 +37,7 @@ impl WaitKey {
 pub(super) struct WaitEntry {
     pub(super) entity: ProcessId,
     pub(super) key: WaitKey,
-    pub(super) deadline: Option<u64>,
+    pub(super) deadline_ns: Option<u64>,
 }
 
 struct Registration {
@@ -54,7 +54,7 @@ pub(super) struct WaitQueue {
     notifications: u64,
     /// Lower bound on the next deadline. Removals can leave it stale until
     /// the first tick reaching it, when it is refreshed from live entries.
-    next_deadline: Option<u64>,
+    next_deadline_ns: Option<u64>,
 }
 
 impl WaitQueue {
@@ -63,7 +63,7 @@ impl WaitQueue {
             entries: Vec::new(),
             next_generation: 0,
             notifications: 0,
-            next_deadline: None,
+            next_deadline_ns: None,
         }
     }
 
@@ -75,8 +75,8 @@ impl WaitQueue {
     }
 
     pub(super) fn push(&mut self, entry: WaitEntry) -> u64 {
-        if let Some(deadline) = entry.deadline {
-            self.next_deadline = Some(self.next_deadline.map_or(deadline, |old| old.min(deadline)));
+        if let Some(deadline) = entry.deadline_ns {
+            self.next_deadline_ns = Some(self.next_deadline_ns.map_or(deadline, |old| old.min(deadline)));
         }
         let generation = self.next_generation;
         // Never reuse a generation: a callback may remove and re-register a PID.
@@ -119,12 +119,12 @@ pub(super) fn wake_matching(
 
 pub(super) fn wake_due(
     queue: &SpinLock<WaitQueue>,
-    now: u64,
+    now_ns: u64,
     wake: impl FnMut(WaitEntry, u64),
 ) -> usize {
     let cutoff = {
         let guard = queue.lock();
-        if guard.next_deadline.is_none_or(|deadline| deadline > now) {
+        if guard.next_deadline_ns.is_none_or(|deadline| deadline > now_ns) {
             return 0;
         }
         guard.next_generation
@@ -132,10 +132,10 @@ pub(super) fn wake_due(
     // Timed admission checks its own absolute deadline under the registration
     // lock. A clock tick does not change unrelated producer checkpoints.
     let woken = wake_before(queue, cutoff, |entry| {
-        entry.deadline.is_some_and(|deadline| deadline <= now)
+        entry.deadline_ns.is_some_and(|deadline| deadline <= now_ns)
     }, 0, wake);
     let mut guard = queue.lock();
-    guard.next_deadline = guard.entries.iter().filter_map(|entry| entry.entry.deadline).min();
+    guard.next_deadline_ns = guard.entries.iter().filter_map(|entry| entry.entry.deadline_ns).min();
     woken
 }
 

@@ -92,6 +92,7 @@ pub struct Profiler {
     enabled: bool,
     sequence: u64,
     sample: Sample,
+    input_work_ns: u64,
 }
 impl Profiler {
     pub fn new(enabled: bool) -> Self {
@@ -99,12 +100,14 @@ impl Profiler {
             enabled,
             sequence: 0,
             sample: Sample::default(),
+            input_work_ns: 0,
         }
     }
     pub fn configure(&mut self, enabled: bool) {
         if enabled != self.enabled {
             self.enabled = enabled;
             self.sample = Sample::default();
+            self.input_work_ns = 0;
         }
     }
     fn record(&mut self, stage: Stage, start: Option<u64>, end: Option<u64>) -> u64 {
@@ -215,11 +218,22 @@ impl Profiler {
         let present = self.sample.elapsed[Stage::Present as usize].saturating_sub(mark.1);
         self.sample.elapsed[Stage::Compose as usize] -= total.min(present);
     }
+    pub fn finish_input_work(&mut self, start: u64) {
+        if self.enabled {
+            if let Some(elapsed) = self.stamp().and_then(|end| end.checked_sub(start)) {
+                self.input_work_ns = elapsed;
+            } else {
+                self.sample.clock_failures += 1;
+            }
+        }
+    }
     pub fn finish_work(&mut self, start: u64, interval_ms: u32) {
         if self.enabled {
+            // Charge the early input pass to this frame while excluding its wait.
+            let start = start.checked_sub(core::mem::take(&mut self.input_work_ns));
             let end = self.stamp();
-            self.record(Stage::Work, Some(start), end);
-            self.sample.cadence.frame(end.and_then(|ns| ns.checked_sub(start)),
+            self.record(Stage::Work, start, end);
+            self.sample.cadence.frame(start.zip(end).and_then(|(start, ns)| ns.checked_sub(start)),
                                       u64::from(interval_ms) * NS_PER_MS);
         }
     }

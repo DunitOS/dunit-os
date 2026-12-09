@@ -36,6 +36,9 @@ DEFAULT_READY_MARKER = "[TERM-007] Starting main loop"
 # Default LIMINE_CONFIG for --build. A markers manifest may override it.
 DEFAULT_CONFIG = "limine_test_terminal.conf"
 
+NET_NIC_MODELS = ("e1000", "e1000-82544gc", "e1000-82545em", "e1000e",
+                  "rtl8139", "virtio-net-pci")
+
 # ---------------------------------------------------------------------------
 # ASCII -> QEMU qcode mapping for send-key. Values are (qcode, needs_shift).
 # ---------------------------------------------------------------------------
@@ -619,6 +622,22 @@ def build_qemu_command(image: Path, is_disk: bool, accel: str, mem: str,
     return cmd
 
 
+def network_peer_arguments(model: str, endpoints: tuple[str, ...]) -> list[str]:
+    arguments = ["-nic", "none"]
+    for index, endpoint in enumerate(endpoints):
+        suffix = str(index) if len(endpoints) > 1 else ""
+        network_id = f"dunit-test{suffix}"
+        device = model
+        if suffix:
+            device += f",id=dunit-nic{suffix}"
+        device += f",netdev={network_id},mac=52:54:00:12:34:{0x56 + index:02x}"
+        if model == "virtio-net-pci":
+            device += ",disable-modern=on,disable-legacy=off"
+        arguments += ["-netdev", f"socket,id={network_id},connect={endpoint}",
+                      "-device", device]
+    return arguments
+
+
 def run(args: argparse.Namespace) -> RunResult:
     workdir = Path(args.workdir) if args.workdir else REPO_ROOT / "build"
     workdir.mkdir(parents=True, exist_ok=True)
@@ -664,6 +683,20 @@ def run(args: argparse.Namespace) -> RunResult:
         raise ValueError("choose one network test peer")
     if peers and (args.interactive or args.variant or args.disk or args.build_disk):
         raise ValueError("network peers require an automated developer ISO run")
+    nic_model = getattr(args, "net_nic_model", None)
+    if nic_model is not None and not peers:
+        raise ValueError("--net-nic-model requires an isolated network test peer")
+    nic_model = nic_model or "e1000"
+    if net_test and nic_model != "e1000":
+        raise ValueError("--net-test requires the 82540EM (e1000) NIC")
+    extra_args = list(args.qemu_arg or [])
+    if peers and (
+        any(arg.startswith("-") and arg.partition("=")[0].lstrip("-") in ("nic", "netdev", "net")
+            for arg in extra_args)
+        or any(flag in ("-device", "--device") and device.split(",", 1)[0] in NET_NIC_MODELS
+               for flag, device in zip(extra_args, extra_args[1:]))
+    ):
+        raise ValueError("network peer owns its reference NIC and backend")
     if args.ready_marker == DEFAULT_READY_MARKER and run_defaults.get("ready_marker"):
         args.ready_marker = str(run_defaults["ready_marker"])
     if args.initrd_overlay is None and run_defaults.get("initrd_overlay"):
@@ -699,7 +732,6 @@ def run(args: argparse.Namespace) -> RunResult:
             pass
 
     display = args.display if getattr(args, "interactive", False) else "none"
-    extra_args = list(args.qemu_arg or [])
     cpus = getattr(args, "cpus", None)
     if cpus is not None:
         if not 1 <= cpus <= 256:
@@ -742,21 +774,11 @@ def run(args: argparse.Namespace) -> RunResult:
     qmp_transport = getattr(args, "qmp_transport", "unix")
     peer = None
     if peers:
-        if any(arg in ("-nic", "-netdev", "-net") or
-               arg.startswith(("-nic=", "-netdev=", "-net=")) or
-               arg.startswith("e1000,") for arg in extra_args):
-            raise ValueError("network peer owns its reference NIC and backend")
         if net_ipv6:
             from net_ipv6_transport import NetIpv6Peer
             peer = NetIpv6Peer(workdir)
             peer.start()
-            extra_args += [
-                "-nic", "none",
-                "-netdev", f"socket,id=dunit-test0,connect={peer.endpoint0}",
-                "-device", "e1000,id=dunit-nic0,netdev=dunit-test0,mac=52:54:00:12:34:56",
-                "-netdev", f"socket,id=dunit-test1,connect={peer.endpoint1}",
-                "-device", "e1000,id=dunit-nic1,netdev=dunit-test1,mac=52:54:00:12:34:57",
-            ]
+            extra_args += network_peer_arguments(nic_model, (peer.endpoint0, peer.endpoint1))
         else:
             if net_acceptance:
                 from net_acceptance_transport import NetAcceptancePeer
@@ -799,9 +821,7 @@ def run(args: argparse.Namespace) -> RunResult:
                 from net_test_transport import NetPeer
                 peer = NetPeer(workdir)
             peer.start()
-            extra_args += ["-nic", "none", "-netdev",
-                           f"socket,id=dunit-test,connect={peer.endpoint}",
-                           "-device", "e1000,netdev=dunit-test,mac=52:54:00:12:34:56"]
+            extra_args += network_peer_arguments(nic_model, (peer.endpoint,))
     qemu_cmd = build_qemu_command(image, is_disk, args.accel, args.mem, qmp_sock,
                                   serial_log, extra_args, display, qmp_transport,
                                   getattr(args, "vga", "std"))
@@ -814,7 +834,7 @@ def run(args: argparse.Namespace) -> RunResult:
         if metadata_path:
             from performance_metadata import collect
 
-            metadata = collect(REPO_ROOT, image, qemu_cmd, args.image_profile)
+            metadata = collect(REPO_ROOT, image, qemu_cmd, args.variant or args.image_profile)
         with (workdir / "qemu-stderr.log").open("wb") as qemu_stderr:
             launch_started = time.monotonic()
             proc = subprocess.Popen(
@@ -1118,6 +1138,8 @@ def main() -> int:
                         help="sample Linux vCPU runtime before the first terminal command (requires --pin-vcpus)")
     parser.add_argument("--net-test", action="store_true",
                         help="attach the local bounded Ethernet test peer and reference E1000")
+    parser.add_argument("--net-nic-model", choices=NET_NIC_MODELS,
+                        help="NIC paired with an isolated network test peer (default: e1000)")
     parser.add_argument("--net-live", action="store_true",
                         help="attach the isolated userspace ARP/ICMP/UDP/DNS peer and reference E1000")
     parser.add_argument("--net-dhcp", action="store_true",
@@ -1166,7 +1188,7 @@ def main() -> int:
         "--image-profile",
         choices=PROFILES,
         default="full",
-        help="composition for a developer --build ISO; independent of its boot config",
+        help="composition for a developer --build or the known profile of an existing --iso",
     )
     parser.add_argument("--scratch-disk", type=int, metavar="SIZE_MB",
                         help="attach a blank raw AHCI scratch disk of SIZE_MB MiB before "
@@ -1209,8 +1231,8 @@ def main() -> int:
         not args.pin_vcpus or not 0 < args.idle_vcpu_seconds <= 60
     ):
         parser.error("--idle-vcpu-seconds requires --pin-vcpus and a time in (0, 60]")
-    if args.image_profile!="full" and (not args.build or args.variant):
-        parser.error("--image-profile requires a developer --build (without --variant)")
+    if args.image_profile != "full" and (not (args.build or args.iso) or args.variant):
+        parser.error("--image-profile requires a developer --build or an explicit --iso")
     if args.initrd_overlay and (not args.build or args.variant):
         parser.error("--initrd-overlay requires --build without a release --variant")
     if args.variant and not args.build:

@@ -49,9 +49,12 @@ execution, qualification receipts and the published hardware support scope.
 - [ ] For the wired network tier, reserve an isolated Ethernet link and a peer
   supplying deterministic DHCP, DNS, TCP and HTTPS endpoints. Identify an
   Intel 82540EM (`8086:100e`) interface and check that the board exposes legacy
-  PIC IRQ 10 or 11 for it. Other E1000 PCI IDs may appear in discovery. Packet
-  queue binding is restricted to `8086:100e`.
+  PIC IRQ 10 or 11 for its reference interrupt run. Record the actual supported
+  controller and its INTx or polling mode for each additional board.
   [NIC discovery](kernel/src/drivers/net.rs), [packet binding](kernel/src/drivers/net/packet.rs)
+- [ ] Record separate laptop configurations across the MSI Modern 15 line.
+  Capture PCI, ACPI, HDA codec and namespace identifiers for each Intel or
+  AMD revision under test. [Modern 15 qualification](docs/architecture/bare-metal-msi-modern-15.md)
 
 **Exit.** A second operator can reproduce the inventory, start capture before
 power-on, identify the test disk, select a known-good external recovery image
@@ -70,7 +73,9 @@ Save the JSON with the BM0 inventory. It reports Linux-visible EFI, CPU and
 clock state, COM1 and PS/2 candidates, boot keyboard and mouse interfaces on
 xHCI, PCI controllers and attached AHCI disk geometry. `null` and empty lists
 indicate unavailable or unobserved facts. Confirm the firmware mode and
-framebuffer when booting Dunit. For the `8086:100e`
+framebuffer when booting Dunit. The laptop inventory also records NVMe
+namespaces, VMD, I²C-HID bindings, audio codecs and wireless candidates.
+For the `8086:100e`
 adapter, Linux IRQ and MSI data describe the current Linux assignment. Dunit's
 PIC route still needs a physical check at IRQ 10 or 11.
 
@@ -194,6 +199,10 @@ teardown returns the resources within the workload's declared bounds.
   installed system volume supplies root, `init`, services and applications
   with live media removed and without those payloads in the boot initrd.
   [M5 acceptance](DUNIT_OS_TECHNICAL_ROADMAP.md#m5--installed-root-provisioning-and-recoverable-storage)
+- [ ] Qualify a directly enumerated NVMe namespace on a named laptop.
+  Confirm logical sector geometry and readback on disposable media. For a
+  512-byte namespace, repeat the DunitFS `/persist` check across two boots.
+  [NVMe driver](kernel/src/drivers/nvme.rs) · [QEMU block checks](tools/test_nvme.py)
 
 **Exit.** Installation boots from the test disk, persistence hashes survive
 both restarts, and the recovery matrix records the correct verdict and write
@@ -225,6 +234,11 @@ for the operator checks below.
   endpoint IDs. The current path accepts one USB boot keyboard system-wide.
   Hubs, hotplug and USB mass storage require their own acceptance.
   [xHCI driver](kernel/src/drivers/usb/xhci.rs) · [QEMU keyboard assertions](tools/usb_keyboard_markers.json)
+- [ ] Qualify the built-in I²C-HID touchpad on a ThinkPad X390 in UEFI Minimal
+  and DWM. Record the ACPI and PCI binding, HID report mode and input counters.
+  Verify pointer movement, button press and release, and two-finger scrolling.
+  Repeat with a directly connected xHCI mouse present at boot and exercise
+  each pointer in turn. [X390 input procedure](docs/architecture/bare-metal-io.md#i2c-hid-touchpad-on-thinkpad-x390)
 
 **Exit.** A user completes the interactive scene at the confirmed firmware mode
 and resolution. Support claims identify the exact input devices and backend.
@@ -236,9 +250,9 @@ physical implementation is qualified.
 Use the [wired test matrix](docs/architecture/bare-metal-io.md#bm5-wired-interface-and-application-io)
 to record the release and diagnostic image rows.
 
-- [ ] With the matched 82540EM and selected PIC route, exercise production
+- [ ] With the matched 82540EM, exercise production
   `netd` on the isolated link. Verify link state, correct peer MAC/IP,
-  bidirectional frame traffic including IRQ and ring progress, DHCPv4 acquisition,
+  bidirectional frame traffic and ring progress in the reported queue mode, DHCPv4 acquisition,
   DNS and checksum-verified TCP payloads. Verify the boot-catalog NIC index and
   record the exact client grant and image overlay used for application I/O.
   Use a separate fixture row for tests requiring diagnostic clients or policy
@@ -250,10 +264,38 @@ to record the release and diagnostic image rows.
   uncertain, verify quarantine and visible failure before rediscovery. Retain
   peer captures, guest counters and full serial output.
   [Packet queue](docs/network/native-packet-queue.md), [acceptance assertions](tools/net_acceptance_markers.json)
+- [ ] Qualify the 82544GC, 82545EM, 82574L and RTL8139 paths on named devices.
+  Record PCI and subsystem IDs, MAC/link state, interrupt routing or polling
+  and the result of a cold boot and a supervised service restart.
+  Apply the same physical checks to the RTL8168H XID `541` on the MSI A520M-A PRO.
+  [Controller matrix](docs/network/native-packet-queue.md#ethernet-controllers)
+- [ ] Extend the wired matrix with additional RTL8168 revisions, RTL8125,
+  Intel I21x/I22x and named USB Ethernet adapters. Record the exact chip
+  and revision before declaring compatibility.
 
 **Exit.** Production application I/O and the declared recovery cases succeed
 on the pinned adapter and route. A matching PCI ID and valid MAC establish
-discovery only. Boards without the required route can qualify for offline use.
+discovery. Qualify polling where a validated driver offers it.
+
+## Wireless qualification
+
+- [ ] Pin a ThinkPad X390 and MSI Modern 15 by exact WLAN PCI/subsystem IDs
+  and UEFI version. Start with the X390 AX200 and MSI AX201 variants to qualify
+  the Intel Gen2 transport. Record the corresponding row for an AC 9560 or
+  MediaTek variant separately.
+- [ ] On AX200 and AX201 Qu/QuZ record `[WIFI] Gen2 ALIVE api=77`,
+  `[WIFI] Gen2 NVM version=...` and `[WIFI] Gen2 stop: DMA retired` from the
+  diagnostic image based on the Minimal profile.
+  [Firmware probe](docs/network/wifi-station.md#intel-gen2-firmware-probe)
+- [ ] Boot the passive scan diagnostic on the same adapters. Record the
+  regulatory profile, channel list and `[WIFI] Gen2 BSS` observation for
+  the known 2.4 GHz lab AP. Check the BSSID and channel against the AP.
+  [Passive scan](docs/network/wifi-station.md#passive-scan)
+- [ ] On each device record firmware authentication and ALIVE, RF kill,
+  the observed SSID and BSSID, successful association and verified WPA2
+  exchange, DHCP and bidirectional application traffic. Disconnect the
+  isolated AP, reconnect and verify new link and IP state through the
+  native management command. [Wireless matrix](docs/network/wifi-station.md)
 
 ## BM6 — soak and performance
 

@@ -23,10 +23,16 @@ def main(fixture=None):
     parser.add_argument("--cpus", type=int, default=1)
     parser.add_argument("--cmd-timeout", type=int, default=180)
     parser.add_argument("--timeout", type=int, default=360)
-    parser.add_argument("--reuse-image", action="store_true")
+    image = parser.add_mutually_exclusive_group()
+    image.add_argument("--reuse-image", action="store_true")
+    image.add_argument("--iso", type=Path, help="use an existing image containing this fixture")
+    parser.add_argument("--pin-vcpus", help="comma-separated host CPU IDs in guest order")
     parser.add_argument("--qemu-arg", action="append", default=[])
     parser.add_argument("--qmp-transport", choices=("unix", "stdio"), default="unix")
     args = parser.parse_args()
+    if args.pin_vcpus and args.run_dir is None:
+        parser.error("--pin-vcpus requires --run-dir")
+    reuse_image = args.reuse_image or args.iso is not None
     fixture = fixture or args.fixture
     source_name = "sdk_window_resize" if fixture == "resize" else f"sdk_{fixture}"
     app_id = f'sdk_{fixture}_fixture'
@@ -67,9 +73,15 @@ def main(fixture=None):
         str(args.cmd_timeout),
         "--cpus",
         str(args.cpus),
+        "--image-profile",
+        image_profile,
         "--qmp-transport",
         args.qmp_transport,
     ]
+    if reuse_image:
+        command += ["--iso", str(args.iso.resolve() if args.iso else ROOT / "build/microkernel.iso")]
+    if args.pin_vcpus:
+        command += ["--pin-vcpus", args.pin_vcpus]
     for argument in args.qemu_arg:
         command.append(f"--qemu-arg={argument}")
     if args.run_dir:
@@ -90,7 +102,7 @@ def main(fixture=None):
             markers = Path(folder) / "markers.json"
             markers.write_text(json.dumps(contract, indent=2) + "\n")
             command[command.index("--markers-file") + 1] = str(markers)
-        if not args.reuse_image:
+        if not reuse_image:
             folder = Path(folder)
             overlay = folder / 'overlay'
             def install_fixture(source, identity, name, kind='gui'):
@@ -169,7 +181,25 @@ def main(fixture=None):
                 command[command.index('--timeout')+1]='1800'
                 command[command.index('--cmd-timeout')+1]='1500'
             elif fixture not in ('threads', 'transfer_blob'):
-                shutil.copyfile(ROOT / f'tools/fixtures/{source_name}.toml', overlay / config_name)
+                config = ROOT / f'tools/fixtures/{source_name}.toml'
+                shutil.copyfile(config, overlay / config_name)
+                if fixture == "scheduler_latency":
+                    document = config.read_text()
+                    enabled = "[diagnostics]\nperformance = true"
+                    if document.count(enabled) != 1:
+                        raise ValueError("scheduler latency fixture must enable diagnostics")
+                    disabled = "[diagnostics]\nperformance = false"
+                    (overlay / "sdk-scheduler-latency-unprofiled.toml").write_text(document.replace(enabled, disabled))
+                    if contract["run"].get("scheduler_latency_peer"):
+                        peer = "sdk_scheduler_latency_peer"
+                        install_fixture(peer, peer, "Scheduler latency peer")
+                        startup = f'entries = ["{app_id}"]'
+                        if document.count(startup) != 1:
+                            raise ValueError("scheduler latency fixture must start the primary client")
+                        pair = document.replace(startup, f'entries = ["{peer}", "{app_id}"]')
+                        pair += f'\n[rules.peer]\napp = "{peer}"\nx = 800\ny = 100\nwidth = 320\nheight = 200\nfloating = true\n'
+                        (overlay / "sdk-scheduler-latency-pair.toml").write_text(pair)
+                        (overlay / "sdk-scheduler-latency-pair-unprofiled.toml").write_text(pair.replace(enabled, disabled))
             if fixture in ('theme', 'effects', 'backdrop', 'motion'):
                 profile = (ROOT / 'assets/dwm/sdk/dark.dss').read_text()
                 if fixture == 'motion':
@@ -184,8 +214,8 @@ def main(fixture=None):
                 '-Z', 'build-std=core,alloc,compiler_builtins', '-Z', 'build-std-features=compiler-builtins-mem',
                 '-Z', 'json-target-spec'], cwd=ROOT / 'kernel', check=True)
             command += ['--build', '--initrd-overlay', str(overlay)]
-            command+=['--image-profile',image_profile,'--config',boot_config]
-        if args.reuse_image and fixture=='matrix':
+            command += ['--config', boot_config]
+        if reuse_image and fixture=='matrix':
             from dnd_matrix import prepare
             overlay=Path(folder)/'overlay';overlay.mkdir()
             markers=prepare(overlay)

@@ -17,6 +17,7 @@ use crate::drivers::pci::{self, PciDevice};
 pub const RATE: usize = 48_000;
 pub const CHANNELS: usize = 2;
 pub(crate) const MAX_SAMPLES: usize = RATE * CHANNELS * 2;
+const AMD_VENDOR_ID: u16 = 0x1022;
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 static OFFLINE: AtomicBool = AtomicBool::new(false);
@@ -65,7 +66,19 @@ impl Drop for Claim {
 }
 
 fn is_hda(device: PciDevice) -> bool {
-    device.class_code == 0x04 && device.subclass == 0x03
+    device.class_code == 0x04
+        && (device.subclass == 0x03
+            // Tiger Lake-LP, Alder Lake-P and Raptor Lake-P expose the
+            // legacy HDA register set even with the multimedia audio class.
+            || (device.subclass == 0x01
+                && device.prog_if == 0
+                && device.vendor_id == 0x8086
+                && matches!(device.device_id, 0xa0c8 | 0x51c8 | 0x51ca)))
+}
+
+fn is_platform_controller(device: PciDevice) -> bool {
+    // AMD's integrated analog HDA controller can be behind a PCI bridge.
+    device.bus == 0 || (device.vendor_id == AMD_VENDOR_ID && device.device_id == 0x15e3)
 }
 
 pub fn controller_count() -> usize {
@@ -94,7 +107,7 @@ fn select<T>(mut open: impl FnMut(PciDevice) -> Result<T, Error>) -> Result<T, E
             .devices
             .into_iter()
             .flatten()
-            .filter(|dev| is_hda(*dev) && ((dev.bus == 0) == platform))
+            .filter(|dev| is_hda(*dev) && is_platform_controller(*dev) == platform)
         {
             let result = open(device);
             if OFFLINE.load(Ordering::Relaxed) {

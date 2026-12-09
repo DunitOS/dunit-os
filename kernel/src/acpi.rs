@@ -45,3 +45,7 @@ pub(crate) fn hpet_address() -> Option<u64> {
 pub(crate) fn reset_register() -> Option<ResetRegister> {
     tables::reset_register(rsdp_physical()?, firmware_bytes)
 }
+
+pub(crate) fn aml_tables() -> Option<Vec<Vec<u8>>> {
+    tables::aml_tables(rsdp_physical()?, firmware_bytes)
+}

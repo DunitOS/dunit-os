@@ -13,10 +13,14 @@ SOURCE = r'''
 extern crate alloc;
 #[allow(dead_code)] #[path=@SYNC@] mod actual_sync;
 mod sync {
-    pub type IrqSafeSpinLockGuard<'a,T> = crate::actual_sync::SpinLockGuard<'a,T>;
-    pub use crate::actual_sync::SpinLock as IrqSafeSpinLock;
-    pub struct InterruptGuard;
-    impl InterruptGuard { pub fn new() -> Self { Self } }
+    pub use crate::actual_sync::{SpinLock, SpinLockGuard};
+}
+mod clock {
+    pub const NOW_NS: u64 = 5_000_000;
+
+    pub fn monotonic_ns() -> u64 {
+        NOW_NS
+    }
 }
 mod memory { pub mod vmm {
     use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
@@ -56,21 +60,79 @@ mod hal {
 #[allow(dead_code)] mod process {
     use alloc::sync::Arc;
     use crate::memory::vmm::{AddressSpace,FLAGS,WORD};
-    use crate::sync::{InterruptGuard,IrqSafeSpinLock};
+    use crate::sync::{SpinLock, SpinLockGuard};
     use core::sync::atomic::Ordering;
     use std::sync::OnceLock;
     #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct ProcessId(pub u64);
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)] enum ProcessState { Running,Blocked }
-    #[derive(Debug,PartialEq,Eq)] enum ProcessError { NoCurrentProcess,NoSuchProcess,ProcessNotPrepared,InvalidMemoryRange,NotRunnable,InvalidUserContext }
-    struct Process { state:ProcessState,is_kernel:bool,context:u64,clear_child_tid:u64 }
-    pub struct ProcessRecord {pid:ProcessId,state:ProcessState,wait_generation:Option<u64>,process:Option<Arc<IrqSafeSpinLock<Process>>>}
-    // This fixture exercises access/futex scopes, not dispatch/teardown.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum ProcessState {
+        Running,
+        Ready,
+        Blocked,
+    }
+    #[derive(Debug, PartialEq, Eq)]
+    enum ProcessError {
+        NoCurrentProcess,
+        NoSuchProcess,
+        ProcessNotPrepared,
+        InvalidMemoryRange,
+        NotRunnable,
+        InvalidUserContext,
+        Interrupted,
+    }
+    struct Process {
+        state: ProcessState,
+        is_kernel: bool,
+        context: u64,
+        clear_child_tid: u64,
+        signal_state: signal::State,
+    }
+    pub struct ProcessRecord {
+        pid: ProcessId,
+        state: ProcessState,
+        wait_generation: Option<u64>,
+        process: Option<registry::Task>,
+        execution: Execution,
+    }
+    struct Execution;
+    impl Execution {
+        fn pending_cancel(&self) -> Option<i32> {
+            None
+        }
+    }
     mod execution { pub fn group_entered(_: &[super::ProcessRecord],_:super::ProcessId)->bool { false } }
+    mod signal {
+        pub enum BlockedWaitKind {
+            Futex,
+        }
+        #[derive(Default)]
+        pub struct State {
+            pub interrupted_wait: Option<BlockedWaitKind>,
+        }
+        pub(super) fn has_deliverable_locked(_: &super::Process) -> bool {
+            false
+        }
+    }
+    struct ProcessExit;
+    mod finalization {
+        use super::{ProcessError, ProcessExit, ProcessRecord};
+
+        pub(super) fn publish_record(
+            _exit: ProcessExit,
+            _before_unlock: impl FnOnce(),
+        ) -> Result<Option<ProcessRecord>, ProcessError> {
+            panic!("thread exit publication outside futex fixture")
+        }
+
+        pub(super) fn notify_exit(_: Option<ProcessRecord>) {
+            panic!("thread exit notification outside futex fixture")
+        }
+    }
     #[path=@REGISTRY@] mod registry;
-    static SPACE:OnceLock<Arc<IrqSafeSpinLock<AddressSpace>>>=OnceLock::new();
+    static SPACE:OnceLock<Arc<SpinLock<AddressSpace>>>=OnceLock::new();
     #[path=@WAIT@] mod wait_queue;
     use wait_queue::{wake_matching,WaitQueue,WaitKey,WaitEntry};
-    static WAIT_QUEUE:IrqSafeSpinLock<WaitQueue>=IrqSafeSpinLock::new(WaitQueue::new());
+    static WAIT_QUEUE:SpinLock<WaitQueue>=SpinLock::new(WaitQueue::new());
     #[path=@WORD@] pub mod user_word;
     #[path=@FUTEX@] mod futex;
     pub fn assert_queue_unlocked() { assert!(WAIT_QUEUE.try_lock().is_some(),"queue -> task/mapping edge"); }
@@ -80,10 +142,10 @@ mod hal {
     fn current_entity_id()->Option<ProcessId> { assert_queue_unlocked();Some(ProcessId(1)) }
     fn current_pid()->Option<ProcessId> { assert_queue_unlocked();Some(ProcessId(1)) }
     fn owner_of(pid:ProcessId)->Option<ProcessId> { assert_queue_unlocked();Some(pid) }
-    fn process_address_space(_:ProcessId)->Result<Arc<IrqSafeSpinLock<AddressSpace>>,ProcessError> {
+    fn process_address_space(_: ProcessId) -> Result<Arc<SpinLock<AddressSpace>>, ProcessError> {
         assert_queue_unlocked();Ok(SPACE.get().unwrap().clone())
     }
-    fn process_table()->crate::sync::IrqSafeSpinLockGuard<'static,Vec<ProcessRecord>> {
+    fn process_table() -> SpinLockGuard<'static, Vec<ProcessRecord>> {
         assert_queue_unlocked();registry::table()
     }
     fn process_record_index(_: &[ProcessRecord],pid:ProcessId)->Option<usize> { assert_queue_unlocked();(pid.0==1).then_some(0) }
@@ -96,9 +158,20 @@ mod hal {
     fn wake_entry(_:WaitEntry,_:u64) { assert_queue_unlocked();assert!(SPACE.get().unwrap().try_lock().is_some()); }
     pub fn run() {
         use futex::{futex_wait,futex_wake,FutexWaitOutcome::*};
-        SPACE.set(Arc::new(IrqSafeSpinLock::new(AddressSpace))).ok().unwrap();
-        process_table().push(ProcessRecord {pid:ProcessId(1),state:ProcessState::Running,wait_generation:None,process:Some(Arc::new(IrqSafeSpinLock::new(Process {
-            state:ProcessState::Running,is_kernel:false,context:0,clear_child_tid:0 })))});
+        SPACE.set(Arc::new(SpinLock::new(AddressSpace))).ok().unwrap();
+        process_table().push(ProcessRecord {
+            pid: ProcessId(1),
+            state: ProcessState::Running,
+            wait_generation: None,
+            process: Some(Arc::new(SpinLock::new(Process {
+                state: ProcessState::Running,
+                is_kernel: false,
+                context: 0,
+                clear_child_tid: 0,
+                signal_state: signal::State::default(),
+            }))),
+            execution: Execution,
+        });
         for flags in [0,1,2,4,5,6] {
             FLAGS.store(flags,Ordering::SeqCst);
             assert_eq!(futex_wait(4092,7,None).err(),Some(ProcessError::InvalidMemoryRange));
@@ -109,7 +182,18 @@ mod hal {
         for addr in [0,4093,8192] {
             assert_eq!(futex_wait(addr,7,None).err(),Some(ProcessError::InvalidMemoryRange));
         }
-        assert!(matches!(futex_wait(4092,7,Some(10)),Ok(Parked)));
+        assert!(matches!(futex_wait(4092, 7, Some(crate::clock::NOW_NS)), Ok(Parked)));
+        registry::with_record(ProcessId(1), |process, record| {
+            assert_eq!(process.state, ProcessState::Ready);
+            assert_eq!(record.state, ProcessState::Ready);
+            assert_eq!(record.wait_generation, None);
+            assert!(process.signal_state.interrupted_wait.is_none());
+            process.state = ProcessState::Running;
+            record.state = ProcessState::Running;
+            Ok(())
+        }).unwrap();
+        assert_eq!(futex_wake(4092, 0), 0);
+        assert!(matches!(futex_wait(4092, 7, Some(21_000_000)), Ok(Parked)));
         assert_eq!(process_table()[0].state,ProcessState::Blocked);
         assert_eq!(futex_wake(4092,1),1); assert_eq!(futex_wake(4092,0),0);
         let space=SPACE.get().unwrap().lock();
@@ -121,11 +205,11 @@ mod hal {
         futex::set_current_clear_child_tid(4092);
         WORD.store(42,Ordering::SeqCst);
         WAIT_QUEUE.lock().push(WaitEntry { entity:ProcessId(1),
-            key:WaitKey::Word {owner:ProcessId(1),addr:4092}, deadline:None });
+            key:WaitKey::Word {owner:ProcessId(1),addr:4092}, deadline_ns:None });
         futex::run_clear_child_tid_on_exit(); // callback asserts mapping guard released
         assert_eq!(WORD.load(Ordering::Acquire),0);
         assert_eq!(futex_wake(4092,0),0);
-        println!("futex: task/mapping before queue; held compare/register locks; flags/alignment/mismatch/wake/clear OK");
+        println!("futex: task/mapping before queue; held compare/register locks; flags/alignment/mismatch/deadline/wake/clear OK");
     }
     @EXTRA@
 }
@@ -154,7 +238,7 @@ class UserWordTest(unittest.TestCase):
         self.compile_run()
 
     def test_word_cannot_outlive_mapping_guard(self):
-        self.compile_run("fn escape(space: &IrqSafeSpinLock<AddressSpace>) -> user_word::UserWord<'_> { let guard=space.lock(); user_word::UserWord::new(&guard,4092).unwrap() }",False)
+        self.compile_run("fn escape(space: &SpinLock<AddressSpace>) -> user_word::UserWord<'_> { let guard=space.lock(); user_word::UserWord::new(&guard,4092).unwrap() }",False)
 
 
 if __name__=='__main__':

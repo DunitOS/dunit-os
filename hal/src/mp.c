@@ -36,6 +36,8 @@ static volatile uint32_t prepared;
 static uint32_t dispatch_enabled;
 static uint64_t mmio;
 static int x2;
+/* BSP-only state, accessed with local interrupts masked. */
+static int bsp_pit_seen, bsp_watchdog;
 static uint64_t rdmsr(uint32_t r) {
   uint32_t a, d;
   __asm__ volatile("rdmsr" : "=a"(a), "=d"(d) : "c"(r));
@@ -128,12 +130,44 @@ static int timer_init(void) {
   store(0x380, period);
   return 1;
 }
+static void reload_bsp_watchdog(uint32_t periods) {
+  /* Calibration divides the elapsed u32 count by five. */
+  store(0x380, (uint32_t)slots[0].timer_period * periods);
+}
+
+void hal_mp_pit_delivered(void) {
+  if (hal_cpu_index() != 0)
+    return;
+  bsp_pit_seen = 1;
+  if (bsp_watchdog)
+    reload_bsp_watchdog(5);
+}
+
+int hal_mp_bsp_watchdog_expired(void) {
+  /* A PIT IRQ can rearm the watchdog while an expired interrupt is pending. */
+  if (!bsp_watchdog || load(0x390) != 0)
+    return 0;
+  reload_bsp_watchdog(1);
+  return 1;
+}
+
+static void enable_bsp_watchdog(void) {
+  uint64_t flags;
+  __asm__ volatile("pushfq;pop %0;cli" : "=r"(flags)::"memory");
+  store(0x320, TIMER);
+  bsp_watchdog = 1;
+  reload_bsp_watchdog(bsp_pit_seen ? 5 : 2);
+  __asm__ volatile("push %0;popfq" ::"r"(flags) : "memory");
+}
+
 static int send(uint32_t apic, uint32_t vector) {
   uint64_t flags;
   __asm__ volatile("pushfq;pop %0;cli" : "=r"(flags)::"memory");
-  if (x2)
+  if (x2) {
+    /* Publish the sender's stores before the non-serializing ICR write. */
+    __asm__ volatile("mfence; lfence" ::: "memory");
     wrmsr(0x830, ((uint64_t)apic << 32) | vector);
-  else {
+  } else {
     unsigned n;
     for (n = 0; n < 1000000 && (load(0x300) & 0x1000); n++)
       pause_cpu();
@@ -308,8 +342,8 @@ int hal_mp_start(void) {
       return 0;
     pause_cpu();
   }
-  /* BSP timekeeping/preemption remains on PIT; no duplicate periodic IRQ. */
-  store(0x320, 0x10000 | TIMER);
+  /* A one-shot watchdog provides fallback without a second periodic IRQ. */
+  enable_bsp_watchdog();
   return 1;
 }
 uint64_t hal_mp_count(void) { return count; }

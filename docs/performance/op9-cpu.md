@@ -109,12 +109,73 @@ IPC descriptor passing and WaitSet. The original OP2 deadline workload
 also passed with four dispatch CPUs. The QEMU harness and baseline
 host tests and the generated ABI check passed.
 
+## 9 December 2026 KVM results
+
+Five fresh boots per topology used one full terminal smoke image on a
+Ryzen 5 5600 with QEMU 11.1.4, q35/KVM, SeaBIOS, 512 MiB, x2APIC and
+10 ns HPET. vCPU index matched host logical CPU index. The first six IDs
+are distinct physical cores. IDs 6 and 7 share cores with 0 and 1.
+The ISO SHA-256 is
+`28e7b1b4fd1a957e2c9f12d6b6ea5a50d2aed68a1131ca98283953839e47236f`.
+Each median below pools 25 trials after the per-boot warmup.
+[Raw trials and provenance](../../build/performance/finish/cpu-kvm-final/results.json)
+
+| vCPUs | Fixed median (ms) | Fixed min–max (ms) | Speedup | Efficiency | Independent jobs/s |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 227.13 | 222.71–237.33 | 1.00× | 100.0% | 35.9 |
+| 2 | 118.37 | 114.62–123.68 | 1.92× | 95.9% | 68.2 |
+| 4 | 62.68 | 61.29–69.57 | 3.62× | 90.6% | 125.4 |
+| 8 | 42.37 | 39.99–43.02 | 5.36× | 67.0% | 189.3 |
+
+Across the measured fixed trials, all requested CPUs overlapped in every
+boot. CPU changes observed at slice boundaries totalled 0, 48, 126 and 0
+at 1, 2, 4 and 8 vCPUs. The 2- and 4-vCPU speedups passed the 1.5× and
+2.5× provisional targets. The 8-vCPU workload used two SMT sibling threads.
+
+| vCPUs | Launch to ready range (ms) | BSP scheduled runtime in 5 s idle (ms) |
+| ---: | ---: | ---: |
+| 1 | 2,786–2,841 | 10.28–10.53 |
+| 2 | 2,835–2,936 | 10.29–10.50 |
+| 4 | 2,836–2,885 | 10.27–10.58 |
+| 8 | 2,939–2,990 | 10.18–10.40 |
+
+All AP vCPU threads recorded zero scheduled runtime in the host idle
+windows. The guest timer waits recorded 101–102 PIT interrupts and zero
+BSP LAPIC interrupts on all twenty boots. One eight-vCPU run registered a
+single AP timer interrupt at the interval boundary. The pre-fix UP boot on
+the same host returned its deadline event with 101 PIT and 101 BSP LAPIC
+interrupts. The verifier rejected that baseline. The first post-fix UP
+boot recorded 102 PIT and zero BSP LAPIC interrupts.
+[Original idle failure](../../build/performance/finish/cpu-kvm.log),
+[post-fix serial](../../build/performance/finish/cpu-kvm-final/1cpu-01/qemu-serial.full.log),
+[timer policy](op2.md)
+
+## 9 December 2026 TCG and production controls
+
+The separate TCG series used a later full terminal smoke image containing
+the installer smoke ordering change. One boot at each of 1, 2, 4 and 8 vCPUs
+passed checked fixed work, independent jobs, CPU coverage, xAPIC round
+trips and the guest idle budget. The corresponding fixed-work medians were
+1,323.93, 698.35, 357.08 and 292.63 ms. These are TCG correctness timings.
+[TCG series](../../build/performance/finish/reference-cpu-tcg/reference.json)
+
+Two `smp=off` KVM boots exposed four online CPUs and one dispatch CPU.
+The arithmetic ran on the BSP and the IRQ/ready-queue wake checks passed.
+The fixed-work median was 233.40 ms. Two production KVM boots with
+`hpet=off` used four dispatch CPUs, verified the same checksums and
+passed the musl time fixture with 10 ms PIT ticks. Their 60 ms fixed-work
+median is quantized by that clock. A third production boot reused the
+same ISO with HPET and reported a 63.82 ms fixed-work median. It also
+passed the core, IPC, time and retirement checks.
+[Parked and PIT controls](../../build/performance/finish/reference-controls/reference.json),
+[production HPET](../../build/performance/finish/production-hpet/results.json)
+
 ## Reproduction
 
 ```sh
 out=build/performance/op9-cpu
 taskset -c 0-7 python3 tools/smp_scaling_bench.py --output "$out/kvm" \
-  --accel kvm --host-cpus 0 1 2 3 4 5 6 7 --boots 3
+  --accel kvm --host-cpus 0 1 2 3 4 5 6 7 --boots 5
 cp build/microkernel.iso "$out/dispatch.iso"
 taskset -c 0-7 python3 tools/smp_scaling_bench.py --output "$out/tcg" \
   --iso "$out/dispatch.iso" --accel tcg --host-cpus 0 1 2 3 4 5 6 7

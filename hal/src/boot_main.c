@@ -88,10 +88,16 @@ static int module_has_initrd_magic(const struct limine_file *module) {
 
 static int network_irq_test;
 int hal_network_irq_test_enabled(void) { return network_irq_test; }
+static int wifi_gen2_probe;
+int hal_wifi_gen2_probe_enabled(void) { return wifi_gen2_probe; }
+static int wifi_gen2_scan;
+int hal_wifi_gen2_scan_enabled(void) { return wifi_gen2_scan; }
 static int smp_disabled;
 int hal_smp_dispatch_disabled(void) { return smp_disabled; }
+static int bsp_pit_irq_masked;
+int hal_bsp_pit_irq_masked(void) { return bsp_pit_irq_masked; }
 
-/* Private smoke configuration, never a substring inside another option. */
+/* Match a complete argument within the bounded boot command line. */
 static int cmdline_has_token(const char *line, const char *token) {
     if (!line || !token || !*token) return 0;
     for (unsigned i = 0; i < 4096 && line[i];) {
@@ -173,7 +179,13 @@ void boot_main(void) {
     if (kf_resp && kf_resp->kernel_file && kf_resp->kernel_file->cmdline) {
         network_irq_test = cmdline_has_token(kf_resp->kernel_file->cmdline,
                                             "net_irq_test=1");
+        wifi_gen2_probe = cmdline_has_token(kf_resp->kernel_file->cmdline,
+                                           "wifi_gen2_probe=1");
+        wifi_gen2_scan = cmdline_has_token(kf_resp->kernel_file->cmdline,
+                                          "wifi_gen2_scan=1");
         smp_disabled = cmdline_has_token(kf_resp->kernel_file->cmdline, "smp=off");
+        bsp_pit_irq_masked = cmdline_has_token(kf_resp->kernel_file->cmdline,
+                                              "bsp_pit_irq=off");
         if (strstr_contains(kf_resp->kernel_file->cmdline, "mode=terminal")) {
             terminal_mode = 1;
             serial_write("[BOOT] terminal mode OK\r\n");

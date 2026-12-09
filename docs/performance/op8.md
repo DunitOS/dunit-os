@@ -932,3 +932,278 @@ for version in baseline candidate; do
     done
 done
 ```
+
+## DunitFS metadata checksum
+
+DunitFS v2 uses a compile-time 1 KiB table to advance the reflected IEEE
+CRC-32 remainder by one byte. Node records, superblocks and metadata slots
+use the same function. A commit writes the inactive slot, publishes the
+primary and backup superblocks in that order, then updates the active
+generation in memory. The checksum tests verify standard IEEE vectors, a
+slot produced by the Python installer and detection of a one-bit error.
+[Checksum implementation](../../kernel/src/fs/dunitfs_crc.rs)
+
+The 9 December 2026 host comparison hashes the 40 KiB slot emitted by
+the installer for a 194,527-sector partition. Both functions produced
+`c9233678` on every call. Rust 1.102.0-nightly (`61893d563`) compiled
+both functions at `-O`. Each trial used 128 timed checksums after 16
+warmup calls, on logical CPU 5 of the Ryzen 5 5600. Seven pairs alternated
+baseline and candidate order. The table gives medians per checksum and
+the observed trial ranges.
+
+| Metric | Bit-at-a-time | Byte table |
+| --- | ---: | ---: |
+| Host wall time (µs) | 138.67 (138.50–141.11) | 74.00 (73.91–74.18) |
+| Core cycles | 614,909 (614,623–616,124) | 328,073 (327,786–329,109) |
+| Generic cache references | 692 (680–703) | 706 (690–863) |
+| Generic cache misses | 18.3 (14.9–26.0) | 22.1 (19.9–27.8) |
+
+Linux `perf_event_open` counted the benchmark task in host userspace.
+All hardware events ran together for their full enabled times. The
+table reduces cycles by 46.6%. Cache reference and miss ranges overlap.
+Those counters aggregate across cache lines. Guest PMU and cache-line
+ownership require separate measurements.
+
+The paired guest images use the same full smoke initrd, x2APIC, and the
+same I/O profiler. QEMU 11.1.4 runs q35 KVM with SeaBIOS, 512 MiB, four
+dispatch CPUs and guest HPET. The Ryzen 5 5600 launcher and its threads
+share affinity to logical CPUs 0–5, one per physical core. Each run uses
+a fresh 256 MiB raw image backed by Btrfs and QEMU's default cache mode.
+The image hashes identify the two kernels in this comparison.
+
+```text
+13c1c67f8ae09d58df1a932921d60f967a48d080f26c0e76e7b7ded467b93335  baseline ISO
+28e7b1b4fd1a957e2c9f12d6b6ea5a50d2aed68a1131ca98283953839e47236f  candidate ISO
+779ae3285469064d4a5b128a55385489e9acb31b8ddb2986fc7b15b1e8e480f0  baseline kernel
+4ff9443dbfb75b797ae5c1e38d7b4342a1a030ac4c6996dd1ff73253ba98b552  candidate kernel
+2a267fb26e252b9a929b1bbdea88013cc085188c49e410db68bcb3fb536e03bc  common initrd
+```
+
+The resize fixture verifies a 1,572,881-byte prefix and zero extension to
+2,097,143 bytes out of an original 2 MiB file. Profiling is disabled for
+these timings. Each image and bus combination uses one setup, one timed
+write and one reboot readback. The table shows the median and range of
+five timed trials after the warmup in each write boot.
+
+| Bus | Operation | Baseline (ms) | Candidate (ms) |
+| --- | --- | ---: | ---: |
+| AHCI | Shrink | 6.717 (1.935–6.973) | 1.872 (1.670–2.269) |
+| AHCI | Grow | 28.904 (7.275–40.400) | 6.995 (6.723–9.352) |
+| VirtIO-blk | Shrink | 2.155 (1.924–2.402) | 6.772 (6.625–6.834) |
+| VirtIO-blk | Grow | 8.531 (8.127–9.595) | 31.593 (30.793–34.785) |
+
+The resize medians move in opposite directions across buses. Each timing
+range covers a single boot, so this comparison leaves the between-boot
+spread and the effect on end-to-end latency unresolved. All 12 completed
+resize boots passed their contracts. These cover installer rollback, torn
+commit recovery, clean fsck, explicit `fsync` and reboot verification of
+the bytes, EOF and `EACCES` on a read-only descriptor. The host VFS tests
+cover fragmented shrink and rollback after a short growth write. The 27
+host storage tests cover read-ahead, bounds, DMA retirement and reset.
+
+The first candidate VirtIO-blk setup timed out while copying the EFI
+payload before HPET initialization. The serial log recorded `wait_ns=0`,
+the reset and DMA release, followed by a failed rollback. A fresh scratch
+disk passed the same setup with the same image. The candidate resize row
+uses that completed attempt.
+
+### Controller lock samples
+
+The smoke profiler samples one in 31 lock acquisitions per guest CPU.
+The AHCI probe covers the driver's disk-table lock, including its data
+command and write flush. The VirtIO-blk probe covers the `vd0` lock and
+its DMA submission and completion polling. Wait and hold use the local
+TSC. A failed first acquisition counts as contended. Syscall timing
+uses guest HPET and is reported separately.
+[Profiler](../../kernel/src/ipc/profile.rs),
+[Storage runner](../../tools/dunitfs_bench.py)
+
+The candidate VirtIO-blk sequential run completed setup, both 2 MiB
+write workloads, `fsync`, and byte-for-byte reboot readback. Across the
+two 4 and 64 KiB write lanes, the median explicit `fsync` times were
+2.529 ms and 2.462 ms. The controller samples below cover the complete
+profile window, including warmups and metadata I/O. The read and write
+phases ran on separate boots.
+
+| Phase | Attempts | Samples | Contended | Mean wait (TSC) | Mean hold (TSC) | Max hold (TSC) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Write | 3,306 | 107 | 0 | 88.6 | 7,337,862 | 220,635,450 |
+| Read | 3,264 | 106 | 0 | 84.5 | 123,905 | 415,555 |
+
+The host checksum trials, guest timings, boot metadata and initial failed
+setup are retained under `build/performance/finish/op8-storage/`. The
+profiling table describes the CRC candidate before the smoke ordering
+change. To reproduce the resize and profile runs on each saved image,
+select fresh output directories.
+
+```sh
+out=build/performance/op8-crc-repro
+for version in pre post; do
+    iso="build/performance/finish/terminal-$version-crc.iso"
+    for bus in ahci virtio; do
+        taskset -c 0-5 python3 tools/dunitfs_bench.py --iso "$iso" --bus "$bus" \
+            --accel kvm --cpus 4 --resize --output "$out/$version-$bus-resize"
+        taskset -c 0-5 python3 tools/dunitfs_bench.py --iso "$iso" --bus "$bus" \
+            --accel kvm --cpus 4 --profile --output "$out/$version-$bus-profile"
+    done
+done
+```
+
+### Installer timing, controller verification and format compatibility
+
+The storage smoke runs after HPET and PIT initialization and before the
+automatic mount. This lets the existing VirtIO completion check use an
+elapsed-time deadline while the installer writes its payload. The revised
+terminal image passed independent AHCI and VirtIO setup, write and reboot
+readback sequences. Both setup logs show HPET initialization before the
+installer's rollback and verification. The separate storage phases confirmed
+clean fsck, exact data and file descriptor retirement.
+[Boot ordering](../../kernel/src/drivers/mod.rs),
+[AHCI results](../../build/performance/finish/installer-hpet-ahci/results.json),
+[VirtIO results](../../build/performance/finish/installer-hpet-virtio/results.json)
+
+| Backend | Write / read lock samples | Mean write / read hold (TSC) | Median explicit fsync at 4 / 64 KiB (ms) |
+| --- | ---: | ---: | ---: |
+| AHCI | 107 / 106 | 4,447,146 / 223,015 | 2.270 / 2.713 |
+| VirtIO-blk | 107 / 106 | 4,216,603 / 121,346 | 1.976 / 1.888 |
+
+Both sequential workloads sampled zero contended controller-lock acquisitions.
+The read-ahead workload then verified patched bytes, zero leaked descriptors
+and extent reuse on both backends. Under concurrent DunitFS writing and path
+lookup, median MemFS overlap p99 was 11.35 µs on AHCI and 11.84 µs on VirtIO.
+The three-client IPC reruns passed recorded checksums, RSS and cleanup with
+profiling on and off. The 768-round-trip medians were 277.57 / 291.15 ms
+for inline copies and 86.37 / 88.34 ms for fresh shared attachments.
+[AHCI read-ahead](../../build/performance/finish/reference-readahead-ahci/results.json),
+[VirtIO read-ahead](../../build/performance/finish/reference-readahead-virtio/results.json),
+[AHCI overlap](../../build/performance/finish/reference-vfs-ahci/results.json),
+[VirtIO overlap](../../build/performance/finish/reference-vfs-virtio/results.json),
+[IPC](../../build/performance/finish/reference-ipc/results.json)
+
+Cross-image boots verified the resize payload, EOF, read-only descriptor
+and durable file hash in both directions. The byte-table kernel read a disk
+written by the bit-at-a-time kernel. The bit-at-a-time kernel read a disk
+written by the byte-table kernel. Both boots used copies of the AHCI disks
+from the paired run.
+[Old to new](../../build/performance/finish/cross-read-old-to-new/metadata.json),
+[new to old](../../build/performance/finish/cross-read-new-to-old/metadata.json)
+
+### Repeated cold-boot comparisons from one disk
+
+One successful installer boot supplied the common disk snapshot. Every
+timed boot started from a fresh copy of that snapshot. The CRC images
+and controller configurations matched the earlier pair. Each operation
+used three pairs per backend and alternated the order of the images.
+All 24 Btrfs-backed measurement boots passed the functional contracts.
+Values below are medians of the three per-boot medians, with the range
+of boot medians in parentheses. Each boot contributed five timed trials
+after warmup.
+
+| Backend | Operation | Bit-at-a-time (ms) | Byte table (ms) |
+| --- | --- | ---: | ---: |
+| AHCI | Shrink | 2.006 (1.825–2.313) | 2.327 (2.222–17.330) |
+| AHCI | Grow | 7.693 (7.085–9.290) | 9.235 (8.516–53.805) |
+| VirtIO-blk | Shrink | 2.340 (2.143–6.057) | 2.909 (2.338–6.410) |
+| VirtIO-blk | Grow | 8.555 (8.406–23.161) | 11.059 (9.666–30.061) |
+| AHCI | Write 2 MiB, 4 KiB chunks | 518.18 (370.24–525.59) | 735.70 (541.56–892.08) |
+| AHCI | Write 2 MiB, 64 KiB chunks | 35.15 (26.84–36.73) | 35.81 (35.12–46.21) |
+| VirtIO-blk | Write 2 MiB, 4 KiB chunks | 841.67 (650.30–1,273.66) | 473.36 (465.15–477.46) |
+| VirtIO-blk | Write 2 MiB, 64 KiB chunks | 58.36 (47.03–94.86) | 32.50 (27.20–32.73) |
+
+For 4 KiB writes, median explicit fsync was 2.945 to 3.699 ms on AHCI
+and 4.703 to 2.493 ms on VirtIO-blk. The repeated result retains an AHCI
+small-write slowdown and a VirtIO-blk sequential gain on this host. The
+resize results also retain slower candidate medians on Btrfs.
+[Repeated resize](../../build/performance/finish/resize-repeated/results.json),
+[repeated writes](../../build/performance/finish/sequential-repeated/results.json)
+
+A separate control ran one pair per backend using the same seed on tmpfs.
+AHCI shrink/grow medians were 0.543/1.770 ms before and 0.467/1.659 ms after.
+VirtIO-blk medians were 0.301/0.760 ms before and 0.228/0.699 ms after.
+Both tmpfs pairs gave lower candidate medians. The control has one
+cold-boot observation per image and backend. The AHCI small-write
+regression and the resize tails remain open on the persistent backing
+store.
+[Tmpfs control](../../build/performance/finish/resize-tmpfs/results.json)
+
+### AHCI flush batching experiment
+
+The Btrfs reference used three alternating pairs of cold KVM boots, four
+vCPUs on host CPUs 0–5, and fresh copies of one installer disk. Both kernels
+used the byte-table CRC, the same HAL objects and one terminal smoke initrd.
+The candidate grouped zero-extension writes behind a final flush and set the
+AHCI command-issue bit directly. Each boot measured five trials after warmup.
+All six timing boots and both final-pair reboots passed the recovery, fsck,
+`fsync`, EOF and byte-for-byte readback checks.
+[Resize runs and metadata](../../build/performance/roadmap-next/op8-ahci/resize-series/results.json),
+[control and polling pilot build](../../build/performance/roadmap-next/op8-ahci/build-pair.sh),
+[batching candidate build](../../build/performance/roadmap-next/op8-ahci/build-staged.sh),
+[paired runner](../../build/performance/roadmap-next/op8-ahci/run-pair.py)
+
+| Operation | Per-write flush median and range (ms) | Batched flush median and range (ms) |
+| --- | ---: | ---: |
+| Shrink | 1.885 (1.883–2.321) | 5.080 (3.845–12.008) |
+| Grow | 7.862 (7.689–8.859) | 11.328 (4.160–21.635) |
+
+The code paths issue three writes and three ATA flushes for shrink, covering
+the 40 KiB metadata slot and two superblocks. Grow issues twelve writes,
+including one partial-tail update and eight DMA batches of zeroed sectors.
+The candidate reduced grow from twelve flushes to five. The shrink timings
+also increased with the same flush count. The branch discarded the batching
+and command-issue changes after the repeated timing comparison. An earlier
+one-pair pilot with an additional polling delay also took longer for both
+sequential write sizes. The pilot passed all eight write and reboot checks.
+[Polling pilot](../../build/performance/roadmap-next/op8-ahci/pilot/results.json)
+
+One separate profiled pair measured the 2 MiB sequential workloads. The
+timed trials after warmup overwrite the existing file, so each write in
+that loop issues its own ATA flush. Both controller profiles recorded 3,306
+acquisitions, 107 samples and zero sampled contention. The average wait and
+hold times cover the entire profiled window in TSC cycles. Write and
+explicit `fsync` duration are medians of five timed trials in each boot.
+[Profiled writes and controller samples](../../build/performance/roadmap-next/op8-ahci/profile-pair/results.json)
+
+| Image | 4 KiB write / fsync (ms) | 64 KiB write / fsync (ms) | Mean wait / hold (TSC) |
+| --- | ---: | ---: | ---: |
+| Per-write flush | 664.167 / 4.965 | 38.188 / 2.856 | 87.01 / 5,754,926 |
+| Batched flush | 511.585 / 2.678 | 35.528 / 2.673 | 88.32 / 4,839,835 |
+
+### ATA command timing for 4 KiB writes
+
+One diagnostic boot reused the per-write-flush ISO and a fresh copy of the
+installer seed on Btrfs. The 4-vCPU KVM guest used host CPUs 0–5 and QEMU
+11.1.4 with its default writeback cache. The trace matched each 4 KiB
+`WRITE DMA EXT` to its raw-backend request and the following
+`FLUSH CACHE EXT` on SATA port 0. Five 512-write trials after warmup
+repeated the same contiguous disk range. The start and end events bracket
+QEMU IDE dispatch and AHCI completion, using microsecond host log
+timestamps with tracing enabled.
+[Runner](../../build/performance/roadmap-next/op8-ahci/ata-trace.py),
+[summary and guest timing](../../build/performance/roadmap-next/op8-ahci/ata-trace-4k/summary.json),
+[raw trace](../../build/performance/roadmap-next/op8-ahci/ata-trace-4k/ata.log)
+
+| ATA command | Median (µs) | p95 (µs) | p99 (µs) | Sum (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| `WRITE DMA EXT` | 44 | 60 | 94 | 124.171 |
+| `FLUSH CACHE EXT` | 1,044.5 | 2,623 | 3,489 | 3,363.228 |
+
+Flush consumed 96.44% of the measured command time in those 2,560 write
+pairs. QMP snapshots bracketed the full benchmark command, which includes
+both chunk sizes, warmup, metadata writes and explicit `fsync`. The trace
+and `query-blockstats` each counted 3,306 writes and 3,306 flushes. For
+that full window the trace sums were 200.068 ms for writes and 4,011.634 ms
+for flushes. QMP's device accounting reported 132.055 ms and 3,982.811 ms
+with zero failed operations. The timing describes the emulated controller
+and its raw Btrfs-backed disk in this diagnostic boot.
+[QMP snapshots](../../build/performance/roadmap-next/op8-ahci/ata-trace-4k/blockstats.json),
+[QEMU block statistics](https://github.com/qemu/qemu/blob/v11.1.4/qapi/block-core.json#L1045-L1061)
+
+The QEMU 11.1.4 IDE model clears the `IDENTIFY` FUA capability bit and
+rejects `WRITE DMA FUA EXT`. With the virtual write cache disabled QEMU
+adds FUA to each backend write request, and the raw pthread path performs
+its durability flush as part of that write. A hardware FUA comparison
+requires a SATA disk that advertises the command.
+[IDE identify](https://github.com/qemu/qemu/blob/v11.1.4/hw/ide/core.c#L187-L205),
+[ATA command handling](https://github.com/qemu/qemu/blob/v11.1.4/hw/ide/core.c#L2096-L2185),
+[write cache policy](https://github.com/qemu/qemu/blob/v11.1.4/block/block-backend.c#L1435-L1447),
+[raw write](https://github.com/qemu/qemu/blob/v11.1.4/block/file-posix.c#L2625-L2631)

@@ -37,7 +37,7 @@ pub fn init_pit() {
     }
 }
 
-/// Called exactly once for each IRQ0, regardless of whether a task is active.
+/// Record an effective BSP event from the PIT or its local APIC watchdog.
 #[inline]
 pub fn on_tick() {
     let ticks = MONOTONIC_TICKS.fetch_add(1, Ordering::Relaxed);
@@ -48,7 +48,7 @@ pub fn on_tick() {
 /// Actual PIT interrupt deliveries, independent of the HPET clock source.
 #[cfg(feature = "boot-smoke-tests")]
 pub(crate) fn pit_interrupts() -> u64 {
-    MONOTONIC_TICKS.load(Ordering::Relaxed)
+    crate::interrupts::pit_irq_count()
 }
 
 pub fn monotonic_ticks() -> u64 {
@@ -81,8 +81,8 @@ impl Deadline {
         monotonic_ns() >= self.0
     }
 
-    pub fn tick(self) -> u64 {
-        self.0.div_ceil(1_000_000_000 / TICKS_PER_SECOND)
+    pub fn at_ns(self) -> u64 {
+        self.0
     }
 }
 

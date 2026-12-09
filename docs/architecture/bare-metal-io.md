@@ -47,6 +47,61 @@ with visual corruption or stuck input. The existing QEMU scene is a reference
 for DWM behavior and assertions. [Desktop manual](desktop.md) ·
 [Window actions](../../tools/test_dwm_window_actions.py) · [USB driver](../../kernel/src/drivers/usb/mod.rs)
 
+### I2C HID touchpad on ThinkPad X390
+
+Boot the X390 in UEFI mode with the Minimal and DWM live images. If using
+Ventoy, select the drive from the F12 boot menu and record the ISO mode used.
+Keep an attempt record for each edition and pointer configuration.
+[Attempt record](bare-metal-reference.md#attempt-record-template)
+
+1. Boot Minimal with the USB mouse unplugged. Run `touchpad` and record the
+   controller PCI address and ID, ACPI device and resource source, HID register,
+   VID:PID and report counters. Save `[I2C-HID] initialized` and `[I2C-HID] active=`
+   from the boot capture. Run `touchpad poll` and swipe during the three-second
+   sample. Record the packet and error deltas. Compare the `pos` values from
+   opposite swipes and check that the coordinates follow the direction of motion.
+2. In separate `touchpad poll` samples, hold the primary click through the end
+   of one sample and release it for the next. Check `btn=1` while held and `btn=0`
+   after release. For a parallel Precision Touchpad (PTP) clickpad, repeat with
+   a two-finger press and check `btn=2` while held. Run `help` until output
+   extends past the visible viewport, then use two fingers at the shell prompt
+   to scroll back through the output and return to the prompt.
+3. Boot DWM with the USB mouse unplugged. Open Terminal and run `touchpad`.
+   Record the report mode and counters. Move the pointer to all four edges,
+   click in Calculator and drag a window, then verify the window stops moving
+   when the button is released. In Files, use a secondary click inside the
+   listing to open its context menu. Dismiss the menu, focus the Files window
+   and scroll a long listing in both directions with two fingers.
+4. Repeat each edition with the USB mouse connected directly before boot.
+   Record `[USB:xHCI] HID mouse bound port=` and the USB identifiers. Use the
+   touchpad, then the USB mouse, then the touchpad again. Check motion, button
+   release and scrolling at each switch. Compare `usb` and `touchpad` counter
+   snapshots in Minimal around each device's input. Record the visible response
+   in DWM.
+
+The X390 procedure exercises Intel Cannon Point-LP Serial IO DesignWare.
+The polled driver reads the touchpad's
+static I²C `_CRS` resource and resolves its HID descriptor register through
+simple `_DSM` dispatch in DSDT/SSDT. The driver resolves the controller's
+absolute ACPI path and binds through its `_ADR` on PCI segment 0, bus 0. The
+driver requires a RESET completion report and uses the device's default input
+mode. PTP gestures
+require a complete parallel contact frame in one report. Mouse compatibility
+mode provides motion, buttons and wheel events as declared in its descriptor.
+Input-mode switching, split contact frames and other controller families
+require separate coverage.
+[ACPI discovery](../../kernel/src/drivers/i2c/acpi_hid.rs) ·
+[DesignWare controller](../../kernel/src/drivers/i2c/designware.rs) ·
+[PTP decoder](../../kernel/src/drivers/i2c/hid_desc.rs) ·
+[Modern 15 controller profiles](bare-metal-msi-modern-15.md)
+
+On 8 December 2026, both release profiles reached their terminals under QEMU
+q35 with OVMF. With no matching I²C controller, both reported
+`[I2C-HID] active=0`. `touchpad poll` displayed the inactive status and the
+terminal accepted a follow-up command. Host tests cover ACPI binding, HID
+report decoding and simulated DesignWare transactions. The X390 input test
+remains open. [Host tests](../../tools/test_i2c_hid_host.py)
+
 ### Intel HDA playback
 
 Boot the Minimal image in the machine's UEFI boot mode. On a ThinkPad X390,
@@ -103,12 +158,15 @@ exercises SeaBIOS and a speaker pin. [Driver](../../kernel/src/drivers/audio/mod
 ## BM5 wired interface and application I/O
 
 Start with the Intel `8086:100e` adapter on an isolated Ethernet link. Check
-the adapter maps to the `net_device` index recorded in the boot catalog. The
-stock grant is for index `0`. Dunit requires legacy PIC IRQ 10 or 11 for this
-packet path. Linux PCI discovery and IRQ assignments help select a candidate.
-Collect bidirectional frame progress to qualify the Dunit driver on that route.
+the adapter maps to the `net_device` index recorded in the boot catalog. Index
+`0` is the first usable Ethernet port in PCI scan order. Dunit polls physical
+adapters and uses PIC IRQ 10 or 11 on the qualified QEMU 8254x routes. Collect
+bidirectional frame progress along with the reported queue mode. On the MSI
+A520M-A PRO repeat the cold boot and service restart checks with the integrated
+Realtek `10ec:8168` XID `541`.
 [NIC discovery](../../kernel/src/drivers/net.rs) · [Packet admission](../../kernel/src/drivers/net/packet.rs) ·
-[Stock boot catalog](../../services/boot/netd.toml)
+[Stock boot catalog](../../services/boot/netd.toml) ·
+[Controller matrix](../network/native-packet-queue.md#ethernet-controllers)
 
 | Row | Guest and peer | Evidence for a pass |
 | --- | --- | --- |

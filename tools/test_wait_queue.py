@@ -20,8 +20,8 @@ mod process {
     #[path=@WAIT@] mod wait_queue;
     use wait_queue::*;
     use crate::sync::SpinLock;
-    fn entry(n: u64, key: WaitKey, deadline: Option<u64>) -> WaitEntry {
-        WaitEntry { entity: ProcessId(n), key, deadline }
+    fn entry(n: u64, key: WaitKey, deadline_ns: Option<u64>) -> WaitEntry {
+        WaitEntry { entity: ProcessId(n), key, deadline_ns }
     }
     pub fn run() {
         let q = SpinLock::new(WaitQueue::new());
@@ -44,9 +44,9 @@ mod process {
         }), 3);
         assert_eq!(seen, [4,1,2]); // freshly registered entries excluded
         seen.clear();
-        assert_eq!(wake_matching(&q, |e| e.deadline.map(|d| d <= 9).unwrap_or(false), 0,
+        assert_eq!(wake_matching(&q, |e| e.deadline_ns.map(|d| d <= 9).unwrap_or(false), 0,
             |_, _generation| panic!("deadline fired early")), 0);
-        assert_eq!(wake_matching(&q, |e| e.deadline == Some(10), 0,
+        assert_eq!(wake_matching(&q, |e| e.deadline_ns == Some(10), 0,
             |e, _generation| seen.push(e.entity.0)), 1);
         assert_eq!(seen, [5]);
         seen.clear();

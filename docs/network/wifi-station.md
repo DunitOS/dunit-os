@@ -1,0 +1,191 @@
+# Wi-Fi station and adapter qualification
+
+[wifi-core](../../userspace/wifi-core/src/lib.rs) implements the station
+protocol for infrastructure networks using legacy rates on 2.4 and 5 GHz.
+It parses beacons and probe responses, selects Open or WPA2-Personal
+with CCMP-128, exchanges authentication and association frames, and
+translates data between 802.11 and Ethernet II. The radio transport provides
+channel, signal level, FCS-validated MPDUs and acknowledged TX completions.
+
+WPA2 checks the AP's RSNE and EAPOL-Key MIC before installing the PTK and
+GTK. `Station::association()` exposes the AP and AID as soon as the
+association response is accepted, so a driver can configure the radio
+during WPA2 setup. `Station::link()` reports the open data port after M4 is
+acknowledged. Duplicate M3
+messages receive an M4 without restarting the packet number. Group rekey
+changes the GTK and retains the PTK. Frames encrypted under the previous
+GTK can be lost during rollover. Pairwise rekey requires a fresh join
+and SNonce. [Station](../../userspace/wifi-core/src/station.rs) ·
+[WPA2](../../userspace/wifi-core/src/wpa2.rs) ·
+[Interoperability fixtures](../../userspace/wifi-core/tests/station.rs)
+
+## Physical targets
+
+The kernel inventories PCI class `0280`. The Intel path reads `HW_REV`
+and available `HW_RF_ID` from an assigned, memory-decoded BAR in D0.
+It checks Intel TLV layout, firmware API and section bounds for uncompressed
+`.ucode` files in `/system/firmware/intel/iwlwifi/` in the boot archive. Device authentication
+of the image is part of firmware start. The log reports PCI and subsystem
+IDs, selected or unresolved firmware and transport availability.
+[PCI profiles](../../kernel/src/drivers/wifi/profiles.rs) ·
+[Firmware layout](../../kernel/src/drivers/wifi/firmware.rs)
+
+| Laptop | Controller | Firmware family |
+| --- | --- | --- |
+| ThinkPad X390, AC 9560 option | `8086:9df0`, Intel 9000 CNVi/JF | `9000-pu-b0-jf-b0-46` |
+| ThinkPad X390, AX200 option | `8086:2723`, Intel AX200 | `cc-a0-77` |
+| MSI Modern 15 A11M | `8086:a0f0 / 8086:0074`, Intel AX201 | Qu B0, Qu C0 or QuZ API 77, selected by CSR |
+| MSI Modern 15 B12M | `8086:51f0 / 8086:0074`, Intel AX201 | `so-a0-hr-b0-89` on the observed So/HR2 profile |
+| MSI Modern 15 B13M | `8086:51f1`, Intel CNVi | Radio and stepping to confirm for the test unit |
+| MSI Modern 15 B5M and B7M | `14c3:0608`, MediaTek MT7921 | MT7961 WM firmware and MCU ROM patch |
+
+The X390's two factory options require different Intel transport generations.
+AX200 X390 plus AX201 MSI are the first common transport pair. The AC 9560
+uses the 9000-generation boot path. MT7921 needs its own MCU protocol.
+Record the exact controller and subsystem on the named laptops.
+[Lenovo specifications](https://psref.lenovo.com/syspool/Sys/PDF/ThinkPad/ThinkPad_X390/ThinkPad_X390_Spec.PDF) ·
+[MSI probes](../architecture/bare-metal-msi-modern-15.md#published-linux-inventories) ·
+[OpenBSD iwm](https://man.openbsd.org/iwm) · [OpenBSD iwx](https://man.openbsd.org/iwx)
+
+Physical link qualification requires an isolated AP, association, WPA2 key exchange,
+IPv4 DHCP, bidirectional traffic and recovery after disconnect. Record the
+image hash, firmware, PCI identity, AP security and guest log for each
+model. WPA3-SAE, enterprise EAP, PMF, roaming, and HT/VHT/HE operation
+require separate coverage. [Bare-metal roadmap](../../DUNIT_OS_BARE_METAL_ROADMAP.md)
+
+## Intel Gen2 firmware probe
+
+The boot option `wifi_gen2_probe=1` runs the diagnostic after timer setup.
+It chooses the first AX200 CC or AX201 Qu/QuZ profile with a candidate
+API 77 image in the sealed boot archive. AX201 selection checks the MAC
+revision and HR2 radio ID. Start requires PCI D0, a mapped memory BAR and
+disabled message interrupts. The B12M AX201 So profile uses Gen3 context
+information and IML, which need their own startup path.
+[Profile selection](../../kernel/src/drivers/wifi.rs) ·
+[PCI claim](../../kernel/src/drivers/wifi/gen2_pci.rs)
+
+The driver resets the device, builds a Gen2 v0 context and stages LMAC,
+UMAC, paging and queue buffers below 4 GiB. It starts the firmware and
+posts the first RX buffers after the RFH-ready interrupt. The diagnostic
+checks the ALIVE v6 notification and its `0xcafe` status in the DMA buffer.
+It extends the RFH pool for the command phase, submits `INIT_EXTENDED_CFG`
+and `NVM_ACCESS_COMPLETE` on queue 0 and waits for `INIT_COMPLETE` before
+requesting `NVM_GET_INFO`. It records the MAC from CSR strap or OTP, the NVM
+version, antenna masks and the number of valid factory channel entries.
+The factory profile is input for regulatory processing. The session sets
+an absolute deadline for each firmware command and notification wait.
+Stop verifies RFH idle, cessation of DMA master activity and reset before
+clearing PCI bus mastering and checking Transactions Pending. Uncertain
+teardown keeps DMA pages reserved.
+[Boot probe](../../kernel/src/drivers/wifi/gen2.rs) ·
+[Command sequence](../../kernel/src/drivers/wifi/gen2_init.rs) ·
+[Linux context setup](https://github.com/torvalds/linux/blob/v6.15/drivers/net/wireless/intel/iwlwifi/pcie/ctxt-info.c) ·
+[OpenBSD iwx](https://github.com/openbsd/src/blob/master/sys/dev/pci/if_iwx.c)
+
+The host suite builds the 1792-byte context for the four official API 77
+images and drives command replies and unsolicited notifications through
+the RX DMA and interrupt model. The 8 December 2026 NVM diagnostic image, built with the
+Minimal profile and a firmware overlay, booted in QEMU with BIOS and UEFI.
+Both boots reported `[WIFI] Gen2 probe: no matching PCI adapter` and ran
+`/app/dufetch` successfully. The image SHA-256 is
+`80181446e00c6953e95777cb1029646751e37dfe0ee4733148e89a2b267ea40e`.
+[Host tests](../../tools/test_wifi_firmware.py) ·
+[Command and RX integration fixture](../../tools/test_wifi_gen2_init_host.rs)
+
+For a hardware run, use a Minimal-profile image with uncompressed Intel
+firmware in the boot overlay and enable the probe in the Limine command
+line. Record the PCI identity, image hash and serial log. A completed boot
+probe emits `[WIFI] Gen2 ALIVE api=77`, `[WIFI] Gen2 NVM version=...` and
+`[WIFI] Gen2 stop: DMA retired`. Qu/QuZ selection requires a readable
+`HW_RF_ID`. Blank RF IDs require a separate CRF identity path. Physical
+ALIVE, NVM and teardown qualification remain open.
+
+### Passive scan
+
+The Limine boot option `wifi_gen2_scan=1` runs firmware initialization and
+one passive 2.4 GHz scan. The driver checks the UMAC scan command versions
+in the API 77 image. It uses the channels that appear as valid in both the
+factory NVM and the current firmware regulatory profile returned by MCC.
+It disables beacon filtering and sends a one-iteration UMAC request with
+`FORCE_PASSIVE` and an empty directed SSID list.
+[Radio setup](../../kernel/src/drivers/wifi/gen2_radio.rs) ·
+[Regulatory response and scan request](../../kernel/src/drivers/wifi/gen2_scan.rs)
+
+The driver waits for both the command reply and `SCAN_COMPLETE` with the
+requested UID. It accepts beacons and probe responses with valid firmware
+CRC and FIFO status from the requested channels. The report holds up to
+32 BSSID and channel pairs and keeps the strongest observed RSSI for each.
+Timeout, invalid DMA completions and thermal kill end the scan and enter
+the existing stop and DMA retirement path.
+Following successful teardown, the log shows `[WIFI] Gen2 passive scan complete`
+with the regulatory profile and channel list, then a `[WIFI] Gen2 BSS` line
+for each saved observation.
+[Scan and completion](../../kernel/src/drivers/wifi/gen2_scan_run.rs) ·
+[MPDU decoder](../../kernel/src/drivers/wifi/gen2_mpdu.rs)
+
+On 9 December 2026, 75 Gen2 and firmware host checks passed with the
+installed firmware check enabled. The DMA fixture verified both orders of
+the command reply and scan completion, an empty result, channel and CRC
+filtering, and thermal stop. The diagnostic Minimal-profile ISO booted
+under SeaBIOS and OVMF and reported `[WIFI] Gen2 passive scan: no matching PCI adapter`.
+Its SHA-256 is `e230d04648352df9a3e272adce94d8ae12e4e1f3b6740fa7c9bf7bc758c34f8a`.
+Physical scan qualification and managed RX/TX through `netd` remain open.
+[DMA integration fixture](../../tools/test_wifi_gen2_init_host.rs)
+
+### DMA ring reuse
+
+The driver posts eight RX buffers for ALIVE and extends the pool to 504
+for firmware commands and scanning. It returns fully read buffers to the
+RFH in batches of eight. The free and completion indices wrap independently.
+Each repost changes the buffer's descriptor ID to reject a stale completion
+already in the ring. A partially read buffer stays CPU-owned, including
+when one DMA buffer contains several notifications. The phase deadline
+also applies while the RX ring is busy.
+[RFH ring](../../kernel/src/drivers/wifi/gen2_alive.rs) ·
+[Firmware session](../../kernel/src/drivers/wifi/gen2_init.rs)
+
+The command TX queue uses a common TFH descriptor encoder for up to 25
+DMA segments. The encoder validates lengths and rejects segments ending
+on or crossing a 4 GiB boundary. A matching firmware reply releases the
+command buffer and lets the driver reuse the descriptor window.
+[TFH encoder](../../kernel/src/drivers/wifi/gen2_tfh.rs) ·
+[Command ring](../../kernel/src/drivers/wifi/gen2_command.rs)
+
+The 9 December 2026 follow-up passed 84 Gen2 and firmware host checks,
+including 1,041 command and reply exchanges in one session and deadline
+enforcement with queued notifications. Both QEMU firmware modes booted the
+updated diagnostic image and reached the terminal after reporting no
+matching adapter. The image SHA-256 is
+`ff3eb9bb24415049d065c6e45d2d55f338435faf55de9cbcfbc869a7e7246096`.
+Physical RFH reuse requires qualification. The data TX queue and managed
+radio interface remain open.
+[DMA integration fixture](../../tools/test_wifi_gen2_init_host.rs)
+
+## nmcli commands
+
+DWM and Full ship the native `/app/nmcli`. A client with the existing
+`SCOPE_STATUS` grant can run `nmcli general status`, `nmcli device status`
+and `nmcli device show [nicN]` through the live `netd` status protocol.
+`nmcli device wifi list`, `rescan` and `connect` return exit 8 until the
+radio control path is available. Upstream `nmcli` uses GLib/GIO, libnm and
+NetworkManager's D-Bus API. Porting the daemon also needs a Dunit adapter for
+the Linux rtnetlink/nl80211 and supplicant interfaces.
+[Native command](../../userspace/system_apps/nmcli/src/main.rs) ·
+[NetworkManager D-Bus API](https://networkmanager.dev/docs/api/latest/spec.html)
+
+## Host checks
+
+```sh
+cargo test --manifest-path userspace/wifi-core/Cargo.toml --locked
+cargo test --manifest-path userspace/system_apps/nmcli/Cargo.toml --lib --locked
+python3 tools/test_wifi_firmware.py
+```
+
+The WPA2 and CCMP fixtures compare on-wire bytes against independent
+OpenSSL/Python vectors. The firmware runner accepts `--firmware-dir` to
+exercise the official Intel blobs from a lab Linux installation.
+
+The 8 December 2026 DWM run booted under OVMF with a VirtIO Ethernet peer.
+A sealed boot-catalog fixture granted `nmcli` status access. The command
+retried while `netd` registered its socket bridge, printed the observed
+`connecting` state during address probing and exited with code 0.

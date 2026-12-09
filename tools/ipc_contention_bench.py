@@ -24,6 +24,7 @@ CASES = {
     "fresh-smp": ("fresh", 64 * 1024, 3, 4),
 }
 CHECKSUMS = lru_cache(maxsize=None)(expected_checksums)
+LOCK_SCOPES = {"inbox", "shared_registry", "ahci_transfer", "virtio_transfer"}
 
 
 def contract(mode, size, clients, cpus, profiled):
@@ -69,9 +70,11 @@ def profiles(serial, cpus, expected):
     ):
         values = dict(item.split("=", 1) for item in counts.split())
         if (tuple(values) != keys or int(cpu) >= cpus
-                or (unit == "tsc") != (scope in {"inbox", "shared_registry"})):
+                or (unit == "tsc") != (scope in LOCK_SCOPES)):
             raise ValueError("malformed I/O profile")
         row = {key: int(value) for key, value in values.items()}
+        if unit == "tsc" and (row["irq_count"] or row["irq_max_ns"]):
+            raise ValueError(f"unexpected IRQ timing for lock scope {scope}")
         if not (0 < row["samples"] <= row["attempts"] and 0 <= row["contended"] <= row["samples"]
                 and 0 <= row["wait_max"] <= row["wait"]
                 and 0 <= row["elapsed_max"] <= row["elapsed"]

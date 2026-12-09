@@ -19,7 +19,7 @@ pub fn run_parking_smoke() -> bool {
         let entry = WaitEntry {
             entity: pid,
             key: WaitKey::Pipe(u64::MAX),
-            deadline: None,
+            deadline_ns: None,
         };
         let install = || {
             with_task_record(pid, |process, record| {

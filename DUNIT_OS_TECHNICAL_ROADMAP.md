@@ -58,7 +58,7 @@ roadmaps for subsequent scheduler, runtime, memory and display results.
 | Runtime | Preemptive UP, schedulable threads, FXSAVE x87/MMX/SSE, static TLS, futex, wait queues, clocks | Concurrent AP applications, priorities/accounting, AVX/XSAVE, signals/interruption, process-image exec/fork |
 | Objects/ABI | Generated native ABI, bounded IPC with sender identity, narrowing-only handles, display/input exclusivity, process-owned Ethernet queues | Public release compatibility suite, edge/persistent wait-set, application sockets |
 | Files | VFS/MemFS root, fd/cwd/file APIs, dup/pipe/fcntl/poll/ioctl and atomic spawn actions | Independent complete DevFS/ProcFS contracts, disk root, ownership/groups/permissions and links |
-| Storage | AHCI DMA, legacy VirtIO polling, GPT policy/CRC, transactional installer, DunitFS v2/fsck/degraded mount | 64-node limit, 1,000-file acceptance, broader recovery/hardware and user provisioning |
+| Storage | AHCI DMA, direct PCI NVMe polling, legacy VirtIO polling, GPT policy/CRC, transactional AHCI/VirtIO installer, DunitFS v2/fsck/degraded mount | NVMe installation and Intel VMD, 64-node limit, 1,000-file acceptance, broader recovery/hardware and user provisioning |
 | Desktop | Userspace compositor/DWM, TOML/DSS/Lua, shared themes, SDK GUI apps, clipboard/DnD, pointer modes | Session geometry across reboot, declarative whole-window effects, frame budget, IME/a11y/shaping |
 | C | Static Dunit musl, native pthread subset, TinyCC on-device compile/link/run, thin generated C UI v1 | Secure entropy, broad POSIX/release gates, dynamic tier, in-memory TCC `-run` policy |
 | Hardware | PS/2, PCI, framebuffer, AHCI/VirtIO, reference E1000 INTx, reboot/poweroff, AP boot/park and HPET/IPIs | Broader NIC qualification, complete USB/audio, modern VirtIO, ACPI battery/thermal/suspend |
@@ -553,8 +553,9 @@ serves ARP/ICMP on the configured address. See
 The kernel owns PCI/MMIO, DMA-safe memory, reset, IRQ and bounded RX/TX. Netd
 owns protocol and interface policy. Ordinary applications need native service
 sockets/resolver APIs and musl adapters. Shared CPU rings are a later optimization
-after measuring the copied path. VirtIO-net follows reference transport
-qualification. RTL8139 is later compatibility.
+after measuring the copied path. The copied interface also serves the added
+Intel profiles, RTL8139, RTL8168H XID `541` and transitional VirtIO-net.
+[Controller matrix](docs/network/native-packet-queue.md#ethernet-controllers)
 
 ### N0 — E1000 packet I/O
 
@@ -569,11 +570,14 @@ qualification. RTL8139 is later compatibility.
   non-inheritable E1000 queue with read/write/poll/wait-set and fail-closed stop.
   Route the reference service through that queue. Broader hardware qualification
   and application sockets remain open.
+- [x] Exercise the six Ethernet models in QEMU with BIOS and UEFI. Verify frame
+  exchange, stale queue revocation and a supervised service restart on each.
+  [Wire verification](docs/network/native-packet-queue.md#wire-verification)
 
 - [ ] Implement reset/register/MAC/link setup and a common DMA API.
 - [ ] Own RX/TX descriptors, heads/tails, barriers and recycling.
-- [ ] Support MSI/MSI-X with legacy fallback and bounded IRQ drain/moderation;
-  polling is diagnostic only.
+- [ ] Qualify MSI/MSI-X and bounded IRQ drain/moderation alongside the existing
+  legacy INTx and timer polling modes.
 - [ ] Handle malformed/oversize frames, link changes, stalls/exhaustion/reset.
 - [ ] Count packets/bytes/drop causes/checksums/full queues/resets/transitions.
 
@@ -748,7 +752,11 @@ Acceptance: IPv4-only/IPv6-only/dual-stack use the same app APIs.
 - [x] Ship versioned network config (`version = 1`), `/system/share/network/defaults.toml`, `/run/netd/staged.conf`, `/persist/config/network.conf`, and bounded `/var/lib/netd/last-good.conf` + `/var/log/netd/events.log` (`<= 4096 B`) with validation, staging, atomic swap, and rollback on invalid config.
 - [x] Expose scoped non-ambient status/route/counter telemetry (`PROTO_STATUS` + `SCOPE_STATUS`), bounded ICMPv4/v6 ping (`PROTO_ICMP` + `SCOPE_PING`), and CLI diagnostics (`/app/dnet`: `status`, `route`, `ping`, `dns`, `connect`, `capture`, `validate`) with default raw/low-port/status denial.
 - [x] Fuzz all wire/control/protocol parsers deterministically (`net-core` 4,000-round wire/control fuzzer + `tools/fuzz_net_parsers.py` 2,500-round overflow-checked host harness over `dunit_socket_abi`, `http-core`, `tls-core`, `cert-store`, `browser-net`).
-- [x] Verify M8 networking acceptance matrix in QEMU (`tools/qemu_test.py --net-acceptance` / `tools/net_acceptance_markers.json`): config rollback, privilege isolation, `dnet`/ICMPv4/v6 ping, packet loss/reorder/dup/corruption/garbage, TLS 1.3 over E1000, 24-cycle connect-close/DNS soak, and live `netd` crash/restart with active stream/listener `EPIPE` recovery.
+- [x] Verify the M8 acceptance suite on all six QEMU Ethernet models under
+  OVMF. It covers config rollback, privilege isolation, `dnet` ICMPv4/v6 ping,
+  packet impairment, TLS 1.3, a 24-cycle connect-close/DNS soak, and `netd`
+  restart with active stream/listener `EPIPE` recovery.
+  [Acceptance matrix](docs/network/native-packet-queue.md#wire-verification)
 
 Proposed paths: `/system/share/network/defaults.toml`,
 `/system/services/netd.toml`, `/users/<uid>/config/network`, bounded
@@ -767,6 +775,38 @@ HTTPS/test-root/GUI response and connect-close/DNS/retry leak soak. Optional
 public-Internet release smoke does not replace CI. Networking v1 closes only
 when E1000 real I/O, DHCP/DNS/TCP, both app APIs, sandboxed HTTPS and restart/
 malformed-traffic containment all work; only permitted config/state survives reboot.
+
+### Managed Wi-Fi
+
+- [x] Implement the first 802.11 station profile with scan-frame parsing,
+  Open and WPA2-Personal association, CCMP, GTK rekey and Ethernet framing.
+  Verify station state and wire bytes with host fixtures.
+- [x] Inventory the ThinkPad X390 and MSI Modern 15 wireless targets.
+  Check the Intel CSR identity and candidate firmware layout from the boot
+  archive. Add native `nmcli` status over the existing scoped `netd` service.
+- [x] Implement the opt-in Intel Gen2 API 77 firmware boot probe with
+  context DMA, bounded ALIVE receive and verified DMA retirement.
+  [Firmware probe](docs/network/wifi-station.md#intel-gen2-firmware-probe)
+- [x] Implement the Gen2 command exchange through `INIT_COMPLETE` and
+  `NVM_GET_INFO`. Read the factory MAC from CSR and verify command/RX DMA
+  ordering in the host model. [Initialization](kernel/src/drivers/wifi/gen2_init.rs)
+- [x] Implement a one-shot passive 2.4 GHz UMAC diagnostic for AX200 and
+  AX201 Qu/QuZ. Validate the firmware regulatory profile, RX MPDUs and
+  scan completion in the DMA model.
+  [Passive scan](docs/network/wifi-station.md#passive-scan)
+- [x] Recycle Gen2 RFH buffers across ring wrap and share the TFH descriptor
+  encoder with the command queue. Exercise sustained exchanges and deadlines
+  in the DMA model. Expose the negotiated AID during WPA2 setup in `wifi-core`.
+  [DMA ring reuse](docs/network/wifi-station.md#dma-ring-reuse)
+- [ ] Capture ALIVE, NVM, scan results and teardown on the physical AX200
+  and AX201 Qu/QuZ. Add the 802.11 data TX queue, firmware association
+  contexts and a managed radio queue for `netd` with MPDU and TX completion
+  records. Supply station link state to the IP stack after the data port
+  opens. Bring up separate Intel 9000, Intel Gen3 and MT7921 boot and MAC/PHY
+  transport.
+- [ ] Qualify WPA2 connection and recovery on the named laptops. Add WPA3,
+  enterprise EAP, PMF, roaming and modern PHY modes.
+  [Implementation and adapter matrix](docs/network/wifi-station.md)
 
 ### Other platform services and packages
 
@@ -788,7 +828,6 @@ malformed-traffic containment all work; only permitted config/state survives reb
 - [ ] Publish one reference PC and tested QEMU devices before broader driver tiers.
   The [bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMAP.md) defines physical
   qualification for the reference PC.
-- [ ] Treat Wi-Fi as future hardware, not a first desktop-release dependency.
 
 PCI discovery alone is not working device support.
 

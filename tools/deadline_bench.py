@@ -11,6 +11,7 @@ import subprocess
 import sys
 
 from dunit_cli import ROOT
+from qemu_test import config_with_token
 from test_smp_boot import verify_hardware
 
 APP = "/app/waitset_test"
@@ -20,9 +21,11 @@ TRIALS = 6
 DELAYS_MS = [13, 17, 23, 29] * 4
 NS_PER_MS = 1_000_000
 WAKE_LIMIT_NS = 500 * NS_PER_MS
+APIC_MODES = {"xapic": "xapic-mmio", "x2apic": "x2apic-msr"}
+PIT_MASKED = "[CLOCK-PROBE] PIT IRQ0 masked for BSP LAPIC watchdog"
 
 
-def manifest(firmware, clock, cpus):
+def manifest(firmware, clock, cpus, apic_mode="xapic", pit_masked=False):
     command = f"exec {APP} deadlines {cpus}"
     required = [
         READY, EXIT, "[DEADLINE] all waits delivered and workers joined",
@@ -30,12 +33,16 @@ def manifest(firmware, clock, cpus):
         f"[CLOCK] source={clock} resolution_ns=",
         "[CLOCK-PROBE] IRQ-off counter progress >=2000000 ns, PIT delivery unchanged OK"
         if clock == "hpet" else "[CLOCK-PROBE] PIT fallback active",
-        "[SMP] apic_mode=xapic-mmio",
+        f"[SMP] apic_mode={APIC_MODES[apic_mode]}",
     ]
     forbidden = [
         "[PANIC]", "[WAITSET] FAIL", "[PROCESS-RUN] VFS handles leaked",
         {"marker": "[USER-FAULT]", "after": READY},
     ]
+    if pit_masked:
+        required.append(PIT_MASKED)
+    else:
+        forbidden.append(PIT_MASKED)
     if cpus > 1:
         required += [
             f"[SMP-DISPATCH] dispatch_cpus={cpus}",
@@ -54,8 +61,11 @@ def manifest(firmware, clock, cpus):
     }
 
 
-def verify(serial, metadata, clock, cpus):
+def verify(serial, metadata, clock, cpus, apic_mode="xapic", pit_masked=False):
     boot = verify_hardware(serial, cpus)
+    modes = re.findall(r"^\[SMP\] apic_mode=(\S+)$", serial, re.M)
+    if modes != [APIC_MODES[apic_mode]]:
+        raise ValueError(f"unexpected guest APIC mode: {modes}")
     guest = metadata["guest"]
     if any(guest[key] != cpus for key in
            ("emulator_vcpus", "kernel_online_cpus", "dispatch_cpus")):
@@ -81,7 +91,12 @@ def verify(serial, metadata, clock, cpus):
             raise ValueError(f"incomplete deadline delivery in {label}")
         if row["span_ns"] < sum(delays) * NS_PER_MS + sum(elapsed):
             raise ValueError(f"inconsistent timestamps in {label}")
-        if row["pit"] <= 0 or len(row["lapic"]) != cpus or row["lapic"][0] != 0:
+        if len(row["lapic"]) != cpus:
+            raise ValueError(f"invalid LAPIC counter count in {label}")
+        if pit_masked:
+            if row["pit"] != 0 or row["lapic"][0] <= 0:
+                raise ValueError(f"missing BSP LAPIC fallback or unexpected PIT events in {label}")
+        elif row["pit"] <= 0 or row["lapic"][0] != 0:
             raise ValueError(f"missing BSP PIT or duplicate BSP LAPIC events in {label}")
         chunks = row["worker_chunks"]
         if len(chunks) != 4 or any((count > 0) != (row["scene"] == "loaded") for count in chunks):
@@ -93,24 +108,41 @@ def verify(serial, metadata, clock, cpus):
     loaded = [row for row in rows if row["scene"] == "loaded" and row["trial"] > 0]
     if any(not any(row["lapic"][cpu] > 0 for row in loaded) for cpu in range(1, cpus)):
         raise ValueError("an active AP delivered no LAPIC timer events under load")
-    return {"boot_cpu_rows": boot, "trials": rows}
+    return {
+        "apic_mode": modes[0], "pit_irq0_masked": pit_masked,
+        "boot_cpu_rows": boot, "trials": rows,
+    }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--iso", type=Path, help="reuse a full terminal smoke ISO")
     parser.add_argument("--output", type=Path, default=ROOT / "build/performance/op2-timers")
+    parser.add_argument("--apic-mode", choices=APIC_MODES, default="xapic")
+    parser.add_argument("--cpus", type=int, nargs="+", default=(1, 4))
+    parser.add_argument("--pit-masked", action="store_true",
+                        help="mask guest IRQ0 and verify the LAPIC watchdog with HPET")
     args = parser.parse_args()
+    if any(not 1 <= cpu <= 4 for cpu in args.cpus):
+        parser.error("the deadline fixture supports 1 to 4 vCPUs")
     iso = args.iso.resolve() if args.iso else None
     output = args.output.resolve()
     image_hash = None
     results = {}
-    for firmware, clock, cpus in product(("BIOS", "UEFI"), ("hpet", "pit"), (1, 4)):
-        case = f"{firmware.lower()}-{clock}-{cpus}cpu"
+    clocks = ("hpet",) if args.pit_masked else ("hpet", "pit")
+    for firmware, clock, cpus in product(("BIOS", "UEFI"), clocks, args.cpus):
+        case = f"{firmware.lower()}-{clock}-{cpus}cpu-{args.apic_mode}"
+        if args.pit_masked:
+            case += "-pit-masked"
         folder = output / case
         folder.mkdir(parents=True, exist_ok=True)
         markers = folder / "markers.json"
-        markers.write_text(json.dumps(manifest(firmware, clock, cpus), indent=2) + "\n")
+        suite = manifest(firmware, clock, cpus, args.apic_mode, args.pit_masked)
+        if args.pit_masked and iso is None:
+            suite["run"]["config"] = config_with_token(
+                suite["run"]["config"], folder / "config", "bsp_pit_irq=off"
+            )
+        markers.write_text(json.dumps(suite, indent=2) + "\n")
         metadata_path = folder / "metadata.json"
         command = [
             sys.executable, str(ROOT / "tools/qemu_test.py"),
@@ -120,6 +152,8 @@ def main():
             "--accel", "kvm", "--cpus", str(cpus), "--boot-timeout", "120",
             "--cmd-timeout", "90", "--timeout", "240",
         ]
+        if args.apic_mode == "xapic":
+            command += ["--qemu-arg=-cpu", "--qemu-arg=host,x2apic=off"]
         if firmware == "UEFI":
             command.append("--uefi")
         if clock == "pit":
@@ -136,7 +170,7 @@ def main():
         elif case_hash != image_hash:
             raise ValueError("the ISO changed during the deadline matrix")
         serial = (folder / "qemu-serial.full.log").read_text()
-        result = verify(serial, metadata, clock, cpus)
+        result = verify(serial, metadata, clock, cpus, args.apic_mode, args.pit_masked)
         results[case] = {"metadata": metadata, **result}
         (output / "results.json").write_text(json.dumps(results, indent=2) + "\n")
         for scene in ("quiet", "loaded"):

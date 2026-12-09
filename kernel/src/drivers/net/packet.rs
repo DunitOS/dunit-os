@@ -1,9 +1,10 @@
-//! Multi-NIC owner for reference E1000 packet queues (slots 0..MAX_NICS).
+//! Hardware-independent ownership of copied Ethernet packet queues.
 
-use super::{e1000, rings, LegacyRoute, MappedRegisters, PciDevice};
+use super::{e1000, rings, rtl8139, rtl8168, virtio_net, LegacyRoute, MappedRegisters, NicKind, PciDevice};
 use crate::sync::{IrqSafeSpinLock, SpinLock};
 use crate::syscall::{EAGAIN, EBUSY, EFBIG, EIO, ENOENT, ENOMEM, EOPNOTSUPP, EPIPE};
 use dunit_packet_abi::{encode_record, record_len, Records, MAX_BATCH_LEN, MAX_RECORDS};
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 pub const MAX_NICS: usize = 4;
 
@@ -15,6 +16,7 @@ pub(crate) const ERROR: u32 = 8;
 #[derive(Clone, Copy)]
 struct Reference {
     device: PciDevice,
+    kind: NicKind,
     mac: [u8; 6],
     link_up: bool,
 }
@@ -26,6 +28,101 @@ static SESSIONS: SpinLock<[Owner; MAX_NICS]> = SpinLock::new([
     Owner::idle(),
     Owner::idle(),
 ]);
+static POLLED_SESSIONS: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StartError {
+    NoMemory,
+    Device,
+    Quarantined,
+}
+
+pub(super) trait Hardware {
+    fn mac(&self) -> [u8; 6];
+    fn link_up(&mut self) -> bool;
+    fn failed(&self) -> bool;
+    fn counters(&self) -> &rings::Counters;
+    fn rx_drops(&self) -> u64;
+    fn tx_errors(&self) -> u64;
+    fn tx_ready(&self) -> bool;
+    fn rx_frame(&self, index: usize) -> Option<&[u8]>;
+    fn consume_rx(&mut self, count: usize);
+    fn submit_packet(&mut self, frame: &[u8]) -> Result<(), rings::Error>;
+    fn poll(&mut self);
+    fn stop(&mut self) -> bool;
+}
+
+enum Backend {
+    Intel(e1000::Controller<MappedRegisters>),
+    Realtek8139(rtl8139::Controller),
+    Realtek8168h(rtl8168::Controller),
+    Virtio(virtio_net::Controller),
+}
+
+impl Backend {
+    fn start(reference: Reference) -> Result<Self, StartError> {
+        let device = reference.device;
+        if !super::pci::message_interrupts_disabled(device) {
+            return Err(StartError::Device);
+        }
+        match reference.kind {
+            NicKind::E1000 => {
+                let chip = e1000::Chip::from_pci(device.vendor_id, device.device_id)
+                    .ok_or(StartError::Device)?;
+                let mut registers = MappedRegisters::open(device).map_err(|_| StartError::Device)?;
+                if !registers.mask_legacy_irq() {
+                    return Err(StartError::Device);
+                }
+                e1000::Controller::start_packet(registers, chip).map(Self::Intel).map_err(|error| {
+                    match error {
+                        e1000::Error::NoMemory => StartError::NoMemory,
+                        e1000::Error::Reset | e1000::Error::Stop => StartError::Quarantined,
+                        _ => StartError::Device,
+                    }
+                })
+            }
+            NicKind::Rtl8139 => rtl8139::Controller::start(device).map(Self::Realtek8139),
+            NicKind::Rtl8168 => rtl8168::Controller::start(device).map(Self::Realtek8168h),
+            NicKind::VirtioNet => virtio_net::Controller::start(device).map(Self::Virtio),
+            NicKind::Unknown => Err(StartError::Device),
+        }
+    }
+
+    fn hardware(&self) -> &dyn Hardware {
+        match self {
+            Self::Intel(controller) => controller,
+            Self::Realtek8139(controller) => controller,
+            Self::Realtek8168h(controller) => controller,
+            Self::Virtio(controller) => controller,
+        }
+    }
+
+    fn hardware_mut(&mut self) -> &mut dyn Hardware {
+        match self {
+            Self::Intel(controller) => controller,
+            Self::Realtek8139(controller) => controller,
+            Self::Realtek8168h(controller) => controller,
+            Self::Virtio(controller) => controller,
+        }
+    }
+}
+
+impl Hardware for e1000::Controller<MappedRegisters> {
+    fn mac(&self) -> [u8; 6] { self.mac() }
+    fn link_up(&mut self) -> bool { self.link_up() }
+    fn failed(&self) -> bool { self.failed() }
+    fn counters(&self) -> &rings::Counters { self.counters() }
+    fn rx_drops(&self) -> u64 { self.rx_drops() }
+    fn tx_errors(&self) -> u64 { self.tx_errors() }
+    fn tx_ready(&self) -> bool { self.tx_ready() }
+    fn rx_frame(&self, index: usize) -> Option<&[u8]> { self.rx_frame(index) }
+    fn consume_rx(&mut self, count: usize) { self.consume_rx(count) }
+    fn submit_packet(&mut self, frame: &[u8]) -> Result<(), rings::Error> {
+        self.submit_packet(frame)
+    }
+    fn poll(&mut self) { self.poll_packet() }
+    fn stop(&mut self) -> bool { self.stop().is_ok() }
+}
 
 struct IrqSource {
     line: u8,
@@ -73,8 +170,8 @@ enum State {
 }
 
 struct Session {
-    controller: e1000::Controller<MappedRegisters>,
-    route: LegacyRoute,
+    controller: Backend,
+    route: Option<LegacyRoute>,
     rx_reserved: bool,
 }
 
@@ -102,9 +199,13 @@ fn slot_of(generation: u64) -> Option<usize> {
     tag.checked_sub(1).filter(|&idx| idx < MAX_NICS)
 }
 
-pub(super) fn discover(index: usize, device: PciDevice, mac: [u8; 6], link_up: bool) {
+pub(super) fn clear_discovery() {
+    *REFERENCES.lock() = [None; MAX_NICS];
+}
+
+pub(super) fn discover(index: usize, device: PciDevice, kind: NicKind, mac: [u8; 6], link_up: bool) {
     if index < MAX_NICS {
-        REFERENCES.lock()[index] = Some(Reference { device, mac, link_up });
+        REFERENCES.lock()[index] = Some(Reference { device, kind, mac, link_up });
     }
 }
 
@@ -112,13 +213,9 @@ fn interface(index: usize) -> Result<Reference, i64> {
     if index >= MAX_NICS {
         return Err(EOPNOTSUPP);
     }
-    let reference = REFERENCES.lock()[index].ok_or_else(|| {
+    REFERENCES.lock()[index].ok_or_else(|| {
         if super::snapshot().total_nics == 0 { ENOENT } else { EOPNOTSUPP }
-    })?;
-    if !matches!(reference.device.interrupt_line, 10 | 11) {
-        return Err(EOPNOTSUPP);
-    }
-    Ok(reference)
+    })
 }
 
 pub(crate) fn supports(index: usize) -> Result<(), i64> {
@@ -133,7 +230,7 @@ pub(crate) fn info(index: usize, generation: u64) -> Result<Info, i64> {
     match &mut owner.state {
         State::Quarantined => Err(EIO),
         State::Active(session) => {
-            let controller = &mut session.controller;
+            let controller = session.controller.hardware_mut();
             let link_up = controller.link_up();
             let counters = controller.counters();
             Ok(Info {
@@ -181,39 +278,45 @@ pub(crate) fn open(index: usize) -> Result<u64, i64> {
     };
 
     let device = reference.device;
-    let started = (|| {
-        let registers = MappedRegisters::open(device).map_err(|_| e1000::Error::Registers)?;
-        super::pci::set_command(device, super::pci::command(device) & !(1 << 10));
-        e1000::Controller::start_packet(registers)
-    })();
+    let started = Backend::start(reference);
 
     let mut owners = SESSIONS.lock();
     let owner = &mut owners[index];
     match started {
         Ok(mut controller) => {
-            let line = device.interrupt_line;
-            let route = LegacyRoute::open(line);
-            let mut sources = IRQ_SOURCES.lock();
-            sources[index] = Some(IrqSource {
-                line,
-                base: controller.registers().base,
-                cause: 0,
-            });
-            controller.enable_irq();
-            drop(sources);
+            let mut route = None;
+            if let Backend::Intel(intel) = &mut controller {
+                let line = device.interrupt_line;
+                // The 8254x QEMU models have the verified PIC routing. A PCI
+                // Line byte alone does not establish a physical INTx route.
+                if intel.registers().qemu_legacy && matches!(line, 10 | 11)
+                    && (1..=4).contains(&device.interrupt_pin)
+                {
+                    let legacy_route = LegacyRoute::open(line);
+                    let mut sources = IRQ_SOURCES.lock();
+                    sources[index] = Some(IrqSource { line, base: intel.registers().base, cause: 0 });
+                    super::pci::set_command(device, super::pci::command(device) & !super::PCI_INTX_DISABLE);
+                    intel.enable_irq();
+                    route = Some(legacy_route);
+                }
+            }
+            let polled = route.is_none();
             owner.state = State::Active(Session {
                 controller,
                 route,
                 rx_reserved: false,
             });
+            if polled {
+                POLLED_SESSIONS.fetch_add(1, Ordering::Release);
+            }
+            crate::serial_write("[NET] packet queue driver=");
+            crate::serial_write(super::driver_name(reference.kind));
+            crate::serial_write(if polled { " mode=poll\r\n" } else { " mode=intx\r\n" });
             Ok(generation)
         }
         Err(error) => {
-            owner.state = match error {
-                e1000::Error::Reset | e1000::Error::Stop => State::Quarantined,
-                _ => State::Idle,
-            };
-            Err(if error == e1000::Error::NoMemory { ENOMEM } else { EIO })
+            owner.state = if error == StartError::Quarantined { State::Quarantined } else { State::Idle };
+            Err(if error == StartError::NoMemory { ENOMEM } else { EIO })
         }
     }
 }
@@ -248,31 +351,38 @@ fn stop(generation: u64) -> Result<(), i64> {
         let State::Active(mut session) = core::mem::replace(&mut owner.state, State::Closing) else {
             unreachable!();
         };
-        let mut sources = IRQ_SOURCES.lock();
-        session.controller.mask_irq();
-        sources[slot] = None;
+        if session.route.is_some() {
+            let mut sources = IRQ_SOURCES.lock();
+            if let Backend::Intel(intel) = &mut session.controller {
+                intel.mask_irq();
+            }
+            sources[slot] = None;
+        } else {
+            POLLED_SESSIONS.fetch_sub(1, Ordering::Release);
+        }
         session
     };
     crate::process::wake_poll_waiters();
-    let result = session.controller.stop();
+    let stopped = session.controller.hardware_mut().stop();
     let Session { controller, route, .. } = session;
     drop(controller);
     drop(route);
-    SESSIONS.lock()[slot].state = if result.is_ok() {
+    SESSIONS.lock()[slot].state = if stopped {
         State::Idle
     } else {
         State::Quarantined
     };
-    result.map_err(|_| EIO)
+    if stopped { Ok(()) } else { Err(EIO) }
 }
 
 impl Session {
     fn ready(&self) -> u32 {
-        if self.controller.failed() {
+        let controller = self.controller.hardware();
+        if controller.failed() {
             return ERROR | HANGUP;
         }
-        let read = !self.rx_reserved && self.controller.rx_frame(0).is_some();
-        let write = self.controller.tx_ready();
+        let read = !self.rx_reserved && controller.rx_frame(0).is_some();
+        let write = controller.tx_ready();
         (if read { READ } else { 0 }) | (if write { WRITE } else { 0 })
     }
 }
@@ -331,12 +441,13 @@ pub(super) fn service_irqs() {
                 continue;
             }
             let before = session.ready();
-            session.controller.service_irq(cause);
+            let Backend::Intel(intel) = &mut session.controller else { continue };
+            intel.service_irq(cause);
             let sources = IRQ_SOURCES.lock();
             if sources[slot].as_ref().is_some_and(|source| source.cause == 0)
-                && !session.controller.failed()
+                && !intel.failed()
             {
-                session.controller.resume_irq();
+                intel.resume_irq();
             }
             drop(sources);
             notify |= session.ready() & !before != 0;
@@ -348,30 +459,65 @@ pub(super) fn service_irqs() {
     }
 }
 
+pub(super) fn service_polls() {
+    if POLLED_SESSIONS.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let Some(mut owners) = SESSIONS.try_lock() else { return };
+    let mut notify = false;
+    for owner in owners.iter_mut() {
+        let State::Active(session) = &mut owner.state else { continue };
+        if session.route.is_some() || session.controller.hardware().failed() {
+            continue;
+        }
+        let before = session.ready();
+        session.controller.hardware_mut().poll();
+        notify |= session.ready() & !before != 0;
+    }
+    drop(owners);
+    if notify {
+        crate::process::wake_poll_waiters();
+    }
+}
+
 pub(crate) fn transmit(generation: u64, records: Records<'_>) -> Result<usize, i64> {
     let slot = slot_of(generation).ok_or(EPIPE)?;
-    let mut owners = SESSIONS.lock();
-    let session = owners[slot].active(generation)?;
-    if session.controller.failed() {
-        return Err(EIO);
-    }
-    let mut accepted = 0;
-    for frame in records {
-        let size = record_len(frame.len()).map_err(|_| EIO)?;
-        match session.controller.submit_packet(frame) {
-            Ok(()) => accepted += size,
-            Err(rings::Error::Full) => break,
-            Err(_) => return Err(EIO),
+    let (result, notify) = {
+        let mut owners = SESSIONS.lock();
+        let session = owners[slot].active(generation)?;
+        let before = session.ready();
+        let controller = session.controller.hardware_mut();
+        if controller.failed() {
+            return Err(EIO);
         }
+        let mut accepted = 0;
+        let mut error = EAGAIN;
+        for frame in records {
+            let size = record_len(frame.len()).map_err(|_| EIO)?;
+            match controller.submit_packet(frame) {
+                Ok(()) => accepted += size,
+                Err(rings::Error::Full) => break,
+                Err(_) => {
+                    error = EIO;
+                    break;
+                }
+            }
+        }
+        let result = if accepted == 0 { Err(error) } else { Ok(accepted) };
+        (result, session.ready() & !before != 0)
+    };
+    if notify {
+        crate::process::wake_poll_waiters();
     }
-    if accepted == 0 { Err(EAGAIN) } else { Ok(accepted) }
+    result
 }
 
 pub(crate) fn reserve(generation: u64, bytes: &mut [u8]) -> Result<Reservation, i64> {
     let slot = slot_of(generation).ok_or(EPIPE)?;
     let mut owners = SESSIONS.lock();
     let session = owners[slot].active(generation)?;
-    if session.controller.failed() {
+    let controller = session.controller.hardware();
+    if controller.failed() {
         return Err(EIO);
     }
     if session.rx_reserved {
@@ -381,7 +527,7 @@ pub(crate) fn reserve(generation: u64, bytes: &mut [u8]) -> Result<Reservation, 
     let bytes = &mut bytes[..len];
     let mut reservation = Reservation { bytes: 0, count: 0, generation };
     for index in 0..MAX_RECORDS {
-        let Some(frame) = session.controller.rx_frame(index) else {
+        let Some(frame) = controller.rx_frame(index) else {
             break;
         };
         let size = record_len(frame.len()).map_err(|_| EIO)?;
@@ -412,13 +558,14 @@ pub(crate) fn finish(generation: u64, reservation: Reservation, consume: bool) -
         let session = owners[slot].active(generation)?;
         debug_assert!(session.rx_reserved);
         session.rx_reserved = false;
-        if session.controller.failed() {
+        let controller = session.controller.hardware_mut();
+        if controller.failed() {
             (false, Err(EIO))
         } else {
             if consume {
-                session.controller.consume_rx(reservation.count);
+                controller.consume_rx(reservation.count);
             }
-            (session.controller.rx_frame(0).is_some(), Ok(()))
+            (controller.rx_frame(0).is_some(), Ok(()))
         }
     };
     if notify {

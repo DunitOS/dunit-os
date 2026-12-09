@@ -43,8 +43,10 @@ class Contracts(unittest.TestCase):
         self.assertEqual(metadata.guest_cpu_state(boot), {
             "kernel_online_cpus": 4, "kernel_scheduler": "up", "dispatch_cpus": 1,
         })
-        self.assertEqual(metadata.guest_cpu_state(boot + "[SMP-DISPATCH] dispatch_cpus=4\n"), {
+        apic = "[SMP] apic_mode=x2apic-msr\r\n"
+        self.assertEqual(metadata.guest_cpu_state(apic + boot + "[SMP-DISPATCH] dispatch_cpus=4\n"), {
             "kernel_online_cpus": 4, "kernel_scheduler": "smp", "dispatch_cpus": 4,
+            "apic_mode": "x2apic-msr",
         })
 
     def test_hash_records_file_content(self):

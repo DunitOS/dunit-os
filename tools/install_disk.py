@@ -272,6 +272,11 @@ def build_esp_image(path: Path, root: Path, config: Path, profile: str = "full")
     # Keep a valid FAT32 volume while avoiding a mostly empty 128 MiB payload
     # in the Minimal ISO. The in-OS installer derives partition size from it.
     size_mib = load_profile(profile).get("installer_esp_mib", ESP_SIZE_MIB)
+    payload_bytes = sum(
+        p.stat().st_size for p in (root / "build/initrd.img", root / "build/kernel.elf") if p.is_file()
+    )
+    needed_mib = ((payload_bytes + (24 * 1024 * 1024)) + (32 * 1024 * 1024 - 1)) // (32 * 1024 * 1024) * 32
+    size_mib = max(size_mib, needed_mib)
     sectors = size_mib * 1024 * 1024 // SECTOR_SIZE
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("wb") as image:

@@ -51,6 +51,8 @@ def contract(mode, bus, profile=False, resize=False):
     if profile:
         run += " profile"
         spec["required"].append("[IO-PROFILE]")
+    else:
+        spec["forbidden"].append("[IO-PROFILE]")
     persist = spec["run"]["cmd"][0]
     compiled = "[EXEC] /system/bin/tcc returned code=0"
     exited = "[EXEC] /tmp/dunitfs-bench returned code=0"
@@ -219,7 +221,8 @@ def main():
                         help="benchmark read-ahead on a copy of a disk prepared by this tool")
     parser.add_argument("--trace-virtio-reads", action="store_true",
                         help="count VirtIO block reads across the read-ahead boot")
-    parser.add_argument("--profile", action="store_true", help="profile the sequential I/O syscalls")
+    parser.add_argument("--profile", action="store_true",
+                        help="profile sequential I/O syscalls and controller lock wait and hold")
     parser.add_argument("--resize", action="store_true", help="measure file shrink and zero extension")
     args = parser.parse_args()
     if args.trace_virtio_reads and (args.bus != "virtio" or not args.readahead_disk):
@@ -261,6 +264,7 @@ def main():
             if args.profile:
                 from ipc_contention_bench import profiles
                 expected = {"bulk_write", "fsync"} if mode == "write" else {"bulk_read"}
+                expected.add(f"{args.bus}_transfer")
                 results[mode]["profiles"] = profiles(serial, args.cpus, expected)
     (output / "results.json").write_text(json.dumps(results, indent=2) + "\n")
 

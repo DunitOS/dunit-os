@@ -3,7 +3,7 @@ use super::*;
 
 fn capture_block(
     key: WaitKey,
-    deadline: Option<u64>,
+    deadline_ns: Option<u64>,
     restart: bool,
     wait_kind: signal::BlockedWaitKind,
     checkpoint: Option<WaitCheckpoint>,
@@ -42,8 +42,8 @@ fn capture_block(
             || checkpoint
                 .map(|checkpoint| queue.changed(checkpoint))
                 .unwrap_or(false)
-            || deadline
-                .map(|deadline| crate::clock::monotonic_ticks() >= deadline)
+            || deadline_ns
+                .map(|deadline| crate::clock::monotonic_ns() >= deadline)
                 .unwrap_or(false);
         record.state = if retry {
             process.signal_state.interrupted_wait = None;
@@ -59,7 +59,7 @@ fn capture_block(
             Some(queue.push(WaitEntry {
                 entity,
                 key,
-                deadline,
+                deadline_ns,
             }))
         };
         Ok(())
@@ -76,7 +76,7 @@ fn capture_block(
 /// A winning notification retries/returns without ever parking.
 pub(crate) fn block_current(
     ipc: Option<ProcessId>,
-    deadline: Option<u64>,
+    deadline_ns: Option<u64>,
     checkpoint: Option<WaitCheckpoint>,
 ) -> Result<(), ProcessError> {
     let kind = if ipc.is_some() {
@@ -86,7 +86,7 @@ pub(crate) fn block_current(
     };
     capture_block(
         ipc.map(WaitKey::Ipc).unwrap_or(WaitKey::Timer),
-        deadline,
+        deadline_ns,
         false,
         kind,
         checkpoint,
@@ -135,10 +135,8 @@ fn readiness_block(
     wait_kind: signal::BlockedWaitKind,
     checkpoint: WaitCheckpoint,
 ) -> Result<(), ProcessError> {
-    let tick_ns = 1_000_000_000 / crate::clock::TICKS_PER_SECOND;
-    let deadline =
-        (deadline_ns != u64::MAX).then(|| deadline_ns.saturating_add(tick_ns - 1) / tick_ns);
-    capture_block(key, deadline, true, wait_kind, Some(checkpoint))
+    let deadline_ns = (deadline_ns != u64::MAX).then_some(deadline_ns);
+    capture_block(key, deadline_ns, true, wait_kind, Some(checkpoint))
 }
 fn wake_entry_inner(entry: WaitEntry, generation: u64, clear_interrupt: bool) {
     let ready = with_task_record(entry.entity, |process, record| {

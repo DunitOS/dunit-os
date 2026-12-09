@@ -21,6 +21,16 @@ mod memory {
                 PAGES.fetch_add(pages, Ordering::SeqCst);
                 Some(PhysicalAddress(p))
             }
+            pub fn alloc_contiguous_below(&self, pages: usize, end: usize) -> Option<PhysicalAddress> {
+                let address = self.alloc_contiguous(pages)?;
+                if address.0.checked_add(pages * 4096).is_some_and(|limit| limit <= end) {
+                    return Some(address);
+                }
+                for index in 0..pages {
+                    self.free_frame(PhysicalAddress(address.0 + index * 4096));
+                }
+                None
+            }
             pub fn free_frame(&self, page: PhysicalAddress) {
                 let mut allocations = ALLOCS.lock().unwrap();
                 let (&start, (pages, freed)) = allocations.range_mut(..=page.0).next_back().unwrap();
@@ -45,8 +55,9 @@ mod memory {
     }
     pub mod vmm {pub fn phys_to_virt(address: usize) -> usize {address}}
 }
-#[path = "@ROOT@/kernel/src/drivers/net/dma.rs"] mod dma;
+#[path = "@ROOT@/kernel/src/drivers/dma.rs"] mod dma;
 #[path = "@ROOT@/kernel/src/drivers/net/rings.rs"] mod rings;
+#[path = "@ROOT@/kernel/src/drivers/net/receive.rs"] mod receive;
 #[path = "@ROOT@/kernel/src/drivers/net/e1000.rs"] mod e1000;
 
 #[derive(Default)]
@@ -56,6 +67,8 @@ struct Device {
     rx_head: usize,
     now: std::rc::Rc<std::cell::Cell<u64>>,
     resets: usize,
+    legacy_resets: usize,
+    require_pcie_quiesce: bool,
     stuck_reset: bool,
     stuck_after_start: bool,
     hang_tx: bool,
@@ -128,12 +141,21 @@ impl e1000::Registers for Device {
             if value & (1<<26)!=0 {self.phy=value as u16;}
             self.registers.insert(offset,(value&!0xffff)|self.phy as u32|(1<<28));
         } else if offset==0 && value & (1<<26)!=0 {
+            if self.require_pcie_quiesce {
+                assert_ne!(value & (1 << 2), 0, "PCIe master must be stopped at reset");
+                assert_ne!(self.registers[&0x0f00] & (1 << 5), 0, "reset must own MDIO");
+            }
             self.resets+=1;
             self.registers.insert(offset,if self.stuck_reset || (self.stuck_after_start && self.resets>1) {value} else {value & !(1<<26)});
             self.tx_head=0;self.rx_head=0;
         } else {self.registers.insert(offset,value);}
         if offset==0x100 {self.rx_ready_at=self.now.get()+1_000_000_000;}
         if offset==0x3818 && self.registers.get(&0x0400).copied().unwrap_or(0)&2!=0 {self.transmit(value as usize);}
+    }
+    fn reset_legacy(&mut self, value: u32) -> bool {
+        self.legacy_resets += 1;
+        self.write(0, value);
+        true
     }
     fn bus_master(&mut self, enabled: bool) -> bool {enabled || !self.fail_disable}
     fn now_ns(&self) -> u64 {let value=self.now.get();self.now.set(value+1_000_000);value}
@@ -284,7 +306,7 @@ fn production_packet_frames_and_backpressure_recover_through_irq() {
     model.external = true;
     model.no_transform = true;
     let time = model.now.clone();
-    let mut controller = e1000::Controller::start_packet(model).unwrap();
+    let mut controller = e1000::Controller::start_packet(model, e1000::Chip::I82540Em).unwrap();
     time.set(controller.ready_at());
     controller.enable_irq();
     assert!(controller.link_up());
@@ -321,6 +343,69 @@ fn production_packet_frames_and_backpressure_recover_through_irq() {
     controller.submit_packet(&minimum).unwrap();
     assert!(controller.handle_irq());
     assert_eq!(controller.rx_frame(0), Some(minimum.as_slice()));
+    controller.stop().unwrap();
+    drop(controller);
+    assert_eq!(PAGES.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn legacy_82544_requires_indexed_reset_and_excludes_its_pci_x_erratum() {
+    use e1000::{Chip, Controller, Error};
+
+    assert_eq!(Chip::from_pci(0x8086, 0x100c), Some(Chip::I82544Gc));
+    assert_eq!(Chip::from_pci(0x8086, 0x100f), Some(Chip::I82545Em));
+    assert_eq!(Chip::from_pci(0x10ec, 0x100c), None);
+    assert_eq!(Chip::from_pci(0x8086, 0x15b8), None);
+
+    let mut unsupported = Device::new();
+    unsupported.registers.insert(8, 2 | (1 << 13));
+    assert!(matches!(Controller::start_packet(unsupported, Chip::I82544Gc), Err(Error::Registers)));
+    assert_eq!(PAGES.load(Ordering::SeqCst), 0);
+
+    let mut controller = Controller::start_packet(Device::new(), Chip::I82544Gc).unwrap();
+    assert_eq!(controller.registers().legacy_resets, 1);
+    assert_ne!(controller.registers().registers[&0x18] & (1 << 13), 0);
+    assert_eq!(controller.registers().registers[&0x1000], 48);
+    controller.stop().unwrap();
+    assert_eq!(controller.registers().legacy_resets, 2);
+    drop(controller);
+    assert_eq!(PAGES.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn pcie_82574_waits_for_nvm_and_polls_legacy_descriptors_without_interrupts() {
+    use e1000::{Chip, Controller, Error};
+
+    assert_eq!(Chip::from_pci(0x8086, 0x10d3), Some(Chip::I82574L));
+    assert!(matches!(Controller::start_packet(Device::new(), Chip::I82574L), Err(Error::Reset)));
+    assert_eq!(PAGES.load(Ordering::SeqCst), 0);
+
+    let mut model = Device::new();
+    model.require_pcie_quiesce = true;
+    model.external = true;
+    model.no_transform = true;
+    model.registers.insert(0x10, (1 << 9) | (3 << 15));
+    model.registers.insert(0x5008, 1 << 15);
+    let time = model.now.clone();
+    let mut controller = Controller::start_packet(model, Chip::I82574L).unwrap();
+    time.set(controller.ready_at());
+    let registers = controller.registers();
+    assert_eq!(registers.legacy_resets, 0);
+    assert_eq!(registers.registers[&0xf00] & (1 << 5), 0);
+    assert_ne!(registers.registers[&0x18] & (1 << 13), 0);
+    assert_eq!(registers.registers[&0x1000], 32);
+    assert_eq!(registers.registers[&0x5008] & (1 << 15), 0);
+    assert_eq!(registers.registers[&0x3828] & (0x3f << 16), 1 << 16);
+    assert_eq!(registers.registers[&0] & (1 << 2), 0);
+
+    let frame = [0xa5; 128];
+    controller.submit_packet(&frame).unwrap();
+    assert!(controller.rx_frame(0).is_none());
+    controller.poll_packet();
+    assert_eq!(controller.rx_frame(0), Some(frame.as_slice()));
+    assert_eq!(controller.counters().tx_completed, 1);
+    assert_eq!(controller.registers().irq_mask, 0);
+    assert_eq!(controller.irq_count(), 0);
     controller.stop().unwrap();
     drop(controller);
     assert_eq!(PAGES.load(Ordering::SeqCst), 0);

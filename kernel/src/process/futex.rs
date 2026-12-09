@@ -70,7 +70,7 @@ pub(super) fn publish_thread_exit(
 pub fn futex_wait(
     addr: u64,
     expected: u32,
-    deadline: Option<u64>,
+    deadline_ns: Option<u64>,
 ) -> Result<FutexWaitOutcome, ProcessError> {
     let entity = current_entity_id().ok_or(ProcessError::NoCurrentProcess)?;
     let owner = owner_of(entity).ok_or(ProcessError::NoSuchProcess)?;
@@ -102,7 +102,7 @@ pub fn futex_wait(
         crate::hal::syscall_capture_user_context(&mut process.context, 0);
     }
     if record.execution.pending_cancel().is_some()
-        || deadline.is_some_and(|end| crate::clock::monotonic_ticks() >= end)
+        || deadline_ns.is_some_and(|end| crate::clock::monotonic_ns() >= end)
     {
         process.signal_state.interrupted_wait = None;
         record.state = ProcessState::Ready;
@@ -113,7 +113,7 @@ pub fn futex_wait(
         record.wait_generation = Some(queue.push(WaitEntry {
             entity,
             key: WaitKey::Word { owner, addr },
-            deadline,
+            deadline_ns,
         }));
     }
     process.state = record.state;

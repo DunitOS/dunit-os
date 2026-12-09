@@ -518,7 +518,7 @@ pub fn wake_pipe_write_waiters(id: u64) {
 }
 
 pub fn wake_expired_waiters() {
-    wait_queue::wake_due(&WAIT_QUEUE, crate::clock::monotonic_ticks(), wake_entry);
+    wait_queue::wake_due(&WAIT_QUEUE, crate::clock::monotonic_ns(), wake_entry);
 }
 
 pub fn is_pid_blocked(pid: ProcessId) -> bool {

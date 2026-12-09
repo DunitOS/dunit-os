@@ -32,8 +32,8 @@ read-only/non-executable compositor mappings. No physical address or user pointe
 is a wire capability. The native CAP1 announcement accompanies the FIFO import
 sequence; the compositor attests its actual transferred handle, rights, backing
 length and identity through the kernel. Advertised numbers alone authorize
-nothing. Client writes finish before publication; BUFFER_RELEASE and completed
-buffer destruction delimit SDK backing reuse.
+nothing. The SDK finishes writes before attaching a buffer and waits for
+the matching BUFFER_RELEASE before writing to that backing again.
 
 The server model implements normalized DGUI input described below. The live
 binding routes established INP1 seat input, including negotiated lifecycle and

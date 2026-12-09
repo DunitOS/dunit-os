@@ -58,10 +58,12 @@ __attribute__((used, section(".limine_requests")))
 static volatile struct LIMINE_MP(request) mp_request = {
 #if LIMINE_API_REVISION >= 1
     .id = LIMINE_MP_REQUEST,
+    .flags = LIMINE_MP_X2APIC,
 #else
     .id = LIMINE_SMP_REQUEST,
+    .flags = LIMINE_SMP_X2APIC,
 #endif
-    .revision = 0, .flags = 0
+    .revision = 0
 };
 struct LIMINE_MP(response)*get_mp_response(void){return mp_request.response;}
 

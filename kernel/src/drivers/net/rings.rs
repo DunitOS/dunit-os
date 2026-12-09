@@ -123,6 +123,7 @@ impl Rings {
         (self.dma.physical() + TX_OFFSET) as u64
     }
     pub fn publish(&mut self) {
+        fence(Ordering::SeqCst);
         self.dma.publish();
     }
     pub unsafe fn retire_after_reset(&mut self) {
@@ -201,7 +202,9 @@ impl Rings {
         self.queued < COUNT - 1 && !self.busy[self.tx_next]
     }
     pub fn rx_ready(&self) -> bool {
-        unsafe { core::ptr::read_volatile(core::ptr::addr_of!((*self.rx(self.rx_next)).status)) & DD != 0 }
+        unsafe {
+            core::ptr::read_volatile(core::ptr::addr_of!((*self.rx(self.rx_next)).status)) & DD != 0
+        }
     }
     /// A completed descriptor is recycled on every result. Caller publishes
     /// the returned index to RDT after consumption, even for a dropped frame.

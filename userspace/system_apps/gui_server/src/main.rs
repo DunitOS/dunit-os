@@ -113,6 +113,7 @@ struct PointerSession {
     relative: bool,
     captured_pid: Option<u32>,
     keyboard: input_lifecycle::Lifecycle,
+    pending_key: Option<libdunit::KeyEvent>,
 }
 
 /// Return true when a display reload requires fresh framebuffer resources.
@@ -434,6 +435,7 @@ fn run_desktop_session(
     let mut performance = performance::Profiler::new(cfg.diagnostics.performance);
     let mut damage_trace = cfg.diagnostics.damage_trace;
     let mut presentation_pacing = frame_pacing::PresentationPacing::new();
+    let mut pending_presentation = None;
     let mut render=cfg.render;
     loop {
         let frame_start=frame_runtime::monotonic_ns().unwrap_or_else(|error|{
@@ -1075,7 +1077,7 @@ fn run_desktop_session(
             libdunit::println("gui_server: desktop input ready");
             input_ready_announced = true;
         }
-        while let Some(ev) = libdunit::get_key_event() {
+        while let Some(ev) = pointer.pending_key.take().or_else(libdunit::get_key_event) {
             performance.key();
             // cmd_mod is configured desktop policy, Escape is its release action.
             if ev.pressed && ev.scancode==SC_ESC && ev.mods&shortcuts.cmd_mod.mask()!=0 && pointer_modes.owner().is_some(){
@@ -1408,6 +1410,21 @@ fn run_desktop_session(
         sync_keyboard_focus(&mut pointer_modes,&mut keyboard_lifecycle,clients,&wins,&z,current_ws,menu_open||qs_open||switcher.active);
         if pointer_modes.take_cancelled(){drag=None;pressed_win=None;input_focus=None;last_lx=i32::MIN;}
 
+        if let Some(deadline) = pending_presentation.take() {
+            // Input ran through the usual pointer, focus and shortcut stages.
+            // The next pass reconciles fresh client buffers at the existing deadline.
+            previous_animation_time = animation_now;
+            performance.finish_input_work(frame_start);
+            transfers.input(keyboard_lifecycle.current(), pressed_win.filter(|i| wins[*i].alive && pointer.state.left()).map(|i| wins[i].pid));
+            transfers.flush();
+            let wait = frame_runtime::FrameWait { deadline, commit_wake_after: None, keyboard_check: None };
+            let _ = frame_runtime::wait_for_frame(wait, |_| false, server, clients, &mut reload_requested, &mut notify_requests, &mut performance, transfers).unwrap_or_else(|error| {
+                libdunit::println(&alloc::format!("gui_server: FAIL frame wait {}", error));
+                libdunit::exit(1);
+            });
+            continue;
+        }
+
         let damage_duration=if animation_clock.is_some(){anim_duration_ms}else{0};
         desktop_painter::prune_notifs(
             &mut notifs,
@@ -1565,13 +1582,21 @@ fn run_desktop_session(
         transfers.input(keyboard_lifecycle.current(),pressed_win.filter(|i|wins[*i].alive&&pointer.state.left()).map(|i|wins[i].pid));
         transfers.flush();
         let deadline=frame_pacing::FrameDeadline::new(frame_start,render.frame_interval_ms);
+        let presented = !matches!(composition, damage_runtime::Composition::Idle);
         let commit_wake_after = presentation_pacing.commit_wake_after(
-            frame_start, render.frame_interval_ms,
-            !matches!(composition, damage_runtime::Composition::Idle),
+            frame_start, render.frame_interval_ms, presented,
         );
+        let keyboard_check = presented.then(|| frame_pacing::FrameDeadline::new(
+            frame_start, render.frame_interval_ms / 2,
+        ));
+        let wait = frame_runtime::FrameWait { deadline, commit_wake_after, keyboard_check };
         let visible = |pid| wins.iter().any(|w| w.pid == pid && w.alive && !w.minimized && w.ws == current_ws);
-        if let Err(error)=frame_runtime::wait_for_frame(deadline,commit_wake_after,visible,server,clients,&mut reload_requested,&mut notify_requests,&mut performance,transfers){
-            libdunit::println(&alloc::format!("gui_server: FAIL frame wait {}",error));libdunit::exit(1);
+        pointer.pending_key = frame_runtime::wait_for_frame(wait, visible, server, clients, &mut reload_requested, &mut notify_requests, &mut performance, transfers).unwrap_or_else(|error| {
+            libdunit::println(&alloc::format!("gui_server: FAIL frame wait {}", error));
+            libdunit::exit(1);
+        });
+        if pointer.pending_key.is_some() {
+            pending_presentation = Some(deadline);
         }
         performance.frame();
         ticks += 1;

@@ -1,8 +1,22 @@
+#[cfg(feature = "boot-smoke-tests")]
+use core::sync::atomic::AtomicU64;
 use core::sync::atomic::{AtomicU8, Ordering};
 
 const TICK_WORK: u8 = 1;
 const NETWORK_WORK: u8 = 2;
 static DEFERRED: AtomicU8 = AtomicU8::new(0);
+#[cfg(feature = "boot-smoke-tests")]
+static PIT_IRQ_COUNT: AtomicU64 = AtomicU64::new(0);
+
+extern "C" {
+    fn hal_mp_pit_delivered();
+    fn hal_mp_bsp_watchdog_expired() -> i32;
+}
+
+#[cfg(feature = "boot-smoke-tests")]
+pub(crate) fn pit_irq_count() -> u64 {
+    PIT_IRQ_COUNT.load(Ordering::Relaxed)
+}
 
 pub(crate) fn defer_network_irq() {
     DEFERRED.fetch_or(NETWORK_WORK, Ordering::Release);
@@ -22,6 +36,8 @@ pub(crate) fn service_deferred() {
         crate::drivers::usb::xhci::poll();
         crate::drivers::audio::service();
         crate::process::wake_expired_waiters();
+        crate::drivers::net::service_polls();
+        crate::drivers::i2c::poll();
     }
     if work & NETWORK_WORK != 0 {
         crate::drivers::net::service_irqs();
@@ -65,8 +81,21 @@ pub fn handle_timer() {
         core::arch::asm!("out dx, al", in("dx") 0x20u16, in("al") 0x20u8, options(nomem, nostack));
     }
 
+    #[cfg(feature = "boot-smoke-tests")]
+    PIT_IRQ_COUNT.fetch_add(1, Ordering::Relaxed);
+    unsafe { hal_mp_pit_delivered() };
     crate::clock::on_tick();
     DEFERRED.fetch_or(TICK_WORK, Ordering::Release);
+}
+
+/// Effective BSP timer event after the PIT watchdog expires.
+pub(crate) fn handle_bsp_lapic_timer() -> bool {
+    if unsafe { hal_mp_bsp_watchdog_expired() } == 0 {
+        return false;
+    }
+    crate::clock::on_tick();
+    DEFERRED.fetch_or(TICK_WORK, Ordering::Release);
+    true
 }
 
 pub fn handle_keyboard(_frame: &InterruptFrame) {

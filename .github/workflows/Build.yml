@@ -93,13 +93,23 @@ jobs:
         run: |
           rustc --edition=2021 --test tools/test_storage_host.rs -o /tmp/dunit-storage-test
           /tmp/dunit-storage-test
+          rustc --edition=2021 --crate-type rlib --crate-name dunit_file_cap_abi abi/file-cap/src/lib.rs -o /tmp/libdunit_file_cap_abi.rlib
+          rustc --edition=2021 --test tools/test_file_caps_host.rs --extern dunit_file_cap_abi=/tmp/libdunit_file_cap_abi.rlib -o /tmp/dunit-file-caps-test
+          /tmp/dunit-file-caps-test
 
       - name: Bare-metal host checks
         run: |
           python3 tools/test_bare_metal_preflight.py
           python3 tools/test_bare_metal_boot.py
           python3 tools/test_clock.py
+          python3 tools/test_parking.py
           python3 tools/test_xhci_host.py
+          python3 tools/test_i2c_hid_host.py
+          python3 tools/test_net.py
+          python3 tools/test_net_harness.py
+          python3 tools/test_wifi_firmware.py
+          cargo test --manifest-path userspace/wifi-core/Cargo.toml --locked
+          cargo test --manifest-path userspace/system_apps/nmcli/Cargo.toml --lib --locked
 
       - name: Image profile and SDK tooling tests
         run: |
@@ -107,6 +117,8 @@ jobs:
           python3 tools/test_transfer_generation.py
           python3 tools/test_qemu_actions.py
           python3 tools/test_qemu_boot_actions.py
+          python3 tools/test_performance_baseline.py
+          python3 tools/test_performance_reference.py
           python3 tools/test_image_profiles.py
           python3 tools/test_c_sdk_headers.py
           python3 tools/test_c_ui_abi.py
@@ -254,6 +266,9 @@ jobs:
             --qemu-arg=-device --qemu-arg=qemu-xhci,id=xhci \
             --qemu-arg=-device --qemu-arg=usb-kbd,bus=xhci.0 \
             --boot-timeout 180 --timeout 250 --linger 2
+
+      - name: Verify NVMe block I/O in the Minimal release
+        run: python3 tools/test_nvme.py --reuse-image
 
       - name: Boot DWM release image
         run: |

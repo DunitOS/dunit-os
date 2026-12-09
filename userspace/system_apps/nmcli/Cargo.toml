@@ -1,0 +1,13 @@
+[package]
+name = "nmcli"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+dunit = { path = "../../../runtime/dunit" }
+libdunit = { path = "../../libdunit" }
+
+[[bin]]
+name = "nmcli"
+path = "src/main.rs"
+test = false

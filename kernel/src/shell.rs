@@ -39,6 +39,8 @@ pub const COMMAND_NAMES: &[&str] = &[
     "lspci",
     "usb",
     "audio",
+    "touchpad",
+    "i2c",
     "ps",
     "uname",
     "date",
@@ -295,18 +297,161 @@ fn cmd_usb(out: &mut dyn ShellSink) {
     let status = drivers::usb::xhci::status();
     out.write_str("USB xHCI: found=");
     write_usize(out, status.found);
-    out.write_str(" initialized=");
+    out.write_str(" init=");
     write_usize(out, status.initialized);
-    out.write_str(" connected_ports=");
+    out.write_str(" ports=");
     write_usize(out, status.connected_ports);
+    out.write_str(" sp=");
+    write_usize(out, status.scratchpad_buffers);
+    out.write_str(" mice=");
+    write_usize(out, status.bound_mice);
+    out.write_str(" kbd=");
+    write_usize(out, status.bound_keyboards);
+    out.write_str("\n");
+    out.write_str("USB live: polls=");
+    write_usize(out, status.poll_calls);
+    out.write_str(" events=");
+    write_usize(out, status.events_seen);
+    out.write_str(" mouse_pkts=");
+    write_usize(out, status.mouse_packets);
+    out.write_str(" last_code=");
+    write_usize(out, status.last_trb_code);
     if let Some(error) = status.last_error {
-        out.write_str(" last_error=");
+        out.write_str(" err=");
         out.write_str(error.as_str());
-    } else {
-        out.write_str(" last_error=none");
+    }
+    if let Some(error) = status.command_error {
+        out.write_str(" cmd_err=");
+        out.write_str(error.as_str());
     }
     out.write_str("\n");
-    out.write_str("USB HID mouse: boot-protocol enumeration and interrupt polling active\n");
+    if status.last_mouse_len > 0 {
+        out.write_str("Last mouse pkt (");
+        write_usize(out, status.last_mouse_len);
+        out.write_str("B):");
+        let raw = status.last_mouse_pkt.to_le_bytes();
+        for b in raw.iter().take(status.last_mouse_len.min(8)) {
+            out.write_str(" ");
+            write_hex_fixed(out, *b as u64, 2);
+        }
+        out.write_str("\n");
+    }
+    let (mx, my) = crate::input::mouse_position();
+    let mb = crate::input::mouse_buttons();
+    out.write_str("Input pos=(");
+    write_i32(out, mx);
+    out.write_str(",");
+    write_i32(out, my);
+    out.write_str(") btn=");
+    write_usize(out, mb as usize);
+    out.write_str("\n");
+
+    let mut diag = [0u8; 4096];
+    let n = drivers::usb::xhci::copy_diagnostics(&mut diag);
+    if n > 0 {
+        if let Ok(text) = core::str::from_utf8(&diag[..n]) {
+            out.write_str("--- xHCI enum log ---\n");
+            out.write_str(text);
+            if !text.ends_with('\n') {
+                out.write_str("\n");
+            }
+        }
+    }
+    out.write_str("Tip: move/scroll mouse and run 'usb' or 'usb poll' (3s live capture)\n");
+}
+
+fn cmd_usb_poll(out: &mut dyn ShellSink) {
+    let before = drivers::usb::xhci::status();
+    out.write_str("Polling xHCI for 3s — move & scroll mouse now");
+    for _ in 0..3 {
+        let step_end = crate::clock::monotonic_ns().saturating_add(1_000_000_000);
+        while crate::clock::monotonic_ns() < step_end {
+            drivers::usb::xhci::poll();
+            let _ = crate::input::take_mouse_scroll_delta();
+            core::hint::spin_loop();
+        }
+        out.write_str(".");
+    }
+    out.write_str("\n");
+    let after = drivers::usb::xhci::status();
+    out.write_str("Delta: events=+");
+    write_usize(out, after.events_seen.saturating_sub(before.events_seen));
+    out.write_str(" mouse_pkts=+");
+    write_usize(out, after.mouse_packets.saturating_sub(before.mouse_packets));
+    out.write_str(" last_code=");
+    write_usize(out, after.last_trb_code);
+    out.write_str("\n");
+    if after.last_mouse_len > 0 {
+        out.write_str("Last mouse pkt (");
+        write_usize(out, after.last_mouse_len);
+        out.write_str("B):");
+        let raw = after.last_mouse_pkt.to_le_bytes();
+        for b in raw.iter().take(after.last_mouse_len.min(8)) {
+            out.write_str(" ");
+            write_hex_fixed(out, *b as u64, 2);
+        }
+        out.write_str("\n");
+    }
+    let (mx, my) = crate::input::mouse_position();
+    out.write_str("Input pos=(");
+    write_i32(out, mx);
+    out.write_str(",");
+    write_i32(out, my);
+    out.write_str(")\n");
+}
+
+fn cmd_touchpad(out: &mut dyn ShellSink) {
+    let mut text = String::new();
+    drivers::i2c::dump_status(&mut text);
+    out.write_str(&text);
+}
+
+fn write_touchpad_position(out: &mut dyn ShellSink) {
+    let (x, y) = crate::input::mouse_position();
+    out.write_str(" pos=(");
+    write_i32(out, x);
+    out.write_str(",");
+    write_i32(out, y);
+    out.write_str(") btn=");
+    write_usize(out, usize::from(crate::input::mouse_buttons()));
+    out.write_str("\n");
+}
+
+fn cmd_touchpad_snapshot(out: &mut dyn ShellSink) {
+    if !drivers::i2c::is_active() {
+        return;
+    }
+    let (packets, errors) = drivers::i2c::poll_snapshot();
+    out.write_str("pkts=");
+    write_usize(out, packets as usize);
+    out.write_str(" errs=");
+    write_usize(out, errors as usize);
+    write_touchpad_position(out);
+}
+
+fn cmd_touchpad_poll(out: &mut dyn ShellSink) {
+    cmd_touchpad(out);
+    if !drivers::i2c::is_active() {
+        return;
+    }
+
+    let (before_pkts, before_errs) = drivers::i2c::poll_snapshot();
+    out.write_str("Polling I2C-HID touchpad for 3s — touch/scroll now");
+    for _ in 0..3 {
+        let step_end = crate::clock::monotonic_ns().saturating_add(1_000_000_000);
+        while crate::clock::monotonic_ns() < step_end {
+            drivers::i2c::poll();
+            core::hint::spin_loop();
+        }
+        out.write_str(".");
+    }
+    out.write_str("\n");
+    let (after_pkts, after_errs) = drivers::i2c::poll_snapshot();
+    out.write_str("Delta: pkts=+");
+    write_usize(out, (after_pkts.saturating_sub(before_pkts)) as usize);
+    out.write_str(" errs=+");
+    write_usize(out, (after_errs.saturating_sub(before_errs)) as usize);
+    write_touchpad_position(out);
 }
 
 fn cmd_ahci(out: &mut dyn ShellSink) {
@@ -620,7 +765,11 @@ fn cmd_blkread(out: &mut dyn ShellSink, args: &str) {
         return;
     };
 
-    let mut block = [0u8; 512];
+    let Some(info) = find_block_device(device) else {
+        out.write_str("blkread: device not found\n");
+        return;
+    };
+    let mut block = alloc::vec![0u8; info.block_size];
     match drivers::block::read_block(device, lba, &mut block) {
         Ok(bytes) => {
             out.write_str(device);
@@ -629,7 +778,7 @@ fn cmd_blkread(out: &mut dyn ShellSink, args: &str) {
             out.write_str(" bytes=");
             write_usize(out, bytes);
             out.write_str("\n");
-            hex_dump(out, &block[..64]);
+            hex_dump(out, &block[..bytes.min(block.len()).min(64)]);
         }
         Err(error) => {
             out.write_str("blkread: ");
@@ -659,7 +808,11 @@ fn cmd_blkwrite(out: &mut dyn ShellSink, args: &str) {
         return;
     };
 
-    let mut block = [0u8; 512];
+    let Some(info) = find_block_device(device) else {
+        out.write_str("blkwrite: device not found\n");
+        return;
+    };
+    let mut block = alloc::vec![0u8; info.block_size];
     let message = b"DUNIT-BLOCK-STORAGE-V1";
     block[..message.len()].copy_from_slice(message);
     let mut value = lba;
@@ -1129,6 +1282,7 @@ fn cmd_help(out: &mut dyn ShellSink) {
     out.write_str("  install.dunit - Install Dunit OS to an AHCI disk\n");
     out.write_str("  lspci      - Show PCI devices\n");
     out.write_str("  usb        - Show USB/xHCI driver status\n");
+    out.write_str("  touchpad   - Show I2C-HID status (poll to sample reports)\n");
     out.write_str("  audio      - Show HDA status, play a test tone or play a PCM file\n");
     out.write_str("  ps         - Show process table records\n");
     out.write_str("  ps aux     - Show detailed process table records\n");
@@ -1158,6 +1312,10 @@ pub fn run_terminal_diag(out: &mut dyn ShellSink, line: &str) -> bool {
     match cmd {
         "lspci" => cmd_lspci(out),
         "usb" => cmd_usb(out),
+        "usb poll" | "usb test" => cmd_usb_poll(out),
+        "touchpad" | "i2c" if rest.is_empty() => cmd_touchpad(out),
+        // The PTY terminal waits between read-only snapshots in userspace.
+        "touchpad" | "i2c" if rest == "snapshot" => cmd_touchpad_snapshot(out),
         "devs" => cmd_devs(out),
         "blk" => cmd_blk(out),
         "lsblk" => cmd_lsblk(out),
@@ -1209,7 +1367,7 @@ pub fn run_command(out: &mut dyn ShellSink, cwd: &mut String, line: &str) -> She
     // through the SAME exec path a user would (`exec dufetch`), so there is ONE
     // dufetch implementation shared by both terminals (no kernel builtin).
     if trimmed == "dufetch" {
-        return ShellOutcome::Exec(String::from("dufetch"));
+        return ShellOutcome::Exec(String::from("/app/dufetch"));
     }
 
     if handle_fs_command(out, cwd, trimmed) {
@@ -1249,6 +1407,9 @@ pub fn run_command(out: &mut dyn ShellSink, cwd: &mut String, line: &str) -> She
             cmd_install_dunit(out, &trimmed["install.dunit ".len()..])
         }
         "usb" => cmd_usb(out),
+        "usb poll" | "usb test" => cmd_usb_poll(out),
+        "touchpad" | "i2c" => cmd_touchpad(out),
+        "touchpad poll" | "touchpad test" | "i2c poll" | "i2c test" => cmd_touchpad_poll(out),
         "top" => out.write_str("top unavailable: scheduler not active\n"),
         "poweroff" | "shutdown" | "halt" => {
             out.write_str("Powering off...\n");

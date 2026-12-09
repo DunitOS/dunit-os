@@ -2,7 +2,7 @@
 
 use super::super::hid_keyboard::BOOT_KEYBOARD_REPORT_LEN;
 
-const MAX_REPORT_DESCRIPTOR_LEN: u16 = 512;
+const MAX_REPORT_DESCRIPTOR_LEN: u16 = 2048;
 
 #[derive(Clone, Copy)]
 pub(super) enum HidInterface {
@@ -25,6 +25,34 @@ pub(super) struct HidEndpoints {
     pub(super) config_value: u8,
     pub(super) keyboard: Option<HidEndpointInfo>,
     pub(super) pointer: Option<HidEndpointInfo>,
+    pub(super) pointer_candidates: [Option<HidEndpointInfo>; 4],
+}
+
+impl HidEndpoints {
+    fn push_pointer(&mut self, info: HidEndpointInfo) {
+        let is_boot = matches!(info.interface, HidInterface::BootMouse);
+        let replace_primary = self.pointer.is_none()
+            || (is_boot
+                && self
+                    .pointer
+                    .is_some_and(|existing| matches!(existing.interface, HidInterface::ReportPointer)));
+        if replace_primary {
+            self.pointer = Some(info);
+        }
+        if is_boot {
+            for idx in (1..self.pointer_candidates.len()).rev() {
+                self.pointer_candidates[idx] = self.pointer_candidates[idx - 1];
+            }
+            self.pointer_candidates[0] = Some(info);
+        } else {
+            for slot in &mut self.pointer_candidates {
+                if slot.is_none() {
+                    *slot = Some(info);
+                    break;
+                }
+            }
+        }
+    }
 }
 
 struct Interface {
@@ -64,6 +92,7 @@ pub(super) fn parse_hid_endpoints(
         config_value: header[5],
         keyboard: None,
         pointer: None,
+        pointer_candidates: [None; 4],
     };
     while let Some(&length) = remaining.first() {
         let len = usize::from(length);
@@ -137,7 +166,7 @@ pub(super) fn parse_hid_endpoints(
                     continue;
                 };
                 let report_desc_len = iface.report_desc_len;
-                let mps = u16::from_le_bytes([item[4], item[5]]);
+                let mps = u16::from_le_bytes([item[4], item[5]]) & 0x07FF;
                 let interval = item[6];
                 let minimum = match interface {
                     HidInterface::BootKeyboard => BOOT_KEYBOARD_REPORT_LEN as u16,
@@ -153,28 +182,26 @@ pub(super) fn parse_hid_endpoints(
                     || item[3] & 3 != 3
                     || !(minimum..=max_packet).contains(&mps)
                     || interval == 0
-                    || (speed >= 3 && interval > 16)
                 {
                     continue;
                 }
-                let slot = match interface {
-                    HidInterface::BootKeyboard => &mut selected.keyboard,
-                    HidInterface::BootMouse | HidInterface::ReportPointer => &mut selected.pointer,
+                let info = HidEndpointInfo {
+                    iface_num: iface.number,
+                    ep_addr,
+                    ep_mps: mps,
+                    ep_interval: interval,
+                    interface,
+                    report_desc_len,
                 };
-                // Generic HID interfaces may describe controls unrelated to pointing.
-                let replace_generic = matches!(interface, HidInterface::BootMouse)
-                    && slot.is_some_and(|endpoint| {
-                        matches!(endpoint.interface, HidInterface::ReportPointer)
-                    });
-                if slot.is_none() || replace_generic {
-                    *slot = Some(HidEndpointInfo {
-                        iface_num: iface.number,
-                        ep_addr,
-                        ep_mps: mps,
-                        ep_interval: interval,
-                        interface,
-                        report_desc_len,
-                    });
+                match interface {
+                    HidInterface::BootKeyboard => {
+                        if selected.keyboard.is_none() {
+                            selected.keyboard = Some(info);
+                        }
+                    }
+                    HidInterface::BootMouse | HidInterface::ReportPointer => {
+                        selected.push_pointer(info);
+                    }
                 }
             }
             _ => {}

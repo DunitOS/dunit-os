@@ -1,4 +1,5 @@
 """Private network smoke activation uses exact, bounded boot options."""
+from argparse import Namespace
 import ctypes
 from pathlib import Path
 import subprocess
@@ -6,10 +7,46 @@ import tempfile
 import unittest
 
 from dunit_cli import ROOT
-from qemu_test import network_test_config
+from qemu_test import NET_NIC_MODELS, network_peer_arguments, network_test_config, run
 
 
 class NetworkConfiguration(unittest.TestCase):
+    def test_peer_model_uses_local_backend_and_expected_hardware_options(self):
+        endpoint = "127.0.0.1:30000"
+        for model in NET_NIC_MODELS:
+            with self.subTest(model=model):
+                options = ",disable-modern=on,disable-legacy=off" if model == "virtio-net-pci" else ""
+                self.assertEqual(network_peer_arguments(model, (endpoint,)), [
+                    "-nic", "none", "-netdev", f"socket,id=dunit-test,connect={endpoint}",
+                    "-device", f"{model},netdev=dunit-test,mac=52:54:00:12:34:56{options}",
+                ])
+
+    def test_dual_peer_uses_distinct_backends_mac_addresses_and_device_ids(self):
+        arguments = network_peer_arguments("e1000e", ("127.0.0.1:30000", "127.0.0.1:30001"))
+        self.assertEqual(arguments, [
+            "-nic", "none",
+            "-netdev", "socket,id=dunit-test0,connect=127.0.0.1:30000",
+            "-device", "e1000e,id=dunit-nic0,netdev=dunit-test0,mac=52:54:00:12:34:56",
+            "-netdev", "socket,id=dunit-test1,connect=127.0.0.1:30001",
+            "-device", "e1000e,id=dunit-nic1,netdev=dunit-test1,mac=52:54:00:12:34:57",
+        ])
+
+    def test_nic_constraints_are_checked_before_build_or_peer_creation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = dict(workdir=directory, markers_file=None, require_marker=[], forbid_marker=[],
+                        variant=None, disk=None, interactive=False, build_disk=False, qemu_arg=[])
+            cases = [
+                (dict(net_nic_model="rtl8139"), "requires an isolated network test peer"),
+                (dict(net_test=True, net_nic_model="e1000e"), "requires the 82540EM"),
+                (dict(net_live=True, qemu_arg=["-nic", "user"]), "peer owns"),
+                (dict(net_live=True, qemu_arg=["-netdev=socket,id=user"]), "peer owns"),
+                (dict(net_ipv6=True, qemu_arg=["--netdev", "socket,id=user"]), "peer owns"),
+                (dict(net_ipv6=True, qemu_arg=["-device", "rtl8139"]), "peer owns"),
+            ]
+            for options, message in cases:
+                with self.subTest(options=options), self.assertRaisesRegex(ValueError, message):
+                    run(Namespace(**(base | options)))
+
     def test_preserves_smoke_identity_and_original_configuration(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

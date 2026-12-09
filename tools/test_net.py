@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Actual E1000 descriptors, DMA lifetime and controller with host device transport."""
+"""Test actual Ethernet controller code with host register and DMA fixtures."""
 import os
 from pathlib import Path
 import subprocess
@@ -18,5 +18,12 @@ if __name__ == '__main__':
         test_flags = [rustc, '--edition=2021', '--test', '-O', '--extern', f'dunit_packet_abi={wire}']
         subprocess.run([*test_flags, str(source), '-o', str(binary)], check=True)
         subprocess.run([str(binary), '--test-threads=1'], check=True, timeout=60)
-        subprocess.run([*test_flags, str(ROOT / 'tools/test_net_discovery_host.rs'), '-o', str(binary)], check=True)
-        subprocess.run([str(binary), '--test-threads=1'], check=True, timeout=30)
+        for fixture in (
+            'test_net_discovery_host.rs',
+            'test_rtl8139_host.rs',
+            'test_rtl8168_regs_host.rs',
+            'test_rtl8168_rings_host.rs',
+            'test_virtio_net_host.rs',
+        ):
+            subprocess.run([*test_flags, str(ROOT / 'tools' / fixture), '-o', str(binary)], check=True)
+            subprocess.run([str(binary), '--test-threads=1'], check=True, timeout=30)

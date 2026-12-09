@@ -1,7 +1,7 @@
 //! One top-level window per process, over the existing compositor bootstrap.
 //! This session owns the process IPC inbox. Do not receive IPC independently.
-//! Published pixels stay immutable until RELEASE and completed object teardown.
-//! A bounded two-buffer pool repairs retired storage before publishing it again.
+//! Published pixels stay immutable until BUFFER_RELEASE.
+//! A bounded two-buffer pool repairs available storage before publishing it again.
 use crate::{
     error::checked,
     event::{EventLoop, Interest},
@@ -126,6 +126,7 @@ struct Buffer {
     address: usize,
     bytes: usize,
     object: u64,
+    commit: u64,
     size: (u32, u32),
     valid: bool,
 }
@@ -138,6 +139,7 @@ impl Buffer {
             address: 0,
             bytes,
             object,
+            commit: 0,
             size: (width, height),
             valid: false,
         };
@@ -199,7 +201,7 @@ pub struct Window {
     inputs: VecDeque<Input>,
     transfer: Option<dunit_transfer::Client>,
     transfers: VecDeque<dunit_transfer::Event>,
-    released: Vec<u64>,
+    released: Vec<(u64, u64)>,
     waiter: EventLoop,
     failed: bool,
     _single_thread: PhantomData<*mut ()>,
@@ -420,7 +422,12 @@ impl Window {
             }
         }
     }
-    fn packet(&mut self, start: Instant, timeout: Duration) -> Result<Option<(Header, Event)>> {
+    fn packet(
+        &mut self,
+        start: Instant,
+        timeout: Duration,
+        wanted_release: Option<(u64, u64)>,
+    ) -> Result<Option<(Header, Event)>> {
         let mut bytes = [0; MAX_PACKET];
         loop {
             let Some((n, _, attachment)) = self.receive(&mut bytes, start, timeout)? else {
@@ -475,23 +482,34 @@ impl Window {
                 self.protocol_error = Some((header.object, request, code, fatal));
                 return Err(Error(libdunit::EIO));
             }
-            if matches!(event, Event::BufferRelease { .. }) {
+            if let Event::BufferRelease { commit } = event {
+                let release = (header.object, commit);
+                if wanted_release == Some(release) {
+                    return Ok(Some((header, event)));
+                }
                 if self.released.len() == MAX_DEFERRED {
                     return Err(Error(libdunit::ENOBUFS));
                 }
-                self.released.push(header.object);
+                self.released.push(release);
                 continue;
             }
             return Ok(Some((header, event)));
         }
     }
     fn until(&mut self, matches: impl Fn(&Header, &Event) -> bool) -> Result<(Header, Event)> {
+        self.until_packet(None, matches)
+    }
+    fn until_packet(
+        &mut self,
+        wanted_release: Option<(u64, u64)>,
+        matches: impl Fn(&Header, &Event) -> bool,
+    ) -> Result<(Header, Event)> {
         if let Some(i) = self.pending.iter().position(|(h, e)| matches(h, e)) {
             return Ok(self.pending.remove(i).unwrap());
         }
         let start = Instant::now()?;
         loop {
-            if let Some((header, event)) = self.packet(start, TRANSACTION)? {
+            if let Some((header, event)) = self.packet(start, TRANSACTION, wanted_release)? {
                 if matches(&header, &event) {
                     return Ok((header, event));
                 }
@@ -510,6 +528,18 @@ impl Window {
                 return Err(Error(libdunit::EAGAIN));
             }
         }
+    }
+    fn await_release(&mut self, buffer: &Buffer) -> Result<()> {
+        let release = (buffer.object, buffer.commit);
+        if let Some(index) = self.released.iter().position(|entry| *entry == release) {
+            self.released.swap_remove(index);
+            return Ok(());
+        }
+        self.until_packet(Some(release), |header, event| {
+            header.object == buffer.object
+                && matches!(event, Event::BufferRelease { commit } if *commit == buffer.commit)
+        })?;
+        Ok(())
     }
     fn can_recover(&self) -> bool {
         self.protocol_error == Some((self.surface, self.serial, ErrorCode::BadSerial.code(), 0))
@@ -627,6 +657,11 @@ impl Window {
                 configure: header.serial,
             },
         )?;
+        if (self.width, self.height) != (width, height) {
+            if let Some(spare) = self.reusable.take() {
+                self.retire_import(spare.object)?;
+            }
+        }
         self.width = width;
         self.height = height;
         self.configure = header.serial;
@@ -695,24 +730,20 @@ impl Window {
         if self.failed {
             return Err(Error(libdunit::EPIPE));
         }
-        let object = self.next_object;
-        self.next_object = object
-            .checked_add(1)
-            .filter(|n| *n <= u32::MAX as u64)
-            .ok_or(Error(libdunit::EINVAL))?;
-        let mut buffer = match self
-            .reusable
-            .take()
-            .filter(|b| b.size == (self.width, self.height))
-        {
-            Some(mut b) => {
-                b.object = object;
-                b
+        let size = (self.width, self.height);
+        let mut buffer = match self.reusable.take() {
+            Some(buffer) => buffer,
+            None => {
+                let object = self.next_object;
+                self.next_object = object
+                    .checked_add(1)
+                    .filter(|n| *n <= u32::MAX as u64)
+                    .ok_or(Error(libdunit::EINVAL))?;
+                Buffer::new(self.width, self.height, object)?
             }
-            None => Buffer::new(self.width, self.height, object)?,
         };
         let repair = if buffer.valid { self.last_damage } else { None };
-        // Owned, aligned mapping; fresh or retired after the last-reader barrier.
+        // The mapping is fresh or has received RELEASE for its last commit.
         let pixels = unsafe {
             core::slice::from_raw_parts_mut(buffer.address as *mut u32, buffer.bytes / 4)
         };
@@ -755,38 +786,14 @@ impl Window {
         if !valid_damage(damage, self.width, self.height) {
             return Err(Error(libdunit::EINVAL));
         }
+        let object = buffer.object;
         let import_started = crate::ui::metrics::start(self.metrics_enabled);
-        let duplicate = checked(libdunit::handle_dup(
-            buffer.handle,
-            libdunit::RIGHT_READ | libdunit::RIGHT_MAP | libdunit::RIGHT_TRANSFER,
-        ))? as u32;
-        let transferred = libdunit::handle_transfer(duplicate, self.peer);
-        // Transfer moves the duplicate on success; close only on failure.
-        if transferred < 0 {
-            libdunit::handle_close(duplicate);
-            return Err(Error(transferred));
-        }
-        let announcement = Capability {
-            handle: transferred as u32,
-            advertised_bytes: buffer.bytes as u32,
-            object: object as u32,
-        }
-        .encode();
-        checked(libdunit::ipc_send(self.peer, &announcement))?;
-        // These requests have a defined FIFO dependency: IMPORT consumes the
-        // preceding CAP1, ATTACH names that imported object, then COMMIT publishes
-        // it. Queue them together instead of adding a server round trip between
-        // each request. Every RESULT and the presentation barrier are still read.
-        let import = self.send(
-            object,
-            Request::ImportBuffer {
-                width: self.width,
-                height: self.height,
-                stride: self.width * 4,
-                format: self.format.raw(),
-                offset: 0,
-            },
-        )?;
+        // Keep both available mappings imported across same-size draws.
+        let import = if self.live_buffers.contains(&object) {
+            None
+        } else {
+            Some(self.send_import(&buffer)?)
+        };
         let attach = self.send(
             self.surface,
             Request::AttachBuffer {
@@ -805,13 +812,13 @@ impl Window {
             self.metrics.commits = self.metrics.commits.saturating_add(1);
         }
         let surface = self.surface;
-        self.until(|h, e| {
-            h.object == object && matches!(e, Event::Result { request } if *request == import)
-        })?;
-        // Keep the imported object in recovery bookkeeping before consuming a
-        // possible stale-configure error from the later COMMIT. CONFIGURE stays
-        // queued by until(), and COMMIT is still the latest client serial.
-        self.live_buffers.push(object);
+        if let Some(import) = import {
+            self.until(|h, e| {
+                h.object == object && matches!(e, Event::Result { request } if *request == import)
+            })?;
+            // Recovery needs this ID even if the later COMMIT rejects its configure.
+            self.live_buffers.push(object);
+        }
         self.until(|h, e| {
             h.object == surface && matches!(e, Event::Result { request } if *request == attach)
         })?;
@@ -839,23 +846,55 @@ impl Window {
             self.metrics.completed_frames = self.metrics.completed_frames.saturating_add(1);
         }
         if let Some(old) = self.current.take() {
-            if !self.released.contains(&old.object) {
-                return Err(Error(libdunit::EIO));
+            self.await_release(&old)?;
+            if old.size == size {
+                self.reusable = Some(old);
+            } else {
+                self.retire_import(old.object)?;
             }
-            let retire_started = crate::ui::metrics::start(self.metrics_enabled);
-            self.request(old.object, Request::DestroyBuffer)?;
-            self.metrics
-                .retire
-                .finish(self.metrics_enabled, retire_started);
-            self.live_buffers.retain(|id| *id != old.object);
-            // RELEASE + DESTROY_RESULT is the last-reader barrier. This mapping
-            // becomes writable only on the next unpublished drawing callback.
-            self.reusable = Some(old);
         }
-        self.released.clear();
+        buffer.commit = commit;
         buffer.valid = true;
         self.last_damage = Some(damage);
         self.current = Some(buffer);
+        Ok(())
+    }
+    fn send_import(&mut self, buffer: &Buffer) -> Result<u64> {
+        let duplicate = checked(libdunit::handle_dup(
+            buffer.handle,
+            libdunit::RIGHT_READ | libdunit::RIGHT_MAP | libdunit::RIGHT_TRANSFER,
+        ))? as u32;
+        let transferred = libdunit::handle_transfer(duplicate, self.peer);
+        if transferred < 0 {
+            libdunit::handle_close(duplicate);
+            return Err(Error(transferred));
+        }
+        let announcement = Capability {
+            handle: transferred as u32,
+            advertised_bytes: buffer.bytes as u32,
+            object: buffer.object as u32,
+        }
+        .encode();
+        checked(libdunit::ipc_send(self.peer, &announcement))?;
+        // The inbox orders CAP1, IMPORT, ATTACH and COMMIT.
+        self.send(
+            buffer.object,
+            Request::ImportBuffer {
+                width: buffer.size.0,
+                height: buffer.size.1,
+                stride: buffer.size.0 * 4,
+                format: self.format.raw(),
+                offset: 0,
+            },
+        )
+    }
+    fn retire_import(&mut self, object: u64) -> Result<()> {
+        if let Some(index) = self.live_buffers.iter().position(|id| *id == object) {
+            let started = crate::ui::metrics::start(self.metrics_enabled);
+            self.request(object, Request::DestroyBuffer)?;
+            self.metrics.retire.finish(self.metrics_enabled, started);
+            self.live_buffers.swap_remove(index);
+        }
         Ok(())
     }
     /// WaitSet-backed wait. `None` means the timeout elapsed. Resize is acked
@@ -936,7 +975,7 @@ impl Window {
         if let Some(event) = self.transfers.pop_front() { return Ok(Some(WindowEvent::Transfer(event))); }
         let packet = match self.pending.pop_front() {
             Some(packet) => Some(packet),
-            None => self.packet(Instant::now()?, timeout)?,
+            None => self.packet(Instant::now()?, timeout, None)?,
         };
         let Some((header, event)) = packet else {
             return Ok(self.pop_input().or_else(||self.transfers.pop_front().map(WindowEvent::Transfer)));

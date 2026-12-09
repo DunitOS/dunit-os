@@ -250,6 +250,9 @@ unsafe fn transfer_range(
     }
     let total_sectors = (length / SECTOR_SIZE) as u64;
 
+    #[cfg(all(feature = "boot-smoke-tests", target_os = "none"))]
+    let mut guard = crate::ipc::profile::lock(&VD0, crate::ipc::profile::Kind::VirtioTransfer);
+    #[cfg(not(all(feature = "boot-smoke-tests", target_os = "none")))]
     let mut guard = VD0.lock();
     let dev = guard.as_mut().ok_or(BlockError::NotFound)?;
     if dev.failed {

@@ -26,6 +26,8 @@ pub(crate) enum Kind {
     BulkRead,
     BulkWrite,
     Fsync,
+    AhciTransfer,
+    VirtioTransfer,
 }
 
 const KINDS: &[(Kind, &str)] = &[
@@ -41,6 +43,8 @@ const KINDS: &[(Kind, &str)] = &[
     (Kind::BulkRead, "bulk_read"),
     (Kind::BulkWrite, "bulk_write"),
     (Kind::Fsync, "fsync"),
+    (Kind::AhciTransfer, "ahci_transfer"),
+    (Kind::VirtioTransfer, "virtio_transfer"),
 ];
 
 struct Interval {
@@ -229,7 +233,9 @@ pub(crate) fn report() -> i64 {
                 continue;
             }
             let unit = match kind {
-                Kind::Inbox | Kind::SharedRegistry => "tsc",
+                Kind::Inbox | Kind::SharedRegistry | Kind::AhciTransfer | Kind::VirtioTransfer => {
+                    "tsc"
+                }
                 _ => "ns",
             };
             crate::serial::write_record(|writer| {

@@ -2,7 +2,10 @@
 //! the boot mapper, so no firmware pointer becomes a static Rust reference.
 use alloc::vec::Vec;
 const HEADER: usize = 36;
-const TABLE_LIMIT: usize = 1024 * 1024;
+const TABLE_LIMIT: usize = 2 * 1024 * 1024;
+const MAX_AML_TABLES: usize = 64;
+const MAX_AML_BYTES: usize = 8 * 1024 * 1024;
+const MAX_ROOT_TABLE_ENTRIES: usize = 256;
 fn u32_at(bytes: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_le_bytes(
         bytes.get(offset..offset + 4)?.try_into().ok()?,
@@ -28,12 +31,10 @@ fn table(read: &mut impl FnMut(u64, usize) -> Option<Vec<u8>>, addr: u64) -> Opt
     }
     Some(bytes)
 }
-/// Find a checked table through an ACPI 1 RSDT or ACPI 2+ XSDT.
-fn find_table(
+fn root_table_entries(
     rsdp: u64,
-    signature: &[u8; 4],
-    mut read: impl FnMut(u64, usize) -> Option<Vec<u8>>,
-) -> Option<Vec<u8>> {
+    read: &mut impl FnMut(u64, usize) -> Option<Vec<u8>>,
+) -> Option<(Vec<u8>, usize)> {
     let base = read(rsdp, 20)?;
     if base.get(..8)? != b"RSD PTR " || !checksum(&base) {
         return None;
@@ -59,18 +60,32 @@ fn find_table(
     if root == 0 {
         return None;
     }
-    let root = table(&mut read, root)?;
+    let root = table(read, root)?;
     if &root[..4] != if stride == 8 { b"XSDT" } else { b"RSDT" }
         || (root.len() - HEADER) % stride != 0
     {
         return None;
     }
+    Some((root, stride))
+}
+
+fn entry_addr(pointer: &[u8], stride: usize) -> Option<u64> {
+    if stride == 8 {
+        u64_at(pointer, 0)
+    } else {
+        Some(u32_at(pointer, 0)? as u64)
+    }
+}
+
+/// Find a checked table through an ACPI 1 RSDT or ACPI 2+ XSDT.
+fn find_table(
+    rsdp: u64,
+    signature: &[u8; 4],
+    mut read: impl FnMut(u64, usize) -> Option<Vec<u8>>,
+) -> Option<Vec<u8>> {
+    let (root, stride) = root_table_entries(rsdp, &mut read)?;
     for pointer in root[HEADER..].chunks_exact(stride) {
-        let addr = if stride == 8 {
-            u64_at(pointer, 0)?
-        } else {
-            u32_at(pointer, 0)? as u64
-        };
+        let addr = entry_addr(pointer, stride)?;
         let Some(header) = read(addr, HEADER) else {
             continue;
         };
@@ -81,6 +96,70 @@ fn find_table(
         return (bytes.get(..4) == Some(signature)).then_some(bytes);
     }
     None
+}
+
+/// Collect DSDT and SSDTs or reject an incomplete AML namespace.
+pub(super) fn aml_tables(
+    rsdp: u64,
+    mut read: impl FnMut(u64, usize) -> Option<Vec<u8>>,
+) -> Option<Vec<Vec<u8>>> {
+    let (root, stride) = root_table_entries(rsdp, &mut read)?;
+    let count = (root.len() - HEADER) / stride;
+    if count > MAX_ROOT_TABLE_ENTRIES {
+        return None;
+    }
+    let mut seen = Vec::new();
+    seen.try_reserve_exact(count).ok()?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(MAX_AML_TABLES).ok()?;
+    let mut total_bytes = 0;
+    let mut dsdt_addr = None;
+
+    for pointer in root[HEADER..].chunks_exact(stride) {
+        let addr = entry_addr(pointer, stride)?;
+        if seen.contains(&addr) {
+            continue;
+        }
+        seen.push(addr);
+        let header = read(addr, HEADER)?;
+        match header.get(..4)? {
+            b"FACP" => {
+                let facp = table(&mut read, addr).filter(|bytes| bytes.starts_with(b"FACP"))?;
+                let extended = if facp.len() >= 148 && facp[8] >= 2 {
+                    u64_at(&facp, 140)?
+                } else {
+                    0
+                };
+                let target = if extended == 0 {
+                    u64::from(u32_at(&facp, 40)?)
+                } else {
+                    extended
+                };
+                if dsdt_addr.is_some_and(|previous| previous != target) {
+                    return None;
+                }
+                dsdt_addr = Some(target);
+            }
+            b"SSDT" => {
+                if out.len() == MAX_AML_TABLES - 1 {
+                    return None;
+                }
+                let ssdt = table(&mut read, addr).filter(|bytes| bytes.starts_with(b"SSDT"))?;
+                total_bytes += ssdt.len();
+                if total_bytes > MAX_AML_BYTES {
+                    return None;
+                }
+                out.push(ssdt);
+            }
+            _ => {}
+        }
+    }
+    let dsdt = table(&mut read, dsdt_addr?).filter(|bytes| bytes.starts_with(b"DSDT"))?;
+    if total_bytes + dsdt.len() > MAX_AML_BYTES {
+        return None;
+    }
+    out.insert(0, dsdt);
+    Some(out)
 }
 
 pub(super) fn hpet_address(

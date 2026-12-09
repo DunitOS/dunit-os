@@ -5,10 +5,11 @@ import argparse
 import json
 from pathlib import Path
 import platform
+import re
 
 
 DMI_MODEL_FIELDS = (
-    "sys_vendor", "product_name", "board_vendor", "board_name", "board_version",
+    "sys_vendor", "product_name", "product_version", "board_vendor", "board_name", "board_version",
     "bios_vendor", "bios_version", "bios_date",
 )
 
@@ -42,10 +43,36 @@ def driver_name(device):
         return None
 
 
-def pci_inventory(sysfs):
-    inventory = {"ahci": [], "e1000_82540em": [], "display": [], "xhci": []}
+def resolved_path(device):
+    try:
+        return device.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+
+
+def nearest_ancestor(path, names):
+    if path is None:
+        return None
+    return next((part for part in reversed(path.parts) if part in names), None)
+
+
+def pci_inventory(sysfs, i2c_controllers):
+    inventory = {name: [] for name in (
+        "ahci", "e1000_82540em", "display", "xhci", "nvme", "raid_vmd",
+        "audio", "ethernet", "wifi_candidates", "i2c",
+    )}
+    class_groups = {
+        0x0104: "raid_vmd",
+        0x0200: "ethernet",
+        0x0280: "wifi_candidates",
+        0x0401: "audio",
+        0x0403: "audio",
+        0x0480: "audio",
+        0x0C05: "i2c",
+    }
     for device in entries(sysfs / "bus/pci/devices", "*"):
         pci_class = read_int(device / "class", base=16)
+        class_subclass = pci_class >> 8 if pci_class is not None else None
         vendor = read_text(device / "vendor")
         product = read_text(device / "device")
         details = {
@@ -69,7 +96,28 @@ def pci_inventory(sysfs):
                 int(irq.name) for irq in entries(device / "msi_irqs", "*") if irq.name.isdecimal()
             ]
             inventory["e1000_82540em"].append(details)
+
+        group = class_groups.get(class_subclass)
+        if pci_class == 0x010802 or details["linux_driver"] == "nvme":
+            group = "nvme"
+        elif details["linux_driver"] == "vmd":
+            group = "raid_vmd"
+        elif class_subclass == 0x0C80 and device.name in i2c_controllers:
+            group = "i2c"
+        if group is not None:
+            class_code = f"0x{pci_class:06x}" if pci_class is not None else None
+            inventory[group].append({**details, "class": class_code})
     return inventory
+
+
+def block_geometry(device):
+    # Linux reports /sys/block/*/size in 512-byte units even on 4Kn media.
+    sectors_512 = read_int(device / "size")
+    return {
+        "logical_sector_bytes": read_int(device / "queue/logical_block_size"),
+        "capacity_bytes": sectors_512 * 512 if sectors_512 is not None else None,
+        "linux_read_only": read_int(device / "ro"),
+    }
 
 
 def ahci_disks(sysfs, controllers):
@@ -78,24 +126,126 @@ def ahci_disks(sysfs, controllers):
     for device in entries(sysfs / "block", "sd*"):
         if read_int(device / "device/type") != 0:
             continue
-        try:
-            device_path = device.resolve(strict=True)
-        except (OSError, RuntimeError):
-            continue
-        controller = next(
-            (part for part in reversed(device_path.parts) if part in controller_addresses), None
-        )
+        controller = nearest_ancestor(resolved_path(device), controller_addresses)
         if controller is not None:
-            # Linux reports /sys/block/*/size in 512-byte units even on 4Kn media.
-            sectors_512 = read_int(device / "size")
             disks.append({
                 "linux_name": device.name,
                 "controller_address": controller,
-                "logical_sector_bytes": read_int(device / "queue/logical_block_size"),
-                "capacity_bytes": sectors_512 * 512 if sectors_512 is not None else None,
-                "linux_read_only": read_int(device / "ro"),
+                **block_geometry(device),
             })
     return disks
+
+
+def nvme_namespaces(sysfs, controllers, raid_vmd):
+    controller_addresses = {controller["address"] for controller in controllers}
+    vmd_addresses = {device["address"] for device in raid_vmd if device["linux_driver"] == "vmd"}
+    namespaces = []
+    for device in entries(sysfs / "block", "nvme*n*"):
+        if re.fullmatch(r"nvme[0-9]+n[0-9]+", device.name) is None:
+            continue
+        path = resolved_path(device)
+        controller = nearest_ancestor(path, controller_addresses)
+        if controller is None:
+            path = resolved_path(device / "device")
+            controller = nearest_ancestor(path, controller_addresses)
+        namespaces.append({
+            "linux_name": device.name,
+            "namespace_id": read_int(device / "nsid"),
+            "controller_address": controller,
+            "vmd_address": nearest_ancestor(path, vmd_addresses),
+            "physical_sector_bytes": read_int(device / "queue/physical_block_size"),
+            **block_geometry(device),
+        })
+    return namespaces
+
+
+def hda_codecs(sysfs, controllers):
+    addresses = {device["address"] for device in controllers}
+    codecs = []
+    for device in entries(sysfs / "bus/hdaudio/devices", "*"):
+        vendor_id = read_text(device / "vendor_id")
+        if vendor_id is not None:
+            codecs.append({
+                "linux_name": device.name,
+                "controller_address": nearest_ancestor(resolved_path(device), addresses),
+                "vendor_id": vendor_id,
+                "subsystem_id": read_text(device / "subsystem_id"),
+                "revision_id": read_text(device / "revision_id"),
+                "chip_name": read_text(device / "chip_name"),
+                "linux_driver": driver_name(device),
+            })
+    return codecs
+
+
+def acpi_info(device):
+    firmware = device / "firmware_node"
+    path = read_text(firmware / "path")
+    hid = read_text(firmware / "hid")
+    modalias = read_text(firmware / "modalias") or ""
+    aliases = modalias.removeprefix("acpi:").split(":") if modalias.startswith("acpi:") else []
+    ids = [value for value in aliases if re.fullmatch(r"[A-Z0-9_]{1,8}", value) and value != hid]
+    if path is not None or hid is not None or ids:
+        return {"path": path, "hid": hid, "compatible_ids": ids}
+    return None
+
+
+def i2c_adapters(sysfs):
+    pci_addresses = {device.name for device in entries(sysfs / "bus/pci/devices", "*")}
+    adapters = []
+    for device in entries(sysfs / "bus/i2c/devices", "i2c-*"):
+        if re.fullmatch(r"i2c-[0-9]+", device.name) is None:
+            continue
+        path = resolved_path(device)
+        if path is None:
+            continue
+        address = nearest_ancestor(path, pci_addresses)
+        acpi = acpi_info(device) or acpi_info(path.parent)
+        if acpi is None and address is not None:
+            acpi = acpi_info(sysfs / "bus/pci/devices" / address)
+        adapters.append({
+            "linux_name": device.name,
+            "name": read_text(device / "name"),
+            "controller_address": address,
+            "controller_linux_driver": driver_name(path.parent),
+            "acpi": acpi,
+        })
+    return adapters
+
+
+def i2c_hid_devices(sysfs, adapters):
+    by_name = {adapter["linux_name"]: adapter for adapter in adapters}
+    devices = []
+    for device in entries(sysfs / "bus/i2c/devices", "*"):
+        if device.name in by_name:
+            continue
+        acpi = acpi_info(device)
+        driver = driver_name(device)
+        hid_ids = []
+        for child in entries(device, "0018:*"):
+            # BUS_I2C plus four hexadecimal digits each for the vendor and product.
+            match = re.fullmatch(r"0018:([0-9A-Fa-f]{4}):([0-9A-Fa-f]{4})\.[0-9A-Fa-f]+", child.name)
+            if match is not None:
+                vendor, product = match.groups()
+                hid_ids.append({"vendor": vendor.lower(), "product": product.lower()})
+        acpi_hid = acpi is not None and (
+            acpi["hid"] == "PNP0C50" or "PNP0C50" in acpi["compatible_ids"]
+        )
+        if not ((driver or "").startswith("i2c_hid") or acpi_hid or hid_ids):
+            continue
+        adapter_name = nearest_ancestor(resolved_path(device), by_name)
+        # Seven-bit numeric client names encode the slave address. ACPI names
+        # and flag-encoded Linux client names do not use this format.
+        address = re.fullmatch(r"[0-9]+-(00[0-7][0-9a-f])", device.name)
+        devices.append({
+            "linux_name": device.name,
+            "linux_driver": driver,
+            "adapter": adapter_name,
+            "controller_address": by_name[adapter_name]["controller_address"] if adapter_name else None,
+            "slave_address": int(address[1], 16) if address is not None else None,
+            "acpi": acpi,
+            "hid_ids": hid_ids,
+        })
+    return devices
 
 
 def xhci_boot_hid_devices(sysfs, controllers):
@@ -111,11 +261,7 @@ def xhci_boot_hid_devices(sysfs, controllers):
         ports = route.split(".")
         if not all(port.isascii() and port.isdecimal() and int(port) > 0 for port in ports):
             continue
-        try:
-            device_path = device.resolve(strict=True)
-        except (OSError, RuntimeError):
-            continue
-        controller = next((part for part in reversed(device_path.parts) if part in addresses), None)
+        controller = nearest_ancestor(resolved_path(device), addresses)
         if controller is None:
             continue
         interfaces = []
@@ -142,7 +288,8 @@ def xhci_boot_hid_devices(sysfs, controllers):
 
 
 def collect(sysfs):
-    pci = pci_inventory(sysfs)
+    i2c = i2c_adapters(sysfs)
+    pci = pci_inventory(sysfs, {adapter["controller_address"] for adapter in i2c})
     cpu = sysfs / "devices/system/cpu"
     clock = sysfs / "devices/system/clocksource/clocksource0"
     dmi = sysfs / "class/dmi/id"
@@ -179,6 +326,10 @@ def collect(sysfs):
         "xhci_boot_hid_devices": xhci_boot_hid_devices(sysfs, pci["xhci"]),
         "linux_connected_drm_connectors": connected_displays,
         "ahci_disks": ahci_disks(sysfs, pci["ahci"]),
+        "nvme_namespaces": nvme_namespaces(sysfs, pci["nvme"], pci["raid_vmd"]),
+        "hda_codecs": hda_codecs(sysfs, pci["audio"]),
+        "i2c_adapters": i2c,
+        "i2c_hid_devices": i2c_hid_devices(sysfs, i2c),
     }
 
 

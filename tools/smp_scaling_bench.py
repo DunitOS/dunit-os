@@ -25,11 +25,12 @@ IDLE_SECONDS = 5
 COMPILE = "exec /system/bin/tcc /assets/tcc/smp_scaling.c -o /tmp/scale"
 
 
-def manifest(cpus, mode):
+def manifest(cpus, mode, clock="hpet"):
     dispatch = 1 if mode == "parked" else cpus
     run = f"exec /tmp/scale {dispatch}" + (" plain" if mode == "production" else "")
     if mode == "production":
         suite = read_manifest("registry_production")
+        suite["required"].remove("[CLOCK] source=hpet")
     else:
         suite = read_manifest("irq_progress" if mode == "parked" else "waitset")
         idle = f"exec /app/waitset_test idle {cpus}"
@@ -42,7 +43,7 @@ def manifest(cpus, mode):
             suite["required"].append("[REMOTE-STOP] AP CPL3 IPI stop, root restore and wait publication OK")
     suite["run"]["cmd"] += [COMPILE, run]
     suite["required"] += [
-        READY, "[CLOCK] source=hpet", "[SMP-SCALING] all checks passed",
+        READY, f"[CLOCK] source={clock}", "[SMP-SCALING] all checks passed",
         "[PROCESS-RUN] VFS handles clean",
     ]
     suite["forbidden"] += [
@@ -76,7 +77,7 @@ def max_overlapping_cpus(intervals):
     return peak
 
 
-def scaling_trials(serial, dispatch, trace):
+def scaling_trials(serial, dispatch, trace, clock="hpet"):
     records = re.split(r"^\[STDOUT\] \[SMP-SCALING\] scene=", serial, flags=re.M)
     if len(records) != TRIALS * 2 + 1:
         raise ValueError("wrong number of scaling trials")
@@ -108,7 +109,8 @@ def scaling_trials(serial, dispatch, trace):
             previous = started
             cpus = []
             for start, end, cpu0, cpu1 in slices:
-                if not previous <= start < end <= ended:
+                if (not previous <= start <= end <= ended
+                        or (start == end and clock != "pit")):
                     raise ValueError("invalid lane timestamps")
                 previous = end
                 cpus += [cpu0, cpu1]
@@ -153,7 +155,7 @@ def guest_idle(serial, online):
     return row
 
 
-def verify(serial, metadata, online, mode, host_cpus, accel):
+def verify(serial, metadata, online, mode, host_cpus, accel, clock="hpet"):
     dispatch = 1 if mode == "parked" else online
     guest = metadata["guest"]
     measurement = metadata["measurements"]
@@ -163,7 +165,8 @@ def verify(serial, metadata, online, mode, host_cpus, accel):
                 "requested_vcpus", "emulator_vcpus", "kernel_online_cpus"))
             or f"accel={accel}" not in guest["machine"].split(",")
             or guest.get("dispatch_cpus") != dispatch
-            or metadata["clock"]["guest_source"] != "hpet"
+            or metadata["clock"]["guest_source"] != clock
+            or metadata["clock"]["guest_resolution_ns"] != {"hpet": 10, "pit": 10_000_000}[clock]
             or guest["vcpu_host_cpus"] != host_cpus
             or [(cpu["index"], cpu["host_affinity"]) for cpu in idle["vcpus"]]
                 != [(i, [cpu]) for i, cpu in enumerate(host_cpus)]
@@ -178,7 +181,7 @@ def verify(serial, metadata, online, mode, host_cpus, accel):
     return {
         "metadata": metadata,
         "guest_idle": guest_idle(serial, online) if trace else None,
-        "trials": scaling_trials(serial, dispatch, trace),
+        "trials": scaling_trials(serial, dispatch, trace, clock),
     }
 
 
@@ -208,6 +211,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--accel", choices=("kvm", "tcg"), required=True)
     parser.add_argument("--mode", choices=("dispatch", "parked", "production"), default="dispatch")
+    parser.add_argument("--clock", choices=("hpet", "pit"), default="hpet",
+                        help="select PIT fallback for the production control")
     parser.add_argument("--cpus", type=int, nargs="+", choices=TOPOLOGIES)
     parser.add_argument("--host-cpus", type=int, nargs="+", required=True)
     parser.add_argument("--boots", type=int, default=1)
@@ -217,6 +222,8 @@ def main():
         parser.error("use distinct topologies and 1–20 cold boots per size")
     if args.mode != "dispatch" and tuple(topologies) != (4,):
         parser.error("parked and production checks use four hardware vCPUs")
+    if args.clock == "pit" and args.mode != "production":
+        parser.error("PIT fallback is a production control")
     if (len(args.host_cpus) < max(topologies) or len(set(args.host_cpus)) != len(args.host_cpus)
             or not set(args.host_cpus).issubset(os.sched_getaffinity(0))):
         parser.error("provide enough distinct allowed host CPU IDs")
@@ -230,7 +237,7 @@ def main():
             folder = output / f"{n}cpu-{boot + 1:02d}"
             folder.mkdir(parents=True, exist_ok=True)
             markers = folder / "markers.json"
-            markers.write_text(json.dumps(manifest(n, args.mode), indent=2) + "\n")
+            markers.write_text(json.dumps(manifest(n, args.mode, args.clock), indent=2) + "\n")
             metadata_path = folder / "metadata.json"
             host_cpus = args.host_cpus[:n]
             command = [
@@ -243,6 +250,8 @@ def main():
                 "--post-boot-delay", "2", "--boot-timeout", "150", "--cmd-timeout", "120",
                 "--timeout", "360",
             ]
+            if args.clock == "pit":
+                command += ["--qemu-arg=-machine", "--qemu-arg=hpet=off"]
             print(f"[SMP-SCALING] {args.mode} {args.accel} {n} vCPUs, boot {boot + 1}", flush=True)
             with (folder / "run.log").open("w") as log:
                 subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
@@ -255,7 +264,8 @@ def main():
             elif sha != image_hash:
                 raise ValueError("the boot series changed ISO")
             serial = (folder / "qemu-serial.full.log").read_text()
-            results[n].append(verify(serial, metadata, n, args.mode, host_cpus, args.accel))
+            results[n].append(verify(serial, metadata, n, args.mode, host_cpus, args.accel,
+                                     args.clock))
             (output / "results.json").write_text(json.dumps(results, indent=2) + "\n")
     summary = summarize(results, args.accel, args.mode)
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")

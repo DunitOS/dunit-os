@@ -13,8 +13,17 @@ mod cpu {
     pub fn runtime()->&'static Runtime {&CPU}
 }
 mod clock {
-    pub const TICKS_PER_SECOND:u64=100;
-    pub fn monotonic_ticks()->u64 {100}
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NOW_NS: AtomicU64 = AtomicU64::new(0);
+
+    pub fn monotonic_ns() -> u64 {
+        NOW_NS.load(Ordering::Relaxed)
+    }
+
+    pub fn set_now_ns(now_ns: u64) {
+        NOW_NS.store(now_ns, Ordering::Relaxed);
+    }
 }
 mod hal {
     pub unsafe fn syscall_capture_user_context(context:*mut u64,_:u64) {*context+=1;}
@@ -63,6 +72,10 @@ mod process {
     fn running() {with_task_record(ProcessId(1),|p,r| {p.state=ProcessState::Running;r.state=p.state;r.wait_generation=None;Ok(())}).unwrap();}
     fn state()->ProcessState {registry::table()[0].state}
     fn notify() {wake_matching(&WAIT_QUEUE, |_|true,0,parking::wake_entry);}
+    fn timer_irq_at(now_ns: u64) -> usize {
+        crate::clock::set_now_ns(now_ns);
+        wait_queue::wake_due(&WAIT_QUEUE, crate::clock::monotonic_ns(), parking::wake_entry)
+    }
     pub fn run() {
         registry::table().push(ProcessRecord {
             pid:ProcessId(1),owner:None,state:ProcessState::Running,wait_generation:None,
@@ -84,8 +97,11 @@ mod process {
         running();parking::pipe_block_current(7,wait_checkpoint()).unwrap();
         let (entry,generation)=delayed.unwrap();parking::wake_entry(entry,generation);
         assert_eq!(state(),ProcessState::Blocked);notify();assert_eq!(state(),ProcessState::Ready);
-        // IPC/sleep captures return context; poll/wait-set/pipe capture restart.
-        running();parking::block_current(None,Some(99),None).unwrap();assert_eq!(state(),ProcessState::Ready);
+        // A sleep whose deadline has passed skips parking.
+        crate::clock::set_now_ns(5_000_000);
+        running();
+        parking::block_current(None, Some(4_999_999), None).unwrap();
+        assert_eq!(state(), ProcessState::Ready);
         // A cancel that wins before the task registers must skip parking.
         running();registry::table()[0].execution.0=Some(-9);
         parking::block_current(None,None,None).unwrap();assert_eq!(state(),ProcessState::Ready);
@@ -99,6 +115,30 @@ mod process {
                 _=>parking::wait_set_block_current(u64::MAX,checkpoint,None,false),
             }.unwrap();assert_eq!(state(),ProcessState::Ready);
         }
+        // The 100 Hz PIT is offset by 5 ms from the HPET time grid. Wake a
+        // 16 ms wait at the first PIT sample after its exact deadline.
+        for (poll, start_ns) in [(false, 5_000_000), (true, 25_000_000)] {
+            running();
+            crate::clock::set_now_ns(start_ns);
+            let deadline_ns = start_ns + 16_000_000;
+            let checkpoint = wait_checkpoint();
+            if poll {
+                parking::poll_block_current(deadline_ns, checkpoint).unwrap();
+            } else {
+                parking::wait_set_block_current(deadline_ns, checkpoint, None, false).unwrap();
+            }
+            assert_eq!(state(), ProcessState::Blocked);
+            assert_eq!(timer_irq_at(start_ns + 10_000_000), 0);
+            assert_eq!(state(), ProcessState::Blocked);
+            assert_eq!(timer_irq_at(start_ns + 20_000_000), 1);
+            assert_eq!(state(), ProcessState::Ready);
+        }
+        running();
+        parking::block_current(None, Some(65_000_000), None).unwrap();
+        assert_eq!(timer_irq_at(55_000_000), 0);
+        assert_eq!(state(), ProcessState::Blocked);
+        assert_eq!(timer_irq_at(65_000_000), 1);
+        assert_eq!(state(), ProcessState::Ready);
         // Force a remote producer into the check/register gap on every trial.
         let checked=Arc::new(std::sync::Barrier::new(2));let published=checked.clone();
         let producer={let checked=checked.clone();std::thread::spawn(move|| {

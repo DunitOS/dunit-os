@@ -1,6 +1,7 @@
 # Dunit OS performance and SMP roadmap
 
-Updated 7 December 2026. OP1 and OP3 through OP7 are complete.
+Updated 9 December 2026. OP0 through OP7 have met their software acceptance
+criteria on the reference platform.
 The [technical roadmap](DUNIT_OS_TECHNICAL_ROADMAP.md) owns the OS feature
 milestones. The [platform roadmap](DUNIT_OS_PLATFORM_ROADMAP.md) owns feature
 delivery for storage and graphics. The
@@ -22,24 +23,25 @@ guarantees are outside this first pass.
 The pre-dispatch QEMU matrix verifies startup on up to eight guest CPUs. After
 boot-only probes finish, the application scheduler enables AP dispatch and
 reports `[SMP-DISPATCH] dispatch_cpus=`. The OP4 KVM workload matrix passed on
-1, 2, 4 and 8 vCPUs. The calibrated desktop performance baseline is still
-open. The tested q35 configuration uses validated HPET with a 10 ns counter
-step and PIT fallback. The BSP uses 100 Hz PIT events and APs use calibrated
-local APIC timers while dispatching. Report counter resolution, wakeup delay,
-guest publication latency and physical scanout as distinct measurements.
+1, 2, 4 and 8 vCPUs. The pinned 1080p desktop reference passed its input
+and cadence budgets. The tested q35 configuration uses validated HPET with a
+10 ns counter step and PIT fallback. The BSP uses 100 Hz PIT events with a one-shot LAPIC
+watchdog. APs use calibrated local APIC timers while dispatching. Report
+counter resolution, wakeup delay, guest publication latency and physical
+scanout as distinct measurements.
 
 | Stage | Status | Evidence or remaining acceptance |
 | --- | --- | --- |
-| OP0 | Partial | Calibrated KVM reference matrix, telemetry and regression budgets |
+| OP0 | Complete | [Reproducible runner and calibrated KVM scenes](docs/performance/measurements.md#9-december-2026-reference-measurements) |
 | OP1 | Complete | [Entry and execution ownership](docs/performance/op3-verification.md), [idle and deadline checks](docs/performance/scheduler-profile.md#idle-and-deadline-checks) |
-| OP2 | Partial | [Timer policy and BIOS/UEFI deadline measurements](docs/performance/op2.md), remaining x2APIC and physical qualification |
+| OP2 | Complete | [Absolute deadlines on BIOS/UEFI, xAPIC and x2APIC, HPET/PIT and masked IRQ0](docs/performance/op2.md#absolute-deadline-checks) |
 | OP3 | Complete | [Verification report](docs/performance/op3-verification.md) |
 | OP4 | Complete | [Concurrent dispatch verification](docs/performance/smp.md#op4-verification) |
 | OP5 | Complete | [Scheduler and loaded GUI verification](docs/performance/scheduler-profile.md#loaded-gui-acceptance) |
 | OP6 | Complete | [Input, IPC and frame verification](docs/performance/op6.md) |
 | OP7 | Complete | [Software rendering and native raster verification](docs/performance/op7.md) |
-| OP8 | Partial | [KVM storage and IPC reference](docs/performance/op8.md#kvm-storage-and-multipage-ipc-reference), [IPC contention and inbox sharding](docs/performance/op8-contention.md), remaining throughput tuning |
-| OP9 | Partial | [CPU scaling, boot and idle evidence](docs/performance/op9-cpu.md), remaining integrated comparison and reference scenes |
+| OP8 | Partial | [Metadata CRC and controller profiles](docs/performance/op8.md#dunitfs-metadata-checksum), [ATA write/flush trace](docs/performance/op8.md#ata-command-timing-for-4-kib-writes), remaining AHCI small-write and resize latency |
+| OP9 | Partial | [CPU controls](docs/performance/op9-cpu.md#9-december-2026-tcg-and-production-controls), [two-client latency results](docs/performance/measurements.md#reused-sdk-buffer-imports), remaining compositor work and storage performance |
 
 A completed subtask below is a narrow implementation with evidence. It does
 not imply acceptance of its whole stage. `[x]` marks that completed subtask;
@@ -117,19 +119,16 @@ throughput separately.
 - [x] Freeze cold startup, settled idle and a three-window drag at 1080p for
   OP9. Record the fixed input, display backend and exact visible movement.
   [DWM cadence reference](docs/performance/measurements.md#dwm-cadence-on-kvm)
-- [ ] Reuse `tools/performance_baseline.py` and the existing workload wrappers
-  for one reference run that produces the OP9 evidence. Pin the KVM runner,
-  image/profile, CPU topology and affinity. Repeat on the same runner to
-  establish noise and missed-deadline limits before setting CI thresholds.
-- [ ] Complete the reference-scene telemetry. Reuse the existing scheduler,
-  pipeline and RSS counters. Measure profiling overhead with paired runs and
-  correlate input through publication for per-event timing. Retain independent
-  stage distributions and list metrics still unavailable per scene.
-
-OP0 closes when one harness entry point reproduces the frozen reference scenes
-with expected data, pixels and counters, raw repeats, noise and agreed budgets.
-The existing KVM results cover individual scenes. A TCG runner can verify
-correctness while a stable KVM reference runner is unavailable.
+- [x] Compose `tools/performance_baseline.py` and the existing workload
+  wrappers in one entry point. Verify image identity, profiles, marker
+  outcomes, guest CPU counts and host affinity. Repeat the frozen 1080p
+  scenes and use the observed spread to establish their KVM budgets.
+  [Reference runner](docs/performance/measurements.md#integrated-op0-and-op9-reference)
+- [x] Retain pipeline, cadence, scheduler and RSS evidence for the reference
+  scenes. Measure input through numbered FrameDone acknowledgements and
+  compare profiling on and off in alternating boots with one ISO. Keep
+  the raw samples, stage distributions and measurement limits.
+  [Loaded input profile](docs/performance/measurements.md#loaded-input-and-profiling)
 
 ## OP1 — shared-state audit and CPU-local entry
 
@@ -175,10 +174,11 @@ application execution. An audit alone does not fix its listed races.
   with HPET disabled. Use the clock and scheduler suites to check timers,
   remote wakeups and the fallback on BIOS and UEFI. The
   [OP2 KVM report](docs/performance/op2.md) records all eight configurations.
-- [ ] Record xAPIC and x2APIC boot behavior for the firmware/CPU combinations
-  in scope. Run the AP/EOI/IPI and timer checks for supported modes and
-  document limitations. The [bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMAP.md)
-  tracks the physical CPU and firmware evidence.
+- [x] Verify xAPIC and x2APIC on BIOS and UEFI in KVM, including AP/EOI/IPI
+  round trips, HPET, PIT and the BSP LAPIC watchdog with IRQ0 masked.
+  [Native results and calibration limit](docs/performance/op2.md#9-december-2026-kvm-results).
+  The [bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMAP.md) tracks physical CPU
+  and firmware evidence.
 
 Acceptance: AP boot/park and work/timer/IPI checks on each supported platform,
 with clock/event limits stated. This stage does not establish an SMP scheduler.
@@ -457,12 +457,21 @@ native two-lane raster benchmark met the fixed-work goals. [Verification](docs/p
   extension within the 64 KiB DMA limit. Verify fragmented allocation,
   failed growth rollback, read-ahead coherence, and persistence on AHCI and
   VirtIO-blk. [Resize measurements](docs/performance/op8.md#dunitfs-file-resize)
-- [ ] Use fixed-work evidence to address remaining IPC and I/O throughput
-  bottlenecks with bounded batching, locality or reclamation. Profile
-  controller-local lock wait/hold where it affects the result, and record the
-  host/guest scope of any available cache-line counters. Compare before/after
-  and verify permission errors, partial I/O, file/cache coherence, disk
-  format, `fsync` and reboot readback.
+- [x] Reduce DunitFS metadata checksum cost with a format-compatible byte
+  table. Profile AHCI and VirtIO-blk lock wait and hold alongside bulk I/O,
+  and verify partial I/O, permission errors, read-ahead coherence,
+  `fsync`, fsck and reboot readback. Record the scope of the host PMU
+  counters. [Checksum and controller evidence](docs/performance/op8.md#dunitfs-metadata-checksum)
+- [x] Repeat the timed resize and sequential I/O comparisons from the same
+  disk snapshot, with alternating image order and separate AHCI and
+  VirtIO-blk results. Record the persistent host filesystem and tmpfs control.
+  [Repeated comparisons](docs/performance/op8.md#repeated-cold-boot-comparisons-from-one-disk)
+- [ ] Resolve the 4 KiB AHCI write slowdown and resize latency on the
+  Btrfs-backed reference. Keep the controller wait and fsync measurements
+  alongside the checksum comparison. The ATA trace attributes 96.44% of
+  command time to flush in the measured 4 KiB trials. The repeated resize
+  comparison led to withdrawal of the batching candidate.
+  [Resize and ATA measurements](docs/performance/op8.md#ahci-flush-batching-experiment)
 
 OP8 closes with repeatable gains on the selected fixed workloads, bounded
 memory and contention under load, and passing fsck/recovery, stop/start
@@ -496,20 +505,34 @@ candidate must share guest work and correctness assertions.
   deliveries on the CPU reference. Exercise production clock fallback and
   `smp=off` with four hardware vCPUs, and verify deadline and AP wake behavior.
   [Boot and idle verification](docs/performance/op9-cpu.md)
-- [ ] Finish the reference matrix and retain raw results, image hashes,
-  commands, QEMU/host metadata, marker outcomes, and measured spread for each
-  row. Include production fallback and the `smp=off` control in the integrated
-  comparison.
-- [ ] Keep functional contracts, including the
+- [x] Retain raw results, image hashes, commands, QEMU/host metadata,
+  marker outcomes and measured spread for the verified reference rows.
+  Include production fallback and `smp=off` in the reference runner.
+  [Integrated reference](docs/performance/measurements.md#integrated-op0-and-op9-reference)
+- [x] Keep functional contracts, including the
   [kernel entry flags regression](docs/architecture/kernel-entry-flags.md), in
-  smoke CI. Run the long stress and timing matrix separately, while retaining
-  the same state/resource assertions. Enable numeric gates once the OP0 runner
-  noise and budgets are established.
-- [ ] Publish the before/after comparison with each result linked to its raw
-  data. Document explained UP tradeoffs and any missing metrics or failed
-  thresholds. Route uncovered physical-controller recovery and DMA retirement
-  to the [bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMAP.md). Route further
-  display implementation to the [platform roadmap](DUNIT_OS_PLATFORM_ROADMAP.md).
+  smoke CI. Run the long matrix separately and enforce the calibrated KVM CPU,
+  loaded input and 1080p drag checks on the pinned runner.
+- [x] Record the before/after comparison and link to raw measurements.
+  Include the failed idle and drag checks, the UP raster tradeoff and the
+  current I/O limits. [Desktop comparison](docs/performance/measurements.md#window-drag-and-exact-rounded-corners),
+  [CPU and idle comparison](docs/performance/op9-cpu.md#9-december-2026-kvm-results).
+- [x] Calibrate and verify a separate 1440p work and publication-gap budget
+  over five candidate boots with matching pixels.
+  [Desktop comparison](docs/performance/measurements.md#window-drag-and-exact-rounded-corners)
+- [x] Verify per-event loaded latency, the fixed 240-frame peer workload
+  and concurrent publication in ten two-client boots.
+  [Two-client results](docs/performance/measurements.md#two-publishing-clients)
+- [x] Reach the 33 ms p95 and 50 ms p99 reference gates with two clients
+  publishing. Five pairs measured p95 of 26.40–27.49 ms and p99 of
+  31.21–39.37 ms across profiling modes.
+  [Paired results](docs/performance/measurements.md#reused-sdk-buffer-imports)
+- [ ] Meet the 16.67 ms work ceiling over the profiled two-client reference.
+  Two startup windows exceeded it with maxima of 21.650 and 20.365 ms.
+  Track the storage performance gate in OP8.
+  The [bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMAP.md)
+  covers physical scanout and controller recovery. The
+  [platform roadmap](DUNIT_OS_PLATFORM_ROADMAP.md) covers display backend development.
 
 OP9 closes when the mandatory matrix passes its correctness and agreed numeric
 gates and demonstrates scaling of useful work. A missed gate leaves its row
@@ -520,10 +543,8 @@ and scanout claims require the evidence defined by the bare-metal roadmap.
 
 The completed SMP implementation followed CPU-local entry, isolated AP bring-up,
 pre-dispatch ownership checks, concurrent dispatch and scheduling profiles.
-The remaining software closure work is to calibrate OP0, finish the APIC mode
-coverage in OP2, and measure and address the selected OP8 bottlenecks. These
-investigations can run in parallel. OP9 uses their evidence and repeats the
-mandatory scenes and regression contracts against the integrated candidate.
+OP9 retains the calibrated OP0 baseline and uses the remaining OP8 comparison
+and loaded desktop measurements to close the open rows.
 
 Keep commits independently meaningful and verified. Serialize shared builds/VMs;
 start with host checks and exact-Makefile kernel compilation, then a narrow native

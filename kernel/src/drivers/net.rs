@@ -6,9 +6,14 @@ use crate::serial_write;
 use crate::sync::SpinLock;
 
 const PCI_CLASS_NETWORK: u8 = 0x02;
+#[cfg(feature = "boot-smoke-tests")]
 const VENDOR_INTEL: u16 = 0x8086;
 const VENDOR_REALTEK: u16 = 0x10ec;
 const VENDOR_REDHAT: u16 = 0x1af4;
+const PCI_IO_SPACE: u16 = 1;
+const PCI_MEMORY_SPACE: u16 = 1 << 1;
+const PCI_BUS_MASTER: u16 = 1 << 2;
+const PCI_INTX_DISABLE: u16 = 1 << 10;
 const E1000_MMIO_MAP_SIZE: usize = 0x20000;
 const E1000_STATUS: usize = 0x0008;
 const E1000_RAL0: usize = 0x5400;
@@ -18,6 +23,7 @@ const E1000_RAH0: usize = 0x5404;
 pub enum NicKind {
     E1000,
     Rtl8139,
+    Rtl8168,
     VirtioNet,
     Unknown,
 }
@@ -44,6 +50,7 @@ static NET_SNAPSHOT: SpinLock<NetSnapshot> = SpinLock::new(NetSnapshot {
 });
 
 pub fn init() {
+    packet::clear_discovery();
     let mut index = 0usize;
     let mut total = 0usize;
     let mut supported = 0usize;
@@ -57,20 +64,6 @@ pub fn init() {
 
         total += 1;
         let kind = classify_nic(dev);
-        if kind != NicKind::Unknown {
-            supported += 1;
-        }
-
-        let reg_name = match index {
-            0 => Some("net0"),
-            1 => Some("net1"),
-            2 => Some("net2"),
-            3 => Some("net3"),
-            _ => None,
-        };
-        if let Some(name) = reg_name {
-            registry::register(name, DeviceClass::Network, driver_name(kind));
-        }
 
         serial_write("[NET] pci nic ");
         write_pci_addr(dev);
@@ -82,16 +75,38 @@ pub fn init() {
         serial_write(kind_name(kind));
         serial_write("\r\n");
 
-        match probe_nic(dev, kind) {
+        let probe = probe_nic(dev, kind).and_then(|probe| {
+            if pci::message_interrupts_disabled(dev) {
+                Ok(probe)
+            } else {
+                Err(ProbeError::UnsupportedInterrupts)
+            }
+        });
+        let matched = match kind {
+            NicKind::E1000 | NicKind::Rtl8139 | NicKind::VirtioNet => true,
+            NicKind::Rtl8168 => probe.is_ok(),
+            NicKind::Unknown => false,
+        };
+        if matched {
+            supported += 1;
+        }
+        match probe {
             Ok(probe) => {
-                if dev.vendor_id == VENDOR_INTEL && dev.device_id == 0x100e && probe.mac_valid {
-                    packet::discover(index, dev, probe.mac, probe.link_up);
+                if probe.mac_valid {
+                    if let Some(name) = ["net0", "net1", "net2", "net3"].get(index) {
+                        registry::register(name, DeviceClass::Network, driver_name(kind));
+                        packet::discover(index, dev, kind, probe.mac, probe.link_up);
+                        serial_write("[NET] ");
+                        serial_write(name);
+                        serial_write(" pci=");
+                        write_pci_addr(dev);
+                        serial_write("\r\n");
+                        index += 1;
+                    }
+                    mac_ready += 1;
                 }
                 if probe.mmio_ready {
                     mmio_ready += 1;
-                }
-                if probe.mac_valid {
-                    mac_ready += 1;
                 }
             }
             Err(error) => {
@@ -103,7 +118,6 @@ pub fn init() {
             }
         }
 
-        index += 1;
     });
 
     *NET_SNAPSHOT.lock() = NetSnapshot {
@@ -133,9 +147,15 @@ pub fn snapshot() -> NetSnapshot {
 }
 
 fn classify_nic(dev: PciDevice) -> NicKind {
+    if (dev.class_code, dev.subclass, dev.prog_if) != (PCI_CLASS_NETWORK, 0, 0) {
+        return NicKind::Unknown;
+    }
+    if e1000::Chip::from_pci(dev.vendor_id, dev.device_id).is_some() {
+        return NicKind::E1000;
+    }
     match (dev.vendor_id, dev.device_id) {
-        (VENDOR_INTEL, 0x100e | 0x100f | 0x10d3) => NicKind::E1000,
         (VENDOR_REALTEK, 0x8139) => NicKind::Rtl8139,
+        (VENDOR_REALTEK, 0x8168) => NicKind::Rtl8168,
         (VENDOR_REDHAT, 0x1000) => NicKind::VirtioNet,
         _ => NicKind::Unknown,
     }
@@ -151,7 +171,10 @@ struct ProbeResult {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProbeError {
     Unsupported,
+    UnsupportedInterrupts,
+    UnsupportedPciMode,
     NoMmioBar,
+    NoResetBar,
     MmioMap,
     InvalidRegisters,
 }
@@ -160,7 +183,10 @@ impl ProbeError {
     fn as_str(self) -> &'static str {
         match self {
             Self::Unsupported => "unsupported",
+            Self::UnsupportedInterrupts => "unsupported-interrupts",
+            Self::UnsupportedPciMode => "unsupported-pci-mode",
             Self::NoMmioBar => "no-mmio-bar",
+            Self::NoResetBar => "no-reset-bar",
             Self::MmioMap => "mmio-map",
             Self::InvalidRegisters => "invalid-registers",
         }
@@ -168,25 +194,37 @@ impl ProbeError {
 }
 
 fn probe_nic(dev: PciDevice, kind: NicKind) -> Result<ProbeResult, ProbeError> {
-    match kind {
-        NicKind::E1000 => probe_e1000(dev),
-        NicKind::Rtl8139 | NicKind::VirtioNet | NicKind::Unknown => Err(ProbeError::Unsupported),
-    }
+    let (mac, link_up) = match kind {
+        NicKind::E1000 => return probe_e1000(dev),
+        NicKind::Rtl8139 => rtl8139::probe(dev),
+        NicKind::Rtl8168 => rtl8168::probe(dev),
+        NicKind::VirtioNet => virtio_net::probe(dev),
+        NicKind::Unknown => return Err(ProbeError::Unsupported),
+    }.ok_or(ProbeError::InvalidRegisters)?;
+    Ok(ProbeResult { mmio_ready: kind == NicKind::Rtl8168, mac_valid: true, mac, link_up })
 }
 
 fn probe_e1000(dev: PciDevice) -> Result<ProbeResult, ProbeError> {
+    let chip = e1000::Chip::from_pci(dev.vendor_id, dev.device_id).ok_or(ProbeError::Unsupported)?;
     let registers = MappedRegisters::open(dev)?;
     let mmio_phys = registers.physical;
     let mmio_virt = registers.base;
 
     let status = read32(mmio_virt, E1000_STATUS);
-    if status == 0 || status == 0xFFFF_FFFF {
+    if status == u32::MAX {
         return Err(ProbeError::InvalidRegisters);
+    }
+    if !chip.supports_pci_mode(status) {
+        return Err(ProbeError::UnsupportedPciMode);
     }
 
     let ral = read32(mmio_virt, E1000_RAL0);
     let rah = read32(mmio_virt, E1000_RAH0);
-    let mac_valid = (rah & (1 << 31)) != 0 && (ral != 0 || (rah & 0xFFFF) != 0);
+    let mac = [
+        ral as u8, (ral >> 8) as u8, (ral >> 16) as u8, (ral >> 24) as u8,
+        rah as u8, (rah >> 8) as u8,
+    ];
+    let mac_valid = rah & (1 << 31) != 0 && mac[0] & 1 == 0 && mac != [0; 6];
 
     serial_write("[NET:e1000] mmio=");
     write_hex(mmio_phys, 8);
@@ -199,37 +237,31 @@ fn probe_e1000(dev: PciDevice) -> Result<ProbeResult, ProbeError> {
     Ok(ProbeResult {
         mmio_ready: true,
         mac_valid,
-        mac: [
-            ral as u8, (ral >> 8) as u8, (ral >> 16) as u8, (ral >> 24) as u8,
-            rah as u8, (rah >> 8) as u8,
-        ],
+        mac,
         link_up: status & 2 != 0,
     })
 }
 
 fn find_mmio_bar(dev: PciDevice) -> Result<u64, ProbeError> {
-    let mut index = 0u8;
-    while index < 6 {
-        match pci::read_bar_decoded(dev, index) {
-            PciBar::Memory32(addr) if addr != 0 => return Ok(addr as u64),
-            PciBar::Memory64(addr) if addr != 0 => return Ok(addr),
-            PciBar::Memory64(_) => {
-                index += 2;
-                continue;
-            }
-            PciBar::None | PciBar::Io(_) | PciBar::Memory32(_) => {}
-        }
-        index += 1;
+    let info = pci::read_bar_info(dev, 0);
+    let address = match info.bar {
+        PciBar::Memory32(address) => u64::from(address),
+        PciBar::Memory64(address) => address,
+        PciBar::Io(_) | PciBar::None => return Err(ProbeError::NoMmioBar),
+    };
+    if info.size < E1000_MMIO_MAP_SIZE as u64 || address == 0 || address & 0xfff != 0
+        || address.checked_add(E1000_MMIO_MAP_SIZE as u64).is_none_or(|end| end > 1 << 52)
+    {
+        return Err(ProbeError::NoMmioBar);
     }
-    Err(ProbeError::NoMmioBar)
+    Ok(address)
 }
 
 fn driver_name(kind: NicKind) -> &'static str {
     match kind {
-        NicKind::E1000 => "e1000-discovery",
-        NicKind::Rtl8139 => "rtl8139-discovery",
-        NicKind::VirtioNet => "virtio-net-discovery",
+        NicKind::Rtl8168 => "rtl8168h",
         NicKind::Unknown => "net-discovery",
+        NicKind::E1000 | NicKind::Rtl8139 | NicKind::VirtioNet => kind_name(kind),
     }
 }
 
@@ -237,6 +269,7 @@ fn kind_name(kind: NicKind) -> &'static str {
     match kind {
         NicKind::E1000 => "e1000",
         NicKind::Rtl8139 => "rtl8139",
+        NicKind::Rtl8168 => "rtl8168",
         NicKind::VirtioNet => "virtio-net",
         NicKind::Unknown => "unknown",
     }
@@ -254,40 +287,95 @@ fn read32(base: usize, offset: usize) -> u32 {
     unsafe { core::ptr::read_volatile((base + offset) as *const u32) }
 }
 
-#[path = "net/dma.rs"]
-mod dma;
+use super::dma;
 #[path = "net/e1000.rs"]
 mod e1000;
 #[path = "net/rings.rs"]
 mod rings;
 #[path = "net/packet.rs"]
 pub(crate) mod packet;
+#[path = "net/receive.rs"]
+mod receive;
+#[path = "net/rtl8139.rs"]
+mod rtl8139;
+#[path = "net/rtl8168.rs"]
+mod rtl8168;
+#[path = "net/rtl8168_rings.rs"]
+mod rtl8168_rings;
+#[path = "net/virtio_net.rs"]
+mod virtio_net;
 
 struct MappedRegisters {
     base: usize,
     physical: u64,
     device: PciDevice,
     original_command: u16,
+    reset_port: Option<u16>,
+    qemu_legacy: bool,
 }
 impl MappedRegisters {
     fn open(device: PciDevice) -> Result<Self, ProbeError> {
-        let physical = find_mmio_bar(device)?;
         let original_command = pci::command(device);
-        // Register discovery needs MEMORY_SPACE, never DMA authority. Keep
-        // firmware bus mastering disabled until an owning driver publishes DMA.
-        pci::set_command(device, (original_command | 2) & !4);
+        if original_command == u16::MAX {
+            return Err(ProbeError::InvalidRegisters);
+        }
+        let original_command = original_command & !PCI_BUS_MASTER;
+        // BAR sizing also runs with firmware DMA disabled.
+        pci::set_command(device, original_command);
+        let observed = pci::command(device);
+        if observed == u16::MAX || observed & PCI_BUS_MASTER != 0 {
+            return Err(ProbeError::InvalidRegisters);
+        }
+        let physical = find_mmio_bar(device)?;
+        let legacy = device.device_id != 0x10d3;
+        // QEMU 8254x leaves indexed I/O unimplemented and resets through BAR0.
+        let qemu_legacy = legacy
+            && pci::read_config(device.bus, device.device, device.function, 0x2c) == 0x1100_1af4;
+        let reset_port = if legacy && !qemu_legacy {
+            let info = pci::read_bar_info(device, 1);
+            match info.bar {
+                PciBar::Io(port) if info.size >= 8 && (1..=0xfff8).contains(&port) => Some(port as u16),
+                _ => return Err(ProbeError::NoResetBar),
+            }
+        } else {
+            None
+        };
+        pci::set_command(device, original_command | PCI_MEMORY_SPACE);
+        let observed = pci::command(device);
+        if observed == u16::MAX || observed & (PCI_MEMORY_SPACE | PCI_BUS_MASTER) != PCI_MEMORY_SPACE {
+            pci::set_command(device, original_command);
+            return Err(ProbeError::InvalidRegisters);
+        }
         match vmm::map_mmio_region(physical as usize, E1000_MMIO_MAP_SIZE) {
             Some(base) => Ok(Self {
                 base,
                 physical,
                 device,
                 original_command,
+                reset_port,
+                qemu_legacy,
             }),
             None => {
-                pci::set_command(device, original_command & !4);
+                pci::set_command(device, original_command);
                 Err(ProbeError::MmioMap)
             }
         }
+    }
+
+    fn mask_legacy_irq(&mut self) -> bool {
+        let command = pci::command(self.device);
+        if command == u16::MAX {
+            return false;
+        }
+        pci::set_command(self.device, command | PCI_INTX_DISABLE);
+        let observed = pci::command(self.device);
+        if observed == u16::MAX {
+            return false;
+        }
+        // PCI 2.2 devices may leave this bit hardwired to zero. Their MAC
+        // interrupt mask stays clear until a validated route is installed.
+        self.original_command |= observed & PCI_INTX_DISABLE;
+        true
     }
 }
 impl e1000::Registers for MappedRegisters {
@@ -301,9 +389,36 @@ impl e1000::Registers for MappedRegisters {
     }
     fn bus_master(&mut self, enabled: bool) -> bool {
         let command = pci::command(self.device);
-        let requested = if enabled { command | 4 } else { command & !4 };
+        if command == u16::MAX {
+            return false;
+        }
+        let requested = if enabled { command | PCI_BUS_MASTER } else { command & !PCI_BUS_MASTER };
         pci::set_command(self.device, requested);
-        (pci::command(self.device) & 4 != 0) == enabled
+        let observed = pci::command(self.device);
+        observed != u16::MAX && (observed & PCI_BUS_MASTER != 0) == enabled
+    }
+    fn reset_legacy(&mut self, value: u32) -> bool {
+        if self.qemu_legacy {
+            self.write(0, value);
+            return true;
+        }
+        let Some(port) = self.reset_port else { return false };
+        let command = pci::command(self.device);
+        if command == u16::MAX {
+            return false;
+        }
+        pci::set_command(self.device, command | PCI_IO_SPACE);
+        let observed = pci::command(self.device);
+        if observed == u16::MAX || observed & PCI_IO_SPACE == 0 {
+            pci::set_command(self.device, command);
+            return false;
+        }
+        unsafe {
+            crate::hal::hal_outl(port, 0);
+            crate::hal::hal_outl(port + 4, value);
+        }
+        pci::set_command(self.device, command);
+        true
     }
     fn now_ns(&self) -> u64 {
         crate::clock::monotonic_ns()
@@ -312,7 +427,7 @@ impl e1000::Registers for MappedRegisters {
 impl Drop for MappedRegisters {
     fn drop(&mut self) {
         // Never restore ambient firmware DMA without a vetted queue owner.
-        pci::set_command(self.device, self.original_command & !4);
+        pci::set_command(self.device, self.original_command);
         let _ = vmm::unmap_mmio_region(self.base, E1000_MMIO_MAP_SIZE);
     }
 }
@@ -415,15 +530,28 @@ pub(crate) fn service_irqs() {
     packet::service_irqs();
 }
 
+pub(crate) fn service_polls() {
+    packet::service_polls();
+}
+
 /// Refcounted PIC routing lifetime for shared PCI lines 10/11 across multiple NICs.
 struct SavedLine {
     refs: u32,
-    master: u8,
     slave: u8,
     elcr: u8,
 }
 
-static IRQ_ROUTES: SpinLock<[Option<SavedLine>; 2]> = SpinLock::new([None, None]);
+const PIC_CASCADE_BIT: u8 = 1 << 2;
+
+struct SavedRoutes {
+    lines: [Option<SavedLine>; 2],
+    cascade_mask: u8,
+}
+
+static IRQ_ROUTES: SpinLock<SavedRoutes> = SpinLock::new(SavedRoutes {
+    lines: [None, None],
+    cascade_mask: 0,
+});
 
 struct LegacyRoute {
     line: u8,
@@ -434,21 +562,25 @@ impl LegacyRoute {
         let slot = usize::from(line == 11);
         let mut routes = IRQ_ROUTES.lock();
         let _irq = crate::sync::InterruptGuard::new();
-        if let Some(saved) = &mut routes[slot] {
+        if let Some(saved) = &mut routes.lines[slot] {
             saved.refs += 1;
             return Self { line };
         }
         unsafe {
             let saved = SavedLine {
                 refs: 1,
-                master: crate::hal::hal_inb(0x21),
                 slave: crate::hal::hal_inb(0xa1),
                 elcr: crate::hal::hal_inb(0x4d1),
             };
             crate::hal::hal_outb(0x4d1, saved.elcr | (1 << (line - 8)));
             crate::hal::hal_outb(0xa1, saved.slave & !(1 << (line - 8)));
-            crate::hal::hal_outb(0x21, saved.master & !(1 << 2));
-            routes[slot] = Some(saved);
+            // The master PIC cascade is shared by both slave IRQ lines.
+            if routes.lines.iter().all(Option::is_none) {
+                let master = crate::hal::hal_inb(0x21);
+                routes.cascade_mask = master & PIC_CASCADE_BIT;
+                crate::hal::hal_outb(0x21, master & !PIC_CASCADE_BIT);
+            }
+            routes.lines[slot] = Some(saved);
         }
         Self { line }
     }
@@ -459,22 +591,24 @@ impl Drop for LegacyRoute {
         let slot = usize::from(self.line == 11);
         let mut routes = IRQ_ROUTES.lock();
         let _irq = crate::sync::InterruptGuard::new();
-        let Some(saved) = routes[slot].as_mut() else {
+        let Some(saved) = routes.lines[slot].as_mut() else {
             return;
         };
         if saved.refs > 1 {
             saved.refs -= 1;
             return;
         }
-        let saved = routes[slot].take().unwrap();
+        let saved = routes.lines[slot].take().unwrap();
         unsafe {
             let bit = 1 << (self.line - 8);
             let slave = crate::hal::hal_inb(0xa1);
-            let master = crate::hal::hal_inb(0x21);
             let elcr = crate::hal::hal_inb(0x4d1);
             crate::hal::hal_outb(0xa1, (slave & !bit) | (saved.slave & bit));
-            crate::hal::hal_outb(0x21, (master & !4) | (saved.master & 4));
             crate::hal::hal_outb(0x4d1, (elcr & !bit) | (saved.elcr & bit));
+            if routes.lines.iter().all(Option::is_none) {
+                let master = crate::hal::hal_inb(0x21);
+                crate::hal::hal_outb(0x21, (master & !PIC_CASCADE_BIT) | routes.cascade_mask);
+            }
         }
     }
 }

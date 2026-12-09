@@ -32,9 +32,10 @@ Window publication pipelines CAP/Import/Attach/Commit in FIFO order before
 waiting for their results and matching actual FrameDone. Server wait-set pumping
 serves requests until an absolute frame deadline. Earlier short-field stages
 spent 770 ms in Import/Attach, 480 ms in Commit result and 510 ms in retirement
-across 24 redraws. The transport-stage stream fell to 544 ms. BufferRelease plus
-DestroyResult remains the final-reader barrier; callbacks do not finish before
-composition.
+across 24 redraws. The transport-stage stream fell to 544 ms. These builds
+destroyed the older buffer import after BufferRelease. FrameDone follows
+composition. The current SDK can reuse imports after BufferRelease.
+[Frame backpressure](op6.md#frame-backpressure-and-resize)
 
 Pointer draining is bounded at 64 records per iteration, preserving order,
 wheel direction, edges and LOST_BEFORE handling. Kernel capacity remains 64;

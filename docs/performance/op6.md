@@ -84,10 +84,11 @@ runs used the same post-change ISO with SHA-256
 
 The compositor accepts one pending frame callback per surface. A second
 callback request while the first is pending returns `Busy`. The SDK keeps
-two pixel buffers and submits one frame at a time. The next batch can reuse
-retired storage after both BufferRelease and DestroyBuffer's result. FrameDone
-follows composition. It completes the frame transaction while the release and
-destroy acknowledgement protect the final reader of the old pixels.
+two pixel buffers and submits one frame at a time. FrameDone follows
+composition. BufferRelease from the previous commit permits reuse of that
+backing. Same-size frames can attach the same two imported buffers repeatedly.
+The SDK retires obsolete sizes and releases its imports on disconnect.
+[Buffer ownership](../../protocols/gui-v1/README.md#buffer-ownership)
 
 A stale configure serial fails the pending commit. The SDK destroys the old
 surface to release pending attachments, retires the old buffer objects,

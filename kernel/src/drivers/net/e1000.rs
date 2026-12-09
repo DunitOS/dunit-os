@@ -1,5 +1,5 @@
-//! E1000 legacy rings shared by the production INTx and private boot paths.
-use super::dma::DmaRegion;
+//! E1000 legacy descriptor mode on PCI and PCIe controllers.
+use super::receive::RxQueue;
 use super::rings::{Error as RingError, Rings, COUNT};
 #[cfg(any(feature = "boot-smoke-tests", test))]
 use super::rings::BUFFER;
@@ -7,6 +7,8 @@ use dunit_packet_abi::{MIN_FRAME_LEN, MAX_FRAME_LEN};
 
 const CTRL: usize = 0x0000;
 const STATUS: usize = 0x0008;
+const EECD: usize = 0x0010;
+const CTRL_EXT: usize = 0x0018;
 const MDIC: usize = 0x0020;
 pub(super) const ICR: usize = 0x00c0;
 pub(super) const IMC: usize = 0x00d8;
@@ -17,45 +19,30 @@ const INTERRUPTS: u32 = 1 | (1 << 2) | (1 << 4) | (1 << 6) | (1 << 7); // TXDW, 
 pub(super) const FRAME_SIZE: usize = 128;
 #[cfg(any(feature = "boot-smoke-tests", test))]
 pub(super) const HOST_MAC: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01];
-struct Frame {
-    bytes: [u8; MAX_FRAME_LEN],
-    length: usize,
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Chip {
+    I82540Em,
+    I82544Gc,
+    I82545Em,
+    I82574L,
 }
-// PMM reclaim remains exact for the boot diagnostic. This region is
-// CPU-owned for its entire lifetime and never published to device registers.
-struct RxQueue {
-    backing: DmaRegion,
-    capacity: usize,
-    head: usize,
-    len: usize,
-}
-impl RxQueue {
-    fn allocate(capacity: usize) -> Option<Self> {
-        Some(Self {
-            backing: DmaRegion::allocate(core::mem::size_of::<Frame>() * capacity)?,
-            capacity,
-            head: 0,
-            len: 0,
-        })
+
+impl Chip {
+    pub(super) fn from_pci(vendor: u16, device: u16) -> Option<Self> {
+        match (vendor, device) {
+            (0x8086, 0x100e) => Some(Self::I82540Em),
+            (0x8086, 0x100c) => Some(Self::I82544Gc),
+            (0x8086, 0x100f) => Some(Self::I82545Em),
+            (0x8086, 0x10d3) => Some(Self::I82574L),
+            _ => None,
+        }
     }
 
-    fn frame(&self, slot: usize) -> &Frame {
-        debug_assert!(slot < self.capacity);
-        // Aligned, zero-initialized backing. Frame contains only integers.
-        unsafe { &*(self.backing.virtual_address() as *const Frame).add(slot) }
-    }
-
-    fn frame_mut(&mut self, slot: usize) -> &mut Frame {
-        debug_assert!(slot < self.capacity);
-        // The queue is never published to DMA, so the mutable borrow owns
-        // the slot until the caller returns.
-        unsafe { &mut *(self.backing.virtual_address() as *mut Frame).add(slot) }
-    }
-
-    fn consume(&mut self, count: usize) {
-        debug_assert!(count <= self.len);
-        self.head = (self.head + count) % self.capacity;
-        self.len -= count;
+    pub(super) fn supports_pci_mode(self, status: u32) -> bool {
+        // The 82544 PCI-X alignment erratum requires a second TX descriptor
+        // for some frames. This ring uses one descriptor per frame.
+        self != Self::I82544Gc || status & STATUS_PCIX_MODE == 0
     }
 }
 
@@ -80,6 +67,8 @@ impl Mode {
 const RCTL: usize = 0x0100;
 const TCTL: usize = 0x0400;
 const TIPG: usize = 0x0410;
+const EXTCNF_CTRL: usize = 0x0f00;
+const PBA: usize = 0x1000;
 const RDBAL: usize = 0x2800;
 const RDBAH: usize = 0x2804;
 const RDLEN: usize = 0x2808;
@@ -90,9 +79,23 @@ const TDBAH: usize = 0x3804;
 const TDLEN: usize = 0x3808;
 const TDH: usize = 0x3810;
 const TDT: usize = 0x3818;
+const TXDCTL: usize = 0x3828;
+const RXCSUM: usize = 0x5000;
+const RFCTL: usize = 0x5008;
 const RAL: usize = 0x5400;
 const RAH: usize = 0x5404;
+const GCR2: usize = 0x5b64;
 const RESET: u32 = 1 << 26;
+const CTRL_MASTER_DISABLE: u32 = 1 << 2;
+const STATUS_MASTER_ENABLED: u32 = 1 << 19;
+const STATUS_PCIX_MODE: u32 = 1 << 13;
+const CTRL_EXT_EEPROM_RESET: u32 = 1 << 13;
+const EECD_AUTO_READ_DONE: u32 = 1 << 9;
+const EECD_FLASH_TYPE: u32 = 3 << 15;
+const MDIO_SW_OWNERSHIP: u32 = 1 << 5;
+const RFCTL_EXTENDED_DESCRIPTORS: u32 = 1 << 15;
+const TXDCTL_WB_THRESHOLD: u32 = 0x3f << 16;
+const TXDCTL_DESCRIPTOR_GRANULARITY: u32 = (1 << 24) | (1 << 22) | (1 << 16);
 const PHY_LOOPBACK: u16 = 1 << 14;
 // QEMU's 82540EM receive-control handler suppresses receive for 1000 ms
 // after every RCTL write. This private reference-device diagnostic settles
@@ -107,6 +110,9 @@ pub(super) const TEST_PACKETS: usize = COUNT * 3 + 7;
 pub(super) trait Registers {
     fn read(&mut self, offset: usize) -> u32;
     fn write(&mut self, offset: usize, value: u32);
+    /// PCI 8254x reset uses indexed I/O on hardware. The mapped backend
+    /// handles the different reset transport of the QEMU PCI models.
+    fn reset_legacy(&mut self, value: u32) -> bool;
     fn bus_master(&mut self, enabled: bool) -> bool;
     fn now_ns(&self) -> u64;
 }
@@ -125,22 +131,15 @@ pub(super) enum Error {
     Payload,
     Stop,
 }
-fn reset(io: &mut impl Registers) -> bool {
-    io.write(IMC, u32::MAX);
-    io.write(RCTL, 0);
-    io.write(TCTL, 0);
-    let control = io.read(CTRL);
-    if control == u32::MAX {
-        return false;
-    }
-    io.write(CTRL, control | RESET);
+fn wait_register(io: &mut impl Registers, offset: usize, mask: u32, expected: u32) -> bool {
     let deadline = io.now_ns().saturating_add(BUDGET_NS);
     for _ in 0..POLL_LIMIT {
-        let value = io.read(CTRL);
-        if value != u32::MAX && value & RESET == 0 {
-            io.write(IMC, u32::MAX);
-            let _ = io.read(ICR);
-            return io.read(STATUS) != u32::MAX;
+        let value = io.read(offset);
+        if value == u32::MAX {
+            break;
+        }
+        if value & mask == expected {
+            return true;
         }
         if io.now_ns() >= deadline {
             break;
@@ -148,6 +147,116 @@ fn reset(io: &mut impl Registers) -> bool {
         core::hint::spin_loop();
     }
     false
+}
+
+fn settle(io: &impl Registers, ns: u64) -> bool {
+    let deadline = io.now_ns().saturating_add(ns);
+    for _ in 0..10 * POLL_LIMIT {
+        if io.now_ns() >= deadline {
+            return true;
+        }
+        core::hint::spin_loop();
+    }
+    false
+}
+
+fn reset_82574(io: &mut impl Registers, control: u32) -> bool {
+    let eecd = io.read(EECD);
+    let extcnf = io.read(EXTCNF_CTRL);
+    if eecd == u32::MAX || extcnf == u32::MAX {
+        return false;
+    }
+    // Firmware owns MDIO after reset. Hardware grants SW_OWNERSHIP by
+    // allowing the request bit to stick on readback.
+    io.write(EXTCNF_CTRL, extcnf | MDIO_SW_OWNERSHIP);
+    if !wait_register(io, EXTCNF_CTRL, MDIO_SW_OWNERSHIP, MDIO_SW_OWNERSHIP) {
+        return false;
+    }
+
+    io.write(CTRL, control | RESET);
+    let reset_done = wait_register(io, CTRL, RESET, 0);
+    let extcnf = io.read(EXTCNF_CTRL);
+    if extcnf == u32::MAX {
+        return false;
+    }
+    io.write(EXTCNF_CTRL, extcnf & !MDIO_SW_OWNERSHIP);
+    if !reset_done {
+        return false;
+    }
+    if eecd & EECD_FLASH_TYPE == EECD_FLASH_TYPE && !reload_eeprom(io) {
+        return false;
+    }
+    // PHY configuration begins when NVM autoload finishes. Allow at least
+    // 25 ms even when the fallback monotonic clock ticks every 10 ms.
+    wait_register(io, EECD, EECD_AUTO_READ_DONE, EECD_AUTO_READ_DONE)
+        && settle(io, 35_000_000)
+}
+
+fn reload_eeprom(io: &mut impl Registers) -> bool {
+    let control = io.read(CTRL_EXT);
+    if control == u32::MAX {
+        return false;
+    }
+    io.write(CTRL_EXT, control | CTRL_EXT_EEPROM_RESET);
+    io.read(STATUS) != u32::MAX
+}
+
+fn reset(io: &mut impl Registers, chip: Chip) -> bool {
+    let control = io.read(CTRL);
+    if control == u32::MAX {
+        return false;
+    }
+    if chip == Chip::I82574L {
+        io.write(CTRL, control | CTRL_MASTER_DISABLE);
+        if !wait_register(io, STATUS, STATUS_MASTER_ENABLED, 0) {
+            return false;
+        }
+    }
+    io.write(IMC, u32::MAX);
+    io.write(RCTL, 0);
+    io.write(TCTL, 1 << 3); // PSP with TX disabled
+    // Drain PCI transactions before reset. Add a tick for the PIT fallback.
+    if io.read(STATUS) == u32::MAX || !settle(io, 20_000_000) {
+        return false;
+    }
+    let control = io.read(CTRL);
+    if control == u32::MAX {
+        return false;
+    }
+    // Latch the receive FIFO allocation at reset. Leave at least 8 KiB for TX.
+    io.write(PBA, if chip == Chip::I82574L { 32 } else { 48 });
+    let done = if chip == Chip::I82574L {
+        reset_82574(io, control)
+    } else {
+        io.reset_legacy(control | RESET)
+            && wait_register(io, CTRL, RESET, 0)
+            && (chip != Chip::I82544Gc || reload_eeprom(io))
+            && settle(io, 15_000_000)
+    };
+    if !done {
+        return false;
+    }
+    io.write(IMC, u32::MAX);
+    let _ = io.read(ICR);
+    io.read(STATUS) != u32::MAX
+}
+
+fn configure_82574(io: &mut impl Registers) -> Result<(), Error> {
+    let filter = io.read(RFCTL);
+    let tx = io.read(TXDCTL);
+    let pcie = io.read(GCR2);
+    if [filter, tx, pcie].contains(&u32::MAX) {
+        return Err(Error::Registers);
+    }
+    // Keep queue zero in legacy descriptor mode with one descriptor per
+    // Ethernet frame. Let netd validate checksums in the copied frames.
+    io.write(PBA, 32);
+    io.write(RFCTL, filter & !RFCTL_EXTENDED_DESCRIPTORS);
+    io.write(RXCSUM, 0);
+    io.write(TXDCTL, (tx & !TXDCTL_WB_THRESHOLD) | TXDCTL_DESCRIPTOR_GRANULARITY);
+    // Intel's 82574 PCIe completion erratum requires GCR2 bit zero.
+    io.write(GCR2, pcie | 1);
+    Ok(())
 }
 fn mdio(io: &mut impl Registers, command: u32) -> Result<u16, Error> {
     io.write(MDIC, command | (1 << 21)); // reference PHY address 1
@@ -187,12 +296,12 @@ pub(super) struct Snapshot {
 }
 pub(super) struct Controller<R: Registers> {
     io: R,
+    chip: Chip,
     rings: Rings,
     armed: bool,
     failed: bool,
     mac: [u8; 6],
-    original_phy: u16,
-    phy_changed: bool,
+    restore_phy: Option<u16>,
     #[cfg(any(feature = "boot-smoke-tests", test))]
     sequence: usize,
     mode: Mode,
@@ -207,21 +316,27 @@ pub(super) struct Controller<R: Registers> {
 impl<R: Registers> Controller<R> {
     #[cfg(any(feature = "boot-smoke-tests", test))]
     pub fn start(io: R) -> Result<Self, Error> {
-        Self::start_mode(io, Mode::Loopback)
+        Self::start_mode(io, Chip::I82540Em, Mode::Loopback)
     }
 
     #[cfg(any(feature = "boot-smoke-tests", test))]
     pub fn start_external(io: R) -> Result<Self, Error> {
-        Self::start_mode(io, Mode::ExternalDiagnostic)
+        Self::start_mode(io, Chip::I82540Em, Mode::ExternalDiagnostic)
     }
 
-    pub fn start_packet(io: R) -> Result<Self, Error> {
-        Self::start_mode(io, Mode::Packet)
+    pub fn start_packet(io: R, chip: Chip) -> Result<Self, Error> {
+        Self::start_mode(io, chip, Mode::Packet)
     }
 
-    fn start_mode(mut io: R, mode: Mode) -> Result<Self, Error> {
-        if !reset(&mut io) {
+    fn start_mode(mut io: R, chip: Chip, mode: Mode) -> Result<Self, Error> {
+        if !chip.supports_pci_mode(io.read(STATUS)) {
+            return Err(Error::Registers);
+        }
+        if !reset(&mut io, chip) {
             return Err(Error::Reset);
+        }
+        if chip == Chip::I82574L {
+            configure_82574(&mut io)?;
         }
         let low = io.read(RAL);
         let high = io.read(RAH);
@@ -236,7 +351,13 @@ impl<R: Registers> Controller<R> {
         if high & (1 << 31) == 0 || mac == [0; 6] || mac[0] & 1 != 0 {
             return Err(Error::Registers);
         }
-        let original_phy = read_phy(&mut io)?;
+        let original_phy = if chip == Chip::I82574L {
+            // The NVM autoload initializes the PHY. Keep its applied link
+            // policy and avoid changing PHY pages owned by manageability.
+            None
+        } else {
+            Some(read_phy(&mut io)?)
+        };
         let pending = if mode.uses_irq() {
             let capacity = if mode == Mode::Packet { COUNT } else { 8 };
             Some(RxQueue::allocate(capacity).ok_or(Error::NoMemory)?)
@@ -246,12 +367,12 @@ impl<R: Registers> Controller<R> {
         let rings = Rings::allocate().ok_or(Error::NoMemory)?;
         let mut device = Self {
             io,
+            chip,
             rings,
             armed: false,
             failed: false,
             mac,
-            original_phy,
-            phy_changed: false,
+            restore_phy: None,
             #[cfg(any(feature = "boot-smoke-tests", test))]
             sequence: 0,
             mode,
@@ -287,24 +408,34 @@ impl<R: Registers> Controller<R> {
         }
         // The reference QEMU device implements PHY BMCR loopback, not RCTL's
         // MAC loopback selector. Disable autonegotiation during the local test.
-        device.phy_changed = true;
-        let phy = if mode.uses_irq() {
-            original_phy & !PHY_LOOPBACK
-        } else {
-            (original_phy & !(1 << 12)) | PHY_LOOPBACK
-        };
-        if let Err(error) = write_phy(&mut device.io, phy) {
-            device.stop()?;
-            return Err(error);
+        if let Some(original_phy) = original_phy {
+            device.restore_phy = Some(original_phy);
+            let phy = if mode.uses_irq() {
+                original_phy & !PHY_LOOPBACK
+            } else {
+                (original_phy & !(1 << 12)) | PHY_LOOPBACK
+            };
+            if let Err(error) = write_phy(&mut device.io, phy) {
+                device.stop()?;
+                return Err(error);
+            }
         }
         // PHY-local loopback never emits diagnostic frames onto the wire.
         // Legacy 2 KiB RX buffers, accept multicast (for IPv6 NDP) and broadcast, strip FCS; no jumbo frames.
-        let control = device.io.read(CTRL) | (1 << 6); // SLU
+        let control = device.io.read(CTRL);
+        if control == u32::MAX {
+            device.stop()?;
+            return Err(Error::Registers);
+        }
+        let mut control = control | (1 << 6); // SLU
+        if chip == Chip::I82574L {
+            control &= !CTRL_MASTER_DISABLE;
+        }
         device.io.write(CTRL, control);
-        device.io.write(TIPG, 10 | (8 << 10) | (6 << 20));
+        device.io.write(TIPG, 8 | (8 << 10) | (6 << 20));
         device
             .io
-            .write(TCTL, 2 | (1 << 3) | (0x10 << 4) | (0x40 << 12));
+            .write(TCTL, 2 | (1 << 3) | (15 << 4) | (63 << 12) | (1 << 24));
         device.io.write(RCTL, 2 | (1 << 4) | (1 << 15) | (1 << 26));
         let _ = device.io.read(STATUS); // flush posted setup writes
         #[cfg(any(feature = "boot-smoke-tests", test))]
@@ -375,14 +506,25 @@ impl<R: Registers> Controller<R> {
     /// Drain at most one ring after the source has latched the cause and
     /// masked interrupts on the controller.
     pub(super) fn service_irq(&mut self, cause: u32) {
+        #[cfg(any(feature = "boot-smoke-tests", test))]
+        if self.pending.is_some() && cause != u32::MAX {
+            self.irq_count += 1;
+        }
+        self.service_rings(cause);
+    }
+
+    /// Drain one ring when there is no working legacy interrupt route.
+    /// IMS stays masked and descriptors can complete even with no ICR cause.
+    pub(super) fn poll_packet(&mut self) {
+        let cause = self.io.read(ICR);
+        self.service_rings(cause);
+    }
+
+    fn service_rings(&mut self, cause: u32) {
         let Some(pending) = self.pending.as_mut() else { return; };
         if cause == u32::MAX {
             self.failed = true;
             return;
-        }
-        #[cfg(any(feature = "boot-smoke-tests", test))]
-        {
-            self.irq_count += 1;
         }
         if self.failed {
             return;
@@ -401,19 +543,14 @@ impl<R: Registers> Controller<R> {
             (0, 128)
         };
         for _ in 0..COUNT {
-            let slot = (pending.head + pending.len) % pending.capacity;
-            let tail = if pending.len < pending.capacity {
-                self.rings.receive(&mut pending.frame_mut(slot).bytes[..maximum])
-            } else {
-                self.rings.receive(&mut [])
+            let tail = match pending.next_buffer() {
+                Some(buffer) => self.rings.receive(&mut buffer[..maximum]),
+                None => self.rings.receive(&mut []),
             };
             let Some((tail, result)) = tail else { break; };
             self.io.write(RDT, tail);
             match result {
-                Ok(length) if length >= minimum => {
-                    pending.frame_mut(slot).length = length;
-                    pending.len += 1;
-                }
+                Ok(length) if length >= minimum => pending.commit(length),
                 Ok(_) => {
                     self.rings.counters.rx_dropped += 1;
                     self.failed |= self.mode != Mode::Packet;
@@ -453,12 +590,7 @@ impl<R: Registers> Controller<R> {
     }
 
     pub fn rx_frame(&self, index: usize) -> Option<&[u8]> {
-        let pending = self.pending.as_ref()?;
-        if index >= pending.len {
-            return None;
-        }
-        let slot = pending.frame((pending.head + index) % pending.capacity);
-        Some(&slot.bytes[..slot.length])
+        self.pending.as_ref()?.get(index)
     }
 
     pub fn consume_rx(&mut self, count: usize) {
@@ -604,10 +736,10 @@ impl<R: Registers> Controller<R> {
         self.failed = true;
         // Do not free pages merely because RX/TX enable bits cleared. Reset
         // completion and PCI bus-master disable must both be observed.
-        let reset_done = reset(&mut self.io);
+        let reset_done = reset(&mut self.io, self.chip);
         let mastering_disabled = self.io.bus_master(false);
         let readback = self.io.read(STATUS);
-        let phy_restored = !self.phy_changed || write_phy(&mut self.io, self.original_phy).is_ok();
+        let phy_restored = self.restore_phy.is_none_or(|phy| write_phy(&mut self.io, phy).is_ok());
         if !reset_done || !mastering_disabled || readback == u32::MAX || !phy_restored {
             return Err(Error::Stop);
         }
@@ -615,7 +747,7 @@ impl<R: Registers> Controller<R> {
             self.rings.retire_after_reset();
         }
         self.armed = false;
-        self.phy_changed = false;
+        self.restore_phy = None;
         Ok(())
     }
 }

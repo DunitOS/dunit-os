@@ -168,6 +168,13 @@ mod serial {
             serial_write_byte(byte);
         }
     }
+    pub fn write_record(write: impl FnOnce(&mut dyn core::fmt::Write)) {
+        // Exercise the same console lock-order check as single-byte writes.
+        let _ = crate::terminal::get_cursor_info();
+        let mut record = String::new();
+        write(&mut record);
+        BYTES.lock().unwrap().extend_from_slice(record.as_bytes());
+    }
     pub fn write_dec(value: u64) {
         serial_write(&value.to_string());
     }

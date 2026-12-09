@@ -55,11 +55,15 @@ def guest_cpu_state(serial):
     if boot is None:
         return {}
     dispatch = re.search(r"\[SMP-DISPATCH\] dispatch_cpus=(\d+)", serial[boot.end():])
-    return {
+    state = {
         "kernel_online_cpus": int(boot[1]),
         "kernel_scheduler": "smp" if dispatch else boot[2],
         "dispatch_cpus": int(dispatch[1] if dispatch else boot[3]),
     }
+    apic = re.search(r"^\[SMP\] apic_mode=([\w-]+)\r?$", serial, re.M)
+    if apic:
+        state["apic_mode"] = apic[1]
+    return state
 
 
 def place_vcpus(pid, qmp_cpus, host_cpus):
@@ -71,6 +75,8 @@ def place_vcpus(pid, qmp_cpus, host_cpus):
         raise ValueError("QEMU did not report one local vCPU thread per host placement")
     for (_, tid), cpu in zip(vcpus, host_cpus, strict=True):
         os.sched_setaffinity(tid, {cpu})
+        if os.sched_getaffinity(tid) != {cpu}:
+            raise ValueError(f"vCPU thread {tid} did not retain affinity to CPU {cpu}")
     return vcpus
 
 

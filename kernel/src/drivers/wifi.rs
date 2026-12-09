@@ -1,0 +1,213 @@
+//! PCI inventory and boot-archive firmware checks for wireless adapters.
+
+use crate::{drivers::pci, initrd, serial};
+
+#[path = "wifi/firmware.rs"]
+pub(super) mod firmware;
+#[path = "wifi/intel_csr.rs"]
+mod intel_csr;
+#[path = "wifi/profiles.rs"]
+mod profiles;
+
+const INTEL: u16 = 0x8086;
+const AX200: u16 = 0x2723;
+const CC_MAC_TYPE: u32 = 0x0340;
+const MAC_TYPE_MASK: u32 = 0xfff0;
+
+fn wireless_function(device: pci::PciDevice) -> bool {
+    (device.class_code, device.subclass) == (0x02, 0x80) && device.header_type & 0x7f == 0
+}
+
+fn subsystem(device: pci::PciDevice) -> (u16, u16) {
+    let word = pci::read_config(device.bus, device.device, device.function, 0x2c);
+    (word as u16, (word >> 16) as u16)
+}
+
+pub(super) struct Gen2Target {
+    profile: profiles::Profile,
+    csr: profiles::CsrProfile,
+}
+
+pub(super) fn gen2_target(device: pci::PciDevice) -> Option<Gen2Target> {
+    if !wireless_function(device) || device.vendor_id != INTEL {
+        return None;
+    }
+    let (subvendor, subdevice) = subsystem(device);
+    let profile = profiles::lookup(device.vendor_id, device.device_id, subvendor, subdevice)?;
+    let csr = profile.csr?;
+    if device.device_id == AX200
+        || matches!(csr, profiles::CsrProfile::Qu | profiles::CsrProfile::QuZ)
+    {
+        return Some(Gen2Target { profile, csr });
+    }
+    None
+}
+
+impl Gen2Target {
+    pub(super) fn integrated(&self) -> bool {
+        self.csr.reads_rf_id()
+    }
+
+    pub(super) fn resolve(&self, read: impl FnMut(usize) -> u32) -> Option<(u32, &'static str)> {
+        let identity = intel_csr::read_identity(read, self.integrated()).ok()?;
+        let path = self.firmware(identity.hw_revision, identity.rf_id)?;
+        Some((identity.hw_revision, path))
+    }
+
+    pub(super) fn has_archive_candidate(&self, archive: &initrd::Initrd) -> bool {
+        self.profile
+            .firmware
+            .iter()
+            .any(|spec| archive.entries().iter().any(|file| file.name == spec.path))
+    }
+
+    pub(super) fn firmware(&self, hw_revision: u32, rf_id: Option<u32>) -> Option<&'static str> {
+        if self.integrated() {
+            return self
+                .csr
+                .match_firmware(hw_revision, rf_id)
+                .ok()?
+                .filter(|spec| spec.api == 77)
+                .map(|spec| spec.path);
+        }
+        (hw_revision & MAC_TYPE_MASK == CC_MAC_TYPE)
+            .then(|| self.profile.firmware.first())
+            .flatten()
+            .filter(|spec| spec.api == 77)
+            .map(|spec| spec.path)
+    }
+}
+
+pub(super) fn gen2_in_d0(device: pci::PciDevice) -> bool {
+    intel_csr::require_d0(device).is_ok()
+}
+
+#[derive(Debug)]
+pub(super) enum ArchiveError {
+    Missing,
+    Duplicate,
+}
+
+pub(super) fn firmware_bytes(
+    archive: &initrd::Initrd,
+    path: &str,
+) -> Result<&'static [u8], ArchiveError> {
+    let mut matching = archive.entries().iter().filter(|file| file.name == path);
+    let first = matching.next().ok_or(ArchiveError::Missing)?;
+    if matching.next().is_some() {
+        return Err(ArchiveError::Duplicate);
+    }
+    Ok(first.data)
+}
+
+pub(super) fn init() {
+    let archive = initrd::get_initrd();
+    pci::for_each_device(|device| {
+        if !wireless_function(device) {
+            return;
+        }
+
+        let read_config =
+            |offset| pci::read_config(device.bus, device.device, device.function, offset);
+        let class_revision = read_config(0x08);
+        if class_revision == u32::MAX {
+            return;
+        }
+        let revision = class_revision as u8;
+        let (subvendor, subdevice) = subsystem(device);
+        let profile = profiles::lookup(device.vendor_id, device.device_id, subvendor, subdevice);
+
+        serial::write_record(|log| {
+            let _ = write!(
+                log,
+                "[WIFI] PCI {:02x}:{:02x}.{} {:04x}:{:04x} subsystem={:04x}:{:04x} revision={:02x} profile={} transport=unavailable\r\n",
+                device.bus,
+                device.device,
+                device.function,
+                device.vendor_id,
+                device.device_id,
+                subvendor,
+                subdevice,
+                revision,
+                profile.as_ref().map_or("unknown", |profile| profile.name),
+            );
+        });
+
+        if let Some(profile) = profile {
+            if let Some(spec) = observe_intel(device, &profile) {
+                report_firmware(archive, spec, "matched");
+                return;
+            }
+            for spec in profile.firmware {
+                report_firmware(archive, spec, "candidate");
+            }
+        }
+    });
+}
+
+fn observe_intel(
+    device: pci::PciDevice,
+    profile: &profiles::Profile,
+) -> Option<&'static profiles::FirmwareSpec> {
+    let csr_profile = profile.csr?;
+    let identity = match intel_csr::probe(device, csr_profile.reads_rf_id()) {
+        Ok(identity) => identity,
+        Err(error) => {
+            serial::write_record(|log| {
+                let _ = write!(log, "[WIFI] Intel CSR unavailable reason={error:?}\r\n");
+            });
+            return None;
+        }
+    };
+    serial::write_record(|log| {
+        let _ = write!(log, "[WIFI] Intel CSR hw-rev={:08x}", identity.hw_revision);
+        if let Some(rf_id) = identity.rf_id {
+            let _ = write!(log, " hw-rf-id={rf_id:08x}");
+        } else if csr_profile.reads_rf_id() {
+            let _ = write!(log, " hw-rf-id=unavailable");
+        }
+        let _ = write!(log, "\r\n");
+    });
+    match csr_profile.match_firmware(identity.hw_revision, identity.rf_id) {
+        Ok(matched) => matched,
+        Err(error) => {
+            serial::write_record(|log| {
+                let _ = write!(log, "[WIFI] firmware match unresolved reason={error:?}\r\n");
+            });
+            None
+        }
+    }
+}
+
+fn report_firmware(
+    archive: Option<&initrd::Initrd>,
+    spec: &profiles::FirmwareSpec,
+    selection: &str,
+) {
+    serial::write_record(|log| {
+        let _ = write!(log, "[WIFI] firmware {selection}={} ", spec.path);
+        match archive
+            .ok_or(ArchiveError::Missing)
+            .and_then(|archive| firmware_bytes(archive, spec.path))
+        {
+            Ok(bytes) => match firmware::inspect(bytes, spec.api, spec.layout) {
+                Ok(info) => {
+                    let _ = write!(
+                        log,
+                        "layout=valid api={} build={:08x} runtime-sections={} init-sections={} paging-bytes={}\r\n",
+                        info.api, info.build, info.runtime_sections, info.init_sections, info.paging_bytes
+                    );
+                }
+                Err(error) => {
+                    let _ = write!(log, "layout=invalid reason={error:?}\r\n");
+                }
+            },
+            Err(ArchiveError::Missing) => {
+                let _ = write!(log, "layout=missing\r\n");
+            }
+            Err(ArchiveError::Duplicate) => {
+                let _ = write!(log, "layout=duplicate\r\n");
+            }
+        }
+    });
+}

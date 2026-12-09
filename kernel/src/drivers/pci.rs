@@ -233,6 +233,31 @@ pub fn set_command(dev: PciDevice, value: u16) {
     CONFIG.lock().command(dev, value);
 }
 
+/// Check that a polled or legacy INTx driver can claim the device.
+pub fn message_interrupts_disabled(dev: PciDevice) -> bool {
+    let mut config = CONFIG.lock();
+    let mut offset = dev.capabilities.first_pointer;
+    for _ in 0..48 {
+        if offset == 0 {
+            return true;
+        }
+        if offset < 0x40 {
+            return false;
+        }
+        let cap = config.read(dev.bus, dev.device, dev.function, offset);
+        let enabled = match cap as u8 {
+            CAP_ID_MSI => cap & (1 << 16) != 0,
+            CAP_ID_MSIX => cap & (1 << 31) != 0,
+            _ => false,
+        };
+        if cap == u32::MAX || enabled {
+            return false;
+        }
+        offset = (cap >> 8) as u8 & 0xfc;
+    }
+    offset == 0
+}
+
 fn enable_command(dev: PciDevice, bits: u16) {
     let mut config = CONFIG.lock();
     let current = config.read(dev.bus, dev.device, dev.function, 0x04) as u16;
