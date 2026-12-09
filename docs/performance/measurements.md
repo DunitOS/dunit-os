@@ -396,6 +396,53 @@ exceeded 32 ms. The reference ceilings are 40% and 15%.
 [raster](../../build/performance/roadmap-next/final-sdk-raster/qemu-serial.full.log),
 [1080p drag and pixel hashes](../../build/performance/roadmap-next/final-dwm-1080/series.json)
 
+#### First-frame work and exact compositing
+
+The 10 December follow-up records the stage durations of each profiling
+window's longest frame. It separates present time from composition and adds
+the early input pass once. IPC served while waiting remains outside the work
+sample. One of three diagnostic boots measured 19.369 ms in its first frame,
+including 16.260 ms in composition and 2.979 ms in presentation. The other
+two maxima were 8.819 and 9.231 ms. Stage durations are elapsed times and
+include any scheduling delay within each interval.
+[Three diagnostic boots](../../build/performance/roadmap-dec10/op9/)
+
+Two diagnostic boots also ran the startup resize self-test on an ordinary
+launch and waited for a client that was waiting for keyboard input. The
+startup resize now runs only under the configured self-test. The reference
+rejects the probe during its ordinary launch, preserving the intended client
+sizes. One corrected-startup control boot measured 25.33 ms p95, 33.86 ms
+p99 and 9.319 ms maximum work.
+[Startup control](../../build/performance/roadmap-dec10/op9/startup-control/latency.json)
+
+Same-size window fades now blend clipped rows directly. Rounded panel masks
+copy the opaque spans of the blurred backdrop and compute the existing
+coverage at their corners. Host comparisons matched all 36,928 window
+cases and 16,464 clipped panel cases pixel for pixel.
+[Window painting](../../userspace/system_apps/gui_server/src/window_painter.rs),
+[Panel painting](../../userspace/system_apps/gui_server/src/shell_runtime.rs)
+
+Five alternating pairs on one KVM image verified all 125 keypresses, all
+240 peer frames and continued publication across the measured inputs in
+each boot. The numeric limits remain 33 ms p95, 50 ms p99 and 16.67 ms
+maximum compositor work.
+
+| Diagnostics | Samples | p95 (ms) | p99 (ms) | Maximum work (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Off | 600 | 25.32 | 29.61 | — |
+| On | 600 | 27.35 | 31.56 | 8.744 |
+
+The final series passed all three limits. The corrected-startup control
+has one boot and supplies a check of the normal path.
+[Final paired reference](../../build/performance/roadmap-dec10/op9/reference/reference.json)
+
+The full GUI self-test retained its 320×160 resize and passed the boot
+markers. A separate 1080p drag boot matched the reference Calculator and
+window-stack pixel hashes. Late work covered 2.60% of the measured samples
+and zero publication gaps exceeded 32 ms.
+[GUI self-test](../../build/performance/roadmap-dec10/op9/legacy-self-test/qemu-serial.full.log),
+[1080p pixels and cadence](../../build/performance/roadmap-dec10/op9/drag-1080/series.json)
+
 ### Window drag and exact rounded corners
 
 All fifteen 1080p boots used the same Bochs display mode, xAPIC, default

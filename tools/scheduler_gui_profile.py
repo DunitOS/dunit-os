@@ -91,7 +91,10 @@ def contract(cpus, profiled=True, clients=1):
             "[OP5-GUI] ready workers=6",
             f"[OP5-GUI] completed keys={EVENTS}",
         ],
-        "forbidden": ["[PANIC]", "[USER-FAULT]", "application failed:", "[SDK] PANIC:"],
+        "forbidden": [
+            "[PANIC]", "[USER-FAULT]", "application failed:", "[SDK] PANIC:",
+            "gui_server: FAIL", "gui_server: live client resized",
+        ],
     }
     if clients == 2:
         suite["run"]["scheduler_latency_peer"] = True

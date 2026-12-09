@@ -377,7 +377,9 @@ pub(super) fn present_clients(
     let both = presented_total >= 2;
     if both {
         libdunit::println("gui_server: served two untrusted clients OK");
-        resize_one_client(server, clients, pending_notifies, reload_seen, transfers);
+        if apps.self_test {
+            resize_one_client(server, clients, pending_notifies, reload_seen, transfers);
+        }
     }
     both
 }

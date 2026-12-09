@@ -1200,10 +1200,63 @@ and its raw Btrfs-backed disk in this diagnostic boot.
 
 The QEMU 11.1.4 IDE model clears the `IDENTIFY` FUA capability bit and
 rejects `WRITE DMA FUA EXT`. With the virtual write cache disabled QEMU
-adds FUA to each backend write request, and the raw pthread path performs
-its durability flush as part of that write. A hardware FUA comparison
+adds FUA to each backend write request, and the raw pthread path enters
+the block flush code from within the write. A hardware FUA comparison
 requires a SATA disk that advertises the command.
 [IDE identify](https://github.com/qemu/qemu/blob/v11.1.4/hw/ide/core.c#L187-L205),
 [ATA command handling](https://github.com/qemu/qemu/blob/v11.1.4/hw/ide/core.c#L2096-L2185),
 [write cache policy](https://github.com/qemu/qemu/blob/v11.1.4/block/block-backend.c#L1435-L1447),
 [raw write](https://github.com/qemu/qemu/blob/v11.1.4/block/file-posix.c#L2625-L2631)
+
+### AHCI write-cache control on Btrfs
+
+Two alternating pairs changed the QEMU cache mode between writeback and
+writethrough. They used the same terminal ISO, Btrfs reflink seed, host page
+cache, threaded AIO and guest flushes. Each boot recorded 3,306 writes and
+3,306 flushes with zero failed operations. With writethrough, FUA reached the
+file backend on all writes. Both final-pair readback boots verified the
+files byte for byte and passed fsck.
+[Cache control and raw results](../../build/performance/roadmap-dec10/op8/cache-pair/series.json)
+
+| Metric | Writeback range | Writethrough range |
+| --- | ---: | ---: |
+| 4 KiB DMA write median (µs) | 38–40 | 39–40 |
+| Explicit ATA flush median (µs) | 697.5–1,598.5 | 1,371.5–1,544 |
+| Guest 2 MiB write in 4 KiB chunks (ms) | 629.176–1,696.034 | 995.077–1,007.330 |
+| Guest explicit fsync (ms) | 3.424–6.867 | 3.926–4.786 |
+
+The explicit ATA flush accounted for 96.7–99.1% of the combined command
+time in all four trace runs. The guest write effect changed sign across
+boot orders. The trace measures QEMU command dispatch through completion.
+QEMU's block layer can coalesce flushes when the write generation already
+matches its flushed generation. The 4 KiB AHCI timing remains open.
+[QEMU write generation](https://github.com/qemu/qemu/blob/v11.1.4/block/io.c#L2033-L2042),
+[QEMU flush path](https://github.com/qemu/qemu/blob/v11.1.4/block/io.c#L3051-L3086)
+
+### Contiguous EOF write on file growth
+
+When growth starts inside a sector and the zero extension is physically
+contiguous, DunitFS includes the preserved EOF prefix in the first write
+of up to 64 KiB. The reference growth issues eight data writes and flushes
+where it previously issued nine. Each batch is durable before success.
+Metadata still uses the existing slot and superblock sequence.
+
+Three alternating pairs used one installer seed on Btrfs and terminal
+ISOs with identical initrds. All six timing boots and both final-pair
+reboots passed the existing byte, EOF, fsync and fsck checks. Values are
+medians of three boot medians, with the boot ranges in parentheses.
+
+| Operation | Control (ms) | Contiguous EOF write (ms) |
+| --- | ---: | ---: |
+| Grow | 11.177 (9.109–32.252) | 7.866 (7.815–10.248) |
+| Shrink | 2.298 (2.279–7.272) | 2.257 (2.008–2.536) |
+
+Growth was faster in each pair. Shrink uses the same write path in both
+images, and its dispersion shows the variability of the Btrfs reference.
+The host regression checks a short write on the next DMA batch, allocation
+rollback and exact bytes after a subsequent successful grow.
+[Resize pairs and reboot records](../../build/performance/roadmap-dec10/op8/resize-paired/results.json)
+
+The candidate also passed setup, resize and reboot readback on VirtIO-blk
+through the same DunitFS fixture.
+[VirtIO-blk results](../../build/performance/roadmap-dec10/op8/virtio-resize/results.json)

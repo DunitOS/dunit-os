@@ -290,7 +290,7 @@ pub fn paint_with_blur_cache(
                 ));
                 *argb_blit_logged = true;
             }
-            if a == 255 && w.sw == w.surface_w && w.sh == w.surface_h {
+            if w.sw == w.surface_w && w.sh == w.surface_h {
                 blit_surface(
                     back,
                     bw,
@@ -301,6 +301,7 @@ pub fn paint_with_blur_cache(
                     w.sw as usize,
                     w.sh as usize,
                     argb,
+                    a as u8,
                 );
             } else {
                 for y in (-w.cy).max(0)..w.sh.min(bh as i32 - w.cy) {

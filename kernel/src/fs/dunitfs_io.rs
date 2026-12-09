@@ -196,21 +196,28 @@ pub(super) fn write_partition_blocks(
     Ok(())
 }
 
-/// Zeroes `count` contiguous blocks starting at `relative` in coalesced batches.
+/// Zeroes a contiguous range, optionally writing a preserved first sector.
 pub(super) fn zero_partition_blocks(
     device: BlockDeviceInfo,
     start: u64,
     blocks: u64,
     relative: u64,
     count: u64,
+    first_sector: Option<&[u8; BLOCK_SIZE]>,
 ) -> core::result::Result<(), DunitFsError> {
     if count == 0 {
         return Ok(());
     }
+    if let Some(sector) = first_sector.filter(|_| count == 1) {
+        return write_partition_blocks(device, start, blocks, relative, sector);
+    }
     let batch_bytes = count.min(MAX_IO_BATCH_BLOCKS as u64) as usize * BLOCK_SIZE;
-    let mut zeros = Vec::new();
-    zeros.try_reserve_exact(batch_bytes).map_err(|_| DunitFsError::Io)?;
-    zeros.resize(batch_bytes, 0u8);
+    let mut batch = Vec::new();
+    batch.try_reserve_exact(batch_bytes).map_err(|_| DunitFsError::Io)?;
+    batch.resize(batch_bytes, 0u8);
+    if let Some(sector) = first_sector {
+        batch[..BLOCK_SIZE].copy_from_slice(sector);
+    }
     let mut done_blocks = 0u64;
     while done_blocks < count {
         let chunk_blocks = (count - done_blocks).min(MAX_IO_BATCH_BLOCKS as u64);
@@ -220,8 +227,11 @@ pub(super) fn zero_partition_blocks(
             start,
             blocks,
             relative + done_blocks,
-            &zeros[..chunk_bytes],
+            &batch[..chunk_bytes],
         )?;
+        if done_blocks == 0 && first_sector.is_some() {
+            batch[..BLOCK_SIZE].fill(0);
+        }
         done_blocks += chunk_blocks;
     }
     Ok(())

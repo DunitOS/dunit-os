@@ -120,19 +120,34 @@ fn fragmented_resize_reuses_suffix_and_rolls_back_failed_growth() {
     let released = first + 5;
     assert_suffix_reusable(released);
 
-    let second_batch = released + (BLOCK_DMA_BUFFER_BYTES / BLOCK) as u64;
+    let eof_sector = released - 1;
+    let second_batch = eof_sector + (BLOCK_DMA_BUFFER_BYTES / BLOCK) as u64;
     DISK.lock().unwrap().short_at = Some(second_batch);
     take_io();
     assert_eq!(file.ftruncate((BLOCK * 300) as u64), Err(VfsError::IoError));
     assert_eq!(file.stat().unwrap().size, prefix);
     assert_eq!(
         take_io(),
-        (vec![first + 4], vec![first + 4, released, second_batch])
+        (vec![eof_sector], vec![eof_sector, second_batch])
     );
     assert_suffix_reusable(released);
 
     let mut expected = vec![0x11; BLOCK * 2];
     expected.resize(prefix, 0x33);
+    let grown_size = prefix + BLOCK_DMA_BUFFER_BYTES + 13;
+    take_io();
+    assert_eq!(file.ftruncate(grown_size as u64), Ok(()));
+    let (reads, writes) = take_io();
+    assert_eq!(reads, [eof_sector]);
+    let data_writes: Vec<_> = writes.into_iter().filter(|&lba| lba >= first).collect();
+    assert_eq!(data_writes, [eof_sector, second_batch]);
+    let mut grown_bytes = vec![0xa5; grown_size + 1];
+    assert_eq!(file.read_at(0, &mut grown_bytes), Ok(grown_size));
+    assert_eq!(&grown_bytes[..prefix], expected.as_slice());
+    assert!(grown_bytes[prefix..grown_size].iter().all(|&byte| byte == 0));
+    assert_eq!(grown_bytes[grown_size], 0xa5);
+    assert_eq!(file.ftruncate(prefix as u64), Ok(()));
+
     let mut bytes = vec![0; BLOCK * 10];
     assert_eq!(file.read_at(0, &mut bytes), Ok(prefix));
     assert_eq!(&bytes[..prefix], expected.as_slice());

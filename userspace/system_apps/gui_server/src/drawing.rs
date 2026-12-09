@@ -361,6 +361,7 @@ pub(super) fn clip_to_screen(x: i32, y: i32, w: i32, h: i32, bw: usize, bh: usiz
 ///     (e.g. a terminal with a translucent background) — src-over blend each
 ///     pixel over the already-composited desktop so the wallpaper/windows behind
 ///     show through, while opaque pixels (text, icons: alpha 255) overwrite.
+/// Window opacity modulates the source alpha before blending.
 pub(super) fn blit_surface(
     buf: &mut [u32],
     bw: usize,
@@ -371,6 +372,7 @@ pub(super) fn blit_surface(
     sw: usize,
     sh: usize,
     argb: bool,
+    opacity: u8,
 ) {
     let (dx0, dy0, cw, ch) = clip_to_screen(x, y, sw as i32, sh as i32, bw, bh);
     if cw == 0 || ch == 0 {
@@ -381,11 +383,23 @@ pub(super) fn blit_surface(
     for ry in 0..ch {
         let drow = &mut buf[(dy0 + ry) * bw + dx0..(dy0 + ry) * bw + dx0 + cw];
         let srow = &src[(sy0 + ry) * sw + sx0..(sy0 + ry) * sw + sx0 + cw];
-        if argb {
-            crate::composite::blend_span(drow, srow);
+        if opacity == 255 {
+            if argb {
+                crate::composite::blend_span(drow, srow);
+            } else {
+                for (dst, &pixel) in drow.iter_mut().zip(srow) {
+                    *dst = 0xff00_0000 | pixel;
+                }
+            }
         } else {
-            for (dst, &pixel) in drow.iter_mut().zip(srow.iter()) {
-                *dst = 0xff00_0000 | pixel;
+            let opacity = u32::from(opacity);
+            for (dst, &pixel) in drow.iter_mut().zip(srow) {
+                let alpha = if argb {
+                    (pixel >> 24) * opacity / 255
+                } else {
+                    opacity
+                };
+                *dst = blend(*dst, (alpha << 24) | (pixel & 0x00ff_ffff));
             }
         }
     }

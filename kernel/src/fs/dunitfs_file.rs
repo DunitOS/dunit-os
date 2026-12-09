@@ -89,22 +89,24 @@ impl DunitFs {
         let (extents, count) = (node.extents, node.extent_count);
         let extents = &extents[..count];
         let block_size = BLOCK_SIZE as u64;
+        let first = old_end / block_size;
         let within = (old_end % block_size) as usize;
-        if within != 0 {
-            let (physical, _) =
-                extent_run(extents, old_end / block_size).ok_or(VfsError::IoError)?;
-            let mut sector = [0u8; BLOCK_SIZE];
-            self.read_data_block(physical, &mut sector)?;
-            sector[within..].fill(0);
-            self.write_raw(physical, &sector)?;
-        }
-        // Sectors wholly beyond the previous EOF have no live bytes. This
-        // includes the final partial sector, which can be zeroed in one pass.
-        let mut logical = old_end.div_ceil(block_size);
+        let mut logical = first;
         let end = new_end.div_ceil(block_size);
         while logical < end {
             let (physical, run) = extent_run(extents, logical).ok_or(VfsError::IoError)?;
             let blocks = run.min(end - logical);
+            // Keep the old EOF prefix in the same transfer as the following
+            // zeroed sectors when they belong to one contiguous extent.
+            let mut sector;
+            let first_sector = if logical == first && within != 0 {
+                sector = [0u8; BLOCK_SIZE];
+                self.read_data_block(physical, &mut sector)?;
+                sector[within..].fill(0);
+                Some(&sector)
+            } else {
+                None
+            };
             self.readahead.invalidate(physical, blocks);
             io::zero_partition_blocks(
                 self.device,
@@ -112,6 +114,7 @@ impl DunitFs {
                 self.geom.total_blocks,
                 physical,
                 blocks,
+                first_sector,
             )
             .map_err(|_| VfsError::IoError)?;
             logical += blocks;

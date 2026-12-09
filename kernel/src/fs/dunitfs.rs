@@ -265,7 +265,9 @@ pub fn format(
     validate_geometry(device, partition_start, partition_blocks, &geom)?;
 
     // Нулевой образ метаданных: обнуляем суперблоки и оба слота на диске.
-    io::zero_partition_blocks(device, partition_start, partition_blocks, 0, geom.data_start)?;
+    io::zero_partition_blocks(
+        device, partition_start, partition_blocks, 0, geom.data_start, None,
+    )?;
 
     // Пустой slot 0: bitmap со служебным регионом, нулевая таблица узлов.
     let mut slot = vec![0u8; geom.slot_bytes()];

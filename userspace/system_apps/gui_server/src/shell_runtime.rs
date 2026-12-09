@@ -907,21 +907,24 @@ fn panel_background(
             box_h(a, b, w, h, fx.blur_radius as usize);
             box_v(b, a, w, h, fx.blur_radius as usize);
         }
+        let middle_rows = (r.1 + radius)..(r.1 + r.3 - radius);
+        let left = (r.0 + radius - x as i32).clamp(0, w as i32) as usize;
+        let right = (r.0 + r.2 - radius - x as i32).clamp(0, w as i32) as usize;
         for row in 0..h {
-            for col in 0..w {
+            let py = (y + row) as i32;
+            let start = (y + row) * bw + x;
+            let dst = &mut back[start..start + w];
+            // The box filters produce opaque RGB. Straight spans have full coverage.
+            let src = &a[row * w..(row + 1) * w];
+            if middle_rows.contains(&py) {
+                dst.copy_from_slice(src);
+                continue;
+            }
+            dst[left..right].copy_from_slice(&src[left..right]);
+            for col in (0..left).chain(right..w) {
                 let px = (x + col) as i32;
-                let py = (y + row) as i32;
                 let coverage = rr_cov(px, py, r.0, r.1, r.2, r.3, radius, RR_ALL);
-                if coverage > 0 {
-                    blend_pixel(
-                        back,
-                        bw,
-                        bh,
-                        px,
-                        py,
-                        (coverage << 24) | (a[row * w + col] & 0xFFFFFF),
-                    );
-                }
+                dst[col] = blend(dst[col], (coverage << 24) | (src[col] & 0x00ff_ffff));
             }
         }
     }

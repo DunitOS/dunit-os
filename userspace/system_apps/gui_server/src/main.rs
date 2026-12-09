@@ -441,6 +441,7 @@ fn run_desktop_session(
         let frame_start=frame_runtime::monotonic_ns().unwrap_or_else(|error|{
             libdunit::println(&alloc::format!("gui_server: FAIL frame clock {}",error));libdunit::exit(1)
         });
+        performance.begin_work();
         performance.queues();
         let animation_clock = animation_time_ms();
         let animation_now = animation_clock.unwrap_or(previous_animation_time);

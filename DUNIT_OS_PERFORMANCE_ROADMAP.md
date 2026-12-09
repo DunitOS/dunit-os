@@ -40,8 +40,8 @@ scanout as distinct measurements.
 | OP5 | Complete | [Scheduler and loaded GUI verification](docs/performance/scheduler-profile.md#loaded-gui-acceptance) |
 | OP6 | Complete | [Input, IPC and frame verification](docs/performance/op6.md) |
 | OP7 | Complete | [Software rendering and native raster verification](docs/performance/op7.md) |
-| OP8 | Partial | [Metadata CRC and controller profiles](docs/performance/op8.md#dunitfs-metadata-checksum), [ATA write/flush trace](docs/performance/op8.md#ata-command-timing-for-4-kib-writes), remaining AHCI small-write and resize latency |
-| OP9 | Partial | [CPU controls](docs/performance/op9-cpu.md#9-december-2026-tcg-and-production-controls), [two-client latency results](docs/performance/measurements.md#reused-sdk-buffer-imports), remaining compositor work and storage performance |
+| OP8 | Partial | [Contiguous EOF writes](docs/performance/op8.md#contiguous-eof-write-on-file-growth), [ATA cache control](docs/performance/op8.md#ahci-write-cache-control-on-btrfs), remaining AHCI small-write and shrink latency |
+| OP9 | Partial | [CPU controls](docs/performance/op9-cpu.md#9-december-2026-tcg-and-production-controls), [two-client latency and compositor work gates passed](docs/performance/measurements.md#first-frame-work-and-exact-compositing), remaining storage gate in OP8 |
 
 A completed subtask below is a narrow implementation with evidence. It does
 not imply acceptance of its whole stage. `[x]` marks that completed subtask;
@@ -466,12 +466,17 @@ native two-lane raster benchmark met the fixed-work goals. [Verification](docs/p
   disk snapshot, with alternating image order and separate AHCI and
   VirtIO-blk results. Record the persistent host filesystem and tmpfs control.
   [Repeated comparisons](docs/performance/op8.md#repeated-cold-boot-comparisons-from-one-disk)
-- [ ] Resolve the 4 KiB AHCI write slowdown and resize latency on the
+- [x] Include the preserved EOF sector in the first contiguous write of a
+  zero extension. Three pairs measured growth at 11.177 to 7.866 ms, and
+  both final-pair reboot checks passed.
+  [Paired resize results](docs/performance/op8.md#contiguous-eof-write-on-file-growth)
+- [ ] Resolve the 4 KiB AHCI write slowdown and remaining shrink latency on the
   Btrfs-backed reference. Keep the controller wait and fsync measurements
   alongside the checksum comparison. The ATA trace attributes 96.44% of
   command time to flush in the measured 4 KiB trials. The repeated resize
-  comparison led to withdrawal of the batching candidate.
-  [Resize and ATA measurements](docs/performance/op8.md#ahci-flush-batching-experiment)
+  comparison led to withdrawal of the batching candidate. A write-cache
+  control still gave most command time to explicit flushes.
+  [Cache-mode results](docs/performance/op8.md#ahci-write-cache-control-on-btrfs)
 
 OP8 closes with repeatable gains on the selected fixed workloads, bounded
 memory and contention under load, and passing fsck/recovery, stop/start
@@ -527,8 +532,10 @@ candidate must share guest work and correctness assertions.
   publishing. Five pairs measured p95 of 26.40–27.49 ms and p99 of
   31.21–39.37 ms across profiling modes.
   [Paired results](docs/performance/measurements.md#reused-sdk-buffer-imports)
-- [ ] Meet the 16.67 ms work ceiling over the profiled two-client reference.
-  Two startup windows exceeded it with maxima of 21.650 and 20.365 ms.
+- [x] Meet the 16.67 ms work ceiling over the profiled two-client reference.
+  The five profiled boots gave a maximum of 8.744 ms, with both input
+  percentiles also within their ceilings.
+  [Final reference](docs/performance/measurements.md#first-frame-work-and-exact-compositing)
   Track the storage performance gate in OP8.
   The [bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMAP.md)
   covers physical scanout and controller recovery. The

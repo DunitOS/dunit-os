@@ -5,6 +5,9 @@ const REPORT_FRAMES: u64 = 128;
 const STAGES: usize = 7;
 const NS_PER_MS: u64 = 1_000_000;
 const TIMING_BINS: usize = 65;
+const WORK_STAGES: [Stage; 5] = [
+    Stage::Pump, Stage::Input, Stage::Compose, Stage::Present, Stage::FrameDone,
+];
 
 struct Histogram {
     bins: [u16; TIMING_BINS],
@@ -65,11 +68,18 @@ pub enum Stage {
     Sleep,
 }
 #[derive(Default)]
+struct WorkBreakdown {
+    frame: u64,
+    early_ns: u64,
+    stages_ns: [u64; WORK_STAGES.len()],
+}
+#[derive(Default)]
 struct Sample {
     frames: u64,
     cadence: Cadence,
     elapsed: [u64; STAGES],
     max_work: u64,
+    max_work_breakdown: WorkBreakdown,
     max_sleep: u64,
     pointer: u64,
     wheel: u64,
@@ -93,6 +103,8 @@ pub struct Profiler {
     sequence: u64,
     sample: Sample,
     input_work_ns: u64,
+    work_stage_start: [u64; WORK_STAGES.len()],
+    input_work_stages: [u64; WORK_STAGES.len()],
 }
 impl Profiler {
     pub fn new(enabled: bool) -> Self {
@@ -101,6 +113,8 @@ impl Profiler {
             sequence: 0,
             sample: Sample::default(),
             input_work_ns: 0,
+            work_stage_start: [0; WORK_STAGES.len()],
+            input_work_stages: [0; WORK_STAGES.len()],
         }
     }
     pub fn configure(&mut self, enabled: bool) {
@@ -108,7 +122,48 @@ impl Profiler {
             self.enabled = enabled;
             self.sample = Sample::default();
             self.input_work_ns = 0;
+            self.work_stage_start = [0; WORK_STAGES.len()];
+            self.input_work_stages = [0; WORK_STAGES.len()];
         }
+    }
+    pub fn begin_work(&mut self) {
+        if self.enabled {
+            self.work_stage_start = WORK_STAGES.map(|stage| self.sample.elapsed[stage as usize]);
+        }
+    }
+    fn work_stage_deltas(&self) -> [u64; WORK_STAGES.len()] {
+        core::array::from_fn(|index| {
+            self.sample.elapsed[WORK_STAGES[index] as usize]
+                .saturating_sub(self.work_stage_start[index])
+        })
+    }
+    fn record_input_work(&mut self, start: u64, end: Option<u64>) {
+        if let Some(elapsed) = end.and_then(|end| end.checked_sub(start)) {
+            self.input_work_ns = elapsed;
+            self.input_work_stages = self.work_stage_deltas();
+        } else {
+            self.sample.clock_failures += 1;
+        }
+    }
+    fn finish_work_sample(&mut self, start: u64, end: Option<u64>, interval_ms: u32) {
+        // Charge the early input pass to this frame while excluding its wait.
+        let early_ns = core::mem::take(&mut self.input_work_ns);
+        let early_stages = core::mem::take(&mut self.input_work_stages);
+        let start = start.checked_sub(early_ns);
+        let elapsed = start.zip(end).and_then(|(start, end)| end.checked_sub(start));
+        if elapsed.is_some_and(|elapsed| elapsed > self.sample.cadence.work.max_ns) {
+            let mut stages_ns = self.work_stage_deltas();
+            for (stage, early) in stages_ns.iter_mut().zip(early_stages) {
+                *stage = stage.saturating_add(early);
+            }
+            self.sample.max_work_breakdown = WorkBreakdown {
+                frame: self.sample.frames + 1,
+                early_ns,
+                stages_ns,
+            };
+        }
+        self.record(Stage::Work, start, end);
+        self.sample.cadence.frame(elapsed, u64::from(interval_ms) * NS_PER_MS);
     }
     fn record(&mut self, stage: Stage, start: Option<u64>, end: Option<u64>) -> u64 {
         if !self.enabled {
@@ -220,21 +275,12 @@ impl Profiler {
     }
     pub fn finish_input_work(&mut self, start: u64) {
         if self.enabled {
-            if let Some(elapsed) = self.stamp().and_then(|end| end.checked_sub(start)) {
-                self.input_work_ns = elapsed;
-            } else {
-                self.sample.clock_failures += 1;
-            }
+            self.record_input_work(start, self.stamp());
         }
     }
     pub fn finish_work(&mut self, start: u64, interval_ms: u32) {
         if self.enabled {
-            // Charge the early input pass to this frame while excluding its wait.
-            let start = start.checked_sub(core::mem::take(&mut self.input_work_ns));
-            let end = self.stamp();
-            self.record(Stage::Work, start, end);
-            self.sample.cadence.frame(start.zip(end).and_then(|(start, ns)| ns.checked_sub(start)),
-                                      u64::from(interval_ms) * NS_PER_MS);
+            self.finish_work_sample(start, self.stamp(), interval_ms);
         }
     }
     pub fn present(&mut self, start: Option<u64>, pixels: u64, succeeded: bool) {
@@ -265,6 +311,8 @@ impl Profiler {
         self.emit();
     }
     fn emit(&mut self) {
+        use core::fmt::Write;
+
         let s = &self.sample;
         let ms = |stage: Stage| s.elapsed[stage as usize] / NS_PER_MS;
         libdunit::println(&alloc::format!(
@@ -278,6 +326,14 @@ impl Profiler {
         append_bins(&mut line, &c.work.bins);
         line.push_str(" gap_bins=");
         append_bins(&mut line, &c.gaps.bins);
+        let peak = &s.max_work_breakdown;
+        let [pump, input, compose, present, done] = peak.stages_ns;
+        let other = c.work.max_ns.saturating_sub(peak.stages_ns.iter().sum());
+        let _ = write!(
+            line,
+            " max_work_frame={} max_work_early_ns={} max_work_pump_ns={} max_work_input_ns={} max_work_compose_ns={} max_work_present_ns={} max_work_done_ns={} max_work_other_ns={}",
+            peak.frame, peak.early_ns, pump, input, compose, present, done, other,
+        );
         libdunit::println(&line);
         self.reset();
     }
@@ -410,5 +466,31 @@ mod tests {
         p.sample.cadence.current = Some(300 * NS_PER_MS);
         p.sample.cadence.frame(Some(NS_PER_MS), budget);
         assert_eq!(p.sample.cadence.gaps.bins.iter().sum::<u16>(), 0);
+    }
+
+    #[test]
+    fn longest_frame_accounts_for_early_work_once_and_excludes_pump_while_waiting() {
+        let mut p = Profiler::new(true);
+        p.record(Stage::Pump, Some(0), Some(90));
+        p.begin_work();
+        p.record(Stage::Input, Some(100), Some(130));
+        p.record_input_work(100, Some(150));
+        p.record(Stage::Pump, Some(150), Some(190));
+        p.begin_work();
+        p.record(Stage::Pump, Some(200), Some(215));
+        p.record(Stage::Compose, Some(230), Some(275));
+        p.finish_work_sample(200, Some(280), 16);
+        assert!(p.sample.cadence.work.max_ns == 130);
+        assert_eq!(p.sample.max_work_breakdown.frame, 1);
+        assert_eq!(p.sample.max_work_breakdown.early_ns, 50);
+        assert_eq!(p.sample.max_work_breakdown.stages_ns, [15, 30, 45, 0, 0]);
+
+        p.frame_complete();
+        p.begin_work();
+        p.record(Stage::Compose, Some(300), Some(420));
+        p.finish_work_sample(300, Some(421), 16);
+        assert_eq!(p.sample.cadence.work.max_ns, 130);
+        assert_eq!(p.sample.max_work_breakdown.frame, 1);
+        assert_eq!(p.sample.elapsed[Stage::Work as usize], 251);
     }
 }
