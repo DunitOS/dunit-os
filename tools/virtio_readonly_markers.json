@@ -58,7 +58,7 @@
         "type_text": "install.dunit vd0 --yes"
       },
       {
-        "wait_marker": "installer requires a writable AHCI or VirtIO disk",
+        "wait_marker": "installer requires a writable AHCI, VirtIO or NVMe disk with 512-byte sectors",
         "occurrences": 1,
         "timeout": 30
       },
@@ -107,7 +107,7 @@
       "source": "kernel/src/drivers/block.rs"
     },
     {
-      "marker": "installer requires a writable AHCI or VirtIO disk",
+      "marker": "installer requires a writable AHCI, VirtIO or NVMe disk with 512-byte sectors",
       "claim": "installer rejects the readonly target before disk writes",
       "source": "kernel/src/storage/installer.rs"
     }

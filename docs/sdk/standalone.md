@@ -2,7 +2,7 @@
 
 The distribution contains the native Rust CLI/TUI/GUI source SDK, its transitive
 local crates, actual registry crate sources, target specification, ABI manifests,
-application templates and the prepared static C sysroot. It includes the generated
+application templates and the prepared Dunit musl sysroot. It includes the generated
 C headers and `libdunit_ui.a`. No Rust toolchain, kernel, OS image, QEMU or competing
 VM runner is bundled. The Rust SDK remains `no_std + alloc`.
 
@@ -89,6 +89,27 @@ python3 /opt/dunit-sdk/tools/dunit_sdk.py \
 CMake/Meson/config.site files contain the selected installed sysroot path and must
 be regenerated after a move. Producer-specific cross files are excluded from the
 bundle; the portable static profile remains available.
+
+### C++20 bootstrap
+
+Use Clang and LLD 23.1.5 with the installed Dunit musl sysroot. The driver finds
+both tools alongside `clang++` in `PATH`, or accepts their directory with
+`--llvm-bin`. Use `--trace` to inspect include and link inputs.
+
+```sh
+python3 /opt/dunit-sdk/tools/sdk/dunit_cxx.py --sysroot /opt/dunit-sdk/sysroot \
+  -o app app.cpp
+python3 /opt/dunit-sdk/tools/sdk/dunit_cxx.py --sysroot /opt/dunit-sdk/sysroot \
+  --pie -o app-pie app.cpp
+```
+
+The static ELF uses the musl C runtime. PIE linking requires `Scrt1.o` and
+`libc.so` in the sysroot. The PIE uses `/system/lib/ld-musl-x86_64.so.1` from
+the full or DWM image. The bootstrap supports C++20 language features over the
+musl C headers and libraries.
+The platform roadmap tracks libc++, exceptions and RTTI.
+[Guest fixture](../../userspace/ctests/cpp20_bootstrap.cpp) ·
+[C++ roadmap](../../DUNIT_OS_PLATFORM_ROADMAP.md#p02-c20--c23-cross-toolchain-x86_64-dunit)
 
 ## Native execution
 

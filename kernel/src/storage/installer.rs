@@ -1,9 +1,9 @@
-use alloc::vec;
+use alloc::vec::Vec;
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::drivers::block::{self, BlockDeviceInfo};
-use crate::fs::dunitfs;
+use crate::fs::dunitfs::{self, DunitFsError, PreparedFormat};
 use crate::fs::vfs::VirtualFileSystem;
 use crate::storage::gpt::{self, PartitionSpec};
 use crate::storage::policy;
@@ -32,6 +32,7 @@ pub enum InstallError {
     Partitioning,
     WriteFailed,
     FormatFailed,
+    MetadataMemory,
     VerifyFailed,
     SyncFailed,
     SnapshotFailed,
@@ -47,18 +48,29 @@ impl InstallError {
             Self::InvalidPayload => "installer payload is invalid",
             Self::BiosPayloadUnavailable => "BIOS installer payload is unavailable",
             Self::InvalidBiosPayload => "BIOS installer payload is invalid",
-            Self::UnsupportedDevice => "installer requires a writable AHCI or VirtIO disk",
+            Self::UnsupportedDevice => {
+                "installer requires a writable AHCI, VirtIO or NVMe disk with 512-byte sectors"
+            }
             Self::DiskTooSmall => "target disk is too small",
             Self::AlreadyMounted => "a DunitFS volume is already mounted",
             Self::Partitioning => "failed to write GPT",
             Self::WriteFailed => "failed to write EFI system partition",
             Self::FormatFailed => "failed to format DunitFS",
+            Self::MetadataMemory => DunitFsError::OutOfMemory.as_str(),
             Self::VerifyFailed => "post-write verification failed",
             Self::SyncFailed => "final sync/read-back failed",
             Self::SnapshotFailed => "failed to snapshot partition table",
             Self::MountFailed => "installed DunitFS could not be mounted",
             Self::BiosInstallFailed => "failed to install Limine BIOS stages",
             Self::Injected => "injected test fault",
+        }
+    }
+
+    fn from_fs(error: DunitFsError, failure: Self) -> Self {
+        if error == DunitFsError::OutOfMemory {
+            Self::MetadataMemory
+        } else {
+            failure
         }
     }
 }
@@ -77,10 +89,36 @@ pub fn payload_size() -> usize {
     PAYLOAD_SIZE.load(Ordering::Acquire)
 }
 
+#[derive(Clone, Copy)]
+pub enum BootMode {
+    BiosAndUefi,
+    Uefi,
+}
+
+impl BootMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BiosAndUefi => "BIOS + UEFI",
+            Self::Uefi => "UEFI",
+        }
+    }
+}
+
+pub fn boot_mode(device: BlockDeviceInfo) -> Result<BootMode, InstallError> {
+    if device.readonly || device.block_size != BLOCK_SIZE {
+        return Err(InstallError::UnsupportedDevice);
+    }
+    match device.driver {
+        "ahci" | "virtio-blk" => Ok(BootMode::BiosAndUefi),
+        "nvme" => Ok(BootMode::Uefi),
+        _ => Err(InstallError::UnsupportedDevice),
+    }
+}
+
 pub fn install(device: BlockDeviceInfo, vfs: &mut VirtualFileSystem) -> Result<(), InstallError> {
     let layout = run_transaction(device, Fault::None)?;
     dunitfs::mount_global(vfs, "/persist", device, layout.root_start, layout.root_blocks)
-        .map_err(|_| InstallError::MountFailed)
+        .map_err(|error| InstallError::from_fs(error, InstallError::MountFailed))
 }
 
 /// Result of a committed install transaction: where the DunitFS root lives, so
@@ -95,7 +133,7 @@ struct InstallLayout {
 /// phase. Borrows into the installer payloads, which live for `'static`.
 struct InstallPlan {
     payload: &'static [u8],
-    bios_payload: &'static [u8],
+    bios_payload: Option<&'static [u8]>,
     disk_guid: [u8; 16],
     partitions: [PartitionSpec<'static>; 2],
     root_start: u64,
@@ -123,19 +161,9 @@ fn fault_check(active: Fault, point: Fault) -> Result<(), InstallError> {
     }
 }
 
-/// Block drivers the installer can target. Both expose a writable 512-byte block
-/// device through the generic registry, so every phase (gpt/format/copy/verify/
-/// boot config/sync) is driver-agnostic — only this gate names them.
-fn is_supported_target(driver: &str) -> bool {
-    driver == "ahci" || driver == "virtio-blk"
-}
-/// Validate phase (read-only): check the device and both payloads, compute the
-/// GPT geometry, and build the two partition specs. No disk writes happen here,
-/// so a validation failure needs no rollback.
+/// Validate the target and its required payloads before computing the GPT layout.
 fn plan(device: BlockDeviceInfo) -> Result<InstallPlan, InstallError> {
-    if device.readonly || device.block_size != BLOCK_SIZE || !is_supported_target(device.driver) {
-        return Err(InstallError::UnsupportedDevice);
-    }
+    let mode = boot_mode(device)?;
     if dunitfs::is_mounted() {
         return Err(InstallError::AlreadyMounted);
     }
@@ -143,10 +171,16 @@ fn plan(device: BlockDeviceInfo) -> Result<InstallPlan, InstallError> {
     if payload.is_empty() || payload.len() % BLOCK_SIZE != 0 {
         return Err(InstallError::InvalidPayload);
     }
-    let bios_payload = bios_payload().ok_or(InstallError::BiosPayloadUnavailable)?;
-    if bios_payload.len() <= BLOCK_SIZE || bios_payload[510..512] != [0x55, 0xaa] {
-        return Err(InstallError::InvalidBiosPayload);
-    }
+    let bios_payload = match mode {
+        BootMode::BiosAndUefi => {
+            let image = bios_payload().ok_or(InstallError::BiosPayloadUnavailable)?;
+            if image.len() <= BLOCK_SIZE || image[510..512] != [0x55, 0xaa] {
+                return Err(InstallError::InvalidBiosPayload);
+            }
+            Some(image)
+        }
+        BootMode::Uefi => None,
+    };
 
     let esp_blocks = (payload.len() / BLOCK_SIZE) as u64;
     let root_start = ESP_START
@@ -190,13 +224,13 @@ fn plan(device: BlockDeviceInfo) -> Result<InstallPlan, InstallError> {
     })
 }
 /// Transactional install: validate -> snapshot -> (partition -> format -> copy
-/// -> verify -> boot config -> sync). Any failure after the snapshot restores
-/// the partition-table regions, reverting the disk to its prior layout; the
-/// ESP/FS payloads written into the data area become unreferenced and harmless.
-/// On success the DunitFS root is formatted and the disk is bootable, but NOT
-/// mounted (the caller mounts).
+/// -> verify -> boot config -> sync). Any failure after the snapshot triggers a
+/// best-effort restore of the GPT and MBR regions. On success the caller can
+/// mount the formatted DunitFS root.
 fn run_transaction(device: BlockDeviceInfo, fault: Fault) -> Result<InstallLayout, InstallError> {
     let plan = plan(device)?;
+    let filesystem = PreparedFormat::new(device, plan.root_start, plan.root_blocks)
+        .map_err(|error| InstallError::from_fs(error, InstallError::FormatFailed))?;
 
     // Snapshot the GPT regions BEFORE any destructive write. FRONT = protective
     // MBR + primary header + primary entries (LBA 0..=33). BACK = backup entries
@@ -208,7 +242,7 @@ fn run_transaction(device: BlockDeviceInfo, fault: Fault) -> Result<InstallLayou
     let front = snapshot_region(device, 0, front_blocks)?;
     let back = snapshot_region(device, back_lba, back_blocks)?;
 
-    match commit(device, &plan, fault) {
+    match commit(device, &plan, filesystem, fault) {
         Ok(()) => {
             crate::serial_write("[INSTALL] transaction committed root_start=");
             serial_write_u64(plan.root_start);
@@ -228,14 +262,18 @@ fn run_transaction(device: BlockDeviceInfo, fault: Fault) -> Result<InstallLayou
 }
 /// The destructive half of the transaction, kept separate so `run_transaction`
 /// can roll back on any `Err`. `fault` forces a failure after a chosen phase.
-fn commit(device: BlockDeviceInfo, plan: &InstallPlan, fault: Fault) -> Result<(), InstallError> {
+fn commit(
+    device: BlockDeviceInfo,
+    plan: &InstallPlan,
+    mut filesystem: PreparedFormat,
+    fault: Fault,
+) -> Result<(), InstallError> {
     // partition
     gpt::write(device, plan.disk_guid, &plan.partitions).map_err(|_| InstallError::Partitioning)?;
     fault_check(fault, Fault::AfterPartition)?;
 
     // format
-    dunitfs::format(device, plan.root_start, plan.root_blocks)
-        .map_err(|_| InstallError::FormatFailed)?;
+    filesystem.write().map_err(|_| InstallError::FormatFailed)?;
     fault_check(fault, Fault::AfterFormat)?;
 
     // copy (write the ESP contents into the EFI system partition)
@@ -248,19 +286,27 @@ fn commit(device: BlockDeviceInfo, plan: &InstallPlan, fault: Fault) -> Result<(
 
     // verify (read the layout back and prove it is consistent before we commit
     // to making the disk bootable)
-    verify_install(device, plan)?;
+    verify_install(device, plan, &mut filesystem)?;
+    drop(filesystem);
 
-    // boot config (install the Limine BIOS stages + stage pointers)
-    install_bios(device, plan.bios_payload)?;
+    // UEFI boot files already reside in the ESP. Dual-boot targets also need
+    // the Limine BIOS stages and stage pointers.
+    if let Some(image) = plan.bios_payload {
+        install_bios(device, image)?;
+    }
     fault_check(fault, Fault::AfterBootConfig)?;
 
-    // sync (confirm the critical structures are durably readable)
+    // sync (read back the final GPT and protective MBR)
     sync_phase(device)
 }
 /// Verify phase: the partition table must read back with both the ESP and the
 /// DunitFS system partition, the freshly formatted root must fsck Clean, and the
 /// ESP's first block must match the payload we wrote.
-fn verify_install(device: BlockDeviceInfo, plan: &InstallPlan) -> Result<(), InstallError> {
+fn verify_install(
+    device: BlockDeviceInfo,
+    plan: &InstallPlan,
+    filesystem: &mut PreparedFormat,
+) -> Result<(), InstallError> {
     let table = gpt::read(device).map_err(|_| InstallError::VerifyFailed)?;
     let mut esp_ok = false;
     let mut system_ok = false;
@@ -277,8 +323,10 @@ fn verify_install(device: BlockDeviceInfo, plan: &InstallPlan) -> Result<(), Ins
     if !esp_ok || !system_ok {
         return Err(InstallError::VerifyFailed);
     }
-    if dunitfs::fsck(device, plan.root_start, plan.root_blocks).verdict != dunitfs::FsckVerdict::Clean
-    {
+    let report = filesystem
+        .fsck()
+        .map_err(|error| InstallError::from_fs(error, InstallError::VerifyFailed))?;
+    if report.verdict != dunitfs::FsckVerdict::Clean {
         return Err(InstallError::VerifyFailed);
     }
     let mut block = [0u8; BLOCK_SIZE];
@@ -290,11 +338,7 @@ fn verify_install(device: BlockDeviceInfo, plan: &InstallPlan) -> Result<(), Ins
     Ok(())
 }
 
-/// Sync phase. The AHCI write path already issues ATA_CMD_FLUSH_CACHE_EXT after
-/// every write, so data is durable per write; this barrier re-reads the primary
-/// GPT (it must still parse after boot config patched its headers) and confirms
-/// the protective MBR carries the boot signature, draining the write pipeline
-/// before the disk is handed off.
+/// Check the primary GPT and protective MBR after the final writes.
 fn sync_phase(device: BlockDeviceInfo) -> Result<(), InstallError> {
     gpt::read(device).map_err(|_| InstallError::SyncFailed)?;
     let mut mbr = [0u8; BLOCK_SIZE];
@@ -306,18 +350,21 @@ fn sync_phase(device: BlockDeviceInfo) -> Result<(), InstallError> {
 }
 /// Read `blocks` consecutive 512-byte blocks starting at `lba` into a buffer,
 /// for the pre-write partition-table snapshot.
-fn snapshot_region(
-    device: BlockDeviceInfo,
-    lba: u64,
-    blocks: u64,
-) -> Result<alloc::vec::Vec<u8>, InstallError> {
-    let mut data = vec![0u8; blocks as usize * BLOCK_SIZE];
+fn snapshot_region(device: BlockDeviceInfo, lba: u64, blocks: u64) -> Result<Vec<u8>, InstallError> {
+    let mut data = zeroed_buffer(blocks as usize * BLOCK_SIZE, InstallError::SnapshotFailed)?;
     let read =
         block::read_block(device.name, lba, &mut data).map_err(|_| InstallError::SnapshotFailed)?;
     if read != data.len() {
         return Err(InstallError::SnapshotFailed);
     }
     Ok(data)
+}
+
+fn zeroed_buffer(size: usize, error: InstallError) -> Result<Vec<u8>, InstallError> {
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(size).map_err(|_| error)?;
+    buffer.resize(size, 0);
+    Ok(buffer)
 }
 
 /// Write a snapshot buffer back to `lba`. Best-effort (used only during
@@ -353,15 +400,12 @@ fn serial_write_u64(mut value: u64) {
     let s = unsafe { core::str::from_utf8_unchecked(&buf[index..]) };
     crate::serial_write(s);
 }
-/// Boot-smoke installer self-test (feature `boot-smoke-tests`). Runs in
-/// `drivers::init` BEFORE auto_mount, in the Live/ISO environment where the
-/// installer ESP/BIOS payloads are present. Targets a blank AHCI or VirtIO scratch disk
-/// (never one that already carries a Dunit partition), so it can never touch a
-/// real installed system. Phase A: a fault-injected transaction must leave the
-/// scratch's partition table byte-for-byte as it was (rollback proof). Phase B:
-/// a clean transaction must fully install and self-verify (GPT + fsck Clean +
-/// bootable MBR). The install is left unmounted so the normal auto_mount then
-/// brings it up at /persist.
+/// Boot-smoke installer self-test for disposable disk images. It runs before
+/// auto_mount when both live installer payloads are available and selects a
+/// writable AHCI or VirtIO target without a readable GPT. It verifies partition
+/// table rollback after an injected fault, then verifies a successful install
+/// with a readable GPT, clean fsck and a bootable MBR. Normal auto_mount brings
+/// up the new DunitFS volume at /persist.
 #[cfg(feature = "boot-smoke-tests")]
 pub fn installer_self_test() -> bool {
     crate::serial_write("[INSTALL-TEST] START\r\n");
@@ -440,8 +484,8 @@ pub fn installer_self_test() -> bool {
                     esp && system
                 })
                 .unwrap_or(false);
-            let fsck_ok = dunitfs::fsck(device, layout.root_start, layout.root_blocks).verdict
-                == dunitfs::FsckVerdict::Clean;
+            let fsck_ok = dunitfs::fsck(device, layout.root_start, layout.root_blocks)
+                .is_ok_and(|report| report.verdict == dunitfs::FsckVerdict::Clean);
             let mut mbr = [0u8; BLOCK_SIZE];
             let mbr_ok = matches!(
                 block::read_block(device.name, 0, &mut mbr),
@@ -469,16 +513,14 @@ pub fn installer_self_test() -> bool {
     });
     ok
 }
-/// Pick the first writable supported disk that does not carry a valid GPT —
-/// a blank scratch target. A disk with any readable partition table (an
-/// installed system, or a disk this test already provisioned) is skipped, so the
-/// self-test can only ever run against a pristine scratch disk.
+/// Only the AHCI and VirtIO scratch fixtures are eligible for automatic writes.
+/// A readable GPT rules out the device.
 #[cfg(feature = "boot-smoke-tests")]
 fn find_scratch_target() -> Option<BlockDeviceInfo> {
     let mut devices = [None; 8];
     let count = block::snapshot(&mut devices);
     for info in devices[..count].iter().flatten() {
-        if info.readonly || info.block_size != BLOCK_SIZE || !is_supported_target(info.driver) {
+        if !matches!(boot_mode(*info), Ok(BootMode::BiosAndUefi)) {
             continue;
         }
         if gpt::read(*info).is_err() {
@@ -530,11 +572,11 @@ fn install_bios(device: BlockDeviceInfo, image: &[u8]) -> Result<(), InstallErro
         return Err(InstallError::InvalidBiosPayload);
     }
 
-    let mut entries = vec![0u8; entry_count * GPT_ENTRY_SIZE];
+    let mut entries = zeroed_buffer(entry_count * GPT_ENTRY_SIZE, InstallError::BiosInstallFailed)?;
     read_exact(device, GPT_PRIMARY_ENTRIES_LBA, &mut entries)?;
     let entries_crc = crc32(&entries);
 
-    let mut stage_b = vec![0u8; stage_b_size];
+    let mut stage_b = zeroed_buffer(stage_b_size, InstallError::BiosInstallFailed)?;
     let stage_b_source = &image[BLOCK_SIZE + stage_a_size..];
     stage_b[..stage_b_source.len()].copy_from_slice(stage_b_source);
     write_exact(

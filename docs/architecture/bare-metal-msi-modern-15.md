@@ -47,10 +47,10 @@ python3 tools/bare_metal_preflight.py > modern15-preflight.json
   [AMD ACPI IDs](https://github.com/torvalds/linux/blob/v6.18/drivers/acpi/acpi_apd.c)
 - **Storage.** Run `blk` and `lsblk` and record `nvme0n1` geometry. The first
   compatible direct PCI NVMe namespace supports 512- or 4096-byte sectors
-  and writes with FUA. The existing `/persist` mount accepts a DunitFS
-  partition on a 512-byte namespace. Qualify writes on disposable media.
-  VMD enumeration and NVMe installation remain open. [Driver](../../kernel/src/drivers/nvme.rs) ·
-  [QEMU sector checks](../../tools/test_nvme.py)
+  and writes with FUA. The installer accepts a writable 512-byte target for
+  UEFI boot and DunitFS at `/persist`. Qualify installation and writes on
+  confirmed disposable media. VMD enumeration remains open.
+  [Driver](../../kernel/src/drivers/nvme.rs) · [QEMU install checks](../../tools/test_nvme_install.py)
 - **Audio.** Record `pci.audio` and `hda_codecs`. Run `audio` and `audio test`
   and record analog speaker and headphone results separately. The HDA driver
   probes the legacy analog path on Intel `8086:a0c8/51c8/51ca` with class
@@ -71,6 +71,12 @@ of each test image after shutdown confirmed the exact changed sector.
 The 512-byte DunitFS test wrote a file on `/persist`, remounted the same
 namespace after a fresh boot with HPET disabled, and read the saved file.
 [QEMU suite](../../tools/test_nvme.py)
+
+On 10 December 2026, the developer Terminal ISO installed to a 512-byte
+NVMe namespace in QEMU. OVMF booted the installed disk with the ISO removed.
+The guest recovered the test file from `/persist` and reported clean fsck.
+Attempts without `--yes` and with 4096-byte logical sectors each preserved
+the disk image SHA-256. [QEMU install suite](../../tools/test_nvme_install.py)
 
 The DWM release reached the desktop in UEFI QEMU with a direct NVMe device
 attached. Its terminal listed the namespace and ran the touchpad diagnostics.

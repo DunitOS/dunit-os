@@ -16,7 +16,10 @@ CORE = ['m6_profile_markers.json', 'pty_args_markers.json',
         'libc_test_markers.json', 'm6_musl_time_markers.json', 'lua_system_markers.json']
 SEPARATE = {'m6_poweroff_markers.json', 'm6_reboot_markers.json',
             'm6_installer_markers.json', 'm6_persist_write_markers.json',
-            'm6_persist_verify_markers.json', 'm6_profile_markers.json'}
+            'm6_persist_verify_markers.json', 'm6_profile_markers.json',
+            'm6_disk_ldso_seed_markers.json', 'm6_disk_ldso_markers.json',
+            'm6_disk_pressure_seed_markers.json', 'm6_disk_pressure_verify_markers.json',
+            'm6_disk_pressure_markers.json'}
 
 
 def compose(names):

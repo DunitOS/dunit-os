@@ -721,7 +721,12 @@ fn cmd_install_dunit(out: &mut dyn ShellSink, args: &str) {
 
     out.write_str("Installing Dunit OS to ");
     out.write_str(device.name);
-    out.write_str(" (BIOS + UEFI)...\n");
+    if let Ok(mode) = crate::storage::installer::boot_mode(device) {
+        out.write_str(" (");
+        out.write_str(mode.as_str());
+        out.write_str(")");
+    }
+    out.write_str("...\n");
     match crate::storage::installer::install(device, &mut vfs) {
         Ok(()) => {
             out.write_str("Dunit OS installed successfully\n");
@@ -1279,7 +1284,7 @@ fn cmd_help(out: &mut dyn ShellSink) {
     out.write_str("  ahci       - Show SATA/AHCI driver status\n");
     out.write_str("  mkfs.dunit - Format a GPT partition as DunitFS\n");
     out.write_str("  mount.dunit- Mount DunitFS at /persist\n");
-    out.write_str("  install.dunit - Install Dunit OS to an AHCI disk\n");
+    out.write_str("  install.dunit - Install to AHCI, VirtIO or NVMe (UEFI on NVMe)\n");
     out.write_str("  lspci      - Show PCI devices\n");
     out.write_str("  usb        - Show USB/xHCI driver status\n");
     out.write_str("  touchpad   - Show I2C-HID status (poll to sample reports)\n");

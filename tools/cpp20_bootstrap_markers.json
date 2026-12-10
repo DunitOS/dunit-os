@@ -1,0 +1,32 @@
+{
+  "description": "Compile userspace/ctests/cpp20_bootstrap.cpp with tools/sdk/dunit_cxx.py using the prepared Dunit sysroot. Place the static ELF at app/cpp20_static under an initrd overlay and the --pie ELF at app/cpp20_pie. Boot the full developer image with this overlay.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": [
+      "exec /app/cpp20_static static",
+      "exec /app/cpp20_pie pie"
+    ],
+    "command_actions": {
+      "exec /app/cpp20_static static": [
+        {"wait_marker": "[EXEC] /app/cpp20_static returned code=0"},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+      ],
+      "exec /app/cpp20_pie pie": [
+        {"wait_marker": "[EXEC] /app/cpp20_pie returned code=0"},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[CPP20] static concepts, consteval and native constructor passed (78)",
+    "[EXEC] /app/cpp20_static returned code=0",
+    "[CPP20] pie concepts, consteval and native constructor passed (78)",
+    "[EXEC] /app/cpp20_pie returned code=0"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[CPP20] FAIL",
+    {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}
+  ]
+}

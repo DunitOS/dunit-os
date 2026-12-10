@@ -2,7 +2,7 @@
 use crate::drivers::block::{self, BlockDeviceInfo, BlockError, BLOCK_DMA_BUFFER_BYTES};
 use crate::dunitfs::{self, FsckVerdict};
 use crate::vfs::{self, OpenFile, OpenFlags, VfsError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 
 const BLOCK: usize = 512;
 const PART_START: u64 = 8;
@@ -19,14 +19,21 @@ struct Disk {
     bytes: Vec<u8>,
     reads: Vec<u64>,
     writes: Vec<u64>,
-    short_at: Option<u64>,
+    short_write: Option<ShortWrite>,
+}
+
+#[derive(Clone, Copy)]
+struct ShortWrite {
+    lba: u64,
+    bytes: usize,
+    error: Option<BlockError>,
 }
 
 static DISK: Mutex<Disk> = Mutex::new(Disk {
     bytes: Vec::new(),
     reads: Vec::new(),
     writes: Vec::new(),
-    short_at: None,
+    short_write: None,
 });
 
 fn read(lba: u64, buf: &mut [u8]) -> Result<usize, BlockError> {
@@ -39,17 +46,22 @@ fn read(lba: u64, buf: &mut [u8]) -> Result<usize, BlockError> {
 
 fn write(lba: u64, buf: &[u8]) -> Result<usize, BlockError> {
     let mut disk = DISK.lock().unwrap();
-    let len = if disk.short_at == Some(lba) {
-        disk.short_at = None;
-        assert!(buf.len() > BLOCK);
-        BLOCK
-    } else {
-        buf.len()
+    let (len, error) = match disk.short_write {
+        Some(fault) if fault.lba == lba => {
+            disk.short_write = None;
+            assert!(fault.bytes < buf.len());
+            (fault.bytes, fault.error)
+        }
+        _ => (buf.len(), None),
     };
     let start = lba as usize * BLOCK;
     disk.bytes[start..start + len].copy_from_slice(&buf[..len]);
     disk.writes.push(lba);
-    Ok(len)
+    error.map_or(Ok(len), Err)
+}
+
+fn inject_short_write(lba: u64, bytes: usize, error: Option<BlockError>) {
+    DISK.lock().unwrap().short_write = Some(ShortWrite { lba, bytes, error });
 }
 
 fn open(path: &str) -> (vfs::FileDescriptor, Arc<OpenFile>) {
@@ -66,6 +78,10 @@ fn take_io() -> (Vec<u64>, Vec<u64>) {
     )
 }
 
+fn remove(path: &str) {
+    vfs::on_path(path, |fs, path| fs.remove(path)).unwrap();
+}
+
 fn assert_suffix_reusable(lba: u64) {
     let path = "/persist/probe";
     let (fd, probe) = open(path);
@@ -74,24 +90,31 @@ fn assert_suffix_reusable(lba: u64) {
     assert_eq!(take_io(), (vec![], vec![lba]));
     drop(probe);
     vfs::close_fd(fd).unwrap();
-    vfs::on_path(path, |fs, path| fs.remove(path)).unwrap();
+    remove(path);
+}
+
+fn mount_disk() {
+    static MOUNT: Once = Once::new();
+    MOUNT.call_once(|| {
+        DISK.lock().unwrap().bytes = vec![0; DEVICE.blocks as usize * BLOCK];
+        vfs::init().unwrap();
+        block::register_device(DEVICE, read, write);
+        dunitfs::format(DEVICE, PART_START, PART_BLOCKS).unwrap();
+        dunitfs::mount_global(
+            &mut vfs::get_vfs().unwrap(),
+            "/persist",
+            DEVICE,
+            PART_START,
+            PART_BLOCKS,
+        )
+        .unwrap();
+    });
 }
 
 #[test]
 fn fragmented_resize_reuses_suffix_and_rolls_back_failed_growth() {
     let _up = crate::KERNEL.lock().unwrap();
-    DISK.lock().unwrap().bytes = vec![0; DEVICE.blocks as usize * BLOCK];
-    vfs::init().unwrap();
-    block::register_device(DEVICE, read, write);
-    dunitfs::format(DEVICE, PART_START, PART_BLOCKS).unwrap();
-    dunitfs::mount_global(
-        &mut vfs::get_vfs().unwrap(),
-        "/persist",
-        DEVICE,
-        PART_START,
-        PART_BLOCKS,
-    )
-    .unwrap();
+    mount_disk();
 
     let (fd, file) = open("/persist/fragmented");
     let (blocker_fd, blocker) = open("/persist/blocker");
@@ -122,7 +145,7 @@ fn fragmented_resize_reuses_suffix_and_rolls_back_failed_growth() {
 
     let eof_sector = released - 1;
     let second_batch = eof_sector + (BLOCK_DMA_BUFFER_BYTES / BLOCK) as u64;
-    DISK.lock().unwrap().short_at = Some(second_batch);
+    inject_short_write(second_batch, BLOCK, None);
     take_io();
     assert_eq!(file.ftruncate((BLOCK * 300) as u64), Err(VfsError::IoError));
     assert_eq!(file.stat().unwrap().size, prefix);
@@ -144,7 +167,9 @@ fn fragmented_resize_reuses_suffix_and_rolls_back_failed_growth() {
     let mut grown_bytes = vec![0xa5; grown_size + 1];
     assert_eq!(file.read_at(0, &mut grown_bytes), Ok(grown_size));
     assert_eq!(&grown_bytes[..prefix], expected.as_slice());
-    assert!(grown_bytes[prefix..grown_size].iter().all(|&byte| byte == 0));
+    assert!(grown_bytes[prefix..grown_size]
+        .iter()
+        .all(|&byte| byte == 0));
     assert_eq!(grown_bytes[grown_size], 0xa5);
     assert_eq!(file.ftruncate(prefix as u64), Ok(()));
 
@@ -162,7 +187,7 @@ fn fragmented_resize_reuses_suffix_and_rolls_back_failed_growth() {
     let old_key = file.mapping_info().unwrap().1.unwrap();
     // Populate read-ahead before a short overwrite which changes one sector.
     assert_eq!(file.read_at(0, &mut bytes[..1]), Ok(1));
-    DISK.lock().unwrap().short_at = Some(first);
+    inject_short_write(first, BLOCK, None);
     file.seek(0, 0).unwrap();
     assert_eq!(file.write(&[0xa5; BLOCK * 2]), Err(VfsError::IoError));
     assert_eq!(file.seek(0, 1), Ok(0));
@@ -180,7 +205,216 @@ fn fragmented_resize_reuses_suffix_and_rolls_back_failed_growth() {
     }
     assert_eq!(vfs::get_vfs().unwrap().open_file_count(), 0);
     assert!(matches!(
-        dunitfs::fsck(DEVICE, PART_START, PART_BLOCKS).verdict,
+        dunitfs::fsck(DEVICE, PART_START, PART_BLOCKS)
+            .unwrap()
+            .verdict,
         FsckVerdict::Clean
     ));
+    remove("/persist/fragmented");
+    remove("/persist/blocker");
+}
+
+#[test]
+fn full_extent_table_grows_into_free_tail_after_short_write() {
+    let _up = crate::KERNEL.lock().unwrap();
+    mount_disk();
+
+    const EXTENTS: usize = 6;
+    let path = "/persist/extent-limit";
+    let blockers: Vec<_> = (0..EXTENTS - 1)
+        .map(|index| format!("/persist/blocker-{index}"))
+        .collect();
+    let (fd, file) = open(path);
+    let mut prefix = [0; EXTENTS * BLOCK];
+    let mut allocations = Vec::new();
+    for (index, sector) in prefix.chunks_exact_mut(BLOCK).enumerate() {
+        sector.fill(0x51 + index as u8);
+        take_io();
+        assert_eq!(file.write(sector), Ok(BLOCK));
+        allocations.extend(take_io().1);
+        if let Some(path) = blockers.get(index) {
+            let (fd, blocker) = open(path);
+            take_io();
+            assert_eq!(blocker.write(&[0x61; BLOCK]), Ok(BLOCK));
+            allocations.extend(take_io().1);
+            drop(blocker);
+            vfs::close_fd(fd).unwrap();
+        }
+    }
+    let first = allocations[0];
+    let tail = first + (EXTENTS * 2 - 1) as u64;
+    assert!(allocations.into_iter().eq(first..tail));
+    let hole = first + 1;
+    remove(&blockers[0]);
+
+    let grown_size = prefix.len() + BLOCK * 2;
+    inject_short_write(tail, BLOCK, None);
+    take_io();
+    assert_eq!(file.ftruncate(grown_size as u64), Err(VfsError::IoError));
+    assert_eq!(
+        take_io(),
+        (vec![], vec![tail]),
+        "growth must reach the free tail"
+    );
+    assert_eq!(file.stat().unwrap().size, prefix.len());
+    let mut data = vec![0xa5; grown_size + 1];
+    assert_eq!(file.read_at(0, &mut data), Ok(prefix.len()));
+    assert_eq!(&data[..prefix.len()], &prefix);
+    assert_eq!(data[prefix.len()], 0xa5);
+
+    // Reserve the earlier hole before probing the rolled-back tail.
+    let probes = [
+        ("/persist/hole-probe", hole, BLOCK),
+        ("/persist/tail-probe", tail, BLOCK * 2),
+    ];
+    for (path, lba, size) in probes {
+        let (fd, probe) = open(path);
+        take_io();
+        assert_eq!(probe.write(&vec![0xbd; size]), Ok(size));
+        assert_eq!(take_io(), (vec![], vec![lba]));
+        drop(probe);
+        vfs::close_fd(fd).unwrap();
+    }
+    for (path, _, _) in probes {
+        remove(path);
+    }
+
+    take_io();
+    assert_eq!(file.ftruncate(grown_size as u64), Ok(()));
+    let (reads, writes) = take_io();
+    assert!(reads.is_empty());
+    assert!(writes.into_iter().filter(|&lba| lba >= first).eq([tail]));
+    assert_eq!(file.read_at(0, &mut data), Ok(grown_size));
+    assert_eq!(&data[..prefix.len()], &prefix);
+    assert_eq!(&data[prefix.len()..grown_size], &[0; BLOCK * 2]);
+    assert_eq!(data[grown_size], 0xa5);
+
+    drop(file);
+    vfs::close_fd(fd).unwrap();
+    assert_eq!(vfs::get_vfs().unwrap().open_file_count(), 0);
+    let report = dunitfs::fsck(DEVICE, PART_START, PART_BLOCKS).unwrap();
+    assert!(matches!(report.verdict, FsckVerdict::Clean));
+    assert_eq!(report.bitmap_errors, 0);
+    remove(path);
+    for path in &blockers[1..] {
+        remove(path);
+    }
+}
+
+const PRIMARY: u64 = PART_START;
+const BACKUP: u64 = PART_START + 1;
+const TORN_BYTES: usize = BLOCK / 4;
+
+fn disk_bytes(lba: u64, len: usize) -> Vec<u8> {
+    let offset = lba as usize * BLOCK;
+    DISK.lock().unwrap().bytes[offset..offset + len].to_vec()
+}
+
+fn slot_bytes(header: &[u8]) -> usize {
+    u32::from_le_bytes(header[48..52].try_into().unwrap()) as usize * BLOCK
+}
+
+fn clean_generation(primary_ok: bool, backup_ok: bool) -> u64 {
+    let report = dunitfs::fsck(DEVICE, PART_START, PART_BLOCKS).unwrap();
+    assert!(matches!(report.verdict, FsckVerdict::Clean));
+    assert!(report.slot_crc_ok);
+    assert_eq!(
+        (report.primary_ok, report.backup_ok),
+        (primary_ok, backup_ok)
+    );
+    report.generation
+}
+
+#[test]
+fn retry_preserves_the_primary_after_a_torn_backup() {
+    let _up = crate::KERNEL.lock().unwrap();
+    mount_disk();
+
+    let path = "/persist/mirror-retry";
+    take_io();
+    let (fd, file) = open(path);
+    let writes = take_io().1;
+    assert_eq!(&writes[1..], &[PRIMARY, BACKUP]);
+    let original_slot = writes[0];
+    let original_generation = clean_generation(true, true);
+    let original_backup = disk_bytes(BACKUP, BLOCK);
+
+    assert_eq!(file.write(&[0xa1; BLOCK]), Ok(BLOCK));
+    take_io();
+    inject_short_write(BACKUP, TORN_BYTES, Some(BlockError::Io));
+    assert_eq!(file.fsync(), Err(VfsError::IoError));
+    let writes = take_io().1;
+    assert_eq!(&writes[1..], &[PRIMARY, BACKUP]);
+    let published_slot = writes[0];
+    assert_ne!(published_slot, original_slot);
+    let header = disk_bytes(PRIMARY, BLOCK);
+    let slot = disk_bytes(published_slot, slot_bytes(&header));
+    let torn_backup = disk_bytes(BACKUP, BLOCK);
+    assert_ne!(torn_backup, original_backup);
+    assert_eq!(torn_backup[..TORN_BYTES], header[..TORN_BYTES]);
+    assert_eq!(torn_backup[TORN_BYTES..], original_backup[TORN_BYTES..]);
+    assert_eq!(clean_generation(true, false), original_generation + 1);
+
+    // Grow the file so rewriting the confirmed slot would change its CRC.
+    assert_eq!(file.write(&[0xb2; BLOCK]), Ok(BLOCK));
+    take_io();
+    inject_short_write(BACKUP, TORN_BYTES, None);
+    assert_eq!(file.fsync(), Err(VfsError::IoError));
+    assert_eq!(disk_bytes(PRIMARY, BLOCK), header);
+    assert_eq!(disk_bytes(published_slot, slot.len()), slot);
+    assert_ne!(disk_bytes(BACKUP, BLOCK), torn_backup);
+    assert_eq!(take_io().1, [original_slot, BACKUP]);
+    assert_eq!(clean_generation(true, false), original_generation + 1);
+
+    take_io();
+    file.fsync().unwrap();
+    assert_eq!(take_io().1, [original_slot, BACKUP, PRIMARY]);
+    assert_eq!(disk_bytes(PRIMARY, BLOCK), disk_bytes(BACKUP, BLOCK));
+    assert_eq!(clean_generation(true, true), original_generation + 2);
+    let mut data = [0; BLOCK * 2];
+    assert_eq!(file.read_at(0, &mut data), Ok(data.len()));
+    assert_eq!(&data[..BLOCK], &[0xa1; BLOCK]);
+    assert_eq!(&data[BLOCK..], &[0xb2; BLOCK]);
+
+    drop(file);
+    vfs::close_fd(fd).unwrap();
+    remove(path);
+}
+
+#[test]
+fn short_first_superblock_write_preserves_the_backup() {
+    let _up = crate::KERNEL.lock().unwrap();
+    mount_disk();
+
+    let path = "/persist/primary-retry";
+    take_io();
+    let (fd, file) = open(path);
+    let writes = take_io().1;
+    assert_eq!(&writes[1..], &[PRIMARY, BACKUP]);
+    let published_slot = writes[0];
+    let generation = clean_generation(true, true);
+    let header = disk_bytes(BACKUP, BLOCK);
+    let slot = disk_bytes(published_slot, slot_bytes(&header));
+
+    assert_eq!(file.write(&[0xc3; BLOCK]), Ok(BLOCK));
+    take_io();
+    inject_short_write(PRIMARY, TORN_BYTES, None);
+    assert_eq!(file.fsync(), Err(VfsError::IoError));
+    let writes = take_io().1;
+    assert_eq!(&writes[1..], &[PRIMARY]);
+    let pending_slot = writes[0];
+    assert_ne!(pending_slot, published_slot);
+    assert_eq!(disk_bytes(BACKUP, BLOCK), header);
+    assert_eq!(disk_bytes(published_slot, slot.len()), slot);
+    assert_eq!(clean_generation(false, true), generation);
+
+    take_io();
+    file.fsync().unwrap();
+    assert_eq!(take_io().1, [pending_slot, PRIMARY, BACKUP]);
+    assert_eq!(disk_bytes(PRIMARY, BLOCK), disk_bytes(BACKUP, BLOCK));
+    assert_eq!(clean_generation(true, true), generation + 1);
+
+    drop(file);
+    vfs::close_fd(fd).unwrap();
+    remove(path);
 }

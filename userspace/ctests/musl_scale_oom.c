@@ -12,6 +12,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "system_stats_fixture.h"
+
 #define CHECK(x)                                                               \
     do {                                                                       \
         if (!(x)) {                                                            \
@@ -19,47 +21,6 @@
             return 1;                                                          \
         }                                                                      \
     } while (0)
-
-struct dunit_system_stats {
-    uint64_t process_total;
-    uint64_t process_prepared;
-    uint64_t process_ready;
-    uint64_t process_running;
-    uint64_t process_blocked;
-    uint64_t process_dead;
-    uint64_t process_reaped;
-    uint64_t pmm_total_bytes;
-    uint64_t pmm_free_bytes;
-    uint64_t pmm_used_bytes;
-    uint64_t heap_total_bytes;
-    uint64_t heap_free_bytes;
-    uint64_t heap_used_bytes;
-    uint64_t heap_free_blocks;
-    uint64_t ipc_queue_count;
-    uint64_t ipc_queued_messages;
-    uint64_t ipc_shared_regions;
-    uint64_t ipc_max_queue_messages;
-    uint64_t fs_files;
-    uint64_t fs_directories;
-    uint64_t fs_bytes;
-    uint64_t fs_open_handles;
-    uint64_t uptime_ticks;
-    uint64_t uptime_available;
-    uint64_t net_total_nics;
-    uint64_t net_supported_nics;
-    uint64_t net_mmio_ready_nics;
-    uint64_t net_mac_ready_nics;
-    uint64_t uptime_hz;
-};
-
-static long dunit_get_stats(struct dunit_system_stats *out) {
-    long ret;
-    __asm__ volatile("syscall"
-                     : "=a"(ret)
-                     : "a"(26L), "D"(out)
-                     : "rcx", "r11", "memory");
-    return ret;
-}
 
 static int run_oom_child(void) {
     const size_t chunk = 8u << 20;

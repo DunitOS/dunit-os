@@ -47,8 +47,9 @@ LUA_FULL_UNITS = $(LUA_UNITS) lcorolib liolib loslib loadlib ldblib lutf8lib lin
 LUA_FULL_SOURCES = $(addprefix third_party/lua/src/,$(addsuffix .c,$(LUA_FULL_UNITS)))
 
 MUSL_CTESTS = dwm_lua_test musl_io musl_hello musl_stdio musl_malloc musl_file musl_thread musl_read musl_stat musl_dir musl_cwd musl_time musl_fsmgmt wc_demo musl_child musl_spawn fault_child musl_harden nx_child musl_wx slow_child musl_reap cap_child musl_cap musl_cond musl_lseek musl_fstat musl_dup musl_pipe musl_direxcl musl_fileops musl_profile musl_terminal musl_native_fd musl_mmap_cache musl_scale_oom musl_persist musl_thread_stress musl_signal ipc_fd_pass musl_epoll
+MUSL_CTESTS += musl_disk_ldso musl_disk_pressure
 MUSL_SOCKET_CTESTS = net_socket_posix net_dns_posix net_listen_posix net_ipv6_posix
-MUSL_DSO_TESTS = musl_ldso musl_ldso_nopie
+MUSL_DSO_TESTS = musl_ldso musl_ldso_nopie musl_disk_pressure_worker
 
 # Dunit TinyCC port (M6 capstone): the x86_64-dunit tcc fork lives in the
 # submodule toolchains/dunit-tcc. tools/dunit/build-tcc.sh builds a host-hosted
@@ -244,6 +245,16 @@ ifneq ($(WITH_TOOLCHAIN),false)
 			-Wl,-z,relro -L$(USERSPACE_BUILD_DIR) -ldunit_test_dep \
 			-o $(USERSPACE_BUILD_DIR)/musl_ldso_nopie \
 			$(USERSPACE_DIR)/ctests/musl_ldso_nopie.c; \
+		echo "  [MUSL-DSO] libdunit_disk_pressure.so"; \
+		CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -shared -O2 -Wall -Wextra -Werror \
+			-Wl,-soname,libdunit_disk_pressure.so -Wl,-z,relro,-z,now \
+			-o $(USERSPACE_BUILD_DIR)/libdunit_disk_pressure.so \
+			$(USERSPACE_DIR)/ctests/dso_disk_pressure.c; \
+		echo "  [MUSL-DSO] musl_disk_pressure_worker"; \
+		CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -dynamic -O2 -Wall -Wextra -Werror \
+			-Wl,-z,relro,-z,now -Wl,--hash-style=gnu \
+			-o $(USERSPACE_BUILD_DIR)/musl_disk_pressure_worker \
+			$(USERSPACE_DIR)/ctests/musl_disk_pressure_worker.c; \
 	else echo "[USERSPACE] WARNING: $(MUSL_DIR) unavailable (not a git checkout or offline); musl ctests skipped. Fetch with: git submodule update --init --recursive"; fi
 	@echo "[USERSPACE] building tcc ctests ($(TCC_CTESTS)) with the Dunit cross-tcc"
 	@if [ ! -f $(TCC_DIR)/tools/dunit/build-tcc.sh ] && [ -f .gitmodules ] && \
@@ -289,7 +300,7 @@ ifneq ($(WITH_TOOLCHAIN),false)
 	@static_elfs=""; dyn_elfs=""; \
 	for f in $(USERSPACE_BUILD_DIR)/*; do \
 		case "$$(basename "$$f")" in \
-			*.so|musl_ldso|musl_ldso_nopie) dyn_elfs="$$dyn_elfs $$f" ;; \
+			*.so|musl_ldso|musl_ldso_nopie|musl_disk_pressure_worker) dyn_elfs="$$dyn_elfs $$f" ;; \
 			*) static_elfs="$$static_elfs $$f" ;; \
 		esac; \
 	done; \

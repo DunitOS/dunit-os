@@ -20,7 +20,7 @@ execution, qualification receipts and the published hardware support scope.
 | BM0 | Reference system, boot media and evidence capture | — |
 | BM1 | Minimal and DWM live boot and recovery entry | BM0 |
 | BM2 | Interrupts, clock, memory and application dispatch | BM1 |
-| BM3 | AHCI installation, persistence and storage recovery | BM1 |
+| BM3 | AHCI and NVMe installation, persistence and storage recovery | BM1 |
 | BM4 | Framebuffer, keyboard, pointer and desktop | BM1 |
 | BM5 | Wired networking and service recovery | BM1, BM2, matching NIC |
 | BM6 | Mixed workload, soak and performance | BM2–BM4, BM5 for network scenes |
@@ -180,6 +180,11 @@ teardown returns the resources within the workload's declared bounds.
   after a warm restart and a complete power-off/start. Clean `fsck.dunit`
   output and repeatable reads are required after both.
   [Installed boot assertions](tools/m8_installed_profile_markers.json)
+- The QEMU legacy VirtIO disk booted in SeaBIOS and then OVMF with the ISO
+  detached. The guest verified the 128 KiB file from the first boot and
+  reported a clean filesystem. The physical reference checks follow the
+  device and firmware matrix above. [VirtIO installation](tools/m7_installer_virtio_markers.json) ·
+  [Disk boot harness](tools/qemu_test.py)
 - [ ] Exercise disk-full and the degraded read-only path with a disposable
   fixture. For controlled interruption tests, retain independently verified
   old/new committed data and the exact interruption point. Exercise the
@@ -200,9 +205,14 @@ teardown returns the resources within the workload's declared bounds.
   with live media removed and without those payloads in the boot initrd.
   [M5 acceptance](DUNIT_OS_TECHNICAL_ROADMAP.md#m5--installed-root-provisioning-and-recoverable-storage)
 - [ ] Qualify a directly enumerated NVMe namespace on a named laptop.
-  Confirm logical sector geometry and readback on disposable media. For a
-  512-byte namespace, repeat the DunitFS `/persist` check across two boots.
-  [NVMe driver](kernel/src/drivers/nvme.rs) · [QEMU block checks](tools/test_nvme.py)
+  Confirm logical sector geometry and readback on disposable media. On a
+  writable 512-byte namespace, install with explicit confirmation and select
+  its ESP in UEFI with the live media removed. Verify `/persist` and fsck after
+  warm restart and power-off/start. The emulated NVMe installation and cold
+  boot passed under OVMF. A separate 2 TiB emulated namespace exercised the
+  install and mount rejection paths with 512 MiB of guest RAM.
+  [NVMe driver](kernel/src/drivers/nvme.rs) · [QEMU install checks](tools/test_nvme_install.py) ·
+  [Allocation failure suite](tools/test_dunitfs_memory.py)
 
 **Exit.** Installation boots from the test disk, persistence hashes survive
 both restarts, and the recovery matrix records the correct verdict and write

@@ -16,6 +16,7 @@ from install_disk import (
     prepare_target,
     set_partition_type_guid,
 )
+from qemu_test import nvme_drive_arguments
 
 ROOT = Path(__file__).resolve().parents[1]
 BLOCKS = 2048
@@ -24,14 +25,7 @@ WRITE_PATTERN = b"DUNIT-BLOCK-STORAGE-V1"
 
 
 def nvme_device(image, block_size):
-    return [
-        "--qemu-arg=-drive",
-        f"--qemu-arg=file={str(image).replace(',', ',,')},format=raw,if=none,id=nvm",
-        "--qemu-arg=-device", "--qemu-arg=nvme,id=nvme0,serial=DUNIT0001",
-        "--qemu-arg=-device",
-        f"--qemu-arg=nvme-ns,bus=nvme0,drive=nvm,nsid=1,"
-        f"logical_block_size={block_size},physical_block_size=4096",
-    ]
+    return [f"--qemu-arg={argument}" for argument in nvme_drive_arguments(image, block_size)]
 
 
 def run_minimal(workdir, arguments, build_image=False):

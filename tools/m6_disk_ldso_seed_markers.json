@@ -1,0 +1,27 @@
+{
+  "description": "Seed the installed DunitFS with the native musl loader fixtures for the next boot.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": ["exec /app/musl_disk_ldso seed"],
+    "command_actions": {
+      "exec /app/musl_disk_ldso seed": [
+        {"wait_marker": "[EXEC] /app/musl_disk_ldso returned code=", "timeout": 90},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean", "timeout": 10}
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[DUNITFS] auto-mounted sda kind=system at /persist",
+    "[DISK-LDSO] saved /persist/ldso/musl_ldso bytes=",
+    "[DISK-LDSO] saved /persist/ldso/musl_ldso_nopie bytes=",
+    "[DISK-LDSO] saved /persist/ldso/libdunit_test_dep.so bytes=",
+    "[DISK-LDSO] saved /persist/ldso/libdunit_test_plugin.so bytes=",
+    "[EXEC] /app/musl_disk_ldso returned code=0"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[DISK-LDSO] FAIL",
+    {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}
+  ]
+}

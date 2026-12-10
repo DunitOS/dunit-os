@@ -58,7 +58,7 @@ roadmaps for subsequent scheduler, runtime, memory and display results.
 | Runtime | Preemptive UP, schedulable threads, FXSAVE x87/MMX/SSE, static TLS, futex, wait queues, clocks | Concurrent AP applications, priorities/accounting, AVX/XSAVE, signals/interruption, process-image exec/fork |
 | Objects/ABI | Generated native ABI, bounded IPC with sender identity, narrowing-only handles, display/input exclusivity, process-owned Ethernet queues | Public release compatibility suite, edge/persistent wait-set, application sockets |
 | Files | VFS/MemFS root, fd/cwd/file APIs, dup/pipe/fcntl/poll/ioctl and atomic spawn actions | Independent complete DevFS/ProcFS contracts, disk root, ownership/groups/permissions and links |
-| Storage | AHCI DMA, direct PCI NVMe polling, legacy VirtIO polling, GPT policy/CRC, transactional AHCI/VirtIO installer, DunitFS v2/fsck/degraded mount | NVMe installation and Intel VMD, 64-node limit, 1,000-file acceptance, broader recovery/hardware and user provisioning |
+| Storage | AHCI DMA, direct PCI NVMe polling, legacy VirtIO polling, GPT policy/CRC, transactional AHCI/VirtIO/NVMe installer, DunitFS v2/fsck/degraded mount | Intel VMD, 64-node limit, 1,000-file acceptance, broader recovery/hardware and user provisioning |
 | Desktop | Userspace compositor/DWM, TOML/DSS/Lua, shared themes, SDK GUI apps, clipboard/DnD, pointer modes | Session geometry across reboot, declarative whole-window effects, frame budget, IME/a11y/shaping |
 | C | Static Dunit musl, native pthread subset, TinyCC on-device compile/link/run, thin generated C UI v1 | Secure entropy, broad POSIX/release gates, dynamic tier, in-memory TCC `-run` policy |
 | Hardware | PS/2, PCI, framebuffer, AHCI/VirtIO, reference E1000 INTx, reboot/poweroff, AP boot/park and HPET/IPIs | Broader NIC qualification, complete USB/audio, modern VirtIO, ACPI battery/thermal/suspend |
@@ -217,6 +217,26 @@ kernel rebuild. Brightness UI eventually uses display/power service control.
 - [x] Run transactional validate→partition→format→copy→verify→boot-config→sync
   installation with rollback.
 - [x] Support AHCI/VirtIO installation paths and BIOS/UEFI profile/image manifests.
+- [x] Boot a disk written by the guest installer on legacy VirtIO in SeaBIOS
+  and OVMF with the ISO detached. Write and sync 128 KiB in the first disk
+  boot, then check its hash, contents and clean fsck in the second boot.
+  [VirtIO installer assertions](tools/m7_installer_virtio_markers.json) ·
+  [Persistence fixture](userspace/ctests/musl_persist.c)
+- [x] Install to an explicitly confirmed writable NVMe namespace with 512-byte
+  logical sectors. Boot a 256 MiB test disk from its ESP under OVMF and verify
+  `/persist` readback and clean fsck. The installer rejects 4Kn targets before
+  writing.
+  [NVMe installer suite](tools/test_nvme_install.py)
+- [x] Reserve the DunitFS metadata slot before writing GPT and reuse it for
+  formatting and verification. With 512 MiB of guest RAM and a sparse 2 TiB
+  image, the installer rejected the target, auto-mount reported allocation
+  failure, and `fsck` returned `ENOMEM`. The content checks passed on NVMe
+  and AHCI. [Allocation failure suite](tools/test_dunitfs_memory.py)
+- [x] Preserve the last confirmed DunitFS metadata generation when a
+  superblock write fails and `fsync` retries. Host faults covered a partial
+  mirror write, a second short write during retry, and a short first write.
+  A subsequent successful retry restored both superblock copies.
+  [Recovery regression](tools/dunitfs_resize_host.rs)
 - [x] Honor VirtIO read-only disks in device metadata, block writes and installer
   validation; rejected writes keep reads available and leave the image unchanged.
 - [ ] Preserve partition/device identity, bounds and explicit authorization on real disks.

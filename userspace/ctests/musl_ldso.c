@@ -10,6 +10,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "disk_ldso_fixture.h"
+
 extern char **environ;
 extern int dep_copy_value;
 extern int (*const dep_relro_fn)(int);
@@ -42,18 +44,32 @@ static void *tls_worker(void *arg)
     return 0;
 }
 
-int main(void)
+static int loaded_from(const void *address, const char *path)
 {
+    Dl_info info;
+    if (!dladdr(address, &info) || strcmp(info.dli_fname, path))
+        return 0;
+    printf("[DISK-LDSO] loaded %s\n", info.dli_fname);
+    return 1;
+}
+
+int main(int argc, char **argv)
+{
+    int disk = argc == 2 && !strcmp(argv[1], DISK_LDSO_ARG);
+    const char *nopie = disk ? DISK_LDSO_DIR "/musl_ldso_nopie" : "/app/musl_ldso_nopie";
+    CHECK(argc == 1 || disk);
     CHECK(dep_init_seq() == 1);
     CHECK(dep_copy_value == 77);
     CHECK(dep_relro_fn(4) == 13);
     CHECK(dep_compute(5) == 93);
+    CHECK(!disk || loaded_from((const void *)dep_compute, DISK_LDSO_DIR "/libdunit_test_dep.so"));
 
     unsigned char r1[32] = {0}, r2[32] = {0};
     CHECK(getrandom(r1, sizeof r1, 0) == (ssize_t)sizeof r1);
     CHECK(getentropy(r2, sizeof r2) == 0);
     CHECK(memcmp(r1, r2, sizeof r1) != 0);
-    puts("[LDSO] dynamic PIE + DT_NEEDED + /system/lib + getrandom PASS");
+    puts(disk ? "[DISK-LDSO] dynamic PIE + DT_NEEDED + getrandom PASS"
+              : "[LDSO] dynamic PIE + DT_NEEDED + /system/lib + getrandom PASS");
 
     void *missing = dlopen("missing_dso_that_does_not_exist.so", RTLD_NOW);
     CHECK(missing == NULL && dlerror() != NULL);
@@ -67,6 +83,7 @@ int main(void)
     int (*plugin_tls_add)(int) = (int (*)(int))dlsym(handle, "plugin_tls_add");
     int *(*plugin_dep_addr)(void) = (int *(*)(void))dlsym(handle, "plugin_dep_copy_addr");
     CHECK(set_fini && init_info && plugin_run && plugin_tls_add && plugin_dep_addr);
+    CHECK(!disk || loaded_from((const void *)plugin_run, DISK_LDSO_DIR "/libdunit_test_plugin.so"));
 
     int dep_seq = 0, plug_seq = 0;
     init_info(&dep_seq, &plug_seq);
@@ -96,15 +113,15 @@ int main(void)
     pid_t pid = 0;
     int status = 0;
     char *copy_argv[] = { "musl_ldso_nopie", NULL };
-    CHECK(posix_spawn(&pid, "/app/musl_ldso_nopie", NULL, NULL, copy_argv, environ) == 0);
+    CHECK(posix_spawn(&pid, nopie, NULL, NULL, copy_argv, environ) == 0);
     CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 
     char *fini_argv[] = { "musl_ldso_nopie", "fini-order", NULL };
-    CHECK(posix_spawn(&pid, "/app/musl_ldso_nopie", NULL, NULL, fini_argv, environ) == 0);
+    CHECK(posix_spawn(&pid, nopie, NULL, NULL, fini_argv, environ) == 0);
     CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 
     char *relro_argv[] = { "musl_ldso_nopie", "relro-fault", NULL };
-    CHECK(posix_spawn(&pid, "/app/musl_ldso_nopie", NULL, NULL, relro_argv, environ) == 0);
+    CHECK(posix_spawn(&pid, nopie, NULL, NULL, relro_argv, environ) == 0);
     CHECK(waitpid(pid, &status, 0) == pid && WIFSIGNALED(status));
     puts("[LDSO] PT_GNU_RELRO read-only enforcement PASS");
 

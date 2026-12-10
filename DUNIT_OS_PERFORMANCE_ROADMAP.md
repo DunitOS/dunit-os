@@ -470,6 +470,18 @@ native two-lane raster benchmark met the fixed-work goals. [Verification](docs/p
   zero extension. Three pairs measured growth at 11.177 to 7.866 ms, and
   both final-pair reboot checks passed.
   [Paired resize results](docs/performance/op8.md#contiguous-eof-write-on-file-growth)
+- [x] Grow files with a full extent table into their contiguous free tail.
+  Verify the fragmented layout, rollback after a short write and zero-fill
+  on retry. [Host resize regression](tools/dunitfs_resize_host.rs)
+- [x] Reuse one DunitFS slot buffer for generation selection and commits.
+  Verify clean generation fallback, degraded reads, bitmap reporting and
+  allocation failure on an oversized volume.
+  [Host metadata regression](tools/dunitfs_metadata_host.rs) ·
+  [QEMU allocation failure suite](tools/test_dunitfs_memory.py)
+- [x] Compare dense Btrfs CoW and NOCOW raw images over three alternating AHCI
+  pairs with equal write and flush counts. Shrink and grow improved in each
+  NOCOW pair, while the 4 KiB write effect changed direction.
+  [CoW control](docs/performance/op8.md#ahci-file-cow-control-on-btrfs)
 - [ ] Resolve the 4 KiB AHCI write slowdown and remaining shrink latency on the
   Btrfs-backed reference. Keep the controller wait and fsync measurements
   alongside the checksum comparison. The ATA trace attributes 96.44% of

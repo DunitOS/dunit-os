@@ -1260,3 +1260,28 @@ rollback and exact bytes after a subsequent successful grow.
 The candidate also passed setup, resize and reboot readback on VirtIO-blk
 through the same DunitFS fixture.
 [VirtIO-blk results](../../build/performance/roadmap-dec10/op8/virtio-resize/results.json)
+
+### AHCI file CoW control on Btrfs
+
+Three alternating KVM pairs used the same terminal ISO from the contiguous
+EOF experiment, the same 256 MiB seed and four guest vCPUs on host CPUs 0–5.
+Each raw image was a dense, unshared copy with compression disabled. The
+NOCOW copies additionally had `+C` set before the seed was written, which
+also disables Btrfs data checksums. QEMU used writeback caching and threaded
+AIO for both variants. Values are medians of three boot medians, with the
+boot ranges in parentheses.
+
+| Operation | CoW (ms) | NOCOW (ms) |
+| --- | ---: | ---: |
+| 2 MiB write, 4 KiB chunks | 794.516 (687.115–827.700) | 808.260 (604.015–812.853) |
+| Explicit `fsync` after 4 KiB writes | 4.609 (4.044–5.528) | 4.549 (3.666–5.400) |
+| 2 MiB write, 64 KiB chunks | 64.728 (62.098–67.332) | 53.023 (42.912–75.708) |
+| Shrink | 5.107 (4.754–6.163) | 4.066 (3.389–4.434) |
+| Grow | 21.703 (20.595–25.193) | 18.068 (16.745–20.012) |
+
+Shrink and grow took less time with NOCOW in all three pairs. For 4 KiB writes
+the direction changed across pairs. QMP recorded 3,306 writes and 3,306 flushes
+per sequential command and 297 of each per resize command, including warmup and
+metadata, with zero failed operations. Both final-pair reboots verified the
+saved bytes, EOF and clean fsck. The 4 KiB timing gate remains open.
+[Paired results and QMP counters](../../build/roadmap-ahci-btrfs/three-pairs/series.json)

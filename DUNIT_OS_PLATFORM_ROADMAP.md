@@ -40,17 +40,29 @@ and [contributor boundaries](.github/contributors/CLAUDE.md).
   and that Minimal excludes the dynamic runtime. Run the native loader suite
   from the development image in release CI.
   [Image verification](docs/build-images.md#verify) · [CI](.github/workflows/Build.yml)
-- [ ] Qualify dynamic applications on the installed system profile and retain
-  previous-release static and dynamic binaries for compatibility. Track upstream
-  musl and release ABI work in
+- [x] Run the native dynamic loader suite from the installed development profile
+  over AHCI and legacy VirtIO in SeaBIOS and OVMF with the ISO detached. The ESP
+  supplies the MemFS initrd and DunitFS mounts at `/persist`.
+  [Installed loader test](tools/test_installed_ldso.py)
+- [x] Verify the published static Lua executable from DWM build 375 on the
+  current kernel. The test checks the release ISO SHA-256 and the exact ELF
+  bytes, then exercises file creation, write, read and unlink.
+  [Static compatibility test](tools/test_previous_release_static.py) ·
+  [Published prerelease](https://github.com/DunitOS/dunit-os/releases/tag/build-375-96402e16274a305132675ddd9b50768f41cb4c06)
+- [ ] Retain and run dynamically linked executables from a release that ships
+  `PT_INTERP` payloads. Track upstream musl and broader release ABI work in
   [M6](DUNIT_OS_TECHNICAL_ROADMAP.md#m6--native-static-musl-and-c-toolchain).
 
 ### P0.2 C++20 / C++23 Cross-Toolchain (`x86_64-dunit`)
 
-- [ ] Pin LLVM/Clang and LLD versions and extend the Dunit SDK build and cross
-  files for `x86_64-dunit` C++. In a clean build, audit compiler include and link
-  search paths for host headers and libraries. Provide both static and dynamic
-  link modes through the same SDK.
+- [x] Bootstrap C++20 with Clang and LLD 23.1.5 and the Dunit musl sysroot.
+  Verify the relocated header and link inputs, static `ET_EXEC` and a PIE
+  with the native interpreter. Both modes ran concepts, `consteval` and a
+  global constructor in QEMU.
+  [SDK driver](tools/sdk/dunit_cxx.py) · [Guest checks](tools/cpp20_bootstrap_markers.json)
+- [ ] Integrate the pinned LLVM tools with the generated SDK cross files for
+  `x86_64-dunit` C++. Audit include and link search paths with the complete
+  C++ runtime in both static and dynamic builds.
 - [ ] Port `compiler-rt` builtins, `libunwind`, `libc++abi` and `libc++` over
   Dunit musl. Verify DWARF unwinding across executable/DSO boundaries and stage
   the required static and shared libraries with declared loader paths.
@@ -119,16 +131,27 @@ partition. Boot still populates the MemFS root from initrd and mounts DunitFS at
 - [x] Batch VirtIO-blk scatter/gather I/O and coalesce and prefetch DunitFS
   reads. Throughput, persistence and read-ahead coherence stay in
   [OP8](docs/performance/op8.md).
+- [x] Seed native PIE and `ET_EXEC` payloads and two DSOs on an installed AHCI
+  volume in SeaBIOS. Boot the same disk under OVMF and compare all four files
+  byte for byte. Execute the payloads from `/persist/ldso`, confirm both DSO
+  paths and exercise relocations, dynamic TLS and RELRO. The ESP initrd supplies
+  MemFS and the interpreter. [Disk loader suite](tools/test_installed_disk_ldso.py)
 - [ ] Close [M5 installed root](DUNIT_OS_TECHNICAL_ROADMAP.md#m5--installed-root-provisioning-and-recoverable-storage).
   Produce a disk image where `/system/{bin,lib,share,services}` and `/apps/<id>`
   come from DunitFS. Qualify full boot into init and userspace without the ISO or
   full userspace initrd on BIOS/UEFI × AHCI/VirtIO-blk. Keep recovery explicit and
   verify partition identity, durability, restart and read-only behavior with M5.
-- [ ] Run a fixed multi-MiB native executable and DSO workload from the installed
-  volume in two or more processes. Include C++ and Rust once P0.2 is ready.
-  Verify payload hashes, file-backed page sharing and reclaim on exit, then
-  repeat under memory pressure and record peak RSS, boot archive size and launch
-  time. Use the P1 measurement contract for comparisons.
+- [x] Run a native C PIE and DSO with 2 MiB payloads each from the installed
+  AHCI volume in two concurrently live processes. Verify both files after
+  reboot and repeat with about 264 MiB of resident anonymous pressure. The
+  first and second DSO loads reduced free physical memory by 2,113,536 and
+  8,192 bytes respectively in both runs. Record RSS at the barrier, memory
+  reclamation, boot archive size and pair launch time.
+  [Workload](tools/test_installed_disk_pressure.py) ·
+  [Measurements](build/roadmap-p2-pressure/run-752eou6f/measurements.json)
+- [ ] Extend the disk-backed workload to C++ and Rust once P0.2 is ready.
+  Capture peak RSS and compare launch time and boot archive size under memory
+  pressure using the P1 measurement contract.
 
 P2 closes when the installed-root matrix and disk-backed workload both pass.
 
@@ -211,7 +234,7 @@ browser-engine selection remain in [M9/M10](DUNIT_OS_TECHNICAL_ROADMAP.md#m9--us
 
 | Work now | Runs alongside | Integration gate |
 | --- | --- | --- |
-| P0.1 release profile and P0.2 SDK bootstrap | P2/M5 disk-root bring-up | Run the dynamic C loader suite from the installed volume, then the C++20 workload |
+| P0.1 release compatibility and P0.2 SDK bootstrap | P2/M5 disk-root bring-up | Run the dynamic C loader suite with a DunitFS-backed root, then the C++20 workload |
 | P1 remaining OP stages and P3 2D desktop qualification | P0/P2 integration | Measure the same desktop workload through both display paths with OP9 definitions |
 | P4 service contracts and host tests | P0/P1/P2/P3 | Qualify each service after its runtime, device or storage dependencies are ready |
 | Bare-metal qualification | QEMU regression and performance work | Publish support for each physical configuration after its named gates pass |

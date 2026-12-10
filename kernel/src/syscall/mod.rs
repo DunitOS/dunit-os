@@ -1496,7 +1496,11 @@ fn sys_fsck(out: *mut UserFsckReport) -> i64 {
     let Some((device, start, blocks)) = crate::fs::dunitfs::locate_dunit_partition() else {
         return ENOENT;
     };
-    let report = crate::fs::dunitfs::fsck(device, start, blocks);
+    let report = match crate::fs::dunitfs::fsck(device, start, blocks) {
+        Ok(report) => report,
+        Err(crate::fs::dunitfs::DunitFsError::OutOfMemory) => return ENOMEM,
+        Err(_) => return EIO,
+    };
     let user = UserFsckReport {
         primary_ok: report.primary_ok as u32,
         backup_ok: report.backup_ok as u32,

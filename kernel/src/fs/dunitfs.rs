@@ -1,6 +1,5 @@
 use alloc::format;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::clock;
@@ -17,6 +16,12 @@ use checksum::crc32;
 mod file;
 #[path = "dunitfs_io.rs"]
 mod io;
+#[path = "dunitfs_metadata.rs"]
+mod metadata;
+pub(crate) use metadata::PreparedFormat;
+pub use metadata::{format, fsck, locate_dunit_partition, FsckVerdict};
+#[cfg(feature = "boot-smoke-tests")]
+use metadata::{read_slot, reserve_slot, write_slot};
 
 // ====================================================================
 // DunitFS v2 on-disk format
@@ -31,14 +36,14 @@ mod io;
 // Each superblock carries a monotonically increasing `generation` and the
 // index of the metadata slot it describes, plus a CRC of that slot image.
 // A commit writes the new metadata image to the *inactive* slot, then
-// publishes a superblock (gen+1) that points at it — primary first, then
-// backup. The active slot is never overwritten in place, so a commit that
-// is interrupted mid-write leaves the previous generation fully intact.
+// publishes a superblock (gen+1) that points at it. The confirmed superblock
+// and its slot stay intact until publication in the other copy. With matching
+// copies, the primary is updated first.
 //
 // Recovery (`load`): among the superblocks with a valid magic/version/CRC,
 // pick the highest generation whose referenced slot still matches its
 // recorded `slot_crc`. A torn slot write fails the CRC check and the loader
-// falls back to the older (backup) generation.
+// falls back to an older valid generation.
 //
 // Data blocks are written in place and are NOT crash-atomic; only metadata
 // (bitmap + node table + superblock) is. Uncommitted allocations revert on
@@ -74,6 +79,7 @@ pub enum DunitFsError {
     InvalidSuperblock,
     CorruptMetadata,
     AlreadyMounted,
+    OutOfMemory,
     Io,
     Vfs(VfsError),
 }
@@ -86,6 +92,7 @@ impl DunitFsError {
             Self::InvalidSuperblock => "invalid DunitFS superblock",
             Self::CorruptMetadata => "corrupt DunitFS metadata",
             Self::AlreadyMounted => "DunitFS is already mounted",
+            Self::OutOfMemory => "insufficient memory for DunitFS metadata",
             Self::Io => "block I/O error",
             Self::Vfs(_) => "VFS mount error",
         }
@@ -236,7 +243,9 @@ pub struct DunitFs {
     geom: Geometry,
     generation: u64,
     active_slot: u32,
-    bitmap: Vec<u8>,
+    published_superblock: u64,
+    // Read-only recovery needs the surviving nodes, so it releases the slot image.
+    slot_image: Vec<u8>,
     nodes: [Option<Node>; MAX_NODES],
     handles: Vec<(FileHandle, OpenHandle)>,
     next_handle: FileHandle,
@@ -249,50 +258,6 @@ pub struct DunitFs {
 }
 
 static NEXT_DUNITFS_CACHE_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
-/// Форматирует раздел под пустую DunitFS v2: обнулённая область метаданных,
-/// bitmap с занятым служебным регионом `[0..data_start)`, пустая таблица узлов,
-/// суперблоки gen=1/active_slot=0. Строго зеркалит `format_dunitfs` в
-/// `tools/install_disk.py` (единый источник истины формата).
-pub fn format(
-    device: BlockDeviceInfo,
-    partition_start: u64,
-    partition_blocks: u64,
-) -> core::result::Result<(), DunitFsError> {
-    if MOUNTED_FS.get().is_some() {
-        return Err(DunitFsError::AlreadyMounted);
-    }
-    let geom = Geometry::derive(partition_blocks);
-    validate_geometry(device, partition_start, partition_blocks, &geom)?;
-
-    // Нулевой образ метаданных: обнуляем суперблоки и оба слота на диске.
-    io::zero_partition_blocks(
-        device, partition_start, partition_blocks, 0, geom.data_start, None,
-    )?;
-
-    // Пустой slot 0: bitmap со служебным регионом, нулевая таблица узлов.
-    let mut slot = vec![0u8; geom.slot_bytes()];
-    {
-        let bitmap = &mut slot[..geom.bitmap_len()];
-        for block in 0..geom.data_start {
-            bit_set(bitmap, block);
-        }
-    }
-    let slot_crc = crc32(&slot);
-    write_slot(device, partition_start, partition_blocks, &geom, 0, &slot)?;
-
-    let sb = SuperBlock {
-        generation: 1,
-        active_slot: 0,
-        slot_crc,
-        geom,
-    };
-    let mut block = [0u8; BLOCK_SIZE];
-    sb.encode(&mut block);
-    write_partition_block(device, partition_start, partition_blocks, PRIMARY_SB, &block)?;
-    write_partition_block(device, partition_start, partition_blocks, BACKUP_SB, &block)?;
-    Ok(())
-}
-
 pub fn mount_global(
     vfs: &mut VirtualFileSystem,
     path: &str,
@@ -327,15 +292,21 @@ pub fn auto_mount(vfs: &mut VirtualFileSystem) -> bool {
             if !kind.is_dunitfs() {
                 continue;
             }
-            if mount_global(
+            let result = mount_global(
                 vfs,
                 "/persist",
                 device,
                 partition.first_lba,
                 partition.blocks(),
-            )
-            .is_ok()
-            {
+            );
+            if result == Err(DunitFsError::OutOfMemory) {
+                crate::serial_write("[DUNITFS] auto-mount failed on ");
+                crate::serial_write(device.name);
+                crate::serial_write(": ");
+                crate::serial_write(DunitFsError::OutOfMemory.as_str());
+                crate::serial_write("\r\n");
+            }
+            if result.is_ok() {
                 crate::serial_write("[GPT-POLICY] matched kind=");
                 crate::serial_write(kind.as_str());
                 crate::serial_write("\r\n");
@@ -357,205 +328,6 @@ impl DunitFs {
         if node==usize::MAX{return Ok(String::new());}
         self.nodes[node].as_ref().map(|n|n.path.clone()).ok_or(VfsError::NotFound)
     }
-    /// Загружает ФС, восстанавливая последнее целостное поколение.
-    ///
-    /// Стратегия: собрать суперблоки, чей слот физически цел (slot-CRC сходится),
-    /// и в порядке убывания поколения попытаться СТРОГУЮ сборку (`from_slot`).
-    /// Первый успех → полноценный read/write-монтаж (это же откатывает рваное
-    /// новейшее поколение к целому backup). Если строго не поднялось ни одно
-    /// поколение, но хотя бы один слот физически цел — ДЕГРАДИРОВАННЫЙ
-    /// read-only-монтаж (`from_slot_degraded`): битые/несогласованные узлы
-    /// отбрасываются, уцелевшие файлы остаются доступны на чтение. Если целых
-    /// слотов нет вовсе — `InvalidSuperblock`.
-    fn load(
-        device: BlockDeviceInfo,
-        partition_start: u64,
-        partition_blocks: u64,
-    ) -> core::result::Result<Self, DunitFsError> {
-        let geom = Geometry::derive(partition_blocks);
-        validate_geometry(device, partition_start, partition_blocks, &geom)?;
-
-        let mut block = [0u8; BLOCK_SIZE];
-        let mut candidates: [Option<SuperBlock>; 2] = [None, None];
-        for (slot, sb_block) in [PRIMARY_SB, BACKUP_SB].into_iter().enumerate() {
-            if read_partition_block(device, partition_start, partition_blocks, sb_block, &mut block)
-                .is_ok()
-            {
-                candidates[slot] = SuperBlock::decode(&block, &geom);
-            }
-        }
-
-        // Суперблоки с физически целым слотом (slot-CRC сходится), от старшего
-        // поколения к младшему.
-        let mut valid: Vec<(SuperBlock, Vec<u8>)> = Vec::new();
-        for sb in candidates.into_iter().flatten() {
-            let Ok(slot_image) =
-                read_slot(device, partition_start, partition_blocks, &geom, sb.active_slot)
-            else {
-                continue;
-            };
-            if crc32(&slot_image) != sb.slot_crc {
-                continue;
-            }
-            valid.push((sb, slot_image));
-        }
-        valid.sort_by(|a, b| b.0.generation.cmp(&a.0.generation));
-
-        // 1) Строго целостное поколение → полноценный read/write-монтаж. Перебор
-        //    от старшего поколения: первая успешная строгая сборка и есть откат
-        //    к последнему хорошему состоянию (рваный новейший слот пропускается).
-        for (sb, slot_image) in &valid {
-            if let Ok(fs) = Self::from_slot(device, partition_start, geom, *sb, slot_image) {
-                return Ok(fs);
-            }
-        }
-
-        // 2) Строго не поднялось ни одно поколение, но слот физически цел →
-        //    деградированный read-only-монтаж старшего целого поколения.
-        if let Some((sb, slot_image)) = valid.first() {
-            let (fs, dropped) =
-                Self::from_slot_degraded(device, partition_start, geom, *sb, slot_image);
-            crate::serial_write(&format!(
-                "[DUNITFS] degraded read-only mount gen={} dropped={} node(s)\r\n",
-                fs.generation, dropped
-            ));
-            return Ok(fs);
-        }
-
-        Err(DunitFsError::InvalidSuperblock)
-    }
-
-    fn from_slot(
-        device: BlockDeviceInfo,
-        partition_start: u64,
-        geom: Geometry,
-        sb: SuperBlock,
-        slot_image: &[u8],
-    ) -> core::result::Result<Self, DunitFsError> {
-        let bitmap = slot_image[..geom.bitmap_len()].to_vec();
-        let table = &slot_image[geom.bitmap_len()..];
-        let mut nodes: [Option<Node>; MAX_NODES] = core::array::from_fn(|_| None);
-        for index in 0..MAX_NODES {
-            let entry = &table[index * NODE_SIZE..(index + 1) * NODE_SIZE];
-            if entry[0] == 0 {
-                continue;
-            }
-            if get_u32(entry, NODE_CRC_OFFSET) != crc32(&entry[..NODE_CRC_OFFSET]) {
-                return Err(DunitFsError::CorruptMetadata);
-            }
-            nodes[index] = Some(decode_node(entry, &geom)?);
-        }
-        let fs = Self {
-            device,
-            partition_start,
-            geom,
-            generation: sb.generation,
-            active_slot: sb.active_slot,
-            bitmap,
-            nodes,
-            handles: Vec::new(),
-            next_handle: 1,
-            dirty: false,
-            read_only: false,
-            cache_ids: [0; MAX_NODES],
-            readahead: io::ReadAheadCache::new(),
-        };
-        fs.verify_consistency()?;
-        Ok(fs)
-    }
-
-    /// Деградированная сборка (M5 item 5): как `from_slot`, но вместо отказа при
-    /// первом битом/несогласованном узле ОТБРАСЫВАЕТ его и продолжает. Результат —
-    /// read-only-ФС только из уцелевших узлов (все мутаторы и `commit` запрещены
-    /// `ensure_writable`, так что отброшенные узлы не теряются на диске).
-    /// Возвращает (ФС, число отброшенных узлов).
-    fn from_slot_degraded(
-        device: BlockDeviceInfo,
-        partition_start: u64,
-        geom: Geometry,
-        sb: SuperBlock,
-        slot_image: &[u8],
-    ) -> (Self, usize) {
-        let bitmap = slot_image[..geom.bitmap_len()].to_vec();
-        let table = &slot_image[geom.bitmap_len()..];
-        let mut nodes: [Option<Node>; MAX_NODES] = core::array::from_fn(|_| None);
-        let mut dropped = 0usize;
-        for index in 0..MAX_NODES {
-            let entry = &table[index * NODE_SIZE..(index + 1) * NODE_SIZE];
-            if entry[0] == 0 {
-                continue;
-            }
-            if get_u32(entry, NODE_CRC_OFFSET) != crc32(&entry[..NODE_CRC_OFFSET]) {
-                dropped += 1;
-                continue;
-            }
-            match decode_node(entry, &geom) {
-                Ok(node) => nodes[index] = Some(node),
-                Err(_) => dropped += 1,
-            }
-        }
-        // Отбрасываем узлы, конфликтующие с ранее принятым (дубль пути или
-        // пересечение экстентов): оставляем узел с меньшим индексом.
-        for index in 0..MAX_NODES {
-            if nodes[index].is_none() {
-                continue;
-            }
-            let mut conflict = false;
-            for other in 0..index {
-                if let (Some(a), Some(b)) = (nodes[index].as_ref(), nodes[other].as_ref()) {
-                    if a.path == b.path || extents_overlap(a, b) {
-                        conflict = true;
-                        break;
-                    }
-                }
-            }
-            if conflict {
-                nodes[index] = None;
-                dropped += 1;
-            }
-        }
-        let fs = Self {
-            device,
-            partition_start,
-            geom,
-            generation: sb.generation,
-            active_slot: sb.active_slot,
-            bitmap,
-            nodes,
-            handles: Vec::new(),
-            next_handle: 1,
-            dirty: false,
-            read_only: true,
-            cache_ids: [0; MAX_NODES],
-            readahead: io::ReadAheadCache::new(),
-        };
-        (fs, dropped)
-    }
-
-    /// Проверяет отсутствие дубликатов путей и пересечений экстентов между узлами.
-    fn verify_consistency(&self) -> core::result::Result<(), DunitFsError> {
-        for index in 0..MAX_NODES {
-            let Some(node) = &self.nodes[index] else {
-                continue;
-            };
-            for (other_index, other) in self.nodes.iter().enumerate() {
-                if other_index >= index {
-                    break;
-                }
-                let Some(other) = other else {
-                    continue;
-                };
-                if other.path == node.path {
-                    return Err(DunitFsError::CorruptMetadata);
-                }
-                if extents_overlap(node, other) {
-                    return Err(DunitFsError::CorruptMetadata);
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// Запрещает любую мутацию на деградированном (read-only) монтаже. Так
     /// отброшенные при деградации узлы не вытесняются с диска случайной записью.
     fn ensure_writable(&self) -> Result<()> {
@@ -563,59 +335,6 @@ impl DunitFs {
             return Err(VfsError::PermissionDenied);
         }
         Ok(())
-    }
-
-    /// Фиксирует отложенные метаданные через ping-pong слотов и смену поколения.
-    /// Полный образ метаданных пишется в НЕактивный слот, затем публикуются
-    /// суперблоки (gen+1) — сначала primary, потом backup. Активный слот не
-    /// перезаписывается, поэтому прерывание коммита сохраняет прошлое поколение.
-    fn commit(&mut self) -> Result<()> {
-        if !self.dirty {
-            return Ok(());
-        }
-        self.ensure_writable()?;
-        let slot_image = self.serialize_slot();
-        let slot_crc = crc32(&slot_image);
-        let inactive = 1 - self.active_slot;
-        write_slot(
-            self.device,
-            self.partition_start,
-            self.geom.total_blocks,
-            &self.geom,
-            inactive,
-            &slot_image,
-        )
-        .map_err(|_| VfsError::IoError)?;
-
-        let new_generation = self.generation + 1;
-        let sb = SuperBlock {
-            generation: new_generation,
-            active_slot: inactive,
-            slot_crc,
-            geom: self.geom,
-        };
-        let mut block = [0u8; BLOCK_SIZE];
-        sb.encode(&mut block);
-        self.write_raw(PRIMARY_SB, &block)?;
-        self.write_raw(BACKUP_SB, &block)?;
-
-        self.active_slot = inactive;
-        self.generation = new_generation;
-        self.dirty = false;
-        Ok(())
-    }
-
-    fn serialize_slot(&self) -> Vec<u8> {
-        let mut slot = vec![0u8; self.geom.slot_bytes()];
-        slot[..self.geom.bitmap_len()].copy_from_slice(&self.bitmap);
-        let table = &mut slot[self.geom.bitmap_len()..];
-        for index in 0..MAX_NODES {
-            if let Some(node) = &self.nodes[index] {
-                let entry = &mut table[index * NODE_SIZE..(index + 1) * NODE_SIZE];
-                encode_node(entry, node);
-            }
-        }
-        slot
     }
 
     fn write_raw(&mut self, relative: u64, data: &[u8; BLOCK_SIZE]) -> Result<()> {
@@ -1197,8 +916,11 @@ fn decode_node(entry: &[u8], geom: &Geometry) -> core::result::Result<Node, Duni
     if size > allocated.saturating_mul(BLOCK_SIZE as u64) {
         return Err(DunitFsError::CorruptMetadata);
     }
+    let mut node_path = String::new();
+    node_path.try_reserve_exact(path_len).map_err(|_| DunitFsError::OutOfMemory)?;
+    node_path.push_str(path);
     Ok(Node {
-        path: String::from(path),
+        path: node_path,
         file_type,
         mode: get_u16(entry, 2),
         size,
@@ -1265,31 +987,6 @@ fn extent_run(extents: &[(u64, u64)], logical: u64) -> Option<(u64, u64)> {
         acc += len;
     }
     None
-}
-
-fn write_slot(
-    device: BlockDeviceInfo,
-    start: u64,
-    blocks: u64,
-    geom: &Geometry,
-    slot: u32,
-    data: &[u8],
-) -> core::result::Result<(), DunitFsError> {
-    let base = geom.slot_start(slot);
-    io::write_partition_blocks(device, start, blocks, base, &data[..geom.slot_bytes()])
-}
-
-fn read_slot(
-    device: BlockDeviceInfo,
-    start: u64,
-    blocks: u64,
-    geom: &Geometry,
-    slot: u32,
-) -> core::result::Result<Vec<u8>, DunitFsError> {
-    let base = geom.slot_start(slot);
-    let mut data = vec![0u8; geom.slot_bytes()];
-    io::read_partition_blocks(device, start, blocks, base, &mut data)?;
-    Ok(data)
 }
 
 fn validate_geometry(
@@ -1383,261 +1080,6 @@ fn put_u64(data: &mut [u8], offset: usize, value: u64) {
 }
 
 // ====================================================================
-// fsck.dunit (M5 item 5): проверка целостности + recovery report.
-// Ядро — механизм (fsck сканирует суперблоки/слоты/узлы и возвращает отчёт);
-// userspace-команда `fsck_dunit` — тонкий CLI поверх syscall. Вердикт
-// согласован с load(): Clean iff найдено строго целостное поколение (его и
-// монтирует load() на чтение/запись); Degraded iff целых поколений нет, но
-// хотя бы один слот физически цел (load() поднимет read-only); Unrecoverable
-// iff ни один слот не проходит slot-CRC (load() вернёт ошибку).
-// ====================================================================
-
-/// Находит первый Dunit-овский раздел среди известных блочных устройств.
-/// Общий механизм для boot-smoke self-test и syscall `fsck`.
-pub fn locate_dunit_partition() -> Option<(BlockDeviceInfo, u64, u64)> {
-    let mut devices = [None; 8];
-    let count = block::snapshot(&mut devices);
-    for device in devices[..count].iter().flatten().copied() {
-        let Ok(table) = crate::storage::gpt::read(device) else {
-            continue;
-        };
-        for partition in table.partitions.iter().flatten() {
-            if crate::storage::policy::classify(&partition.type_guid).is_dunitfs() {
-                return Some((device, partition.first_lba, partition.blocks()));
-            }
-        }
-    }
-    None
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-pub enum FsckVerdict {
-    /// Найдено строго целостное поколение — ФС монтируется на чтение/запись.
-    Clean,
-    /// Целых поколений нет, но слот физически цел — read-only degraded mount.
-    Degraded,
-    /// Ни один слот не проходит slot-CRC — ФС смонтировать нельзя.
-    #[default]
-    Unrecoverable,
-}
-
-impl FsckVerdict {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            FsckVerdict::Clean => "clean",
-            FsckVerdict::Degraded => "degraded",
-            FsckVerdict::Unrecoverable => "unrecoverable",
-        }
-    }
-
-    pub fn code(self) -> u32 {
-        match self {
-            FsckVerdict::Clean => 0,
-            FsckVerdict::Degraded => 1,
-            FsckVerdict::Unrecoverable => 2,
-        }
-    }
-}
-
-/// Recovery report: что увидел fsck на диске. Поля `nodes_*`/`*_errors`
-/// относятся к тому поколению, которое реально смонтирует `load()` (celoe при
-/// Clean, старшее физически целое при Degraded).
-#[derive(Clone, Copy, Default)]
-pub struct FsckReport {
-    pub primary_ok: bool,
-    pub backup_ok: bool,
-    pub slot_crc_ok: bool,
-    pub generation: u64,
-    pub nodes_total: u32,
-    pub nodes_ok: u32,
-    pub nodes_corrupt: u32,
-    pub duplicate_paths: u32,
-    pub extent_errors: u32,
-    pub bitmap_errors: u32,
-    pub verdict: FsckVerdict,
-}
-
-impl FsckReport {
-    /// Одна строка в serial (единый write — иначе write_stdio порвёт её).
-    pub fn emit(&self) {
-        crate::serial_write(&format!(
-            "[FSCK] verdict={} gen={} nodes={}/{} corrupt={} dup={} extent_err={} bitmap_err={} primary={} backup={} slot_crc={}\r\n",
-            self.verdict.as_str(),
-            self.nodes_ok,
-            self.nodes_total,
-            self.nodes_total,
-            self.nodes_corrupt,
-            self.duplicate_paths,
-            self.extent_errors,
-            self.bitmap_errors,
-            self.primary_ok as u8,
-            self.backup_ok as u8,
-            self.slot_crc_ok as u8,
-        ));
-    }
-}
-
-/// Результат узлового скана одного физически целого слота.
-struct SlotScan {
-    nodes_total: u32,
-    nodes_ok: u32,
-    nodes_corrupt: u32,
-    duplicate_paths: u32,
-    extent_errors: u32,
-    bitmap_errors: u32,
-}
-
-impl SlotScan {
-    /// Поколение «строго целостно», если все занятые узлы прошли self-CRC и
-    /// декодирование, нет дублей путей и пересечений экстентов. Это ровно те
-    /// условия, при которых `from_slot` поднимается без ошибки, поэтому вердикт
-    /// Clean ⇔ load() смонтирует это поколение на чтение/запись. `bitmap_errors`
-    /// информативен и на вердикт НЕ влияет (ни `from_slot`, ни
-    /// `verify_consistency` не сверяют bitmap).
-    fn is_clean(&self) -> bool {
-        self.nodes_corrupt == 0 && self.extent_errors == 0 && self.duplicate_paths == 0
-    }
-}
-
-/// Сканирует физически целый образ слота на узловом уровне. Повторяет проверки
-/// `from_slot`/`decode_node`/`verify_consistency`, но ничего не прекращает —
-/// копит статистику для отчёта. `bitmap_errors` — расхождение между занятыми
-/// экстентами уцелевших узлов и allocation bitmap (информативно).
-fn scan_slot(slot_image: &[u8], geom: &Geometry) -> SlotScan {
-    let bitmap = &slot_image[..geom.bitmap_len()];
-    let table = &slot_image[geom.bitmap_len()..];
-    let mut scan = SlotScan {
-        nodes_total: 0,
-        nodes_ok: 0,
-        nodes_corrupt: 0,
-        duplicate_paths: 0,
-        extent_errors: 0,
-        bitmap_errors: 0,
-    };
-    let mut good: [Option<Node>; MAX_NODES] = core::array::from_fn(|_| None);
-    for index in 0..MAX_NODES {
-        let entry = &table[index * NODE_SIZE..(index + 1) * NODE_SIZE];
-        if entry[0] == 0 {
-            continue;
-        }
-        scan.nodes_total += 1;
-        if get_u32(entry, NODE_CRC_OFFSET) != crc32(&entry[..NODE_CRC_OFFSET]) {
-            scan.nodes_corrupt += 1;
-            continue;
-        }
-        match decode_node(entry, geom) {
-            Ok(node) => {
-                scan.nodes_ok += 1;
-                good[index] = Some(node);
-            }
-            Err(_) => scan.nodes_corrupt += 1,
-        }
-    }
-    // Дубли путей и пересечения экстентов среди декодированных узлов.
-    for index in 0..MAX_NODES {
-        let Some(node) = &good[index] else {
-            continue;
-        };
-        for other in 0..index {
-            if let Some(prev) = &good[other] {
-                if prev.path == node.path {
-                    scan.duplicate_paths += 1;
-                }
-                if extents_overlap(node, prev) {
-                    scan.extent_errors += 1;
-                }
-            }
-        }
-    }
-    // Проверка allocation bitmap против экстентов уцелевших узлов (информативно).
-    let mut expected = vec![0u8; geom.bitmap_len()];
-    for node in good.iter().flatten() {
-        for (start, len) in &node.extents[..node.extent_count] {
-            mark_used(&mut expected, *start, *len);
-        }
-    }
-    for block in geom.data_start..geom.total_blocks {
-        if bit_get(&expected, block) && !bit_get(bitmap, block) {
-            scan.bitmap_errors += 1;
-        }
-    }
-    scan
-}
-
-/// Проверяет целостность Dunit-ФС на разделе и формирует recovery report. Чистый
-/// механизм: ничего не чинит и не монтирует, только диагностирует. Выбирает то
-/// же поколение, что и `load()` (строго целое старшего поколения → иначе старшее
-/// физически целое), и наполняет отчёт его узловой статистикой.
-pub fn fsck(device: BlockDeviceInfo, partition_start: u64, partition_blocks: u64) -> FsckReport {
-    let mut report = FsckReport::default();
-    let geom = Geometry::derive(partition_blocks);
-    if validate_geometry(device, partition_start, partition_blocks, &geom).is_err() {
-        return report; // Unrecoverable (geom/раздел не годятся)
-    }
-
-    // Декодируем оба суперблока.
-    let mut block = [0u8; BLOCK_SIZE];
-    let mut sbs: [Option<SuperBlock>; 2] = [None, None];
-    for (slot, sb_block) in [PRIMARY_SB, BACKUP_SB].into_iter().enumerate() {
-        if read_partition_block(device, partition_start, partition_blocks, sb_block, &mut block)
-            .is_ok()
-        {
-            sbs[slot] = SuperBlock::decode(&block, &geom);
-        }
-    }
-    report.primary_ok = sbs[0].is_some();
-    report.backup_ok = sbs[1].is_some();
-
-    // Физически целые кандидаты (slot-CRC сходится), старшее поколение первым.
-    let mut valid: Vec<(SuperBlock, Vec<u8>)> = Vec::new();
-    for sb in sbs.into_iter().flatten() {
-        let Ok(slot_image) =
-            read_slot(device, partition_start, partition_blocks, &geom, sb.active_slot)
-        else {
-            continue;
-        };
-        if crc32(&slot_image) == sb.slot_crc {
-            valid.push((sb, slot_image));
-        }
-    }
-    valid.sort_by(|a, b| b.0.generation.cmp(&a.0.generation));
-
-    if valid.is_empty() {
-        report.slot_crc_ok = false;
-        report.verdict = FsckVerdict::Unrecoverable;
-        return report;
-    }
-    report.slot_crc_ok = true;
-
-    // Первое строго целостное поколение (как в load(): строгий from_slot).
-    if let Some((sb, slot_image)) = valid.iter().find(|(_, img)| scan_slot(img, &geom).is_clean()) {
-        let scan = scan_slot(slot_image, &geom);
-        report.generation = sb.generation;
-        report.nodes_total = scan.nodes_total;
-        report.nodes_ok = scan.nodes_ok;
-        report.nodes_corrupt = scan.nodes_corrupt;
-        report.duplicate_paths = scan.duplicate_paths;
-        report.extent_errors = scan.extent_errors;
-        report.bitmap_errors = scan.bitmap_errors;
-        report.verdict = FsckVerdict::Clean;
-        return report;
-    }
-
-    // Строго целых нет → degraded: статистика старшего физически целого слота.
-    let (sb, slot_image) = valid.first().unwrap();
-    let scan = scan_slot(slot_image, &geom);
-    report.generation = sb.generation;
-    report.nodes_total = scan.nodes_total;
-    report.nodes_ok = scan.nodes_ok;
-    report.nodes_corrupt = scan.nodes_corrupt;
-    report.duplicate_paths = scan.duplicate_paths;
-    report.extent_errors = scan.extent_errors;
-    report.bitmap_errors = scan.bitmap_errors;
-    report.verdict = FsckVerdict::Degraded;
-    report
-}
-
-// ====================================================================
 // Boot smoke self-test (feature `boot-smoke-tests`): проверяет оба
 // acceptance-критерия item 4 — (1) create/write/fsync/reboot/read и
 // (2) восстановление после прерванного обновления метаданных. Запускается
@@ -1704,16 +1146,15 @@ impl DunitFs {
     /// из backup. Порча последнего блока гарантирует несовпадение CRC
     /// независимо от геометрии и прежнего содержимого слота.
     fn commit_torn_for_test(&mut self) -> Result<()> {
-        let slot_image = self.serialize_slot();
-        let slot_crc = crc32(&slot_image);
+        self.refresh_node_table();
+        let slot_crc = crc32(&self.slot_image);
         let inactive = 1 - self.active_slot;
         write_slot(
             self.device,
             self.partition_start,
-            self.geom.total_blocks,
             &self.geom,
             inactive,
-            &slot_image,
+            &self.slot_image,
         )
         .map_err(|_| VfsError::IoError)?;
 
@@ -1723,7 +1164,7 @@ impl DunitFs {
         let last = self.geom.slot_blocks - 1;
         let offset = (last * BLOCK_SIZE as u64) as usize;
         let mut torn = [0u8; BLOCK_SIZE];
-        for (dst, src) in torn.iter_mut().zip(&slot_image[offset..offset + BLOCK_SIZE]) {
+        for (dst, src) in torn.iter_mut().zip(&self.slot_image[offset..offset + BLOCK_SIZE]) {
             *dst = !*src;
         }
         self.write_raw(self.geom.slot_start(inactive) + last, &torn)?;
@@ -1809,13 +1250,15 @@ fn corrupt_node_on_disk(
     read_partition_block(device, start, blocks, PRIMARY_SB, &mut block)
         .map_err(|_| VfsError::IoError)?;
     let sb = SuperBlock::decode(&block, &geom).ok_or(VfsError::IoError)?;
-    let mut slot_image =
-        read_slot(device, start, blocks, &geom, sb.active_slot).map_err(|_| VfsError::IoError)?;
+    let mut slot_image = Vec::new();
+    reserve_slot(&mut slot_image, &geom).map_err(|_| VfsError::IoError)?;
+    read_slot(device, start, &geom, sb.active_slot, &mut slot_image)
+        .map_err(|_| VfsError::IoError)?;
 
     // Байт внутри записи узла (в crc-покрытой области [..252]) → ломаем self-CRC.
     let byte = geom.bitmap_len() + node_index * NODE_SIZE + 140;
     slot_image[byte] ^= 0xff;
-    write_slot(device, start, blocks, &geom, sb.active_slot, &slot_image)
+    write_slot(device, start, &geom, sb.active_slot, &slot_image)
         .map_err(|_| VfsError::IoError)?;
 
     let new_sb = SuperBlock {
@@ -1869,7 +1312,10 @@ fn run_fsck_test(device: BlockDeviceInfo, start: u64, blocks: u64) {
     };
 
     // (1) до порчи — Clean.
-    let clean = fsck(device, start, blocks);
+    let Ok(clean) = fsck(device, start, blocks) else {
+        crate::serial_write("[FSCK-TEST] clean verdict FAIL\r\n");
+        return;
+    };
     clean.emit();
     if clean.verdict == FsckVerdict::Clean {
         crate::serial_write("[FSCK-TEST] clean verdict ok\r\n");
@@ -1884,7 +1330,10 @@ fn run_fsck_test(device: BlockDeviceInfo, start: u64, blocks: u64) {
     }
 
     // (2) после порчи — Degraded, ≥1 битый узел.
-    let degraded = fsck(device, start, blocks);
+    let Ok(degraded) = fsck(device, start, blocks) else {
+        crate::serial_write("[FSCK-TEST] degraded verdict FAIL\r\n");
+        return;
+    };
     degraded.emit();
     if degraded.verdict == FsckVerdict::Degraded && degraded.nodes_corrupt >= 1 {
         crate::serial_write("[FSCK-TEST] degraded verdict ok\r\n");
@@ -1945,9 +1394,14 @@ pub fn smoke_self_test() {
         return;
     };
 
-    let second_boot = DunitFs::load(device, start, blocks)
-        .map(|fs| fs.node_index(SMOKE_SENTINEL).is_some())
-        .unwrap_or(false);
+    let second_boot = match DunitFs::load(device, start, blocks) {
+        Ok(fs) => fs.node_index(SMOKE_SENTINEL).is_some(),
+        Err(DunitFsError::OutOfMemory) => {
+            crate::serial_write("[DUNITFS-V2] smoke skipped: insufficient memory for DunitFS metadata\r\n");
+            return;
+        }
+        Err(_) => false,
+    };
 
     if second_boot {
         match DunitFs::load(device, start, blocks) {

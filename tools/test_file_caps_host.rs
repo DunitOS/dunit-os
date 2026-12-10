@@ -59,6 +59,7 @@ mod storage {
 }
 #[path = "../kernel/src/fs/dunitfs.rs"]
 mod dunitfs;
+mod dunitfs_metadata_host;
 mod dunitfs_resize_host;
 mod initrd {
     pub struct Entry {

@@ -580,10 +580,31 @@ def resolve_ovmf() -> tuple[Path, Path]:
     return code, vars_
 
 
+def nvme_drive_arguments(image: Path, block_size: int = 512, *, boot: bool = False) -> list[str]:
+    filename = str(image).replace(",", ",,")
+    namespace = (f"nvme-ns,bus=nvme0,drive=nvm,nsid=1,logical_block_size={block_size},"
+                 "physical_block_size=4096")
+    if boot:
+        namespace += ",bootindex=1"
+    return [
+        "-drive", f"file={filename},format=raw,if=none,id=nvm",
+        "-device", "nvme,id=nvme0,serial=DUNIT0001",
+        "-device", namespace,
+    ]
+
+
+def legacy_virtio_drive_arguments(image: Path, drive_id: str, *, boot: bool = False) -> list[str]:
+    filename = str(image).replace(",", ",,")
+    device = f"virtio-blk-pci,drive={drive_id},disable-modern=on,disable-legacy=off"
+    if boot:
+        device += ",bootindex=1"
+    return ["-drive", f"file={filename},format=raw,if=none,id={drive_id}", "-device", device]
+
+
 def build_qemu_command(image: Path, is_disk: bool, accel: str, mem: str,
                        qmp_sock: Path, serial_log: Path, extra: list[str],
                        display: str = "none", qmp_transport: str = "unix",
-                       vga: str = "std") -> list[str]:
+                       vga: str = "std", disk_bus: str = "ahci") -> list[str]:
     cmd = [
         "qemu-system-x86_64",
         "-no-reboot",
@@ -606,7 +627,12 @@ def build_qemu_command(image: Path, is_disk: bool, accel: str, mem: str,
         cmd += ["-device", "qemu-xhci", "-device", "usb-tablet"]
 
     if is_disk:
-        cmd += ["-drive", f"file={image},format=raw,if=ide", "-boot", "c"]
+        if disk_bus == "nvme":
+            cmd += nvme_drive_arguments(image, boot=True)
+        elif disk_bus == "virtio":
+            cmd += legacy_virtio_drive_arguments(image, "dunitboot", boot=True)
+        else:
+            cmd += ["-drive", f"file={image},format=raw,if=ide", "-boot", "c"]
     else:
         cmd += ["-cdrom", str(image), "-boot", "d"]
     if accel == "kvm":
@@ -638,6 +664,13 @@ def network_peer_arguments(model: str, endpoints: tuple[str, ...]) -> list[str]:
     return arguments
 
 
+def query_block_stats(qmp: Qmp) -> list[dict]:
+    reply = qmp.execute("query-blockstats")
+    if "return" not in reply:
+        raise RuntimeError(f"query-blockstats failed: {reply}")
+    return reply["return"]
+
+
 def run(args: argparse.Namespace) -> RunResult:
     workdir = Path(args.workdir) if args.workdir else REPO_ROOT / "build"
     workdir.mkdir(parents=True, exist_ok=True)
@@ -649,6 +682,9 @@ def run(args: argparse.Namespace) -> RunResult:
         raise ValueError("guest_shutdown must be guest-reset or guest-shutdown")
     if expected_shutdown is not None and args.interactive:
         raise ValueError("guest_shutdown requires an automated run")
+    block_stats_file = getattr(args, "block_stats_file", None)
+    if block_stats_file is not None and (args.interactive or expected_shutdown is not None):
+        raise ValueError("--block-stats-file requires an automated run stopped by the harness")
     # A markers manifest may define how to boot (config + commands). CLI flags
     # win; the manifest fills gaps so `--markers-file` alone is enough.
     if run_defaults.get("config") and args.config == DEFAULT_CONFIG and args.build:
@@ -661,6 +697,11 @@ def run(args: argparse.Namespace) -> RunResult:
         args.scratch_bus = str(run_defaults["scratch_bus"])
     if run_defaults.get("uefi") and not args.uefi:
         args.uefi = bool(run_defaults["uefi"])
+    disk_bus = getattr(args, "disk_bus", "ahci")
+    if disk_bus == "nvme" and not ((args.disk or args.build_disk) and args.uefi):
+        raise ValueError("--disk-bus nvme requires --disk or --build-disk with UEFI")
+    if disk_bus == "virtio" and not (args.disk or args.build_disk):
+        raise ValueError("--disk-bus virtio requires --disk or --build-disk")
     if run_defaults.get("vga") and getattr(args, "vga", "std") == "std":
         args.vga = str(run_defaults["vga"])
     net_test = bool(getattr(args, "net_test", False) or run_defaults.get("net_test"))
@@ -763,10 +804,7 @@ def run(args: argparse.Namespace) -> RunResult:
         with open(scratch, "wb") as fh:
             fh.truncate(int(args.scratch_disk) * 1024 * 1024)
         if args.scratch_bus == "virtio":
-            extra_args += [
-                "-drive", f"file={scratch},format=raw,if=none,id=dunitscratch",
-                "-device", "virtio-blk-pci,drive=dunitscratch,disable-modern=on,disable-legacy=off",
-            ]
+            extra_args += legacy_virtio_drive_arguments(scratch, "dunitscratch")
         else:
             extra_args += ["-drive", f"file={scratch},format=raw,if=ide"]
         print(f"[qemu_test] blank scratch disk: {scratch} "
@@ -824,7 +862,7 @@ def run(args: argparse.Namespace) -> RunResult:
             extra_args += network_peer_arguments(nic_model, (peer.endpoint,))
     qemu_cmd = build_qemu_command(image, is_disk, args.accel, args.mem, qmp_sock,
                                   serial_log, extra_args, display, qmp_transport,
-                                  getattr(args, "vga", "std"))
+                                  getattr(args, "vga", "std"), disk_bus)
     print("[qemu_test] launch:", " ".join(qemu_cmd), file=sys.stderr)
 
     metadata = None
@@ -930,6 +968,9 @@ def run(args: argparse.Namespace) -> RunResult:
                 raise RuntimeError("insufficient run budget for idle vCPU measurement")
             metadata["measurements"]["idle_vcpus"] = idle_vcpu_sample(proc.pid, vcpus, idle_seconds)
         serial.pump()
+        block_stats = None
+        if block_stats_file is not None:
+            block_stats = {"before_commands": query_block_stats(qmp)}
         for command in args.cmd or []:
             if remaining() <= 1.0:
                 result.reason = "hard timeout before running all commands"
@@ -977,6 +1018,10 @@ def run(args: argparse.Namespace) -> RunResult:
             while time.monotonic() < end:
                 serial.pump()
                 time.sleep(0.1)
+
+        if block_stats is not None:
+            block_stats["after_commands"] = query_block_stats(qmp)
+            block_stats_file.write_text(json.dumps(block_stats, indent=2) + "\n", encoding="utf-8")
 
         if expected_shutdown is None:
             force_quit("completed")
@@ -1103,6 +1148,8 @@ def main() -> int:
                      help="build the ISO with `make iso` before booting (needs xorriso)")
     src.add_argument("--build-disk", action="store_true",
                      help="build a raw bootable disk image and boot it (no xorriso needed)")
+    parser.add_argument("--disk-bus", choices=("ahci", "virtio", "nvme"), default="ahci",
+                        help="transport for --disk or --build-disk (NVMe requires --uefi)")
     parser.add_argument("--initrd-overlay", type=Path, help="VFS overlay for a development --build")
     parser.add_argument("--variant", choices=("dwm", "minimal"),
                         help="build a release variant with --build, using its own profile and boot config")
@@ -1168,6 +1215,8 @@ def main() -> int:
                         help="verify isolated browser network service, GUI response viewer and crash/restart over E1000")
     parser.add_argument("--qmp-transport", choices=("unix", "stdio"), default="unix",
                         help="QMP control channel; stdio uses local pipes without sockets")
+    parser.add_argument("--block-stats-file", type=Path,
+                        help="write QMP block device counters around the automated commands")
     parser.add_argument(
         "--performance-record",
         type=Path,

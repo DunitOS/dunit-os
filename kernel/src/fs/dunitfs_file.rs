@@ -1,7 +1,7 @@
 //! Extent allocation and data updates under the mounted filesystem lock.
 use super::{
-    alloc_run, bit_clear, clock, extent_run, io, mark_used, DunitFs, Result, VfsError, BLOCK_SIZE,
-    MAX_EXTENTS, NEXT_DUNITFS_CACHE_ID,
+    alloc_run, bit_clear, bit_get, clock, extent_run, io, mark_used, DunitFs, Result, VfsError,
+    BLOCK_SIZE, MAX_EXTENTS, NEXT_DUNITFS_CACHE_ID,
 };
 use core::cmp::Ordering;
 use core::sync::atomic::Ordering::Relaxed;
@@ -9,6 +9,7 @@ use core::sync::atomic::Ordering::Relaxed;
 impl DunitFs {
     pub(super) fn trim_extents(&mut self, index: usize, keep: u64) {
         let node = self.nodes[index].as_mut().expect("live filesystem node");
+        let bitmap = &mut self.slot_image[..self.geom.bitmap_len()];
         let mut remaining = keep;
         let mut count = 0;
         for (start, len) in &mut node.extents[..node.extent_count] {
@@ -18,7 +19,7 @@ impl DunitFs {
                 let first = *start + retained;
                 self.readahead.invalidate(first, released);
                 for block in first..first + released {
-                    bit_clear(&mut self.bitmap, block);
+                    bit_clear(bitmap, block);
                 }
             }
             remaining -= retained;
@@ -34,23 +35,32 @@ impl DunitFs {
 
     fn append_extents(&mut self, index: usize, mut remaining: u64) -> Result<()> {
         let node = self.nodes[index].as_mut().expect("live filesystem node");
+        let bitmap = &mut self.slot_image[..self.geom.bitmap_len()];
         while remaining != 0 {
-            let (start, len) =
-                alloc_run(&self.bitmap, &self.geom, remaining).ok_or(VfsError::IoError)?;
+            if node.extent_count == MAX_EXTENTS {
+                let last = &mut node.extents[MAX_EXTENTS - 1];
+                let start = last.0 + last.1;
+                let end = start.checked_add(remaining).ok_or(VfsError::IoError)?;
+                if end > self.geom.total_blocks || (start..end).any(|block| bit_get(bitmap, block))
+                {
+                    return Err(VfsError::IoError);
+                }
+                mark_used(bitmap, start, remaining);
+                last.1 += remaining;
+                return Ok(());
+            }
+            let (start, len) = alloc_run(bitmap, &self.geom, remaining).ok_or(VfsError::IoError)?;
             if let Some(last) = node.extents[..node.extent_count].last_mut() {
                 if last.0 + last.1 == start {
                     last.1 += len;
-                    mark_used(&mut self.bitmap, start, len);
+                    mark_used(bitmap, start, len);
                     remaining -= len;
                     continue;
                 }
             }
-            if node.extent_count == MAX_EXTENTS {
-                return Err(VfsError::IoError);
-            }
             node.extents[node.extent_count] = (start, len);
             node.extent_count += 1;
-            mark_used(&mut self.bitmap, start, len);
+            mark_used(bitmap, start, len);
             remaining -= len;
         }
         Ok(())

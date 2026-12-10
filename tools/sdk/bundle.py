@@ -150,7 +150,9 @@ def create(output, sysroot, cargo_home, rust_source, repository=ROOT):
             copy_tree(cargo_home / 'registry' / name, staging / 'cargo-registry' / name)
         for name in ('abi', 'tools/templates', 'tools/sdk/templates', 'docs/sdk'):
             copy_tree(repository / name, staging / name)
-        for name in ('userspace/x86_64-unknown-none.json', 'tools/cargo-dunit', 'tools/dunit_cli.py', 'tools/dunit_manifest.py', 'tools/dunit_sdk.py', 'tools/sdk/bundle.py'):
+        for name in ('userspace/x86_64-unknown-none.json', 'tools/cargo-dunit',
+                     'tools/dunit_cli.py', 'tools/dunit_manifest.py', 'tools/dunit_sdk.py',
+                     'tools/sdk/bundle.py', 'tools/sdk/dunit_cxx.py'):
             source = repository / name
             target = staging / name
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -176,7 +178,17 @@ def create(output, sysroot, cargo_home, rust_source, repository=ROOT):
                     'native_execution': 'DUNIT_OS_CHECKOUT delegates to tools/qemu_test.py in a separate OS checkout',
                     'project_license': 'undeclared'}
         (staging / 'sdk-layout.json').write_text(json.dumps(metadata, indent=2, sort_keys=True) + '\n')
-        (staging / 'README.txt').write_text('Dunit SDK: add tools/ to PATH, then cargo dunit new hello; cd hello; cargo dunit build.\nRust and its rust-src component are host prerequisites, not included.\nC: sysroot/bin/x86_64-dunit-cc app.c -ldunit_ui -o app\nrun/test require DUNIT_OS_CHECKOUT pointing to a compatible complete OS checkout.\nVerify/install: python3 tools/sdk/bundle.py verify SDK_DIR (or install ARCHIVE DESTINATION).\nSee licenses/README.txt before redistribution. Hashes establish integrity, not publisher authenticity.\n')
+        (staging / 'README.txt').write_text(
+            'Dunit SDK: add tools/ to PATH, then cargo dunit new hello; cd hello; cargo dunit build.\n'
+            'Rust and its rust-src component are host prerequisites, not included.\n'
+            'C: sysroot/bin/x86_64-dunit-cc app.c -ldunit_ui -o app\n'
+            'The C++20 bootstrap uses pinned host LLVM and Dunit musl.\n'
+            '  python3 tools/sdk/dunit_cxx.py --sysroot sysroot -o app app.cpp\n'
+            'See dunit_cxx.py --help for the LLVM version and bootstrap profile.\n'
+            'run/test require DUNIT_OS_CHECKOUT pointing to a compatible complete OS checkout.\n'
+            'Verify/install: python3 tools/sdk/bundle.py verify SDK_DIR (or install ARCHIVE DESTINATION).\n'
+            'See licenses/README.txt before redistribution. Hashes establish integrity, not publisher authenticity.\n'
+        )
         for path in regular_files(staging):
             path.chmod(0o755 if path.stat().st_mode & 0o111 else 0o644)
         entries = {str(p.relative_to(staging)): {'sha256': digest(p), 'size': p.stat().st_size, 'mode': stat.S_IMODE(p.stat().st_mode)} for p in regular_files(staging)}
