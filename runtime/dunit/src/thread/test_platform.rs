@@ -6,7 +6,10 @@ use self::std::{
     time::Duration,
 };
 use super::Packet;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use core::{
+    cell::Cell,
+    sync::atomic::{AtomicU32, AtomicUsize, Ordering},
+};
 type Waiter = Arc<(Mutex<()>, Condvar)>;
 struct Thread {
     handle: std::thread::JoinHandle<(i32, i32)>,
@@ -25,12 +28,18 @@ fn host() -> &'static Host {
         waiters: Mutex::new(BTreeMap::new()),
     })
 }
-std::thread_local! { static ID: core::cell::Cell<usize> = const { core::cell::Cell::new(1) }; }
-pub(crate) static NEXT: AtomicUsize = AtomicUsize::new(2);
-pub(crate) static FAIL_CREATE: AtomicBool = AtomicBool::new(false);
-pub(crate) static FAULT_NEXT: AtomicBool = AtomicBool::new(false);
+// SDK threads share the host registry, but a test must only affect calls made by
+// its own host thread. In particular, unmaps of other tests cannot enter its count.
+std::thread_local! {
+    static ID: Cell<usize> = const { Cell::new(1) };
+    pub(crate) static FAIL_CREATE: Cell<bool> = const { Cell::new(false) };
+    pub(crate) static FAULT_NEXT: Cell<bool> = const { Cell::new(false) };
+    pub(crate) static WIDE_ID_NEXT: Cell<bool> = const { Cell::new(false) };
+    pub(crate) static UNMAPPED: Cell<usize> = const { Cell::new(0) };
+}
+static NEXT: AtomicUsize = AtomicUsize::new(2);
+static NEXT_WIDE: AtomicUsize = AtomicUsize::new(u32::MAX as usize + 1);
 pub(crate) static ACKNOWLEDGED: AtomicUsize = AtomicUsize::new(0);
-pub(crate) static UNMAPPED: AtomicUsize = AtomicUsize::new(0);
 pub(super) fn map_stack(bytes: usize) -> isize {
     let layout = std::alloc::Layout::from_size_align(bytes, 4096).unwrap();
     let address = unsafe { std::alloc::alloc_zeroed(layout) } as usize;
@@ -58,11 +67,11 @@ pub(super) fn unmap_stack(address: usize, bytes: usize) -> isize {
     unsafe {
         std::alloc::dealloc(address as *mut u8, layout);
     }
-    UNMAPPED.fetch_add(1, Ordering::SeqCst);
+    UNMAPPED.with(|count| count.set(count.get() + 1));
     0
 }
 pub(super) fn create<T: Send + 'static>(packet: &Packet<T>, top: usize) -> isize {
-    if FAIL_CREATE.swap(false, Ordering::SeqCst) {
+    if FAIL_CREATE.replace(false) {
         return crate::errno::EAGAIN;
     }
     let stack = host()
@@ -72,9 +81,14 @@ pub(super) fn create<T: Send + 'static>(packet: &Packet<T>, top: usize) -> isize
         .iter()
         .find_map(|(&address, layout)| (address + layout.size() == top).then_some(address))
         .expect("thread create must receive the stack top");
-    let tid = NEXT.fetch_add(1, Ordering::SeqCst);
+    let ids = if WIDE_ID_NEXT.replace(false) {
+        &NEXT_WIDE
+    } else {
+        &NEXT
+    };
+    let tid = ids.fetch_add(1, Ordering::SeqCst);
     let address = packet as *const Packet<T> as usize;
-    let fault = FAULT_NEXT.swap(false, Ordering::SeqCst);
+    let fault = FAULT_NEXT.replace(false);
     let handle = std::thread::spawn(move || {
         ID.with(|id| id.set(tid));
         if fault {
@@ -108,6 +122,9 @@ pub(super) fn join(tid: usize) -> (isize, i32, i32) {
 }
 pub(super) fn current_id() -> usize {
     ID.with(|id| id.get())
+}
+pub(crate) fn raw_thread_id(id: super::ThreadId) -> usize {
+    id.0
 }
 pub(super) fn yield_now() -> isize {
     std::thread::yield_now();

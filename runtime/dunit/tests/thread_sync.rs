@@ -31,6 +31,18 @@ impl Drop for CountDrop {
     }
 }
 
+// Simulate a different test using the same host transport before the injected spawn.
+fn unrelated_host_thread_id() -> usize {
+    std::thread::spawn(|| {
+        thread::spawn(|| thread::platform::raw_thread_id(thread::current_id()))
+            .unwrap()
+            .join()
+            .unwrap()
+    })
+    .join()
+    .unwrap()
+}
+
 #[test]
 fn owned_result_capture_and_stack_survive_until_join() {
     let drops = Arc::new(AtomicUsize::new(0));
@@ -59,23 +71,22 @@ fn dropping_handle_joins_and_drops_unclaimed_result() {
 }
 #[test]
 fn create_failure_reclaims_stack_and_closure() {
-    let before = thread::platform::UNMAPPED.load(Ordering::SeqCst);
+    let before = thread::platform::UNMAPPED.get();
     let drops = Arc::new(AtomicUsize::new(0));
     let capture = CountDrop(drops.clone());
-    thread::platform::FAIL_CREATE.store(true, Ordering::SeqCst);
+    thread::platform::FAIL_CREATE.set(true);
+    unrelated_host_thread_id();
     let result = thread::spawn(move || drop(capture));
     assert!(matches!(result, Err(Error(errno::EAGAIN))));
     assert_eq!(drops.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        thread::platform::UNMAPPED.load(Ordering::SeqCst),
-        before + 1
-    );
+    assert_eq!(thread::platform::UNMAPPED.get(), before + 1);
 }
 #[test]
 fn native_fault_without_completion_is_detected_and_reclaimed() {
     let drops = Arc::new(AtomicUsize::new(0));
     let capture = CountDrop(drops.clone());
-    thread::platform::FAULT_NEXT.store(true, Ordering::SeqCst);
+    thread::platform::FAULT_NEXT.set(true);
+    unrelated_host_thread_id();
     let worker = thread::spawn(move || drop(capture)).unwrap();
     assert_eq!(worker.join(), Err(thread::JoinError { kind: 1, code: -14 }));
     assert_eq!(drops.load(Ordering::SeqCst), 1);
@@ -190,9 +201,11 @@ fn mutex_exclusive_access_and_positive_thread_traits() {
 
 #[test]
 fn full_width_thread_identity_is_never_truncated() {
-    thread::platform::NEXT.store(u32::MAX as usize + 1, Ordering::SeqCst);
+    thread::platform::WIDE_ID_NEXT.set(true);
+    assert!(unrelated_host_thread_id() <= u32::MAX as usize);
     let worker = thread::spawn(thread::current_id).unwrap();
     let id = worker.thread_id();
     assert_eq!(worker.join().unwrap(), id);
+    assert!(thread::platform::raw_thread_id(id) > u32::MAX as usize);
     assert_ne!(id, thread::current_id());
 }
