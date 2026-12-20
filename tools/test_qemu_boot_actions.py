@@ -2,12 +2,74 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 import qemu_test
+
+
+class OvmfTests(unittest.TestCase):
+    def setUp(self):
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(root)
+        self.system = self.root / "system"
+        self.system.mkdir()
+        self.local = self.root / "local fw,4M"
+        self.local.mkdir()
+        self.enterContext(patch.dict(os.environ, {}, clear=True))
+        self.enterContext(patch.object(qemu_test, "OVMF_DIRECTORIES", (self.system,)))
+
+    def write_pair(self, directory, flavor=0):
+        code, variables = (directory / name for name in qemu_test.OVMF_PAIRS[flavor])
+        code.write_bytes(b"code")
+        variables.write_bytes(b"variables")
+        return code, variables
+
+    def test_local_pair_overrides_complete_system_pair(self):
+        self.write_pair(self.system)
+        local_pair = self.write_pair(self.local, flavor=1)
+        os.environ["DUNIT_OVMF_DIR"] = str(self.local)
+        self.assertEqual(qemu_test.resolve_ovmf(), local_pair)
+
+    def test_invalid_override_never_falls_back_to_system(self):
+        self.write_pair(self.system)
+        os.environ["DUNIT_OVMF_DIR"] = str(self.local)
+        (self.local / "OVMF_CODE_4M.fd").touch()
+        (self.local / "OVMF_VARS.fd").touch()
+        with self.assertRaisesRegex(RuntimeError, "No matching OVMF CODE/VARS pair in DUNIT_OVMF_DIR"):
+            qemu_test.resolve_ovmf()
+
+    def test_system_lookup_skips_incomplete_pairs_without_mixing(self):
+        first = self.system / "OVMF_CODE.4m.fd"
+        first.touch()
+        (self.local / "OVMF_VARS.4m.fd").touch()
+        with patch.object(qemu_test, "OVMF_DIRECTORIES", (self.system, self.local)):
+            with self.assertRaisesRegex(RuntimeError, "OVMF firmware not found"):
+                qemu_test.resolve_ovmf()
+            local_pair = self.write_pair(self.local, flavor=2)
+            self.assertEqual(qemu_test.resolve_ovmf(), local_pair)
+
+    def test_pflash_args_escape_commas_and_copy_writable_variables(self):
+        code, template = self.write_pair(self.local, flavor=1)
+        workdir = self.root / "run,1"
+        workdir.mkdir()
+        copy = workdir / "ovmf-vars.fd"
+        copy.symlink_to(code)
+        args = qemu_test.uefi_drive_arguments((code, template), workdir)
+        self.assertEqual(args, [
+            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={str(code).replace(',', ',,')}",
+            "-drive", f"if=pflash,format=raw,unit=1,file={str(copy).replace(',', ',,')}",
+        ])
+        self.assertFalse(copy.is_symlink())
+        self.assertEqual(copy.read_bytes(), template.read_bytes())
+        copy.write_bytes(b"guest write")
+        self.assertEqual(code.read_bytes(), b"code")
+        self.assertEqual(template.read_bytes(), b"variables")
+        qemu_test.uefi_drive_arguments((code, template), workdir)
+        self.assertEqual(copy.read_bytes(), b"variables")
 
 
 class BootActionBudgetTests(unittest.TestCase):

@@ -291,13 +291,15 @@ fn commit(
 
     // UEFI boot files already reside in the ESP. Dual-boot targets also need
     // the Limine BIOS stages and stage pointers.
-    if let Some(image) = plan.bios_payload {
-        install_bios(device, image)?;
-    }
+    let entry_count = if let Some(image) = plan.bios_payload {
+        install_bios(device, image)?
+    } else {
+        gpt::GPT_ENTRY_COUNT
+    };
     fault_check(fault, Fault::AfterBootConfig)?;
 
-    // sync (read back the final GPT and protective MBR)
-    sync_phase(device)
+    // Read back both final GPT copies and the protective MBR after boot config.
+    verify_boot_layout(device, plan, entry_count)
 }
 /// Verify phase: the partition table must read back with both the ESP and the
 /// DunitFS system partition, the freshly formatted root must fsck Clean, and the
@@ -307,22 +309,8 @@ fn verify_install(
     plan: &InstallPlan,
     filesystem: &mut PreparedFormat,
 ) -> Result<(), InstallError> {
-    let table = gpt::read(device).map_err(|_| InstallError::VerifyFailed)?;
-    let mut esp_ok = false;
-    let mut system_ok = false;
-    for partition in table.partitions.iter().flatten() {
-        if partition.type_guid == policy::ESP_TYPE_GUID && partition.first_lba == ESP_START {
-            esp_ok = true;
-        }
-        if partition.type_guid == policy::DUNIT_SYSTEM_TYPE_GUID
-            && partition.first_lba == plan.root_start
-        {
-            system_ok = true;
-        }
-    }
-    if !esp_ok || !system_ok {
-        return Err(InstallError::VerifyFailed);
-    }
+    gpt::verify_written_layout(device, plan.disk_guid, &plan.partitions, gpt::GPT_ENTRY_COUNT)
+        .map_err(|_| InstallError::VerifyFailed)?;
     let report = filesystem
         .fsck()
         .map_err(|error| InstallError::from_fs(error, InstallError::VerifyFailed))?;
@@ -338,15 +326,15 @@ fn verify_install(
     Ok(())
 }
 
-/// Check the primary GPT and protective MBR after the final writes.
-fn sync_phase(device: BlockDeviceInfo) -> Result<(), InstallError> {
-    gpt::read(device).map_err(|_| InstallError::SyncFailed)?;
-    let mut mbr = [0u8; BLOCK_SIZE];
-    let read = block::read_block(device.name, 0, &mut mbr).map_err(|_| InstallError::SyncFailed)?;
-    if read != BLOCK_SIZE || mbr[510..512] != [0x55, 0xaa] {
-        return Err(InstallError::SyncFailed);
-    }
-    Ok(())
+/// Verify the final boot layout rather than treating a readable primary
+/// header or a boot signature alone as a committed installation.
+fn verify_boot_layout(
+    device: BlockDeviceInfo,
+    plan: &InstallPlan,
+    entry_count: u32,
+) -> Result<(), InstallError> {
+    gpt::verify_written_layout(device, plan.disk_guid, &plan.partitions, entry_count)
+        .map_err(|_| InstallError::SyncFailed)
 }
 /// Read `blocks` consecutive 512-byte blocks starting at `lba` into a buffer,
 /// for the pre-write partition-table snapshot.
@@ -548,7 +536,7 @@ fn bios_payload() -> Option<&'static [u8]> {
     Some(unsafe { core::slice::from_raw_parts(address as *const u8, size) })
 }
 
-fn install_bios(device: BlockDeviceInfo, image: &[u8]) -> Result<(), InstallError> {
+fn install_bios(device: BlockDeviceInfo, image: &[u8]) -> Result<u32, InstallError> {
     let stage2_size = image.len() - BLOCK_SIZE;
     let stage2_blocks = stage2_size.div_ceil(BLOCK_SIZE);
     let stage_a_blocks = stage2_blocks.div_ceil(2);
@@ -602,7 +590,8 @@ fn install_bios(device: BlockDeviceInfo, image: &[u8]) -> Result<(), InstallErro
     put_u64(&mut mbr, 0x1b0, stage_b_lba * BLOCK_SIZE as u64);
     mbr[218..224].copy_from_slice(&timestamp);
     mbr[440..510].copy_from_slice(&partition_data);
-    write_exact(device, 0, &mbr)
+    write_exact(device, 0, &mbr)?;
+    Ok(entry_count as u32)
 }
 
 fn patch_gpt_header(

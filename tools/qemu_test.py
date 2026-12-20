@@ -29,6 +29,18 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
+OVMF_DIRECTORIES = (
+    Path("/usr/share/edk2/x64"),
+    Path("/usr/share/edk2-ovmf/x64"),
+    Path("/usr/share/ovmf/x64"),
+    Path("/usr/share/OVMF"),
+)
+OVMF_PAIRS = (
+    ("OVMF_CODE.4m.fd", "OVMF_VARS.4m.fd"),
+    ("OVMF_CODE_4M.fd", "OVMF_VARS_4M.fd"),
+    ("OVMF_CODE.fd", "OVMF_VARS.fd"),
+)
+
 # Marker the kernel prints right before it enters the interactive terminal
 # loop. Once we see it, keystrokes will be accepted.
 DEFAULT_READY_MARKER = "[TERM-007] Starting main loop"
@@ -558,26 +570,35 @@ def run_command_actions(qmp: Qmp, serial: SerialTail, steps: list[dict],
 
 
 def resolve_ovmf() -> tuple[Path, Path]:
-    """Locate an OVMF firmware (CODE, VARS) pair for UEFI boot. Raises if none."""
-    code_candidates = [
-        "/usr/share/edk2/x64/OVMF_CODE.4m.fd",
-        "/usr/share/edk2-ovmf/x64/OVMF_CODE.4m.fd",
-        "/usr/share/ovmf/x64/OVMF_CODE.4m.fd",
-        "/usr/share/OVMF/OVMF_CODE_4M.fd",
-        "/usr/share/OVMF/OVMF_CODE.fd",
+    """Find a same-directory, same-flavor OVMF CODE and VARS template."""
+    override = os.environ.get("DUNIT_OVMF_DIR")
+    if override == "":
+        raise RuntimeError("DUNIT_OVMF_DIR must name a directory containing an OVMF pair")
+    directories = (Path(override).expanduser().resolve(),) if override is not None else OVMF_DIRECTORIES
+    for directory in directories:
+        for code_name, vars_name in OVMF_PAIRS:
+            code, vars_template = directory / code_name, directory / vars_name
+            if code.is_file() and vars_template.is_file():
+                return code, vars_template
+    if override is not None:
+        raise RuntimeError(f"No matching OVMF CODE/VARS pair in DUNIT_OVMF_DIR: {directories[0]}")
+    raise RuntimeError("OVMF firmware not found for --uefi (install edk2-ovmf or set DUNIT_OVMF_DIR)")
+
+
+def uefi_drive_arguments(firmware: tuple[Path, Path], workdir: Path) -> list[str]:
+    code, vars_template = firmware
+    vars_copy = workdir.absolute() / "ovmf-vars.fd"
+    # Replace the previous copy rather than following an existing link or
+    # retaining a mode inherited from an earlier run.
+    with tempfile.TemporaryDirectory(dir=workdir, prefix=".ovmf-vars-") as folder:
+        temporary = Path(folder) / "vars.fd"
+        shutil.copyfile(vars_template, temporary)
+        temporary.replace(vars_copy)
+    code_arg, vars_arg = (str(path).replace(",", ",,") for path in (code, vars_copy))
+    return [
+        "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code_arg}",
+        "-drive", f"if=pflash,format=raw,unit=1,file={vars_arg}",
     ]
-    vars_candidates = [
-        "/usr/share/edk2/x64/OVMF_VARS.4m.fd",
-        "/usr/share/edk2-ovmf/x64/OVMF_VARS.4m.fd",
-        "/usr/share/ovmf/x64/OVMF_VARS.4m.fd",
-        "/usr/share/OVMF/OVMF_VARS_4M.fd",
-        "/usr/share/OVMF/OVMF_VARS.fd",
-    ]
-    code = next((Path(p) for p in code_candidates if Path(p).is_file()), None)
-    vars_ = next((Path(p) for p in vars_candidates if Path(p).is_file()), None)
-    if code is None or vars_ is None:
-        raise RuntimeError("OVMF firmware not found for --uefi (install edk2-ovmf)")
-    return code, vars_
 
 
 def nvme_drive_arguments(image: Path, block_size: int = 512, *, boot: bool = False) -> list[str]:
@@ -743,6 +764,7 @@ def run(args: argparse.Namespace) -> RunResult:
     if args.initrd_overlay is None and run_defaults.get("initrd_overlay"):
         args.initrd_overlay = REPO_ROOT / str(run_defaults["initrd_overlay"])
 
+    firmware = resolve_ovmf() if args.uefi else None
     is_disk = False
     if args.build:
         if net_test:
@@ -782,15 +804,9 @@ def run(args: argparse.Namespace) -> RunResult:
         extra_args += ["-smp", str(cpus)]
     # UEFI: prepend an OVMF pflash pair (CODE read-only, a writable VARS copy) so
     # the same image boots through its EFI path instead of SeaBIOS.
-    if args.uefi:
-        code, vars_src = resolve_ovmf()
-        vars_copy = workdir / "ovmf-vars.fd"
-        shutil.copyfile(vars_src, vars_copy)
-        extra_args += [
-            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
-            "-drive", f"if=pflash,format=raw,unit=1,file={vars_copy}",
-        ]
-        print(f"[qemu_test] UEFI firmware: {code}", file=sys.stderr)
+    if firmware is not None:
+        extra_args += uefi_drive_arguments(firmware, workdir)
+        print(f"[qemu_test] UEFI firmware: {firmware[0]}", file=sys.stderr)
     # A blank scratch disk lets the in-kernel installer self-test provision a
     # pristine target. On an ISO boot the CD is ATAPI (the AHCI driver skips it),
     # so an AHCI scratch is the only SATA disk and enumerates as sda; a virtio
@@ -1247,7 +1263,7 @@ def main() -> int:
                              "(legacy virtio-blk-pci -> vd0); default ahci")
     parser.add_argument("--uefi", action="store_true",
                         help="boot under UEFI firmware (OVMF pflash) instead of the default "
-                             "SeaBIOS; the same image's EFI boot path is exercised")
+                             "SeaBIOS; set DUNIT_OVMF_DIR to use a local CODE/VARS pair")
     parser.add_argument("--vga", choices=("std", "virtio-vga", "virtio-gpu"), default="std",
                         help="QEMU display device: std (Bochs VGA), virtio-vga, or std + virtio-gpu-pci")
     parser.add_argument("--json", action="store_true",

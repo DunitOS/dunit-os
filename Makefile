@@ -2,6 +2,7 @@
 
 CC = gcc
 AS = nasm
+LD_LLD ?= ld.lld
 # Prefer the rustup shim so the build works even when a distro-packaged stable
 # cargo shadows it on PATH. The shim honors rust-toolchain.toml (nightly +
 # rust-src), which the -Z build-std flags below require; fall back to plain
@@ -172,7 +173,7 @@ cpu-layout:
 	python3 tools/gen_cpu_local.py --check
 
 $(BUILD_DIR)/kernel.elf: kernel cpu-layout
-	/usr/bin/ld.lld --gc-sections -T $(KERNEL_DIR)/linker.ld -o $@ $(HAL_OBJS) $(BUILD_DIR)/kernel.o
+	$(LD_LLD) --gc-sections -T $(KERNEL_DIR)/linker.ld -o $@ $(HAL_OBJS) $(BUILD_DIR)/kernel.o
 	python3 tools/check_kernel_elf.py $@
 
 list-cargo:

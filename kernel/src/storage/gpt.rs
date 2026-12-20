@@ -4,7 +4,7 @@ const GPT_SIGNATURE: &[u8; 8] = b"EFI PART";
 const GPT_REVISION_1_0: u32 = 0x0001_0000;
 const GPT_HEADER_SIZE: usize = 92;
 const GPT_ENTRY_SIZE: usize = 128;
-const GPT_ENTRY_COUNT: u32 = 128;
+pub const GPT_ENTRY_COUNT: u32 = 128;
 const MAX_BLOCK_SIZE: usize = 4096;
 const MAX_PARTITIONS: usize = 32;
 
@@ -80,12 +80,38 @@ pub struct PartitionSpec<'a> {
     pub name: &'a str,
 }
 
+#[derive(Clone, Copy)]
+enum CopySide {
+    Primary,
+    Backup,
+}
+
+impl CopySide {
+    fn header_lba(self, device: BlockDeviceInfo) -> u64 {
+        match self {
+            Self::Primary => 1,
+            Self::Backup => device.blocks - 1,
+        }
+    }
+
+    fn other(self) -> Self {
+        match self {
+            Self::Primary => Self::Backup,
+            Self::Backup => Self::Primary,
+        }
+    }
+}
+
 pub fn read(device: BlockDeviceInfo) -> Result<Table, GptError> {
+    read_copy(device, CopySide::Primary).map(|(_, table)| table)
+}
+
+fn read_copy(device: BlockDeviceInfo, side: CopySide) -> Result<(Header, Table), GptError> {
     validate_device(device)?;
     let mut block_buf = [0u8; MAX_BLOCK_SIZE];
-    read_exact(device, 1, &mut block_buf)?;
+    read_exact(device, side.header_lba(device), &mut block_buf)?;
 
-    let header = parse_header(&block_buf[..device.block_size], device)?;
+    let header = parse_header(&block_buf[..device.block_size], device, side)?;
     let mut table = Table {
         disk_guid: header.disk_guid,
         first_usable_lba: header.first_usable_lba,
@@ -140,8 +166,70 @@ pub fn read(device: BlockDeviceInfo) -> Result<Table, GptError> {
     if crc.finish() != header.entries_crc32 {
         return Err(GptError::InvalidTableCrc);
     }
-    Ok(table)
+    Ok((header, table))
 }
+
+/// Read back both GPT copies and the protective MBR, without repairing or
+/// selecting a fallback copy. Both copies must describe exactly this install.
+pub fn verify_written_layout(
+    device: BlockDeviceInfo,
+    disk_guid: [u8; 16],
+    partitions: &[PartitionSpec<'_>],
+    entry_count: u32,
+) -> Result<(), GptError> {
+    validate_device(device)?;
+    if entry_count > GPT_ENTRY_COUNT || entry_count == 0 || partitions.len() > entry_count as usize {
+        return Err(GptError::InvalidHeader);
+    }
+    // Limine BIOS stages can occupy the tail of each reserved array, while
+    // the original reservation bounds and entry-array start LBAs stay fixed.
+    let entry_blocks = (GPT_ENTRY_COUNT as usize * GPT_ENTRY_SIZE).div_ceil(device.block_size) as u64;
+    let backup_start = device.blocks - 1 - entry_blocks;
+    let expected_crc = entries_crc32(device.block_size, partitions, entry_count);
+    for side in [CopySide::Primary, CopySide::Backup] {
+        let (header, table) = read_copy(device, side)?;
+        let expected_start = match side {
+            CopySide::Primary => 2,
+            CopySide::Backup => backup_start,
+        };
+        if table.disk_guid != disk_guid
+            || table.first_usable_lba != 2 + entry_blocks
+            || table.last_usable_lba != backup_start - 1
+            || header.entries_lba != expected_start
+            || header.entry_count != entry_count
+            || header.entry_size != GPT_ENTRY_SIZE
+            || header.entries_crc32 != expected_crc
+        {
+            return Err(GptError::InvalidHeader);
+        }
+        if table.partition_count != partitions.len()
+            || !table.partitions.iter().flatten().zip(partitions).enumerate().all(
+                |(index, (actual, expected))| {
+                    actual.index as usize == index + 1
+                        && actual.type_guid == expected.type_guid
+                        && actual.unique_guid == expected.unique_guid
+                        && actual.first_lba == expected.first_lba
+                        && actual.last_lba == expected.last_lba
+                        && actual.attributes == expected.attributes
+                },
+            )
+        {
+            return Err(GptError::InvalidPartition);
+        }
+    }
+    let mut mbr = [0u8; MAX_BLOCK_SIZE];
+    read_exact(device, 0, &mut mbr)?;
+    if mbr[510..512] != [0x55, 0xaa]
+        || mbr[446 + 4] != 0xee
+        || le_u32(&mbr, 446 + 8) != 1
+        || le_u32(&mbr, 446 + 12) != (device.blocks - 1).min(u32::MAX as u64) as u32
+        || mbr[462..510].iter().any(|&byte| byte != 0)
+    {
+        return Err(GptError::InvalidHeader);
+    }
+    Ok(())
+}
+
 
 /// Writes a complete protective MBR, primary GPT and backup GPT. Callers must
 /// perform their own explicit user confirmation before invoking this function.
@@ -172,7 +260,7 @@ pub fn write(
     }
     validate_specs(partitions, first_usable, last_usable)?;
 
-    let entries_crc = entries_crc32(device.block_size, partitions);
+    let entries_crc = entries_crc32(device.block_size, partitions, GPT_ENTRY_COUNT);
     write_protective_mbr(device)?;
     write_entries(device, 2, partitions)?;
     write_entries(device, backup_entries_lba, partitions)?;
@@ -209,15 +297,15 @@ struct Header {
     entries_crc32: u32,
 }
 
-fn parse_header(data: &[u8], device: BlockDeviceInfo) -> Result<Header, GptError> {
+fn parse_header(data: &[u8], device: BlockDeviceInfo, side: CopySide) -> Result<Header, GptError> {
     if &data[..8] != GPT_SIGNATURE {
         return Err(GptError::InvalidSignature);
     }
     let header_size = le_u32(data, 12) as usize;
     if le_u32(data, 8) != GPT_REVISION_1_0
         || !(GPT_HEADER_SIZE..=device.block_size).contains(&header_size)
-        || le_u64(data, 24) != 1
-        || le_u64(data, 32) != device.blocks - 1
+        || le_u64(data, 24) != side.header_lba(device)
+        || le_u64(data, 32) != side.other().header_lba(device)
     {
         return Err(GptError::InvalidHeader);
     }
@@ -254,7 +342,11 @@ fn parse_header(data: &[u8], device: BlockDeviceInfo) -> Result<Header, GptError
     let entries_end = entries_lba
         .checked_add(table_blocks)
         .ok_or(GptError::InvalidHeader)?;
-    if entries_lba < 2 || entries_end > first_usable_lba {
+    let valid_entry_range = match side {
+        CopySide::Primary => entries_lba >= 2 && entries_end <= first_usable_lba,
+        CopySide::Backup => entries_lba > last_usable_lba && entries_end <= side.header_lba(device),
+    };
+    if !valid_entry_range {
         return Err(GptError::InvalidHeader);
     }
 
@@ -347,19 +439,21 @@ fn write_protective_mbr(device: BlockDeviceInfo) -> Result<(), GptError> {
     write_exact(device, 0, &data)
 }
 
-fn entries_crc32(block_size: usize, partitions: &[PartitionSpec<'_>]) -> u32 {
+fn entries_crc32(block_size: usize, partitions: &[PartitionSpec<'_>], entry_count: u32) -> u32 {
     let mut crc = Crc32::new();
     let mut data = [0u8; MAX_BLOCK_SIZE];
     let entries_per_block = block_size / GPT_ENTRY_SIZE;
-    for block_index in 0..(GPT_ENTRY_COUNT as usize / entries_per_block) {
+    let count = entry_count as usize;
+    for block_index in 0..count.div_ceil(entries_per_block) {
+        let start = block_index * entries_per_block;
+        let entries_here = (count - start).min(entries_per_block);
         data[..block_size].fill(0);
-        for slot in 0..entries_per_block {
-            let index = block_index * entries_per_block + slot;
-            if let Some(spec) = partitions.get(index) {
+        for slot in 0..entries_here {
+            if let Some(spec) = partitions.get(start + slot) {
                 encode_partition(&mut data[slot * GPT_ENTRY_SIZE..][..GPT_ENTRY_SIZE], spec);
             }
         }
-        crc.update(&data[..block_size]);
+        crc.update(&data[..entries_here * GPT_ENTRY_SIZE]);
     }
     crc.finish()
 }
