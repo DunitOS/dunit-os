@@ -21,7 +21,10 @@ const VRING_DESC_F_NEXT: u16 = 1;
 const VRING_DESC_F_WRITE: u16 = 2;
 const VIRTIO_BLK_T_IN: u32 = 0;
 const VIRTIO_BLK_T_OUT: u32 = 1;
+const VIRTIO_BLK_T_FLUSH: u32 = 4;
 const VIRTIO_BLK_F_RO: u32 = 1 << 5;
+const VIRTIO_BLK_F_FLUSH: u32 = 1 << 9;
+const VIRTIO_BLK_F_CONFIG_WCE: u32 = 1 << 11;
 
 const REG_DEVICE_FEATURES: u16 = 0;
 const REG_GUEST_FEATURES: u16 = 4;
@@ -31,6 +34,7 @@ const REG_QUEUE_SELECT: u16 = 14;
 const REG_QUEUE_NOTIFY: u16 = 16;
 const REG_DEVICE_STATUS: u16 = 18;
 const REG_CONFIG: u16 = 20;
+const REG_CONFIG_WRITEBACK: u16 = REG_CONFIG + 32;
 
 const STATUS_ACKNOWLEDGE: u8 = 1;
 const STATUS_DRIVER: u8 = 2;
@@ -48,10 +52,27 @@ struct VirtioBlkReq {
     sector: u64,
 }
 
+enum Request<'a> {
+    Read(&'a mut [u8]),
+    Write(&'a [u8]),
+    Flush,
+}
+
+impl Request<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Read(buf) => buf.len(),
+            Self::Write(buf) => buf.len(),
+            Self::Flush => 0,
+        }
+    }
+}
+
 struct VirtioBlkDevice {
     io_base: u16,
     capacity_sectors: u64,
     readonly: bool,
+    flush: bool,
     dma: Option<VirtioBlkDma>,
     avail_idx: u16,
     used_idx: u16,
@@ -93,8 +114,13 @@ pub fn init() {
         Some(vd0) => {
             let capacity = vd0.capacity_sectors;
             let readonly = vd0.readonly;
+            let barrier = if vd0.flush {
+                block::WriteBarrier::Explicit(vd0_flush)
+            } else {
+                block::WriteBarrier::Unknown
+            };
             *VD0.lock() = Some(vd0);
-            block::register_device(
+            block::register_device_with_write_barrier(
                 BlockDeviceInfo {
                     name: VD0_NAME,
                     driver: "virtio-blk",
@@ -104,6 +130,7 @@ pub fn init() {
                 },
                 vd0_read,
                 vd0_write,
+                barrier,
             );
             crate::serial_write("[VIRTIO-BLK] registered vd0 sectors=");
             write_dec(capacity);
@@ -126,6 +153,28 @@ fn find_legacy_virtio_blk() -> Option<pci::PciDevice> {
     found
 }
 
+/// With legacy feature negotiation, accepting FLUSH *without* CONFIG_WCE
+/// can enable writeback at DRIVER_OK. Preserve write-through for callers
+/// (e.g. DunitFS v2) that rely on the current per-write behavior and never
+/// call write_barrier. See VirtIO 1.2, §5.2.5.3 (legacy initialization).
+fn negotiate_features(io_base: u16) -> (bool, bool) {
+    let offered = inl(io_base + REG_DEVICE_FEATURES);
+    let legacy = offered & VIRTIO_BLK_F_RO;
+    let flush_features = VIRTIO_BLK_F_FLUSH | VIRTIO_BLK_F_CONFIG_WCE;
+    let readonly = legacy != 0;
+    if !readonly && offered & flush_features == flush_features {
+        outl(io_base + REG_GUEST_FEATURES, legacy | flush_features);
+        // The legacy protocol permits this before DRIVER_OK. No disk request
+        // has been submitted, so there are no pending writes to flush here.
+        outb(io_base + REG_CONFIG_WRITEBACK, 0);
+        if inb(io_base + REG_CONFIG_WRITEBACK) == 0 {
+            return (false, true);
+        }
+    }
+    outl(io_base + REG_GUEST_FEATURES, legacy);
+    (readonly, false)
+}
+
 fn init_device(dev: pci::PciDevice) -> Option<VirtioBlkDevice> {
     let io_base = match pci::read_bar_decoded(dev, 0) {
         PciBar::Io(port) => port as u16,
@@ -140,9 +189,7 @@ fn init_device(dev: pci::PciDevice) -> Option<VirtioBlkDevice> {
         STATUS_ACKNOWLEDGE | STATUS_DRIVER,
     );
 
-    let features = inl(io_base + REG_DEVICE_FEATURES) & VIRTIO_BLK_F_RO;
-    let readonly = features & VIRTIO_BLK_F_RO != 0;
-    outl(io_base + REG_GUEST_FEATURES, features);
+    let (readonly, flush) = negotiate_features(io_base);
 
     outw(io_base + REG_QUEUE_SELECT, 0);
     // Tear down any queue the firmware left programmed before sizing our own.
@@ -216,6 +263,7 @@ fn init_device(dev: pci::PciDevice) -> Option<VirtioBlkDevice> {
         io_base,
         capacity_sectors: capacity,
         readonly,
+        flush,
         dma: Some(VirtioBlkDma {
             queue_phys,
             queue_virt,
@@ -232,24 +280,24 @@ fn init_device(dev: pci::PciDevice) -> Option<VirtioBlkDevice> {
 }
 
 fn vd0_read(lba: u64, buf: &mut [u8]) -> Result<usize, BlockError> {
-    unsafe { transfer_range(lba, buf.as_mut_ptr(), buf.len(), false) }
+    transfer_range(lba, Request::Read(buf))
 }
 
 fn vd0_write(lba: u64, buf: &[u8]) -> Result<usize, BlockError> {
-    unsafe { transfer_range(lba, buf.as_ptr() as *mut u8, buf.len(), true) }
+    transfer_range(lba, Request::Write(buf))
 }
 
-unsafe fn transfer_range(
-    lba: u64,
-    buffer: *mut u8,
-    length: usize,
-    write: bool,
-) -> Result<usize, BlockError> {
-    if length < SECTOR_SIZE || length % SECTOR_SIZE != 0 {
-        return Err(BlockError::BufferTooSmall);
-    }
-    let total_sectors = (length / SECTOR_SIZE) as u64;
+fn vd0_flush() -> Result<(), BlockError> {
+    with_device(|dev| {
+        if dev.readonly || !dev.flush {
+            return Err(BlockError::Io);
+        }
+        // The same lock and queue serialize the flush with reads and writes.
+        unsafe { submit(dev, 0, Request::Flush) }
+    })
+}
 
+fn with_device<T>(op: impl FnOnce(&mut VirtioBlkDevice) -> Result<T, BlockError>) -> Result<T, BlockError> {
     #[cfg(all(feature = "boot-smoke-tests", target_os = "none"))]
     let mut guard = crate::ipc::profile::lock(&VD0, crate::ipc::profile::Kind::VirtioTransfer);
     #[cfg(not(all(feature = "boot-smoke-tests", target_os = "none")))]
@@ -258,38 +306,53 @@ unsafe fn transfer_range(
     if dev.failed {
         return Err(BlockError::Io);
     }
-    if write && dev.readonly {
-        return Err(BlockError::Io);
-    }
-    let end = lba.checked_add(total_sectors).ok_or(BlockError::OutOfRange)?;
-    if end > dev.capacity_sectors {
-        return Err(BlockError::OutOfRange);
-    }
-
-    let max_chunk_bytes = dev.dma.as_ref().ok_or(BlockError::Io)?.data_page_count * PAGE_SIZE;
-    let mut done = 0usize;
-    while done < length {
-        let chunk = (length - done).min(max_chunk_bytes);
-        let sector = lba + (done / SECTOR_SIZE) as u64;
-        transfer_chunk(dev, sector, buffer.add(done), chunk, write)?;
-        done += chunk;
-    }
-    Ok(length)
+    op(dev)
 }
 
-unsafe fn transfer_chunk(
+fn transfer_range(lba: u64, mut request: Request<'_>) -> Result<usize, BlockError> {
+    let length = request.len();
+    if length < SECTOR_SIZE || length % SECTOR_SIZE != 0 {
+        return Err(BlockError::BufferTooSmall);
+    }
+    let total_sectors = (length / SECTOR_SIZE) as u64;
+    with_device(|dev| {
+        if matches!(&request, Request::Write(_)) && dev.readonly {
+            return Err(BlockError::Io);
+        }
+        let end = lba.checked_add(total_sectors).ok_or(BlockError::OutOfRange)?;
+        if end > dev.capacity_sectors {
+            return Err(BlockError::OutOfRange);
+        }
+
+        let max_chunk_bytes = dev.dma.as_ref().ok_or(BlockError::Io)?.data_page_count * PAGE_SIZE;
+        let mut done = 0usize;
+        while done < length {
+            let chunk = (length - done).min(max_chunk_bytes);
+            let sector = lba + (done / SECTOR_SIZE) as u64;
+            let range = done..done + chunk;
+            let part = match &mut request {
+                Request::Read(buf) => Request::Read(&mut buf[range]),
+                Request::Write(buf) => Request::Write(&buf[range]),
+                Request::Flush => unreachable!("range requests carry data"),
+            };
+            unsafe { submit(dev, sector, part)? };
+            done += chunk;
+        }
+        Ok(length)
+    })
+}
+
+unsafe fn submit(
     dev: &mut VirtioBlkDevice,
     sector: u64,
-    buffer: *mut u8,
-    chunk: usize,
-    write: bool,
+    request: Request<'_>,
 ) -> Result<(), BlockError> {
     let dma = dev.dma.as_ref().ok_or(BlockError::Io)?;
     let header_ptr = dma.meta_virt as *mut VirtioBlkReq;
-    (*header_ptr).request_type = if write {
-        VIRTIO_BLK_T_OUT
-    } else {
-        VIRTIO_BLK_T_IN
+    (*header_ptr).request_type = match &request {
+        Request::Read(_) => VIRTIO_BLK_T_IN,
+        Request::Write(_) => VIRTIO_BLK_T_OUT,
+        Request::Flush => VIRTIO_BLK_T_FLUSH,
     };
     (*header_ptr).reserved = 0;
     (*header_ptr).sector = sector;
@@ -299,13 +362,16 @@ unsafe fn transfer_chunk(
     let status_ptr = status_virt as *mut u8;
     core::ptr::write_volatile(status_ptr, 0xFF);
 
+    let chunk = request.len();
     let used_pages = chunk.div_ceil(PAGE_SIZE);
-    if write {
-        copy_to_dma_pages(&dma.data_pages[..used_pages], buffer, chunk);
-    } else {
-        for page in &dma.data_pages[..used_pages] {
-            core::ptr::write_bytes(page.virt as *mut u8, 0, PAGE_SIZE);
+    match &request {
+        Request::Write(buf) => copy_to_dma_pages(&dma.data_pages[..used_pages], buf.as_ptr(), chunk),
+        Request::Read(_) => {
+            for page in &dma.data_pages[..used_pages] {
+                core::ptr::write_bytes(page.virt as *mut u8, 0, PAGE_SIZE);
+            }
         }
+        Request::Flush => {}
     }
 
     write_desc(
@@ -316,10 +382,10 @@ unsafe fn transfer_chunk(
         VRING_DESC_F_NEXT,
         1,
     );
-    let data_flags = if write {
-        VRING_DESC_F_NEXT
-    } else {
+    let data_flags = if matches!(&request, Request::Read(_)) {
         VRING_DESC_F_NEXT | VRING_DESC_F_WRITE
+    } else {
+        VRING_DESC_F_NEXT
     };
     for page_idx in 0..used_pages {
         let page_len = (chunk - page_idx * PAGE_SIZE).min(PAGE_SIZE) as u32;
@@ -393,8 +459,8 @@ unsafe fn transfer_chunk(
             });
         }
     }
-    if !write {
-        copy_from_dma_pages(&dma.data_pages[..used_pages], buffer, chunk);
+    if let Request::Read(buf) = request {
+        copy_from_dma_pages(&dma.data_pages[..used_pages], buf.as_mut_ptr(), chunk);
     }
     Ok(())
 }

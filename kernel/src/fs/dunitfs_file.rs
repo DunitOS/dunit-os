@@ -3,7 +3,6 @@ use super::{
     alloc_run, bit_clear, bit_get, clock, extent_run, fresh_cache_id, io, mark_used, DunitFs, Result, VfsError,
     BLOCK_SIZE, MAX_EXTENTS,
 };
-use core::cmp::Ordering;
 
 impl DunitFs {
     pub(super) fn trim_extents(&mut self, index: usize, keep: u64) {
@@ -134,12 +133,14 @@ impl DunitFs {
 
     pub(super) fn resize_node(&mut self, index: usize, size: u64) -> Result<()> {
         let current = self.nodes[index].as_ref().ok_or(VfsError::NotFound)?.size;
-        match size.cmp(&current) {
-            Ordering::Equal => return Ok(()),
-            Ordering::Less => self.trim_extents(index, size.div_ceil(BLOCK_SIZE as u64)),
-            Ordering::Greater => {
-                self.with_extent_growth(index, size, |fs| fs.zero_extension(index, current, size))?
-            }
+        if size == current {
+            return Ok(());
+        }
+        self.ensure_writable()?;
+        if size < current {
+            self.trim_extents(index, size.div_ceil(BLOCK_SIZE as u64));
+        } else {
+            self.with_extent_growth(index, size, |fs| fs.zero_extension(index, current, size))?;
         }
         self.invalidate_file_cache(index);
         self.set_written_size(index, size);
@@ -152,12 +153,13 @@ impl DunitFs {
         offset: usize,
         input: &[u8],
     ) -> Result<usize> {
-        self.ensure_writable()?;
+        self.check_writable_access()?;
         if input.is_empty() {
             return Ok(0);
         }
         let end = offset.checked_add(input.len()).ok_or(VfsError::IoError)? as u64;
         let current = self.nodes[index].as_ref().ok_or(VfsError::NotFound)?.size;
+        self.ensure_writable()?;
         self.with_extent_growth(index, end, |fs| {
             if offset as u64 > current {
                 fs.zero_extension(index, current, offset as u64)?;

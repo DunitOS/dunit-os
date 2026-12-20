@@ -61,6 +61,31 @@ pub enum BlockError {
     Io,
 }
 
+/// Ordering supported by a registered writable transport. This is not a
+/// guarantee about the controller, backend cache, or physical media.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BlockDurability {
+    Unknown,
+    /// The driver already requests persistence before each write succeeds.
+    OnWrite,
+    /// The driver can request and await an explicit transport barrier.
+    Explicit,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BarrierError {
+    Unsupported,
+    ReadOnly,
+    Device(BlockError),
+}
+
+#[derive(Clone, Copy)]
+pub enum WriteBarrier {
+    Unknown,
+    OnWrite,
+    Explicit(fn() -> Result<(), BlockError>),
+}
+
 #[derive(Clone, Copy)]
 pub struct BlockDeviceInfo {
     pub name: &'static str,
@@ -81,6 +106,7 @@ struct BlockDeviceRegistration {
     info: BlockDeviceInfo,
     read_block: fn(u64, &mut [u8]) -> Result<usize, BlockError>,
     write_block: fn(u64, &[u8]) -> Result<usize, BlockError>,
+    write_barrier: WriteBarrier,
 }
 
 struct BlockTable {
@@ -108,6 +134,7 @@ pub fn init() {
         },
         read_block: ramblk0_read,
         write_block: ramblk0_write,
+        write_barrier: WriteBarrier::Unknown,
     });
 }
 
@@ -116,10 +143,22 @@ pub fn register_device(
     read_block: fn(u64, &mut [u8]) -> Result<usize, BlockError>,
     write_block: fn(u64, &[u8]) -> Result<usize, BlockError>,
 ) {
+    register_device_with_write_barrier(info, read_block, write_block, WriteBarrier::Unknown);
+}
+
+/// Register an ordering capability without changing the existing read/write
+/// callbacks or implicitly issuing barriers for their callers.
+pub fn register_device_with_write_barrier(
+    info: BlockDeviceInfo,
+    read_block: fn(u64, &mut [u8]) -> Result<usize, BlockError>,
+    write_block: fn(u64, &[u8]) -> Result<usize, BlockError>,
+    write_barrier: WriteBarrier,
+) {
     register(BlockDeviceRegistration {
         info,
         read_block,
         write_block,
+        write_barrier,
     });
 }
 
@@ -147,6 +186,31 @@ pub fn write_block(name: &str, lba: u64, buf: &[u8]) -> Result<usize, BlockError
         return Err(BlockError::Io);
     }
     (device.write_block)(lba, buf)
+}
+
+/// Query the capability; a read-only volume has no writable ordering contract.
+pub fn durability(name: &str) -> Result<BlockDurability, BlockError> {
+    let device = find_device(name).ok_or(BlockError::NotFound)?;
+    Ok(match (device.info.readonly, device.write_barrier) {
+        (true, _) | (_, WriteBarrier::Unknown) => BlockDurability::Unknown,
+        (false, WriteBarrier::OnWrite) => BlockDurability::OnWrite,
+        (false, WriteBarrier::Explicit(_)) => BlockDurability::Explicit,
+    })
+}
+
+/// Order preceding *successful* writes on this transport. OnWrite needs no
+/// extra command and does not probe liveness. Unknown is never success.
+/// An explicit callback runs after the registration lock has been released.
+pub fn write_barrier(name: &str) -> Result<(), BarrierError> {
+    let device = find_device(name).ok_or(BarrierError::Device(BlockError::NotFound))?;
+    if device.info.readonly {
+        return Err(BarrierError::ReadOnly);
+    }
+    match device.write_barrier {
+        WriteBarrier::Unknown => Err(BarrierError::Unsupported),
+        WriteBarrier::OnWrite => Ok(()),
+        WriteBarrier::Explicit(flush) => flush().map_err(BarrierError::Device),
+    }
 }
 
 fn register(device: BlockDeviceRegistration) {

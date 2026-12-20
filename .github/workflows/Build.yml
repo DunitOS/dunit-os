@@ -99,6 +99,7 @@ jobs:
           rustc --edition=2021 --test tools/test_file_caps_host.rs --extern dunit_file_cap_abi=/tmp/libdunit_file_cap_abi.rlib -o /tmp/dunit-file-caps-test
           /tmp/dunit-file-caps-test
           python3 tools/test_user_memory.py
+          python3 tools/test_dunitfs_recovery_host.py
 
       - name: Bare-metal host checks
         run: |

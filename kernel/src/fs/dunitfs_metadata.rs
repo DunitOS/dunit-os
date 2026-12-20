@@ -3,10 +3,11 @@
 use super::{
     bit_get, crc32, extents_overlap, io, is_mounted, mark_used, read_partition_block,
     validate_geometry, validate_partition, write_partition_block, BlockDeviceInfo, DunitFs,
-    DunitFsError, Geometry, Node, Version, BACKUP_SB, BLOCK_SIZE, MAX_EXTENTS, NODE_CRC_OFFSET,
+    DunitFsError, FrozenPublication, Geometry, Node, Version, BACKUP_SB, BLOCK_SIZE, MAX_EXTENTS, NODE_CRC_OFFSET,
     NODE_SIZE, PRIMARY_SB,
     wire::{decode_node, encode_node, get_u32, SuperBlock},
 };
+use crate::drivers::block::{self, BlockDurability};
 use crate::fs::vfs::{Result as VfsResult, VfsError};
 use alloc::vec::Vec;
 
@@ -129,8 +130,15 @@ fn read_superblocks(
         return Err(DunitFsError::CorruptMetadata);
     }
     if let [Some(a), Some(b)] = headers {
-        if a.geom.version == Version::V3 && a.generation == b.generation && !a.same_publication(b) {
-            return Err(DunitFsError::CorruptMetadata);
+        if a.geom.version == Version::V3 && !a.same_publication(b) {
+            let (older, newer) = if a.generation < b.generation { (a, b) } else { (b, a) };
+            // Only the two checkpoints of one interrupted publication may
+            // advertise different slots. Ambiguous histories stay rejected.
+            if older.active_slot == newer.active_slot
+                || older.generation.checked_add(1) != Some(newer.generation)
+            {
+                return Err(DunitFsError::CorruptMetadata);
+            }
         }
     }
     Ok(headers)
@@ -289,6 +297,10 @@ impl DunitFs {
         let (lba, newest) = candidates.next().ok_or(DunitFsError::InvalidSuperblock)?;
         let (_, alternate) = candidates.next().ok_or(DunitFsError::CorruptMetadata)?;
         let geom = newest.geom;
+        match block::durability(device.name).map_err(|_| DunitFsError::Io)? {
+            BlockDurability::Unknown => return Err(DunitFsError::UnsupportedOrdering),
+            BlockDurability::OnWrite | BlockDurability::Explicit => {}
+        }
         let mut slot = Vec::new();
         reserve_slot(&mut slot, &geom)?;
         let mut nodes = reserve_nodes(&geom)?;
@@ -309,7 +321,21 @@ impl DunitFs {
             }
         }
         let published = publication_lba(headers, lba, newest);
-        Ok(Self::from_metadata(device, start, newest, published, slot, nodes, false))
+        let mut fs = Self::from_metadata(device, start, newest, published, slot, nodes, false);
+        if !newest.same_publication(alternate) {
+            let mut raw = [0; BLOCK_SIZE];
+            read_partition_block(device, start, geom.total_blocks, lba, &mut raw)?;
+            if !SuperBlock::decode(&raw, geom.total_blocks)
+                .is_some_and(|sb| sb.same_publication(newest))
+            {
+                return Err(DunitFsError::CorruptMetadata);
+            }
+            // Fresh reload has validated both checkpoints, and the newest
+            // already exists on media. Mirror those exact bytes before any
+            // future writer can reuse its predecessor's advertised slot.
+            fs.publication = Some(FrozenPublication::mirror(newest, lba, raw));
+        }
+        Ok(fs)
     }
 
     fn from_metadata(
@@ -334,6 +360,7 @@ impl DunitFs {
             next_handle: 1,
             dirty: false,
             read_only,
+            publication: None,
             publication_failed: false,
             readahead: io::ReadAheadCache::new(),
         }
@@ -341,20 +368,63 @@ impl DunitFs {
 
     /// Write the inactive slot before publishing its CRC and generation.
     pub(super) fn commit(&mut self) -> VfsResult<()> {
+        if self.geom.version == Version::V3 {
+            return self.commit_v3();
+        }
         if !self.dirty {
             return Ok(());
         }
         if self.read_only {
             return Err(VfsError::PermissionDenied);
         }
-        let result = self.publish_metadata();
-        if self.geom.version == Version::V3 {
-            self.publication_failed = result.is_err();
-        }
-        result
+        self.publish_metadata_v2()
     }
 
-    fn publish_metadata(&mut self) -> VfsResult<()> {
+    fn commit_v3(&mut self) -> VfsResult<()> {
+        if self.publication.is_none() {
+            if !self.dirty {
+                return Ok(());
+            }
+            if self.read_only {
+                return Err(VfsError::PermissionDenied);
+            }
+            let generation = self.generation.checked_add(1).ok_or(VfsError::IoError)?;
+            self.refresh_node_table();
+            let header = SuperBlock {
+                generation,
+                active_slot: 1 - self.active_slot,
+                slot_crc: crc32(&self.slot_image),
+                geom: self.geom,
+            };
+            self.publication = Some(FrozenPublication::new(header, self.published_superblock));
+        }
+
+        let pending = self.publication.as_mut().expect("prepared v3 publication");
+        let device = self.device;
+        let start = self.partition_start;
+        let geom = self.geom;
+        let image = &self.slot_image;
+        let result = pending.advance(
+            |inactive| {
+                write_slot(device, start, &geom, inactive, image).map_err(|_| VfsError::IoError)
+            },
+            |lba, raw| {
+                write_partition_block(device, start, geom.total_blocks, lba, raw)
+                    .map_err(|_| VfsError::IoError)
+            },
+            || block::write_barrier(device.name).map_err(|_| VfsError::IoError),
+        );
+        self.publication_failed = result.is_err();
+        result?;
+        self.generation = pending.generation;
+        self.active_slot = pending.active_slot;
+        self.published_superblock = BACKUP_SB;
+        self.publication = None;
+        self.dirty = false;
+        Ok(())
+    }
+
+    fn publish_metadata_v2(&mut self) -> VfsResult<()> {
         let new_generation = self.generation.checked_add(1).ok_or(VfsError::IoError)?;
         self.refresh_node_table();
         let inactive = 1 - self.active_slot;
@@ -680,7 +750,10 @@ fn check_generations(
     reserve_slot(slot, &geom)?;
     let mut nodes = reserve_nodes(&geom)?;
     let v3 = geom.version == Version::V3;
-    let mut rejected = v3 && !(result.primary_ok && result.backup_ok);
+    let mut incomplete = v3 && match headers {
+        [Some(a), Some(b)] => !a.same_publication(b),
+        _ => true,
+    };
     let mut check_mirror = None;
     for (_, sb) in newest_first(headers) {
         if check_mirror.is_some_and(|prev| sb.same_publication(prev)) {
@@ -688,13 +761,13 @@ fn check_generations(
         }
         check_mirror = Some(sb);
         if !read_verified_slot(device, start, sb, slot) {
-            rejected = true;
+            incomplete = true;
             continue;
         }
         let mut report = scan_nodes(slot, &geom, &mut nodes)?;
         report.bitmap_errors = bitmap_errors(&slot[..geom.bitmap_len()], &nodes, &geom)?;
         let clean = report.is_clean() && (!v3 || report.bitmap_errors == 0);
-        rejected |= !clean;
+        incomplete |= !clean;
         if !result.slot_crc_ok || (clean && result.verdict != FsckVerdict::Clean) {
             report.primary_ok = result.primary_ok;
             report.backup_ok = result.backup_ok;
@@ -707,7 +780,7 @@ fn check_generations(
             break;
         }
     }
-    if v3 && rejected && result.verdict == FsckVerdict::Clean {
+    if v3 && incomplete && result.verdict == FsckVerdict::Clean {
         result.verdict = FsckVerdict::Degraded;
     }
     Ok(result)

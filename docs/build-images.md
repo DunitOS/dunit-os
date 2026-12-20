@@ -143,6 +143,33 @@ contents and configuration after two resets. A clean result tests
 persistence across guest resets, not sudden power loss on physical media.
 Use `--accel tcg` without `--matrix` for one software-emulated BIOS/AHCI lane.
 
+Opt-in v3 Data mounts writable only if its block transport supports ordered
+write completion or an explicit barrier. If the driver cannot declare support,
+boot uses the archive recovery path (`data-ordering`) instead of writing to
+that Data partition. This does not change the default v2 image or its mount
+policy. The transport acknowledgment is not a guarantee against physical
+media failure.
+
+V3 publishes the inactive metadata slot before the first header, then mirrors
+the confirmed header. If publication fails, later mutations cannot replace its
+staged bytes. An authorized `fsync` can resume the same generation. A fresh
+mount and `fsck` do not write: a valid split can be completed during an
+authorized sync or before another authorized mutation. If no suitable handle
+is available after a live error, use a controlled restart or recovery rather
+than retrying unrelated writes. An invalid publication is not repaired
+automatically. This orders metadata; it does not roll back in-place file writes.
+
+The recovery fixture uses a one-shot emulated write error on private regular
+images and reopens the same image without the fault. It checks the complete
+old or new directory manifest, the expected `fsck` verdict, and absence of
+writes in read-only phases:
+
+```bash
+python3 tools/test_dunitfs_recovery.py --accel kvm
+```
+
+This is not a physical power-cut test.
+
 ## Verify
 
 Build and boot either release through the standard harness:

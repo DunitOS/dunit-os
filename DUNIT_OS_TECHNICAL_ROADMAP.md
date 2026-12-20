@@ -258,7 +258,14 @@ kernel rebuild. Brightness UI eventually uses display/power service control.
   explicit node-limit errors, rename/unlink and reuse, and clean read-back
   after two resets per lane. This does not cover physical power loss.
   [Scale acceptance](tools/test_dunitfs_scale.py)
-- [ ] Complete interruption/recovery coverage. Initrd-backed MemFS and writable
+- [x] Qualify v3 metadata recovery after reported write errors. Host checkpoints
+  cover interruptions at all six publication phases. BIOS/AHCI and
+  UEFI/VirtIO test one error each at the inactive slot, first header, and
+  mirror. The first two preserve the old tree; the last exposes the new tree
+  and an explicit sync repairs its mirror without advancing the generation.
+  [Recovery fixture](tools/test_dunitfs_recovery.py)
+- [ ] Complete interruption/recovery coverage, including physical power loss
+  and broader storage configurations. Initrd-backed MemFS and writable
   /persist do not close installed-root acceptance.
 
 Target hierarchy: `/system/{bin,lib,share,services}`, `/apps/<id>`,

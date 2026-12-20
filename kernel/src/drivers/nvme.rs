@@ -125,7 +125,7 @@ pub fn init() {
     let namespace = device.namespace;
     let pci = device.registers.device;
     drop(controller);
-    block::register_device(
+    block::register_device_with_write_barrier(
         BlockDeviceInfo {
             name: NAME,
             driver: "nvme",
@@ -135,6 +135,8 @@ pub fn init() {
         },
         read_blocks,
         write_blocks,
+        // Every submitted write carries FUA; no second command is needed.
+        if namespace.readonly { block::WriteBarrier::Unknown } else { block::WriteBarrier::OnWrite },
     );
     crate::serial::write_record(|w| {
         let _ = write!(
@@ -639,8 +641,8 @@ impl Controller {
                     unsafe {
                         copy_nonoverlapping(data[offset..].as_ptr(), dma.virt as *mut u8, bytes)
                     };
-                    // The block API has no flush call. FUA preserves the
-                    // existing GPT/DunitFS write ordering.
+                    // This path acknowledges each write with FUA, including
+                    // callers that never request an explicit block barrier.
                     (IO_WRITE, IO_FORCE_UNIT_ACCESS)
                 }
             };

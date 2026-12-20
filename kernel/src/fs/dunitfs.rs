@@ -19,6 +19,9 @@ mod io;
 mod metadata;
 pub(crate) use metadata::PreparedFormat;
 pub use metadata::{format, fsck, locate_dunit_partition, FsckVerdict};
+#[path = "dunitfs_publication.rs"]
+mod publication;
+use publication::FrozenPublication;
 #[path = "dunitfs_wire.rs"]
 mod wire;
 use wire::{canonical_path, Geometry, Version};
@@ -80,6 +83,7 @@ pub enum DunitFsError {
     InvalidSuperblock,
     CorruptMetadata,
     InvalidAllocationBitmap,
+    UnsupportedOrdering,
     AlreadyMounted,
     OutOfMemory,
     Io,
@@ -94,6 +98,7 @@ impl DunitFsError {
             Self::InvalidSuperblock => "invalid DunitFS superblock",
             Self::CorruptMetadata => "corrupt DunitFS metadata",
             Self::InvalidAllocationBitmap => "inconsistent DunitFS allocation bitmap",
+            Self::UnsupportedOrdering => "device does not confirm DunitFS write ordering",
             Self::AlreadyMounted => "DunitFS is already mounted",
             Self::OutOfMemory => "insufficient memory for DunitFS metadata",
             Self::Io => "block I/O error",
@@ -145,8 +150,9 @@ pub struct DunitFs {
     /// Деградированный монтаж (fsck/recovery, M5 item 5): слот физически цел, но
     /// часть узлов отброшена как битые. Любая мутация запрещена — ФС read-only.
     read_only: bool,
-    /// A failed v3 publication can still leave an older header pointing to
-    /// blocks this live image released. Do not write again until commit retries.
+    /// The v3 slot image and publication bytes are immutable while this exists.
+    publication: Option<FrozenPublication>,
+    /// An error requires an explicit fsync before another mutator may proceed.
     publication_failed: bool,
     readahead: io::ReadAheadCache,
 }
@@ -219,6 +225,7 @@ pub(crate) fn activate_installed(
             DunitFsError::OutOfMemory => "data-metadata-memory",
             DunitFsError::CorruptMetadata => "data-degraded",
             DunitFsError::InvalidAllocationBitmap => "data-allocation",
+            DunitFsError::UnsupportedOrdering => "data-ordering",
             _ => "data-filesystem",
         })?;
     let mut vfs = crate::fs::vfs::get_vfs().ok_or("vfs-unavailable")?;
@@ -336,12 +343,23 @@ impl DunitFs {
 
     /// Запрещает любую мутацию на деградированном (read-only) монтаже. Так
     /// отброшенные при деградации узлы не вытесняются с диска случайной записью.
-    fn ensure_writable(&self) -> Result<()> {
+    fn check_writable_access(&self) -> Result<()> {
         if self.read_only {
             return Err(VfsError::PermissionDenied);
         }
         if self.publication_failed || self.generation == u64::MAX {
             return Err(VfsError::IoError);
+        }
+        Ok(())
+    }
+
+    fn ensure_writable(&mut self) -> Result<()> {
+        self.check_writable_access()?;
+        if self.publication.is_some() {
+            // A freshly reloaded valid split must mirror its newest header
+            // before a caller's mutator can overwrite the advertised old slot
+            // or reuse blocks. Loading and opening the filesystem do no repair.
+            self.commit()?;
         }
         Ok(())
     }
@@ -452,7 +470,7 @@ impl DunitFs {
     }
 
     fn create_node(&mut self, path: &str, file_type: FileType) -> Result<usize> {
-        self.ensure_writable()?;
+        self.check_writable_access()?;
         let clean = Self::clean(path);
         if !self.valid_node_path(clean) || !self.parent_exists(clean) {
             return Err(VfsError::InvalidPath);
@@ -462,6 +480,7 @@ impl DunitFs {
         }
         let index = self.free_node_index().ok_or_else(|| self.exhausted())?;
         let path = owned_path(clean)?;
+        self.ensure_writable()?;
         let now = clock::monotonic_ns();
         let mode = if file_type == FileType::Directory { DEFAULT_DIR_MODE } else { DEFAULT_FILE_MODE };
         self.nodes[index] = Some(Node {
@@ -481,7 +500,7 @@ impl DunitFs {
     }
 
     fn rename_node(&mut self, old: &str, new: &str) -> Result<()> {
-        self.ensure_writable()?;
+        self.check_writable_access()?;
         let old_clean = Self::clean(old);
         let new_clean = Self::clean(new);
         let index = self.node_index(old_clean).ok_or(VfsError::NotFound)?;
@@ -497,8 +516,8 @@ impl DunitFs {
         // Preflight every bounded path and allocation before changing any node.
         // Leave the node indices and cache identities in place for open handles.
         let replacement = owned_path(new_clean)?;
+        let mut rewrites = Vec::new();
         if self.nodes[index].as_ref().unwrap().file_type == FileType::Directory {
-            let mut rewrites = Vec::new();
             for (child_index, entry) in self.nodes.iter().enumerate() {
                 let Some(suffix) = entry.as_ref().and_then(|node| descendant(old_clean, &node.path))
                 else { continue };
@@ -506,9 +525,10 @@ impl DunitFs {
                 rewrites.try_reserve(1).map_err(|_| VfsError::OutOfMemory)?;
                 rewrites.push((child_index, replacement));
             }
-            for (child_index, replacement) in rewrites {
-                self.nodes[child_index].as_mut().unwrap().path = replacement;
-            }
+        }
+        self.ensure_writable()?;
+        for (child_index, replacement) in rewrites {
+            self.nodes[child_index].as_mut().unwrap().path = replacement;
         }
         let node = self.nodes[index].as_mut().unwrap();
         node.path = replacement;
@@ -528,7 +548,7 @@ impl FileSystem for DunitFs {
 
     fn cap_open(&mut self, path: &str, flags: OpenFlags) -> Result<FileHandle> {
         if flags.can_write() || flags.create() || flags.trunc() {
-            self.ensure_writable()?;
+            self.check_writable_access()?;
         }
         let clean = Self::clean(path);
         let node = if clean.is_empty() { usize::MAX } else { self.node_index(clean).ok_or(VfsError::NotFound)? };
@@ -615,7 +635,7 @@ impl FileSystem for DunitFs {
             return Err(VfsError::PermissionDenied);
         }
         if flags.can_write() || flags.create() || flags.trunc() {
-            self.ensure_writable()?;
+            self.check_writable_access()?;
         }
         let clean = Self::clean(path);
         // O_EXCL: exclusive create must fail if the path already exists.
@@ -686,6 +706,11 @@ impl FileSystem for DunitFs {
         let index = self.handle_index(handle).ok_or(VfsError::InvalidDescriptor)?;
         self.handles.remove(index);
         // Фиксируем отложенные метаданные (размер/экстенты), если они менялись.
+        if self.publication.is_some() {
+            // A read/open/close of a recovered volume must not repair it.
+            // Report an outstanding runtime error rather than hiding it.
+            return if self.publication_failed { Err(VfsError::IoError) } else { Ok(()) };
+        }
         self.commit()
     }
 
@@ -729,7 +754,8 @@ impl FileSystem for DunitFs {
     fn fsync(&mut self, handle: FileHandle) -> Result<()> {
         self.handle_index(handle).ok_or(VfsError::InvalidDescriptor)?;
         #[cfg(feature = "boot-smoke-tests")]
-        let runtime_commit = self.dirty && unsafe { crate::hal::syscall_get_escape_active() } != 0;
+        let runtime_commit = (self.dirty || self.publication.is_some())
+            && unsafe { crate::hal::syscall_get_escape_active() } != 0;
         #[cfg(feature = "boot-smoke-tests")]
         if runtime_commit {
             assert!(crate::sync::interrupts_enabled(), "runtime DunitFS commit must allow IRQs");
@@ -747,7 +773,7 @@ impl FileSystem for DunitFs {
     }
 
     fn ftruncate_handle(&mut self, handle: FileHandle, len: u64) -> Result<()> {
-        self.ensure_writable()?;
+        self.check_writable_access()?;
         let hidx = self.handle_index(handle).ok_or(VfsError::InvalidDescriptor)?;
         if !self.handles[hidx].1.flags.can_write() {
             return Err(VfsError::PermissionDenied);
@@ -803,12 +829,13 @@ impl FileSystem for DunitFs {
     }
 
     fn remove(&mut self, path: &str) -> Result<()> {
-        self.ensure_writable()?;
+        self.check_writable_access()?;
         let clean = Self::clean(path);
         let index = self.node_index(clean).ok_or(VfsError::NotFound)?;
         if self.nodes[index].as_ref().unwrap().file_type != FileType::File {
             return Err(VfsError::IsADirectory);
         }
+        self.ensure_writable()?;
         self.trim_extents(index, 0);
         self.nodes[index] = None;
         self.handles.retain(|entry| entry.1.node != index);
@@ -817,7 +844,7 @@ impl FileSystem for DunitFs {
     }
 
     fn remove_dir(&mut self,path:&str)->Result<()> {
-        self.ensure_writable()?;
+        self.check_writable_access()?;
         let clean=Self::clean(path);
         if clean.is_empty(){return Err(VfsError::PermissionDenied);}
         let index=self.node_index(clean).ok_or(VfsError::NotFound)?;
@@ -825,6 +852,7 @@ impl FileSystem for DunitFs {
         if self.nodes.iter().flatten().any(|n| descendant(clean, &n.path).is_some()) {
             return Err(VfsError::DirectoryNotEmpty);
         }
+        self.ensure_writable()?;
         self.nodes[index]=None;
         self.handles.retain(|entry|entry.1.node!=index);
         self.dirty=true;self.commit()
@@ -835,12 +863,13 @@ impl FileSystem for DunitFs {
     }
 
     fn truncate(&mut self, path: &str) -> Result<()> {
-        self.ensure_writable()?;
+        self.check_writable_access()?;
         let clean = Self::clean(path);
         let index = self.node_index(clean).ok_or(VfsError::NotFound)?;
         if self.nodes[index].as_ref().unwrap().file_type != FileType::File {
             return Err(VfsError::IsADirectory);
         }
+        self.ensure_writable()?;
         self.trim_extents(index, 0);
         let node = self.nodes[index].as_mut().unwrap();
         node.size = 0;

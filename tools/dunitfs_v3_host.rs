@@ -1,18 +1,18 @@
 //! Exercise the v3 wire format through the real kernel DunitFS and VFS backend.
 
-use crate::drivers::block::{self, BlockDeviceInfo, BlockError};
+use crate::drivers::block::{self, BlockDeviceInfo, BlockError, WriteBarrier};
 use crate::dunitfs::{self, DunitFs, DunitFsError, FsckVerdict};
 use crate::vfs::{DirEntry, FileSystem, FileType, OpenFlags as F, VfsError as E};
 use std::sync::Mutex;
 
-const SECTOR: usize = 512;
-const PART_START: usize = 13;
-const SECTORS: usize = 8195;
+pub(super) const SECTOR: usize = 512;
+pub(super) const PART_START: usize = 13;
+pub(super) const SECTORS: usize = 8195;
 const V3_NODES: usize = 1024;
 const RECORD: usize = 256;
 const BITMAP: usize = SECTORS.div_ceil(SECTOR * 8);
-const SLOT_SECTORS: usize = BITMAP + V3_NODES * RECORD / SECTOR;
-const DATA: usize = 2 + 2 * SLOT_SECTORS;
+pub(super) const SLOT_SECTORS: usize = BITMAP + V3_NODES * RECORD / SECTOR;
+pub(super) const DATA: usize = 2 + 2 * SLOT_SECTORS;
 const DEVICE: BlockDeviceInfo = BlockDeviceInfo {
     name: "dunitfs-v3-fixture",
     driver: "memory",
@@ -54,7 +54,7 @@ fn write(lba: u64, buf: &[u8]) -> Result<usize, BlockError> {
 }
 
 // Fixture builder independent of the kernel parser and serializer.
-fn crc32(bytes: &[u8]) -> u32 {
+pub(super) fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = u32::MAX;
     for &byte in bytes {
         crc ^= u32::from(byte);
@@ -75,7 +75,7 @@ fn set_allocated(slot: &mut [u8], block: usize) {
     slot[block / 8] |= 1 << (block % 8);
 }
 
-fn empty() -> Vec<u8> {
+pub(super) fn empty() -> Vec<u8> {
     let mut slot = vec![0; SLOT_SECTORS * SECTOR];
     for block in 0..DATA {
         set_allocated(&mut slot, block);
@@ -83,7 +83,7 @@ fn empty() -> Vec<u8> {
     slot
 }
 
-fn node(slot: &mut [u8], index: usize, kind: FileType, path: &str, extents: &[(usize, usize)]) {
+pub(super) fn node(slot: &mut [u8], index: usize, kind: FileType, path: &str, extents: &[(usize, usize)]) {
     for &(start, len) in extents {
         for block in start..start + len {
             set_allocated(slot, block);
@@ -107,7 +107,7 @@ fn node(slot: &mut [u8], index: usize, kind: FileType, path: &str, extents: &[(u
     crc_tail(record);
 }
 
-fn header(version: u32, slot: usize, generation: u64, hash: u32) -> [u8; SECTOR] {
+pub(super) fn header(version: u32, slot: usize, generation: u64, hash: u32) -> [u8; SECTOR] {
     let nodes = if version == 3 { V3_NODES } else { 64 };
     let slot_blocks = BITMAP + nodes * RECORD / SECTOR;
     let mut header = [0; SECTOR];
@@ -141,7 +141,7 @@ fn set_header(disk: &mut Disk, copy: usize, head: [u8; SECTOR]) {
 }
 
 fn init(primary: &[u8], alternate: Option<(u64, &[u8])>) {
-    block::register_device(DEVICE, read, write);
+    block::register_device_with_write_barrier(DEVICE, read, write, WriteBarrier::OnWrite);
     let mut disk = DISK.lock().unwrap();
     disk.bytes = vec![0; DEVICE.blocks as usize * SECTOR];
     disk.writes.clear();
@@ -238,6 +238,16 @@ fn rejects_header_conflicts_and_unvalidated_alternate_without_writing() {
     no_mount(DunitFsError::CorruptMetadata);
     assert!(fsck() == FsckVerdict::Unrecoverable);
 
+    // Two well-formed headers still need to describe a possible v3
+    // checkpoint history: immediate predecessor in the opposing slot.
+    init(&clean, Some((8, &clean)));
+    no_mount(DunitFsError::CorruptMetadata);
+    assert!(fsck() == FsckVerdict::Unrecoverable);
+    init(&clean, None);
+    set_header(&mut DISK.lock().unwrap(), 1, header(3, 0, 9, crc32(&clean)));
+    no_mount(DunitFsError::CorruptMetadata);
+    assert!(fsck() == FsckVerdict::Unrecoverable);
+
     for offset in [8, 36, 44, 48, 60, 64, 72, 80] {
         init(&clean, None);
         let mut primary = header(3, 0, 10, crc32(&clean));
@@ -323,12 +333,9 @@ fn failed_publication_fences_freed_blocks_through_repeated_write_faults() {
             assert_eq!(disk.writes.len(), writes_after_fault);
             assert!(disk.bytes[offset..offset + SECTOR].iter().all(|&b| b == 0xa6));
         }
-        // Fail the next retry on the *first* metadata-slot batch (which slot
-        // is inactive depends on whether the first header already completed).
-        {
-            let mut disk = DISK.lock().unwrap();
-            disk.short_lba = Some(PART_START + 2 + if short_lba == PART_START + 1 { 0 } else { SLOT_SECTORS });
-        }
+        // Retry the same failed step, not a new generation or a different
+        // slot. In particular a torn mirror does not restart publication.
+        DISK.lock().unwrap().short_lba = Some(short_lba);
         assert_eq!(fs.fsync(next), Err(E::IoError));
         assert_eq!(fs.write(next, b"again"), Err(E::IoError));
         fs.fsync(next).unwrap();

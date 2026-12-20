@@ -676,7 +676,7 @@ fn register_disks() {
             2 => ("sdc", sdc_read, sdc_write),
             _ => ("sdd", sdd_read, sdd_write),
         };
-        block::register_device(
+        block::register_device_with_write_barrier(
             BlockDeviceInfo {
                 name,
                 driver: "ahci",
@@ -686,6 +686,8 @@ fn register_disks() {
             },
             read_fn,
             write_fn,
+            // transfer_write returns success only after FLUSH CACHE EXT.
+            block::WriteBarrier::OnWrite,
         );
     }
 }

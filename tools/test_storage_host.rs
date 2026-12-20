@@ -29,9 +29,9 @@ struct VirtioCompletion {
     status: usize,
 }
 impl VirtioCompletion {
-    unsafe fn publish(&self) {
+    unsafe fn publish(&self, status: u8) {
         core::ptr::write_bytes(self.data as *mut u8, 0x66, self.len);
-        core::ptr::write_volatile(self.status as *mut u8, 0);
+        core::ptr::write_volatile(self.status as *mut u8, status);
         let idx = core::ptr::read_volatile((self.used + 2) as *const u16);
         let slot = self.used + 4 + usize::from(idx % 8) * 8;
         core::ptr::write_volatile(slot as *mut u32, 0);
@@ -54,9 +54,13 @@ struct Hardware {
     ahci: Option<AhciPort>,
     virtio_features: u32,
     virtio_guest_features: u32,
+    virtio_writeback: u8,
+    virtio_writeback_writes: usize,
+    virtio_ignore_writeback_write: bool,
     virtio_capacity: u64,
     virtio_queue_size: u16,
     virtio_completion: Option<VirtioCompletion>,
+    virtio_completion_status: u8,
     virtio_clock_step_ms: u64,
     virtio_clock_ms: u64,
     virtio_completion_at_ms: Option<u64>,
@@ -75,9 +79,13 @@ static HARDWARE: Mutex<Hardware> = Mutex::new(Hardware {
     ahci: None,
     virtio_features: 0,
     virtio_guest_features: 0,
+    virtio_writeback: 0,
+    virtio_writeback_writes: 0,
+    virtio_ignore_writeback_write: false,
     virtio_capacity: 1024,
     virtio_queue_size: 8,
     virtio_completion: None,
+    virtio_completion_status: 0,
     virtio_clock_step_ms: 0,
     virtio_clock_ms: 0,
     virtio_completion_at_ms: None,
@@ -115,7 +123,7 @@ mod clock {
             let mut hw = crate::HARDWARE.lock().unwrap();
             hw.virtio_clock_ms += hw.virtio_clock_step_ms;
             if hw.virtio_completion_at_ms == Some(hw.virtio_clock_ms) {
-                unsafe { hw.virtio_completion.as_ref().unwrap().publish() };
+                unsafe { hw.virtio_completion.as_ref().unwrap().publish(hw.virtio_completion_status) };
             }
             hw.virtio_clock_ms >= self.0
         }
@@ -229,8 +237,9 @@ mod hal {
         }
         core::ptr::write_volatile(register, value);
     }
-    pub unsafe fn hal_inb(_: u16) -> u8 {
-        crate::HARDWARE.lock().unwrap().status
+    pub unsafe fn hal_inb(port: u16) -> u8 {
+        let h = crate::HARDWARE.lock().unwrap();
+        if port == 52 { h.virtio_writeback } else { h.status }
     }
     pub unsafe fn hal_inw(_: u16) -> u16 {
         crate::HARDWARE.lock().unwrap().virtio_queue_size
@@ -253,9 +262,23 @@ mod hal {
             }
         }
     }
-    pub unsafe fn hal_outb(_: u16, value: u8) {
+    pub unsafe fn hal_outb(port: u16, value: u8) {
         let mut h = crate::HARDWARE.lock().unwrap();
-        if value != 0 || !h.stuck_reset {
+        if port == 52 {
+            // Legacy VirtIO cache config (offset 32 from config base 20).
+            assert_ne!(h.virtio_guest_features & (1 << 11), 0);
+            assert_eq!(h.status & 4, 0, "write-back mode must be set before DRIVER_OK");
+            h.virtio_writeback_writes += 1;
+            if !h.virtio_ignore_writeback_write {
+                h.virtio_writeback = value;
+            }
+        } else if value != 0 || !h.stuck_reset {
+            // Legacy QEMU sets the cache from FLUSH/WCE on DRIVER_OK if the
+            // guest did not negotiate CONFIG_WCE. Toggling FLUSH alone would
+            // enable writeback even if the driver did not touch config.
+            if value & 4 != 0 && h.status & 4 == 0 && h.virtio_guest_features & (1 << 11) == 0 {
+                h.virtio_writeback = u8::from(h.virtio_guest_features & (1 << 9) != 0);
+            }
             h.status = value;
         }
     }
@@ -270,7 +293,7 @@ mod hal {
             h.notifications += 1;
             if h.virtio_completion_at_ms.is_none() {
                 if let Some(completion) = &h.virtio_completion {
-                    completion.publish();
+                    completion.publish(h.virtio_completion_status);
                 }
             }
         }
@@ -399,6 +422,22 @@ mod ahci {
         identify[2 * 106..2 * 107].copy_from_slice(&word106.to_le_bytes());
         identify[2 * 117..2 * 119].copy_from_slice(&logical_words.to_le_bytes());
         disk
+    }
+    #[test]
+    fn write_barrier_reuses_ahci_flush_on_write() {
+        let _test = crate::TEST_LOCK.lock().unwrap();
+        crate::reset();
+        let port = modeled_port(Some(0), false);
+        DISKS.lock()[0] = Some(disk(port));
+        AHCI_DISK_COUNT.store(1, Ordering::Relaxed);
+        register_disks();
+        assert_eq!(block::durability("sda"), Ok(block::BlockDurability::OnWrite));
+        assert_eq!(block::write_block("sda", 8, &[0xaa; SECTOR_SIZE]), Ok(SECTOR_SIZE));
+        assert_eq!(crate::HARDWARE.lock().unwrap().ahci.as_ref().unwrap().issued, 2);
+        assert_eq!(block::write_barrier("sda"), Ok(()));
+        assert_eq!(crate::HARDWARE.lock().unwrap().ahci.as_ref().unwrap().issued, 2);
+        AHCI_DISK_COUNT.store(0, Ordering::Relaxed);
+        retire_disk(DISKS.lock()[0].take().unwrap());
     }
     #[test]
     fn identify_accepts_512_byte_lbas_and_rejects_other_logical_sizes() {
@@ -639,10 +678,11 @@ mod virtio {
         {
             let mut h = crate::HARDWARE.lock().unwrap();
             h.config.insert(0x80000010, 1);
-            h.virtio_features = VIRTIO_BLK_F_RO | (1 << 9);
+            h.virtio_features = VIRTIO_BLK_F_RO | VIRTIO_BLK_F_FLUSH | VIRTIO_BLK_F_CONFIG_WCE;
         }
         let dev = init_device(crate::pci_device(0)).unwrap();
         assert!(dev.readonly);
+        assert!(!dev.flush);
         let dma = dev.dma.as_ref().unwrap();
         let meta = dma.meta_virt;
         let data_page = dma.data_pages[0].virt;
@@ -655,6 +695,7 @@ mod virtio {
         });
         *VD0.lock() = Some(dev);
         assert_eq!(vd0_write(0, &[0xaa; 1024]), Err(BlockError::Io));
+        assert_eq!(vd0_flush(), Err(BlockError::Io));
         assert_eq!(before, [meta, data_page].map(page_bytes));
         assert_eq!(crate::HARDWARE.lock().unwrap().notifications, 0);
         let mut data = [0; 1024];
@@ -663,8 +704,96 @@ mod virtio {
         assert!(!VD0.lock().as_ref().unwrap().failed);
         let h = crate::HARDWARE.lock().unwrap();
         assert_eq!(h.virtio_guest_features, VIRTIO_BLK_F_RO);
+        assert_eq!(h.virtio_writeback_writes, 0);
         assert_eq!(h.notifications, 1);
         drop(h);
+        *VD0.lock() = None;
+    }
+
+    #[test]
+    fn missing_cache_control_or_failed_readback_does_not_enable_flush() {
+        let _test = crate::TEST_LOCK.lock().unwrap();
+        for (offered, ignore_mode_write, mode_writes) in [
+            (VIRTIO_BLK_F_FLUSH, false, 0),
+            (VIRTIO_BLK_F_CONFIG_WCE, false, 0),
+            (VIRTIO_BLK_F_FLUSH | VIRTIO_BLK_F_CONFIG_WCE, true, 1),
+        ] {
+            crate::reset();
+            {
+                let mut h = crate::HARDWARE.lock().unwrap();
+                h.virtio_features = offered;
+                h.virtio_writeback = 1;
+                h.virtio_ignore_writeback_write = ignore_mode_write;
+            }
+            let dev = device();
+            assert!(!dev.flush);
+            *VD0.lock() = Some(dev);
+            assert_eq!(vd0_flush(), Err(BlockError::Io));
+            let h = crate::HARDWARE.lock().unwrap();
+            assert_eq!(h.virtio_guest_features, 0);
+            assert_eq!(h.virtio_writeback, 0);
+            assert_eq!(h.virtio_writeback_writes, mode_writes);
+            assert_eq!(h.notifications, 0);
+            drop(h);
+            *VD0.lock() = None;
+        }
+    }
+
+    #[test]
+    fn flush_preserves_write_through_and_submits_only_header_and_status() {
+        let _test = crate::TEST_LOCK.lock().unwrap();
+        crate::reset();
+        let features = VIRTIO_BLK_F_FLUSH | VIRTIO_BLK_F_CONFIG_WCE;
+        {
+            let mut h = crate::HARDWARE.lock().unwrap();
+            h.virtio_features = features;
+            h.virtio_writeback = 1;
+        }
+        let dev = device();
+        assert!(dev.flush);
+        let dma = dev.dma.as_ref().unwrap();
+        let queue = dma.queue_virt;
+        let meta = dma.meta_virt;
+        let meta_phys = dma.meta_phys;
+        let data = dma.data_pages[0].virt;
+        let before = page_bytes(data);
+        {
+            let mut h = crate::HARDWARE.lock().unwrap();
+            assert_eq!(h.virtio_guest_features, features);
+            assert_eq!(h.virtio_writeback, 0);
+            assert_eq!(h.virtio_writeback_writes, 1);
+            h.virtio_completion = Some(crate::VirtioCompletion {
+                used: used_offset(queue, dma.queue_size), data, len: 0, status: meta + 64,
+            });
+        }
+        *VD0.lock() = Some(dev);
+        assert_eq!(vd0_flush(), Ok(()));
+        // Inspect the actual request and descriptor bytes written by the driver.
+        let bytes = page_bytes(meta);
+        assert_eq!(u32::from_le_bytes(bytes[..4].try_into().unwrap()), VIRTIO_BLK_T_FLUSH);
+        assert_eq!(&bytes[4..16], &[0; 12]);
+        let descriptors = page_bytes(queue);
+        let desc = |slot: usize| {
+            let bytes = &descriptors[slot * VRING_DESC_SIZE..(slot + 1) * VRING_DESC_SIZE];
+            (
+                u64::from_le_bytes(bytes[..8].try_into().unwrap()),
+                u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
+                u16::from_le_bytes(bytes[12..14].try_into().unwrap()),
+                u16::from_le_bytes(bytes[14..16].try_into().unwrap()),
+            )
+        };
+        assert_eq!(desc(0), (meta_phys as u64, 16, VRING_DESC_F_NEXT, 1));
+        assert_eq!(desc(1), (meta_phys as u64 + 64, 1, VRING_DESC_F_WRITE, 0));
+        assert_eq!(desc(2), (0, 0, 0, 0));
+        assert_eq!(page_bytes(data), before);
+        for status in [1, 2] {
+            crate::HARDWARE.lock().unwrap().virtio_completion_status = status;
+            assert_eq!(vd0_flush(), Err(BlockError::Io));
+        }
+        assert_eq!(crate::HARDWARE.lock().unwrap().notifications, 3);
+        crate::HARDWARE.lock().unwrap().virtio_completion_status = 0;
+        assert_eq!(vd0_write(1, &[0x55; SECTOR_SIZE]), Ok(SECTOR_SIZE));
+        assert_eq!(crate::HARDWARE.lock().unwrap().notifications, 4, "no implicit flush");
         *VD0.lock() = None;
     }
     fn page_bytes(page: usize) -> Vec<u8> {
@@ -882,6 +1011,46 @@ fn block_callbacks_and_publication_can_reenter_the_registry() {
     assert_eq!(drivers::block::read_block("test", 0, &mut data), Ok(512));
     assert!(data.iter().all(|byte| *byte == 0x55));
     assert_eq!(HARDWARE.lock().unwrap().publications, 2);
+}
+
+#[test]
+fn block_barrier_reports_unknown_and_readonly_and_dispatches_outside_registry_lock() {
+    use drivers::block::{self, BarrierError, BlockDeviceInfo, BlockDurability, BlockError, WriteBarrier};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let _test = TEST_LOCK.lock().unwrap();
+    reset();
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn read(_: u64, buf: &mut [u8]) -> Result<usize, BlockError> { Ok(buf.len()) }
+    fn write(_: u64, buf: &[u8]) -> Result<usize, BlockError> { Ok(buf.len()) }
+    fn flush() -> Result<(), BlockError> {
+        // Would deadlock if dispatch held BLOCK_TABLE across the callback.
+        let mut devices = [None; 8];
+        assert!(block::snapshot(&mut devices) > 0);
+        if CALLS.fetch_add(1, Ordering::Relaxed) == 0 { Ok(()) } else { Err(BlockError::Io) }
+    }
+    let info = BlockDeviceInfo {
+        name: "barrier-test", driver: "fixture", block_size: 512, blocks: 1, readonly: false,
+    };
+    assert_eq!(block::durability("barrier-absent"), Err(BlockError::NotFound));
+    assert_eq!(block::write_barrier("barrier-absent"), Err(BarrierError::Device(BlockError::NotFound)));
+    block::register_device(info, read, write);
+    assert_eq!(block::durability(info.name), Ok(BlockDurability::Unknown));
+    assert_eq!(block::write_barrier(info.name), Err(BarrierError::Unsupported));
+    assert_eq!(block::write_block(info.name, 0, &[0; 512]), Ok(512));
+
+    block::register_device_with_write_barrier(
+        BlockDeviceInfo { readonly: true, ..info }, read, write, WriteBarrier::Explicit(flush),
+    );
+    assert_eq!(block::durability(info.name), Ok(BlockDurability::Unknown));
+    assert_eq!(block::write_barrier(info.name), Err(BarrierError::ReadOnly));
+    block::register_device_with_write_barrier(info, read, write, WriteBarrier::Explicit(flush));
+    assert_eq!(block::durability(info.name), Ok(BlockDurability::Explicit));
+    assert_eq!(block::write_block(info.name, 0, &[0; 512]), Ok(512));
+    assert_eq!(CALLS.load(Ordering::Relaxed), 0);
+    assert_eq!(block::write_barrier(info.name), Ok(()));
+    assert_eq!(block::write_barrier(info.name), Err(BarrierError::Device(BlockError::Io)));
+    assert_eq!(CALLS.load(Ordering::Relaxed), 2);
 }
 
 mod readahead {

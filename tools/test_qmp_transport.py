@@ -1,4 +1,5 @@
 """Exercise QMP stdio framing, partial I/O, errors, EOF and bounded timeouts."""
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -6,7 +7,7 @@ import tempfile
 import time
 import unittest
 
-from qemu_test import Qmp, build_qemu_command
+from qemu_test import Qmp, build_qemu_command, write_error_config
 
 
 PEER = r'''
@@ -143,6 +144,48 @@ class StdioTests(unittest.TestCase):
         stdio = build_qemu_command(*args, qmp_transport='stdio')
         self.assertEqual(default[default.index('-qmp') + 1], 'unix:test.sock,server,nowait')
         self.assertEqual(stdio[stdio.index('-qmp') + 1], 'stdio')
+
+
+class WriteFaultTests(unittest.TestCase):
+    def test_scoped_one_shot_rule_and_out_of_bounds_images(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            image = folder / 'image,with:punctuation.img'
+            image.write_bytes(bytes(1024))
+            config = write_error_config(image, folder, 1)
+            self.assertEqual(config.parent, folder)
+            self.assertEqual(config.read_text(encoding='ascii'),
+                             '[inject-error]\nevent = "write_aio"\niotype = "write"\n'
+                             'sector = "1"\nerrno = "5"\nonce = "on"\n')
+            self.assertNotEqual(config, write_error_config(image, folder, 1))
+            for sector in (-1, 2):
+                with self.assertRaisesRegex(ValueError, 'outside the image'):
+                    write_error_config(image, folder, sector)
+            alias = folder / 'link.img'
+            alias.symlink_to(image)
+            for invalid in (folder, alias):
+                with self.assertRaisesRegex(ValueError, 'requires a regular image'):
+                    write_error_config(invalid, folder, 0)
+
+    def test_exactly_one_filtered_disk_and_default_is_unchanged(self):
+        args = (Path('old,:test.img'), True, 'tcg', '512M', Path('test.sock'), Path('serial.log'), [])
+        for bus, expected_bus in (('ahci', 'ide-hd,bus=ide.0'),
+                                  ('virtio', 'virtio-blk-pci,disable-modern=on,disable-legacy=off')):
+            with self.subTest(bus=bus):
+                default = build_qemu_command(*args, disk_bus=bus)
+                self.assertIn('-drive', default)
+                self.assertNotIn('-blockdev', default)
+                fault = build_qemu_command(*args, disk_bus=bus, write_fault=Path('fault,:test.conf'))
+                self.assertNotIn('-drive', fault)
+                self.assertEqual(fault.count('-blockdev'), 1)
+                self.assertEqual(fault.count('-device'), 1)
+                graph = json.loads(fault[fault.index('-blockdev') + 1])
+                self.assertEqual(graph['node-name'], 'dunit-fault')
+                self.assertEqual(graph['file']['driver'], 'blkdebug')
+                self.assertEqual(graph['file']['config'], 'fault,:test.conf')
+                self.assertEqual(graph['file']['image']['filename'], str(args[0].resolve()))
+                device = fault[fault.index('-device') + 1]
+                self.assertEqual(device, f'{expected_bus},drive=dunit-fault,bootindex=1,werror=report')
 
 
 if __name__ == '__main__':

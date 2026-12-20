@@ -20,6 +20,7 @@ import selectors
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -614,6 +615,32 @@ def nvme_drive_arguments(image: Path, block_size: int = 512, *, boot: bool = Fal
     ]
 
 
+def write_error_config(image: Path, workdir: Path, sector: int) -> Path:
+    """Inject one pre-write EIO at a bounded sector on a named test file."""
+    info = image.lstat()
+    if not stat.S_ISREG(info.st_mode) or image.resolve().is_relative_to("/dev"):
+        raise ValueError("--disk-write-error-sector requires a regular image, not a device or symlink")
+    if not 0 <= sector < info.st_size // 512:
+        raise ValueError("--disk-write-error-sector lies outside the image")
+    with tempfile.NamedTemporaryFile(mode="w", encoding="ascii", prefix="blkdebug-",
+                                     suffix=".conf", dir=workdir, delete=False) as config:
+        config.write('[inject-error]\nevent = "write_aio"\niotype = "write"\n'
+                     f'sector = "{sector}"\nerrno = "5"\nonce = "on"\n')
+        return Path(config.name).resolve()
+
+
+def fault_drive_arguments(image: Path, config: Path, bus: str) -> list[str]:
+    # Pass a structured block graph rather than embedding filenames in the
+    # colon-delimited blkdebug URI or the comma-delimited -drive grammar.
+    graph = json.dumps({
+        "driver": "raw", "node-name": "dunit-fault",
+        "file": {"driver": "blkdebug", "config": str(config),
+                 "image": {"driver": "file", "filename": str(image.resolve())}},
+    }, separators=(",", ":"))
+    device = "ide-hd,bus=ide.0" if bus == "ahci" else "virtio-blk-pci,disable-modern=on,disable-legacy=off"
+    return ["-blockdev", graph, "-device", f"{device},drive=dunit-fault,bootindex=1,werror=report"]
+
+
 def legacy_virtio_drive_arguments(image: Path, drive_id: str, *, boot: bool = False) -> list[str]:
     filename = str(image).replace(",", ",,")
     device = f"virtio-blk-pci,drive={drive_id},disable-modern=on,disable-legacy=off"
@@ -625,7 +652,8 @@ def legacy_virtio_drive_arguments(image: Path, drive_id: str, *, boot: bool = Fa
 def build_qemu_command(image: Path, is_disk: bool, accel: str, mem: str,
                        qmp_sock: Path, serial_log: Path, extra: list[str],
                        display: str = "none", qmp_transport: str = "unix",
-                       vga: str = "std", disk_bus: str = "ahci") -> list[str]:
+                       vga: str = "std", disk_bus: str = "ahci",
+                       write_fault: Path | None = None) -> list[str]:
     cmd = [
         "qemu-system-x86_64",
         "-no-reboot",
@@ -648,7 +676,9 @@ def build_qemu_command(image: Path, is_disk: bool, accel: str, mem: str,
         cmd += ["-device", "qemu-xhci", "-device", "usb-tablet"]
 
     if is_disk:
-        if disk_bus == "nvme":
+        if write_fault is not None:
+            cmd += fault_drive_arguments(image, write_fault, disk_bus)
+        elif disk_bus == "nvme":
             cmd += nvme_drive_arguments(image, boot=True)
         elif disk_bus == "virtio":
             cmd += legacy_virtio_drive_arguments(image, "dunitboot", boot=True)
@@ -725,6 +755,9 @@ def run(args: argparse.Namespace) -> RunResult:
         raise ValueError("--disk-bus virtio requires --disk or --build-disk")
     if run_defaults.get("vga") and getattr(args, "vga", "std") == "std":
         args.vga = str(run_defaults["vga"])
+    fault_sector = getattr(args, "disk_write_error_sector", None)
+    if fault_sector is not None and (not args.disk or disk_bus == "nvme" or args.interactive):
+        raise ValueError("--disk-write-error-sector requires a regular AHCI/VirtIO --disk in automation")
     net_test = bool(getattr(args, "net_test", False) or run_defaults.get("net_test"))
     net_live = bool(getattr(args, "net_live", False) or run_defaults.get("net_live"))
     net_dhcp = bool(getattr(args, "net_dhcp", False) or run_defaults.get("net_dhcp"))
@@ -876,9 +909,12 @@ def run(args: argparse.Namespace) -> RunResult:
                 peer = NetPeer(workdir)
             peer.start()
             extra_args += network_peer_arguments(nic_model, (peer.endpoint,))
+    write_fault = None
+    if fault_sector is not None:
+        write_fault = write_error_config(image, workdir, fault_sector)
     qemu_cmd = build_qemu_command(image, is_disk, args.accel, args.mem, qmp_sock,
                                   serial_log, extra_args, display, qmp_transport,
-                                  getattr(args, "vga", "std"), disk_bus)
+                                  getattr(args, "vga", "std"), disk_bus, write_fault)
     print("[qemu_test] launch:", " ".join(qemu_cmd), file=sys.stderr)
 
     metadata = None
@@ -1166,6 +1202,8 @@ def main() -> int:
                      help="build a raw bootable disk image and boot it (no xorriso needed)")
     parser.add_argument("--disk-bus", choices=("ahci", "virtio", "nvme"), default="ahci",
                         help="transport for --disk or --build-disk (NVMe requires --uefi)")
+    parser.add_argument("--disk-write-error-sector", type=int, metavar="LBA",
+                        help="test only: report a one-shot EIO before a write to this 512-byte disk sector")
     parser.add_argument("--initrd-overlay", type=Path, help="VFS overlay for a development --build")
     parser.add_argument("--variant", choices=("dwm", "minimal"),
                         help="build a release variant with --build, using its own profile and boot config")
