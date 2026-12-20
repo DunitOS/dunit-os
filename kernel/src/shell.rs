@@ -6,7 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::drivers;
-use crate::fs::vfs::{self, DirEntry, FileType, OpenFlags, VfsError};
+use crate::fs::vfs::{self, FileType, OpenFlags, VfsError};
 use crate::memory;
 use crate::process;
 
@@ -220,6 +220,8 @@ fn vfs_error_str(error: VfsError) -> &'static str {
         VfsError::InvalidInput => "invalid input",
         VfsError::Busy => "device busy",
         VfsError::WouldBlock => "operation would block",
+        VfsError::OutOfMemory => "out of memory",
+        VfsError::NoSpace => "no space left on device",
         VfsError::BrokenPipe => "broken pipe",
     }
 }
@@ -1059,10 +1061,9 @@ fn tree_path(out: &mut dyn ShellSink, vfs: &mut vfs::VirtualFileSystem, path: &s
         return;
     }
 
-    let mut entries = [DirEntry::empty(); 32];
-    match vfs.readdir_into_at("/", path, &mut entries) {
-        Ok(count) => {
-            for entry in entries.iter().take(count) {
+    match vfs.readdir_at("/", path) {
+        Ok(entries) => {
+            for entry in entries {
                 for _ in 0..depth {
                     out.write_str("  ");
                 }
@@ -1098,10 +1099,9 @@ fn handle_fs_command(out: &mut dyn ShellSink, cwd: &mut String, trimmed: &str) -
         let path = trimmed.strip_prefix("ls").unwrap_or("").trim();
         let path = if path.is_empty() { "." } else { path };
         if let Some(mut vfs) = vfs::get_vfs() {
-            let mut entries = [DirEntry::empty(); 32];
-            match vfs.readdir_into_at(cwd, path, &mut entries) {
-                Ok(count) => {
-                    for (idx, entry) in entries.iter().take(count).enumerate() {
+            match vfs.readdir_at(cwd, path) {
+                Ok(entries) => {
+                    for (idx, entry) in entries.iter().enumerate() {
                         if idx > 0 {
                             out.write_str("  ");
                         }

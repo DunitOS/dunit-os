@@ -64,6 +64,7 @@ mod storage {
 mod dunitfs;
 mod dunitfs_metadata_host;
 mod dunitfs_resize_host;
+mod dunitfs_v3_host;
 mod initrd {
     pub struct Entry {
         pub name: alloc::string::String,

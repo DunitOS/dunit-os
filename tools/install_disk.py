@@ -18,23 +18,26 @@ import zlib
 
 
 SECTOR_SIZE = 512
+MIB = 1024 * 1024
 ESP_START_MIB = 1
 ESP_END_MIB = 145
 MIN_DISK_MIB = 160
 SYSTEM_END_MIB = 177
 MIN_DISK_ROOT_MIB = 192
 ESP_SIZE_MIB = ESP_END_MIB - ESP_START_MIB
-# DunitFS v2 on-disk format — single source of truth is kernel/src/fs/dunitfs.rs.
-# These constants and the metadata geometry below MUST stay byte-identical to
-# the kernel's `format()`/`Geometry::derive`, so a disk provisioned here mounts
-# and the kernel's `load()` accepts it. See format_dunitfs() for the layout.
-DUNITFS_MAGIC = b"DUNITFS2"
+# DunitFS format — mirror kernel/src/fs/dunitfs.rs exactly. V3 keeps the
+# record layout and grows the node table. The legacy formatter remains v2.
 DUNITFS_VERSION = 2
+DUNITFS_V3_VERSION = 3
 DUNITFS_MAX_NODES = 64
+DUNITFS_V3_LIMIT_MIB = 8 * 1024
+DUNITFS_FORMATS = {
+    DUNITFS_VERSION: (b"DUNITFS2", DUNITFS_MAX_NODES),
+    DUNITFS_V3_VERSION: (b"DUNITFS3", 1024),
+}
 DUNITFS_NODE_SIZE = 256
 DUNITFS_PATH_SIZE = 120
 DUNITFS_MAX_EXTENTS = 6
-DUNITFS_NODE_TABLE_BLOCKS = DUNITFS_MAX_NODES * DUNITFS_NODE_SIZE // SECTOR_SIZE  # 32
 DUNITFS_FIRST_SLOT_START = 2
 DUNITFS_SB_CRC_OFFSET = 508
 
@@ -390,15 +393,24 @@ def copy_boot_files(root: Path, fat_image: str, config: Path, profile: str = "fu
         run(["mcopy", "-o", "-i", fat_image, str(source), destination], env=env)
 
 
-def _dunitfs_geometry(total_blocks: int) -> dict:
+def _dunitfs_geometry(total_blocks: int, version: int = DUNITFS_VERSION) -> dict:
     """Mirror of kernel Geometry::derive — the single geometry formula."""
+    if version not in DUNITFS_FORMATS:
+        raise RuntimeError(f"unsupported DunitFS version: {version}")
+    if version == DUNITFS_V3_VERSION and total_blocks > DUNITFS_V3_LIMIT_MIB * MIB // SECTOR_SIZE:
+        raise RuntimeError("DunitFS v3 partition exceeds 8 GiB")
+    magic, max_nodes = DUNITFS_FORMATS[version]
     bitmap_bytes = (total_blocks + 7) // 8
     bitmap_blocks = (bitmap_bytes + SECTOR_SIZE - 1) // SECTOR_SIZE
-    slot_blocks = bitmap_blocks + DUNITFS_NODE_TABLE_BLOCKS
+    node_table_blocks = max_nodes * DUNITFS_NODE_SIZE // SECTOR_SIZE
+    slot_blocks = bitmap_blocks + node_table_blocks
     slot0_start = DUNITFS_FIRST_SLOT_START
     slot1_start = slot0_start + slot_blocks
     data_start = slot1_start + slot_blocks
     return {
+        "version": version,
+        "magic": magic,
+        "max_nodes": max_nodes,
         "total_blocks": total_blocks,
         "bitmap_blocks": bitmap_blocks,
         "slot_blocks": slot_blocks,
@@ -410,18 +422,19 @@ def _dunitfs_superblock(geom: dict, generation: int, active_slot: int,
                         slot_crc: int) -> bytes:
     """Mirror of kernel SuperBlock::encode (little-endian, CRC over [..508])."""
     block = bytearray(SECTOR_SIZE)
-    block[:8] = DUNITFS_MAGIC
-    struct.pack_into("<I", block, 8, DUNITFS_VERSION)
+    block[:8] = geom["magic"]
+    struct.pack_into("<I", block, 8, geom["version"])
     struct.pack_into("<I", block, 12, SECTOR_SIZE)
     struct.pack_into("<Q", block, 16, geom["total_blocks"])
     struct.pack_into("<Q", block, 24, generation)
     struct.pack_into("<I", block, 32, active_slot)
-    struct.pack_into("<I", block, 36, DUNITFS_MAX_NODES)
+    struct.pack_into("<I", block, 36, geom["max_nodes"])
     struct.pack_into("<I", block, 40, DUNITFS_NODE_SIZE)
     struct.pack_into("<I", block, 44, geom["bitmap_blocks"])
     struct.pack_into("<I", block, 48, geom["slot_blocks"])
     struct.pack_into("<I", block, 52, DUNITFS_MAX_EXTENTS)
     struct.pack_into("<I", block, 56, DUNITFS_PATH_SIZE)
+    # Bytes 60..64 are reserved in v2; v3 requires a zero feature word.
     struct.pack_into("<Q", block, 64, geom["slot0_start"])
     struct.pack_into("<Q", block, 72, geom["slot1_start"])
     struct.pack_into("<Q", block, 80, geom["data_start"])
@@ -496,53 +509,63 @@ def write_all(disk, data: bytes | bytearray) -> None:
 
 
 def format_dunitfs(path: Path, start: int, sectors: int,
-                   entries: dict[str, bytes] | None = None) -> None:
-    """Write DunitFS v2 gen=1 slot 0 as the kernel does, optionally seeded."""
-    geom = _dunitfs_geometry(sectors)
+                   entries: dict[str, bytes] | None = None, *,
+                   version: int = DUNITFS_VERSION) -> None:
+    """Write generation 1 in slot 0 as the kernel does, optionally seeded."""
+    geom = _dunitfs_geometry(sectors, version)
     if start < 0 or sectors <= geom["data_start"]:
         raise RuntimeError("DunitFS partition is too small")
     nodes = system_nodes(entries) if entries is not None else {}
-    if len(nodes) > DUNITFS_MAX_NODES:
+    if len(nodes) > geom["max_nodes"]:
         raise RuntimeError("System payload exceeds DunitFS node limit")
     payload_blocks = sum((len(data) + SECTOR_SIZE - 1) // SECTOR_SIZE
                          for data in nodes.values() if data is not None)
     if geom["data_start"] + payload_blocks > sectors:
         raise RuntimeError("System payload exceeds DunitFS partition capacity")
 
-    # Slot 0: [allocation bitmap | node table]. Mark metadata and payload
-    # allocated LSB-first. Slot 1 is left zeroed as in kernel format().
-    slot = bytearray(geom["slot_blocks"] * SECTOR_SIZE)
-    for block in range(geom["data_start"] + payload_blocks):
-        slot[block // 8] |= 1 << (block % 8)
-    next_block = geom["data_start"]
-    payloads = []
-    for index, (node_path, data) in enumerate(sorted(nodes.items())):
-        at = geom["bitmap_blocks"] * SECTOR_SIZE + index * DUNITFS_NODE_SIZE
-        name = node_path.encode()
-        blocks = 0 if data is None else (len(data) + SECTOR_SIZE - 1) // SECTOR_SIZE
-        struct.pack_into("<BBHB", slot, at, 1, 2 if data is None else 1,
-                         0o755 if data is None or node_path.startswith("app/") else 0o644,
-                         int(blocks != 0))
-        struct.pack_into("<Q", slot, at + 8, 0 if data is None else len(data))
-        if blocks:
-            struct.pack_into("<QQ", slot, at + 32, next_block, blocks)
-            payloads.append((next_block, blocks, data))
-            next_block += blocks
-        struct.pack_into("<H", slot, at + 128, len(name))
-        slot[at + 132:at + 132 + len(name)] = name
-        struct.pack_into("<I", slot, at + 252, zlib.crc32(slot[at:at + 252]))
-
-    slot0_off = geom["slot0_start"] * SECTOR_SIZE
-    meta = bytearray(geom["data_start"] * SECTOR_SIZE)
-    meta[slot0_off:slot0_off + len(slot)] = slot
-    sb = _dunitfs_superblock(geom, 1, 0, zlib.crc32(slot))
-    meta[0:SECTOR_SIZE] = sb
-    meta[SECTOR_SIZE:2 * SECTOR_SIZE] = sb
-
+    if version == DUNITFS_V3_VERSION and (path.is_symlink() or not path.is_file()):
+        raise RuntimeError("DunitFS v3 formatting requires a regular image")
     with path.open("r+b", buffering=0) as disk:
         info = os.fstat(disk.fileno())
-        if stat.S_ISREG(info.st_mode) and info.st_size < (start + sectors) * SECTOR_SIZE:
+        regular = stat.S_ISREG(info.st_mode)
+        if version == DUNITFS_V3_VERSION and not regular:
+            raise RuntimeError("DunitFS v3 formatting requires a regular image")
+        if regular and info.st_size < (start + sectors) * SECTOR_SIZE:
             raise RuntimeError("DunitFS partition extends beyond regular image")
+
+        # Prepare both headers and slots before the first write. Slot 0
+        # contains [allocation bitmap | node table]; slot 1 is zero as in
+        # kernel format(). The allocation bitmap is LSB first.
+        slot0_off = geom["slot0_start"] * SECTOR_SIZE
+        slot1_off = geom["slot1_start"] * SECTOR_SIZE
+        meta = bytearray(geom["data_start"] * SECTOR_SIZE)
+        slot = memoryview(meta)[slot0_off:slot1_off]
+        used_bytes, used_bits = divmod(geom["data_start"] + payload_blocks, 8)
+        slot[:used_bytes] = b"\xff" * used_bytes
+        if used_bits:
+            slot[used_bytes] = (1 << used_bits) - 1
+
+        next_block = geom["data_start"]
+        payloads = []
+        for index, (node_path, data) in enumerate(sorted(nodes.items())):
+            at = geom["bitmap_blocks"] * SECTOR_SIZE + index * DUNITFS_NODE_SIZE
+            name = node_path.encode()
+            blocks = 0 if data is None else (len(data) + SECTOR_SIZE - 1) // SECTOR_SIZE
+            struct.pack_into("<BBHB", slot, at, 1, 2 if data is None else 1,
+                             0o755 if data is None or node_path.startswith("app/") else 0o644,
+                             int(blocks != 0))
+            struct.pack_into("<Q", slot, at + 8, 0 if data is None else len(data))
+            if blocks:
+                struct.pack_into("<QQ", slot, at + 32, next_block, blocks)
+                payloads.append((next_block, blocks, data))
+                next_block += blocks
+            struct.pack_into("<H", slot, at + 128, len(name))
+            slot[at + 132:at + 132 + len(name)] = name
+            struct.pack_into("<I", slot, at + 252, zlib.crc32(slot[at:at + 252]))
+
+        sb = _dunitfs_superblock(geom, 1, 0, zlib.crc32(slot))
+        meta[0:SECTOR_SIZE] = sb
+        meta[SECTOR_SIZE:2 * SECTOR_SIZE] = sb
         for block, blocks, data in payloads:
             disk.seek((start + block) * SECTOR_SIZE)
             write_all(disk, data)
@@ -556,10 +579,31 @@ def format_dunitfs(path: Path, start: int, sectors: int,
         os.fsync(disk.fileno())
 
 
+def validate_v3_data_range(target: Path, ranges: dict[int, tuple[int, int]]) -> None:
+    """Verify parted produced the expected installed layout before formatting."""
+    sectors_per_mib = MIB // SECTOR_SIZE
+    esp = (ESP_START_MIB * sectors_per_mib, ESP_SIZE_MIB * sectors_per_mib)
+    system = (ESP_END_MIB * sectors_per_mib,
+              (SYSTEM_END_MIB - ESP_END_MIB) * sectors_per_mib)
+    if set(ranges) != {1, 2, 3} or ranges[1] != esp or ranges[2] != system:
+        raise RuntimeError("unexpected GPT layout for DunitFS v3 Data")
+    start, sectors = ranges[3]
+    # The fresh GPT reserves its default 128-entry backup array and header.
+    backup_gpt_blocks = (128 * 128 // SECTOR_SIZE) + 1
+    if (start != SYSTEM_END_MIB * sectors_per_mib or
+            start + sectors + backup_gpt_blocks > target.stat().st_size // SECTOR_SIZE):
+        raise RuntimeError("unexpected GPT bounds for DunitFS v3 Data")
+    if sectors <= _dunitfs_geometry(sectors, DUNITFS_V3_VERSION)["data_start"]:
+        raise RuntimeError("DunitFS partition is too small")
+
+
 def build_full_disk(target: Path, root: Path, config: Path, profile: str,
-                    archive: Path, disk_root: bool) -> None:
+                    archive: Path, disk_root: bool, *,
+                    data_fs_version: int = DUNITFS_VERSION) -> None:
     partition_disk(target, disk_root)
     ranges = partition_ranges(target)
+    if data_fs_version == DUNITFS_V3_VERSION:
+        validate_v3_data_range(target, ranges)
     set_partition_type_guid(target, 2, DUNIT_SYSTEM_TYPE_GUID)
     if disk_root:
         set_partition_type_guid(target, 3, DUNIT_DATA_TYPE_GUID)
@@ -567,7 +611,7 @@ def build_full_disk(target: Path, root: Path, config: Path, profile: str,
     copy_boot_files(root, fat_image, config, profile, disk_root)
     format_dunitfs(target, *ranges[2], archive_entries(archive) if disk_root else None)
     if disk_root:
-        format_dunitfs(target, *ranges[3])
+        format_dunitfs(target, *ranges[3], version=data_fs_version)
     run([str(root / "limine/limine"), "bios-install", str(target)])
 
 
@@ -582,6 +626,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--esp-image-only", action="store_true")
     parser.add_argument("--disk-root", action="store_true",
                         help="opt-in installed Minimal System + Data, regular image only")
+    parser.add_argument("--data-fs-version", type=int, choices=(DUNITFS_V3_VERSION,),
+                        default=DUNITFS_VERSION,
+                        help="opt in to DunitFS v3 on Data with --disk-root; default is v2")
     parser.add_argument(
         "--yes-i-know-this-erases-the-disk",
         action="store_true",
@@ -600,6 +647,8 @@ def main() -> int:
     target = args.target.expanduser().absolute()
     selected_config = args.config or Path(load_profile(args.profile)["boot_config"])
     config = selected_config if selected_config.is_absolute() else root / selected_config
+    if args.data_fs_version == DUNITFS_V3_VERSION and not args.disk_root:
+        raise RuntimeError("--data-fs-version 3 requires --disk-root")
     block_device = is_block_device(target)
     if args.disk_root:
         if (args.profile != "minimal" or args.config is not None
@@ -611,6 +660,9 @@ def main() -> int:
             raise RuntimeError("--disk-root only supports a named regular image")
         if args.image_size_mib < MIN_DISK_ROOT_MIB:
             raise RuntimeError(f"--disk-root requires at least {MIN_DISK_ROOT_MIB} MiB")
+        if (args.data_fs_version == DUNITFS_V3_VERSION and
+                args.image_size_mib > SYSTEM_END_MIB + DUNITFS_V3_LIMIT_MIB):
+            raise RuntimeError("DunitFS v3 partition exceeds 8 GiB")
     if str(target).startswith("/dev/") and not block_device:
         raise RuntimeError("target under /dev is not an existing whole block device")
     tools = ["mkfs.fat", "mmd", "mcopy"]
@@ -636,7 +688,8 @@ def main() -> int:
         with tempfile.TemporaryDirectory(prefix=".dunit-root-", dir=target.parent) as scratch:
             staged = Path(scratch) / "disk.img"
             prepare_target(staged, args.image_size_mib, False)
-            build_full_disk(staged, root, config, args.profile, archive, True)
+            build_full_disk(staged, root, config, args.profile, archive, True,
+                            data_fs_version=args.data_fs_version)
             # Flush final boot-loader writes before publishing the staged file.
             with staged.open("rb") as complete:
                 os.fsync(complete.fileno())
@@ -652,6 +705,9 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
+    except MemoryError:
+        print("[INSTALL] failed: insufficient memory to build disk image", file=sys.stderr)
+        raise SystemExit(1)
     except (RuntimeError, subprocess.CalledProcessError, OSError) as error:
         print(f"[INSTALL] failed: {error}", file=sys.stderr)
         raise SystemExit(1)

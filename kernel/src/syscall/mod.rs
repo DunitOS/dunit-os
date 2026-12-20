@@ -294,6 +294,7 @@ pub const EOPNOTSUPP: i64 = -95;
 pub const ECHILD: i64 = -10;
 pub const EAGAIN: i64 = -11;
 pub const ENOMEM: i64 = -12;
+pub const ENOSPC: i64 = -28;
 pub const EINTR: i64 = -4;
 pub const EMSGSIZE: i64 = -90;
 pub const ENOBUFS: i64 = -105;
@@ -1557,6 +1558,39 @@ fn user_file_type(file_type: crate::fs::vfs::FileType) -> u32 {
     }
 }
 
+fn user_direntry_bytes(entry: &crate::fs::vfs::DirEntry) -> [u8; core::mem::size_of::<UserDirEntry>()] {
+    let name = entry.name().as_bytes();
+    let mut bytes = [0; core::mem::size_of::<UserDirEntry>()];
+    bytes[..name.len()].copy_from_slice(name);
+    bytes[64..72].copy_from_slice(&(name.len() as u64).to_le_bytes());
+    bytes[72..76].copy_from_slice(&user_file_type(entry.file_type).to_le_bytes());
+    bytes
+}
+
+fn validate_user_direntries(ptr: u64, capacity: usize) -> Result<(), i64> {
+    if capacity > MAX_USER_DIRENTS {
+        return Err(EINVAL);
+    }
+    let bytes = capacity.checked_mul(core::mem::size_of::<UserDirEntry>()).ok_or(EINVAL)?;
+    if bytes == 0 {
+        return Ok(());
+    }
+    // A directory snapshot may legitimately exceed MAX_USER_COPY. Its own
+    // entry cap bounds the full preflight; each record is copied and its
+    // writable mapping revalidated independently by copy_buffer_to_user.
+    validate_user_pages(ptr, bytes, true)
+}
+
+fn copy_user_direntries(ptr: u64, entries: &[crate::fs::vfs::DirEntry], count: usize) -> Result<(), i64> {
+    for (index, entry) in entries.iter().take(count).enumerate() {
+        let bytes = user_direntry_bytes(entry);
+        let offset = index.checked_mul(bytes.len()).ok_or(EFAULT)?;
+        let address = ptr.checked_add(offset as u64).ok_or(EFAULT)?;
+        copy_buffer_to_user(address as *mut u8, &bytes)?;
+    }
+    Ok(())
+}
+
 fn sys_readdir(
     path: *const u8,
     path_len: usize,
@@ -1567,23 +1601,8 @@ fn sys_readdir(
         Ok(path) => path,
         Err(error) => return error,
     };
-    if capacity > MAX_USER_DIRENTS {
-        return EINVAL;
-    }
-    if capacity > 0 {
-        // `capacity` is already bounded by MAX_USER_DIRENTS, so the output buffer
-        // (up to 1024 * size_of::<UserDirEntry>() ≈ 80 KiB) is a legitimate bulk
-        // transfer that legitimately exceeds the small MAX_USER_COPY (64 KiB)
-        // cap. Validate the pages directly as writable — like the other bounded
-        // bulk copies — instead of validate_user_range, whose 64 KiB cap would
-        // reject a full 1024-entry readdir (the opendir snapshot capacity).
-        let bytes = capacity.saturating_mul(core::mem::size_of::<UserDirEntry>());
-        if !is_valid_user_pointer(entries as u64, bytes) {
-            return EFAULT;
-        }
-        if let Err(error) = validate_user_pages(entries as u64, bytes, true) {
-            return error;
-        }
+    if let Err(error) = validate_user_direntries(entries as u64, capacity) {
+        return error;
     }
 
     let mut path_buffer = [0; 256];
@@ -1591,7 +1610,11 @@ fn sys_readdir(
         Ok(path) => path,
         Err(error) => return error,
     };
-    let mut kernel_entries = alloc::vec![crate::fs::vfs::DirEntry::empty(); capacity];
+    let mut kernel_entries = Vec::new();
+    if kernel_entries.try_reserve_exact(capacity).is_err() {
+        return ENOMEM;
+    }
+    kernel_entries.resize(capacity, crate::fs::vfs::DirEntry::empty());
     let count = match crate::fs::vfs::on_path(normalized, |fs, relative| {
         fs.readdir_into(relative, &mut kernel_entries)
     }).map_err(vfs_error_to_errno) {
@@ -1599,24 +1622,8 @@ fn sys_readdir(
         Err(error) => return error,
     };
 
-    for (index, entry) in kernel_entries.iter().take(count).enumerate() {
-        let name = entry.name().as_bytes();
-        let name_len = name.len().min(64);
-        let mut user_entry = UserDirEntry {
-            name: [0; 64],
-            name_len,
-            file_type: user_file_type(entry.file_type),
-        };
-        user_entry.name[..name_len].copy_from_slice(&name[..name_len]);
-        let bytes = unsafe {
-            core::slice::from_raw_parts(
-                &user_entry as *const UserDirEntry as *const u8,
-                core::mem::size_of::<UserDirEntry>(),
-            )
-        };
-        if let Err(error) = copy_buffer_to_user(unsafe { entries.add(index) } as *mut u8, bytes) {
-            return error;
-        }
+    if let Err(error) = copy_user_direntries(entries as u64, &kernel_entries, count) {
+        return error;
     }
 
     count as i64
@@ -1884,6 +1891,8 @@ fn vfs_error_to_errno(error: crate::fs::vfs::VfsError) -> i64 {
         crate::fs::vfs::VfsError::InvalidPath => EINVAL,
         crate::fs::vfs::VfsError::Unsupported => EOPNOTSUPP,
         crate::fs::vfs::VfsError::IoError => EIO,
+        crate::fs::vfs::VfsError::OutOfMemory => ENOMEM,
+        crate::fs::vfs::VfsError::NoSpace => ENOSPC,
         crate::fs::vfs::VfsError::InvalidInput => EINVAL,
         crate::fs::vfs::VfsError::Busy => EBUSY,
         crate::fs::vfs::VfsError::WouldBlock => EAGAIN,

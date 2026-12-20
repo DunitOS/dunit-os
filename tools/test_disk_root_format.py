@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Check installed Minimal image seeds without opening a device or booting QEMU."""
 
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
+import hashlib
 import io
 from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 import zlib
 
-from install_disk import archive_entries, format_dunitfs, write_all
+from install_disk import archive_entries, format_dunitfs, main, write_all
 from pack_initrd import pack
 
 
@@ -44,6 +47,9 @@ class DiskRootFormatTest(unittest.TestCase):
         self.assertEqual(self.disk_bytes[:3 * 512], disk[:3 * 512])
         self.assertEqual(self.disk_bytes[131 * 512:], disk[131 * 512:])
         part = disk[3 * 512:131 * 512]
+        # SHA-256 of this exact partition emitted by the pre-v3 formatter.
+        self.assertEqual(hashlib.sha256(part).hexdigest(),
+                         "f57589580c28fb61b9268b9e420d6806c03ecca77cdee8e3e6e4e6ce2dfc490e")
         primary = part[:512]
         self.assertEqual(primary, part[512:1024])
         self.assertEqual(primary[:8], b"DUNITFS2")
@@ -75,6 +81,8 @@ class DiskRootFormatTest(unittest.TestCase):
     def test_empty_legacy_formatter(self):
         format_dunitfs(self.image, 3, 128)
         part = self.image.read_bytes()[3 * 512:131 * 512]
+        self.assertEqual(hashlib.sha256(part).hexdigest(),
+                         "23815e5fda2ee5c76dd013b29c07a8330cd372131bfdbd0f3377a910ade21c4b")
         slot0, slot1, _ = struct.unpack_from("<3Q", part, 64)
         self.assertFalse(any(part[slot0 * 512 + 512:slot1 * 512]))
 
@@ -95,6 +103,207 @@ class DiskRootFormatTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "beyond regular image"):
             format_dunitfs(self.image, 200, 128, {"/app/probe": b"a"})
         self.assertEqual(self.disk_bytes, self.image.read_bytes())
+
+    def test_v3_empty_format_matches_independent_golden_sectors(self):
+        # 4097 sectors require two bitmap blocks, 514 blocks per slot, and
+        # reserve blocks 0..1029. The golden header does not use formatter
+        # constants or encoder functions.
+        prefix = bytes.fromhex(
+            "44554e4954465333030000000002000001100000000000000100000000000000"
+            "0000000000040000000100000200000002020000060000007800000000000000"
+            "020000000000000004020000000000000604000000000000b2db52e9"
+        )
+        header = prefix.ljust(508, b"\0") + bytes.fromhex("ad6a258f")
+        active = (b"\xff" * 128 + b"\x3f").ljust(514 * 512, b"\0")
+        original = b"\xe7" * (4103 * 512)
+        self.image.write_bytes(original)
+        format_dunitfs(self.image, 3, 4097, version=3)
+        image = self.image.read_bytes()
+        self.assertEqual(image[:3 * 512], original[:3 * 512])
+        self.assertEqual(image[3 * 512:5 * 512], header * 2)
+        self.assertEqual(image[5 * 512:519 * 512], active)
+        self.assertEqual(image[519 * 512:1033 * 512], bytes(514 * 512))
+        self.assertEqual(image[1033 * 512:], original[1033 * 512:])
+
+    def test_v3_uses_entire_node_table_and_rejects_one_more(self):
+        # Six directory records plus 1018 files occupy all 1024 records.
+        entries = {f"/app/n{i:04}": i.to_bytes(4, "little") for i in range(1018)}
+        self.image.write_bytes(bytes(4097 * 512))
+        format_dunitfs(self.image, 0, 4097, entries, version=3)
+        image = self.image.read_bytes()
+        table = image[4 * 512:516 * 512]
+        observed = {}
+        for at in range(0, len(table), 256):
+            row = table[at:at + 256]
+            self.assertEqual(row[0], 1)
+            self.assertEqual(struct.unpack_from("<I", row, 252)[0], zlib.crc32(row[:252]))
+            n = struct.unpack_from("<H", row, 128)[0]
+            name = row[132:132 + n].decode()
+            if row[1] == 1:
+                size, = struct.unpack_from("<Q", row, 8)
+                extent, blocks = struct.unpack_from("<QQ", row, 32)
+                self.assertEqual((row[4], size, blocks), (1, 4, 1))
+                self.assertGreaterEqual(extent, 1030)
+                offset = extent * 512
+                observed["/" + name] = image[offset:offset + size]
+            else:
+                self.assertEqual(row[1], 2)
+        self.assertEqual(observed, entries)
+        self.assertEqual(table[-256 + 132:-256 + 135], b"tmp")
+        with self.assertRaisesRegex(RuntimeError, "node limit"):
+            format_dunitfs(self.image, 0, 4097, {**entries, "/app/n1018": b""}, version=3)
+        self.assertEqual(self.image.read_bytes(), image)
+
+    def test_v3_partition_bounds_before_allocation(self):
+        cases = [
+            (0, 2**24 + 1, None, "8 GiB"),
+            (0, 1028, None, "too small"),
+            (-1, 1029, None, "too small"),
+            (0, 1029, {"/app/probe": b"a" * 513}, "capacity"),
+            (0, 1029, None, "beyond regular image"),
+        ]
+        for start, blocks, entries, message in cases:
+            with self.subTest(message=message):
+                with patch("install_disk.bytearray", create=True) as allocation:
+                    with self.assertRaisesRegex(RuntimeError, message):
+                        format_dunitfs(self.image, start, blocks, entries, version=3)
+                    allocation.assert_not_called()
+        with self.assertRaisesRegex(RuntimeError, "unsupported DunitFS version"):
+            format_dunitfs(self.image, 0, 128, version=4)
+        link = self.image.with_suffix(".symlink")
+        link.symlink_to(self.image)
+        with self.assertRaisesRegex(RuntimeError, "regular image"):
+            format_dunitfs(link, 0, 1029, version=3)
+        self.assertEqual(self.image.read_bytes(), self.disk_bytes)
+
+    def test_v3_accepts_exact_8_gib_partition_in_sparse_image(self):
+        with self.image.open("wb") as disk:
+            disk.truncate(8 * 1024**3)
+        format_dunitfs(self.image, 0, 2**24, version=3)
+        with self.image.open("rb") as disk:
+            header = disk.read(512)
+            self.assertEqual(header[:8], b"DUNITFS3")
+            self.assertEqual(struct.unpack_from("<Q", header, 16), (2**24,))
+            self.assertEqual(struct.unpack_from("<II", header, 44), (4096, 4608))
+            self.assertEqual(struct.unpack_from("<3Q", header, 64), (2, 4610, 9218))
+            self.assertEqual(disk.read(512), header)
+        self.assertEqual(self.image.stat().st_size, 8 * 1024**3)
+
+    def test_v3_format_oom_does_not_write(self):
+        size = 1029 * 512  # Minimum possible volume; one usable data block.
+        original = b"\xe7" * size
+        self.image.write_bytes(original)
+        with patch("install_disk.bytearray", side_effect=MemoryError, create=True):
+            with self.assertRaises(MemoryError):
+                format_dunitfs(self.image, 0, 1029, version=3)
+        self.assertEqual(self.image.read_bytes(), original)
+        format_dunitfs(self.image, 0, 1029, version=3)
+        self.assertEqual(self.image.stat().st_size, size)
+
+    def test_v3_cli_rejects_conflicting_options_and_unsupported_sizes_early(self):
+        cases = [
+            ([], "requires --disk-root"),
+            (["--disk-root"], "stock Minimal"),
+            (["--disk-root", "--profile", "minimal", "--esp-image-only"], "stock Minimal"),
+            (["--disk-root", "--profile", "minimal", "--initrd-overlay", "overlay"],
+             "stock Minimal"),
+            (["--disk-root", "--profile", "minimal", "--config", "config"], "stock Minimal"),
+            (["--disk-root", "--profile", "minimal", "--image-size-mib", "191"], "192 MiB"),
+            (["--disk-root", "--profile", "minimal", "--image-size-mib", "8370"], "8 GiB"),
+        ]
+        for flags, message in cases:
+            with self.subTest(flags=flags):
+                argv = ["install_disk.py", str(self.image), "--yes-i-know-this-erases-the-disk",
+                        "--data-fs-version", "3", *flags]
+                with patch("sys.argv", argv), patch("install_disk.require_tools") as tools:
+                    with self.assertRaisesRegex(RuntimeError, message):
+                        main()
+                    tools.assert_not_called()
+        argv[4] = "2"
+        with patch("sys.argv", argv), redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as error:
+                main()
+            self.assertEqual(error.exception.code, 2)
+        self.assertEqual(self.image.read_bytes(), self.disk_bytes)
+
+    @contextmanager
+    def staged_cli(self, version, ranges=None):
+        """Fake only external installer tools; use real publication/format writes."""
+        self.archive.write_bytes(pack([("/app/probe", b"a")]))
+        argv = ["install_disk.py", str(self.image), "--profile", "minimal", "--disk-root",
+                "--image-size-mib", "192", "--no-build", "--yes-i-know-this-erases-the-disk"]
+        if version == 3:
+            argv += ["--data-fs-version", "3"]
+
+        def inspect_staged(staged, disk_root):
+            self.assertTrue(disk_root)
+            self.assertTrue(staged.is_file())
+            self.assertEqual(staged.parent.parent, self.image.parent)
+            self.assertEqual(self.image.read_bytes(), self.disk_bytes)
+
+        with ExitStack() as stack:
+            stack.enter_context(patch("sys.argv", argv))
+            stack.enter_context(redirect_stdout(io.StringIO()))
+            for name in ("require_tools", "validate_payload", "set_partition_type_guid",
+                         "format_esp", "copy_boot_files", "run"):
+                stack.enter_context(patch("install_disk." + name))
+            for name, result in (
+                ("build_initrd", self.archive),
+                ("partition_ranges", ranges if ranges is not None else {
+                    1: (2048, 294912), 2: (296960, 65536), 3: (362496, 30687),
+                }),
+            ):
+                stack.enter_context(patch("install_disk." + name, return_value=result))
+            stack.enter_context(patch("install_disk.partition_disk", side_effect=inspect_staged))
+            yield
+
+    def test_cli_only_upgrades_data_and_publishes_staged_file(self):
+        for version in (2, 3):
+            with self.subTest(data_version=version):
+                self.image.write_bytes(self.disk_bytes)
+                with self.staged_cli(version):
+                    self.assertEqual(main(), 0)
+                with self.image.open("rb") as image:
+                    image.seek(296960 * 512)
+                    self.assertEqual(image.read(8), b"DUNITFS2")
+                    image.seek(362496 * 512)
+                    self.assertEqual(image.read(8), f"DUNITFS{version}".encode())
+                self.assertEqual(self.image.stat().st_size, 192 * 1024**2)
+                self.assertEqual(list(self.image.parent.glob(".dunit-root-*")), [])
+
+    def test_v3_cli_rejects_bad_gpt_without_publishing(self):
+        base = {1: (2048, 294912), 2: (296960, 65536)}
+        for part, message in ((None, "layout"), ((362495, 1), "bounds"),
+                              ((362496, 30688), "bounds"), ((362496, 1028), "too small")):
+            with self.subTest(part=part):
+                ranges = base.copy()
+                if part:
+                    ranges[3] = part
+                with self.staged_cli(3, ranges), patch("install_disk.format_dunitfs") as formatter:
+                    with self.assertRaisesRegex(RuntimeError, message):
+                        main()
+                    formatter.assert_not_called()
+                self.assertEqual(self.image.read_bytes(), self.disk_bytes)
+                self.assertEqual(list(self.image.parent.glob(".dunit-root-*")), [])
+
+    def test_v3_cli_write_or_final_sync_failure_preserves_destination(self):
+        def fail_data_write(disk, data):
+            if disk.tell() == 362496 * 512:
+                disk.write(data[:12])  # Genuine partial write in the staged image.
+                raise OSError("incomplete disk image write")
+            write_all(disk, data)
+
+        with self.staged_cli(3), patch("install_disk.write_all", side_effect=fail_data_write):
+            with self.assertRaisesRegex(OSError, "incomplete disk image write"):
+                main()
+        self.assertEqual(self.image.read_bytes(), self.disk_bytes)
+
+        with self.staged_cli(3), patch("install_disk.os.fsync",
+                                        side_effect=[None, None, None, OSError("final sync")]):
+            with self.assertRaisesRegex(OSError, "final sync"):
+                main()
+        self.assertEqual(self.image.read_bytes(), self.disk_bytes)
+        self.assertEqual(list(self.image.parent.glob(".dunit-root-*")), [])
 
     def test_rejects_archive_source_with_non_ordinary_code_or_bad_entries(self):
         for entries, error in [

@@ -168,28 +168,12 @@ fn readdir(handle: u64, ptr: u64, capacity: u64, offset: u64, rights: u64) -> Re
         return Err(EINVAL);
     }
     let file = owned(handle, RIGHT_READ)?;
-    if capacity != 0 {
-        validate_user_mapping(
-            ptr,
-            capacity as usize * core::mem::size_of::<UserDirEntry>(),
-            true,
-        )?;
-    }
+    validate_user_direntries(ptr, capacity as usize)?;
     let entries = file.readdir().map_err(vfs_error_to_errno)?;
     if entries.len() > MAX_USER_DIRENTS {
         return Err(ENOBUFS);
     }
-    for (index, entry) in entries.iter().take(capacity as usize).enumerate() {
-        let name = entry.name().as_bytes();
-        if name.len() > 64 {
-            return Err(ENAMETOOLONG);
-        }
-        let mut bytes = [0u8; core::mem::size_of::<UserDirEntry>()];
-        bytes[..name.len()].copy_from_slice(name);
-        bytes[64..72].copy_from_slice(&(name.len() as u64).to_le_bytes());
-        bytes[72..76].copy_from_slice(&user_file_type(entry.file_type).to_le_bytes());
-        copy_buffer_to_user((ptr as usize + index * bytes.len()) as *mut u8, &bytes)?;
-    }
+    copy_user_direntries(ptr, &entries, capacity as usize)?;
     Ok(entries.len() as i64)
 }
 fn child(

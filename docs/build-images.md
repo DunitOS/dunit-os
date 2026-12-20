@@ -103,6 +103,21 @@ discovered disk; rebooting discards those recovery writes. Use the Live or
 default terminal for raw disk reads or explicit disk administration. This does not migrate
 existing installations or qualify installed desktop/service boot.
 
+Empty Data uses DunitFS v2 (64 node records) by default. To provision a new
+regular image with a DunitFS v3 Data partition (1,024 records, including
+directories), opt in explicitly:
+
+```bash
+python3 tools/install_disk.py build/minimal-root-v3.img --profile minimal \
+  --disk-root --data-fs-version 3 --no-build --yes-i-know-this-erases-the-disk
+```
+
+System stays v2. V3 is bounded to 8 GiB per Data partition and requires a
+kernel with DunitFS v3 support. The installer does not convert an existing
+volume: it stages a complete new image and replaces the named output only
+after finishing and flushing it. Use a new output path to keep an existing
+image. This option does not accept a block device or change the Live installer.
+
 Run the opt-in acceptance suite after building Minimal:
 
 ```bash
@@ -115,6 +130,18 @@ boot, distinct disk/archive executable bytes, denied admin rights in parent
 and child processes, System immutability, Data persistence, empty or damaged
 volumes (including CRC-valid allocation mismatches), metadata resource pressure,
 and manual/automatic archive recovery.
+
+Qualify opt-in v3 Data separately:
+
+```bash
+python3 tools/test_dunitfs_scale.py --accel kvm --matrix
+```
+
+Each firmware/bus lane uses a new disposable image, syncs 1,000 files,
+checks both directory interfaces and node exhaustion, then checks the
+contents and configuration after two resets. A clean result tests
+persistence across guest resets, not sudden power loss on physical media.
+Use `--accel tcg` without `--matrix` for one software-emulated BIOS/AHCI lane.
 
 ## Verify
 

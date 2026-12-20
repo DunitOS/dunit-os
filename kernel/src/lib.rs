@@ -261,6 +261,8 @@ fn terminal_exec(console: &mut terminal::Console, cwd: &str, command_line: &str)
                 fs::vfs::VfsError::InvalidInput => "invalid input",
                 fs::vfs::VfsError::Busy => "device busy",
                 fs::vfs::VfsError::WouldBlock => "operation would block",
+                fs::vfs::VfsError::OutOfMemory => "out of memory",
+                fs::vfs::VfsError::NoSpace => "no space left on device",
                 fs::vfs::VfsError::BrokenPipe => "broken pipe",
             });
             console.write_str("\n");

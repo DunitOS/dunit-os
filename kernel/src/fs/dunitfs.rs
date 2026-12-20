@@ -1,4 +1,3 @@
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -20,11 +19,17 @@ mod io;
 mod metadata;
 pub(crate) use metadata::PreparedFormat;
 pub use metadata::{format, fsck, locate_dunit_partition, FsckVerdict};
+#[path = "dunitfs_wire.rs"]
+mod wire;
+use wire::{canonical_path, Geometry, Version};
 #[cfg(feature = "boot-smoke-tests")]
-use metadata::{read_slot, reserve_slot, write_slot};
+#[path = "dunitfs_smoke.rs"]
+mod smoke;
+#[cfg(feature = "boot-smoke-tests")]
+pub use smoke::smoke_self_test;
 
 // ====================================================================
-// DunitFS v2 on-disk format
+// DunitFS v2/v3 on-disk format
 //
 // Layout (all relative to the partition start, 512-byte blocks):
 //   block 0            primary superblock
@@ -51,14 +56,10 @@ use metadata::{read_slot, reserve_slot, write_slot};
 // orphaned data blocks are simply marked free again. `fsync`/`close` commit
 // the deferred metadata; structural ops commit immediately.
 // ====================================================================
-const MAGIC: &[u8; 8] = b"DUNITFS2";
-const VERSION: u32 = 2;
 const BLOCK_SIZE: usize = 512;
-const MAX_NODES: usize = 64;
 const NODE_SIZE: usize = 256;
 const PATH_SIZE: usize = 120;
 const MAX_EXTENTS: usize = 6;
-const NODE_TABLE_BLOCKS: u64 = (MAX_NODES * NODE_SIZE / BLOCK_SIZE) as u64; // 32
 const PRIMARY_SB: u64 = 0;
 const BACKUP_SB: u64 = 1;
 const FIRST_SLOT_START: u64 = 2;
@@ -101,118 +102,6 @@ impl DunitFsError {
     }
 }
 
-/// Геометрия раздела: вычисляется из его размера, одна и та же в Rust и в
-/// `tools/install_disk.py` (единый источник истины формата).
-#[derive(Clone, Copy)]
-struct Geometry {
-    total_blocks: u64,
-    bitmap_blocks: u64,
-    slot_blocks: u64,
-    slot0_start: u64,
-    slot1_start: u64,
-    data_start: u64,
-}
-
-impl Geometry {
-    fn derive(total_blocks: u64) -> Self {
-        let bitmap_bytes = total_blocks.div_ceil(8);
-        let bitmap_blocks = bitmap_bytes.div_ceil(BLOCK_SIZE as u64);
-        let slot_blocks = bitmap_blocks + NODE_TABLE_BLOCKS;
-        let slot0_start = FIRST_SLOT_START;
-        let slot1_start = slot0_start + slot_blocks;
-        let data_start = slot1_start + slot_blocks;
-        Self {
-            total_blocks,
-            bitmap_blocks,
-            slot_blocks,
-            slot0_start,
-            slot1_start,
-            data_start,
-        }
-    }
-
-    fn bitmap_len(&self) -> usize {
-        (self.bitmap_blocks * BLOCK_SIZE as u64) as usize
-    }
-
-    fn slot_bytes(&self) -> usize {
-        (self.slot_blocks * BLOCK_SIZE as u64) as usize
-    }
-
-    fn slot_start(&self, slot: u32) -> u64 {
-        if slot == 0 {
-            self.slot0_start
-        } else {
-            self.slot1_start
-        }
-    }
-}
-/// Разобранный суперблок. CRC и magic проверены при чтении.
-#[derive(Clone, Copy)]
-struct SuperBlock {
-    generation: u64,
-    active_slot: u32,
-    slot_crc: u32,
-    geom: Geometry,
-}
-
-impl SuperBlock {
-    fn encode(&self, block: &mut [u8; BLOCK_SIZE]) {
-        block.fill(0);
-        block[..8].copy_from_slice(MAGIC);
-        put_u32(block, 8, VERSION);
-        put_u32(block, 12, BLOCK_SIZE as u32);
-        put_u64(block, 16, self.geom.total_blocks);
-        put_u64(block, 24, self.generation);
-        put_u32(block, 32, self.active_slot);
-        put_u32(block, 36, MAX_NODES as u32);
-        put_u32(block, 40, NODE_SIZE as u32);
-        put_u32(block, 44, self.geom.bitmap_blocks as u32);
-        put_u32(block, 48, self.geom.slot_blocks as u32);
-        put_u32(block, 52, MAX_EXTENTS as u32);
-        put_u32(block, 56, PATH_SIZE as u32);
-        put_u64(block, 64, self.geom.slot0_start);
-        put_u64(block, 72, self.geom.slot1_start);
-        put_u64(block, 80, self.geom.data_start);
-        put_u32(block, 88, self.slot_crc);
-        let checksum = crc32(&block[..SB_CRC_OFFSET]);
-        put_u32(block, SB_CRC_OFFSET, checksum);
-    }
-
-    /// Декодирует суперблок и сверяет его с ожидаемой геометрией раздела.
-    /// Любое несовпадение magic/version/геометрии/CRC → `None`.
-    fn decode(block: &[u8; BLOCK_SIZE], expected: &Geometry) -> Option<Self> {
-        if &block[..8] != MAGIC
-            || get_u32(block, 8) != VERSION
-            || get_u32(block, 12) != BLOCK_SIZE as u32
-            || get_u64(block, 16) != expected.total_blocks
-            || get_u32(block, 36) != MAX_NODES as u32
-            || get_u32(block, 40) != NODE_SIZE as u32
-            || get_u32(block, 44) != expected.bitmap_blocks as u32
-            || get_u32(block, 48) != expected.slot_blocks as u32
-            || get_u32(block, 52) != MAX_EXTENTS as u32
-            || get_u32(block, 56) != PATH_SIZE as u32
-            || get_u64(block, 64) != expected.slot0_start
-            || get_u64(block, 72) != expected.slot1_start
-            || get_u64(block, 80) != expected.data_start
-            || get_u32(block, SB_CRC_OFFSET) != crc32(&block[..SB_CRC_OFFSET])
-        {
-            return None;
-        }
-        let active_slot = get_u32(block, 32);
-        if active_slot > 1 {
-            return None;
-        }
-        Some(Self {
-            generation: get_u64(block, 24),
-            active_slot,
-            slot_crc: get_u32(block, 88),
-            geom: *expected,
-        })
-    }
-}
-
-#[derive(Clone)]
 struct Node {
     path: String,
     file_type: FileType,
@@ -222,6 +111,7 @@ struct Node {
     mtime_ns: u64,
     extents: [(u64, u64); MAX_EXTENTS],
     extent_count: usize,
+    cache_id: u64,
 }
 
 impl Node {
@@ -248,14 +138,16 @@ pub struct DunitFs {
     published_superblock: u64,
     // Read-only recovery needs the surviving nodes, so it releases the slot image.
     slot_image: Vec<u8>,
-    nodes: [Option<Node>; MAX_NODES],
+    nodes: Vec<Option<Node>>,
     handles: Vec<(FileHandle, OpenHandle)>,
     next_handle: FileHandle,
     dirty: bool,
     /// Деградированный монтаж (fsck/recovery, M5 item 5): слот физически цел, но
     /// часть узлов отброшена как битые. Любая мутация запрещена — ФС read-only.
     read_only: bool,
-    cache_ids: [u64; MAX_NODES],
+    /// A failed v3 publication can still leave an older header pointing to
+    /// blocks this live image released. Do not write again until commit retries.
+    publication_failed: bool,
     readahead: io::ReadAheadCache,
 }
 
@@ -268,8 +160,9 @@ pub fn mount_global(
     partition_blocks: u64,
 ) -> core::result::Result<(), DunitFsError> {
     if MOUNTED_FS.get().is_some() { return Err(DunitFsError::AlreadyMounted); }
-    let fs = alloc::sync::Arc::new(crate::sync::SpinLock::new(
-        DunitFs::load(device, partition_start, partition_blocks)?));
+    let fs = alloc::sync::Arc::try_new(crate::sync::SpinLock::new(
+        DunitFs::load(device, partition_start, partition_blocks)?))
+        .map_err(|_| DunitFsError::OutOfMemory)?;
     vfs.mount(path, fs.clone()).map_err(DunitFsError::Vfs)?;
     MOUNTED_FS.set(fs).map_err(|_| DunitFsError::AlreadyMounted)?;
     Ok(())
@@ -319,6 +212,7 @@ pub(crate) fn activate_installed(
         return Err("system-payload");
     }
     system.read_only = true;
+    system.slot_image = Vec::new();
 
     let data_fs = DunitFs::load_installed_data(selected.device, data.first_lba, data.blocks())
         .map_err(|error| match error {
@@ -399,19 +293,69 @@ pub fn auto_mount(vfs: &mut VirtualFileSystem) -> bool {
     false
 }
 impl DunitFs {
-    fn capability_path(&self,handle:FileHandle)->Result<String> {
-        let index=self.handle_index(handle).ok_or(VfsError::InvalidDescriptor)?;
-        let node=self.handles[index].1.node;
-        if node==usize::MAX{return Ok(String::new());}
-        self.nodes[node].as_ref().map(|n|n.path.clone()).ok_or(VfsError::NotFound)
+    fn capability_path(&self, handle: FileHandle) -> Result<&str> {
+        let index = self.handle_index(handle).ok_or(VfsError::InvalidDescriptor)?;
+        let node = self.handles[index].1.node;
+        if node == usize::MAX {
+            return Ok("");
+        }
+        self.nodes[node].as_ref().map(|n| n.path.as_str()).ok_or(VfsError::NotFound)
     }
+
+    fn exhausted(&self) -> VfsError {
+        match self.geom.version {
+            Version::V2 => VfsError::IoError,
+            Version::V3 => VfsError::NoSpace,
+        }
+    }
+
+    fn valid_node_path(&self, path: &str) -> bool {
+        !path.is_empty() && path.len() <= PATH_SIZE
+            && (self.geom.version == Version::V2 || canonical_path(path))
+    }
+
+    fn listing<'a>(&'a self, clean: &'a str) -> Result<impl Iterator<Item = &'a Node>> {
+        if !clean.is_empty() {
+            let index = self.node_index(clean).ok_or(VfsError::NotFound)?;
+            if self.nodes[index].as_ref().unwrap().file_type != FileType::Directory {
+                return Err(VfsError::NotADirectory);
+            }
+        }
+        Ok(self.nodes.iter().flatten().filter(move |node| is_direct_child(clean, &node.path)))
+    }
+
+    fn read_listing(&self, clean: &str, strict_names: bool) -> Result<Vec<DirEntry>> {
+        let mut entries = Vec::new();
+        let count = self.listing(clean)?.count();
+        entries.try_reserve_exact(count).map_err(|_| VfsError::OutOfMemory)?;
+        for node in self.listing(clean)? {
+            entries.push(directory_entry(node, strict_names)?);
+        }
+        Ok(entries)
+    }
+
     /// Запрещает любую мутацию на деградированном (read-only) монтаже. Так
     /// отброшенные при деградации узлы не вытесняются с диска случайной записью.
     fn ensure_writable(&self) -> Result<()> {
         if self.read_only {
             return Err(VfsError::PermissionDenied);
         }
+        if self.publication_failed || self.generation == u64::MAX {
+            return Err(VfsError::IoError);
+        }
         Ok(())
+    }
+
+    fn reserve_handle(&mut self) -> Result<()> {
+        self.next_handle.checked_add(1).ok_or(VfsError::IoError)?;
+        self.handles.try_reserve(1).map_err(|_| VfsError::OutOfMemory)
+    }
+
+    fn publish_handle(&mut self, node: usize, offset: usize, flags: OpenFlags) -> FileHandle {
+        let handle = self.next_handle;
+        self.next_handle += 1;
+        self.handles.push((handle, OpenHandle { node, offset, flags }));
+        handle
     }
 
     fn write_raw(&mut self, relative: u64, data: &[u8; BLOCK_SIZE]) -> Result<()> {
@@ -507,24 +451,21 @@ impl DunitFs {
         Ok(length)
     }
 
-    fn create_node(&mut self, path: &str, file_type: FileType) -> Result<()> {
+    fn create_node(&mut self, path: &str, file_type: FileType) -> Result<usize> {
         self.ensure_writable()?;
         let clean = Self::clean(path);
-        if clean.is_empty() || clean.len() > PATH_SIZE || !self.parent_exists(clean) {
+        if !self.valid_node_path(clean) || !self.parent_exists(clean) {
             return Err(VfsError::InvalidPath);
         }
         if self.node_index(clean).is_some() {
             return Err(VfsError::AlreadyExists);
         }
-        let index = self.free_node_index().ok_or(VfsError::IoError)?;
+        let index = self.free_node_index().ok_or_else(|| self.exhausted())?;
+        let path = owned_path(clean)?;
         let now = clock::monotonic_ns();
-        let mode = if file_type == FileType::Directory {
-            DEFAULT_DIR_MODE
-        } else {
-            DEFAULT_FILE_MODE
-        };
+        let mode = if file_type == FileType::Directory { DEFAULT_DIR_MODE } else { DEFAULT_FILE_MODE };
         self.nodes[index] = Some(Node {
-            path: String::from(clean),
+            path,
             file_type,
             mode,
             size: 0,
@@ -532,21 +473,19 @@ impl DunitFs {
             mtime_ns: now,
             extents: [(0, 0); MAX_EXTENTS],
             extent_count: 0,
+            cache_id: 0,
         });
-        self.cache_ids[index] = NEXT_DUNITFS_CACHE_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         self.dirty = true;
-        self.commit()
+        self.commit()?;
+        Ok(index)
     }
 
-    /// Переименование. Для каталога переписывает пути всех потомков (prefix
-    /// `old/` → `new/`), предварительно проверив, что новые пути укладываются в
-    /// `PATH_SIZE`. Фиксируется немедленно (структурная операция).
     fn rename_node(&mut self, old: &str, new: &str) -> Result<()> {
         self.ensure_writable()?;
         let old_clean = Self::clean(old);
         let new_clean = Self::clean(new);
         let index = self.node_index(old_clean).ok_or(VfsError::NotFound)?;
-        if new_clean.is_empty() || new_clean.len() > PATH_SIZE {
+        if !self.valid_node_path(new_clean) || descendant(old_clean, new_clean).is_some() {
             return Err(VfsError::InvalidPath);
         }
         if self.node_index(new_clean).is_some() {
@@ -555,106 +494,122 @@ impl DunitFs {
         if !self.parent_exists(new_clean) {
             return Err(VfsError::InvalidPath);
         }
-        let is_dir = self.nodes[index].as_ref().unwrap().file_type == FileType::Directory;
-        if is_dir {
-            let prefix = format!("{}/", old_clean);
-            let mut rewrites: Vec<(usize, String)> = Vec::new();
+        // Preflight every bounded path and allocation before changing any node.
+        // Leave the node indices and cache identities in place for open handles.
+        let replacement = owned_path(new_clean)?;
+        if self.nodes[index].as_ref().unwrap().file_type == FileType::Directory {
+            let mut rewrites = Vec::new();
             for (child_index, entry) in self.nodes.iter().enumerate() {
-                let Some(node) = entry else {
-                    continue;
-                };
-                if let Some(suffix) = node.path.strip_prefix(&prefix) {
-                    let new_child = format!("{}/{}", new_clean, suffix);
-                    if new_child.len() > PATH_SIZE {
-                        return Err(VfsError::InvalidPath);
-                    }
-                    rewrites.push((child_index, new_child));
-                }
+                let Some(suffix) = entry.as_ref().and_then(|node| descendant(old_clean, &node.path))
+                else { continue };
+                let replacement = child_path(new_clean, suffix)?;
+                rewrites.try_reserve(1).map_err(|_| VfsError::OutOfMemory)?;
+                rewrites.push((child_index, replacement));
             }
-            for (child_index, new_child) in rewrites {
-                self.nodes[child_index].as_mut().unwrap().path = new_child;
+            for (child_index, replacement) in rewrites {
+                self.nodes[child_index].as_mut().unwrap().path = replacement;
             }
         }
-        let now = clock::monotonic_ns();
         let node = self.nodes[index].as_mut().unwrap();
-        node.path = String::from(new_clean);
-        node.mtime_ns = now;
+        node.path = replacement;
+        node.mtime_ns = clock::monotonic_ns();
         self.dirty = true;
         self.commit()
     }
+
 }
 
 impl FileSystem for DunitFs {
-    fn cap_relation(&mut self,source:FileHandle,destination:FileHandle)->Result<dunit_file_cap_abi::Relation>{
-        let source=self.capability_path(source)?;let destination=self.capability_path(destination)?;
-        Ok(dunit_file_cap_abi::Relation::paths(&source,&destination))
+    fn cap_relation(&mut self, source: FileHandle, destination: FileHandle) -> Result<dunit_file_cap_abi::Relation> {
+        Ok(dunit_file_cap_abi::Relation::paths(
+            self.capability_path(source)?, self.capability_path(destination)?,
+        ))
     }
+
     fn cap_open(&mut self, path: &str, flags: OpenFlags) -> Result<FileHandle> {
         if flags.can_write() || flags.create() || flags.trunc() {
             self.ensure_writable()?;
         }
-        let clean=Self::clean(path);
-        let node=if clean.is_empty() {usize::MAX} else {self.node_index(clean).ok_or(VfsError::NotFound)?};
-        let handle=self.next_handle;self.next_handle+=1;
-        self.handles.push((handle,OpenHandle{node,offset:0,flags}));
-        Ok(handle)
+        let clean = Self::clean(path);
+        let node = if clean.is_empty() { usize::MAX } else { self.node_index(clean).ok_or(VfsError::NotFound)? };
+        self.reserve_handle()?;
+        Ok(self.publish_handle(node, 0, flags))
     }
+
     fn cap_child(&mut self, parent: FileHandle, path: &str, flags: OpenFlags) -> Result<FileHandle> {
-        if !super::file_cap::relative(path) {return Err(VfsError::InvalidPath);}
-        let mut base=self.capability_path(parent)?;
-        if self.stat_handle(parent)?.file_type!=FileType::Directory {return Err(VfsError::NotADirectory);}
-        if !base.is_empty(){base.push('/');}base.push_str(path);
-        self.cap_open(&base,flags)
+        if !super::file_cap::relative(path) {
+            return Err(VfsError::InvalidPath);
+        }
+        if self.stat_handle(parent)?.file_type != FileType::Directory {
+            return Err(VfsError::NotADirectory);
+        }
+        let path = child_path(self.capability_path(parent)?, path)?;
+        self.cap_open(&path, flags)
     }
+
     fn cap_readdir(&mut self, handle: FileHandle) -> Result<Vec<DirEntry>> {
-        let path=self.capability_path(handle)?;
-        if self.stat_handle(handle)?.file_type!=FileType::Directory {return Err(VfsError::NotADirectory);}
-        let mut result=Vec::new();
-        for node in self.nodes.iter().flatten() {
-            if is_direct_child(&path,&node.path) {
-                let name=basename(&node.path);
-                if name.len()>64 {return Err(VfsError::FileTooBig);}
-                result.push(DirEntry::new(name,node.file_type));
+        self.read_listing(self.capability_path(handle)?, true)
+    }
+
+    fn cap_remove(&mut self, handle: FileHandle) -> Result<()> {
+        let index = self.handle_index(handle).ok_or(VfsError::InvalidDescriptor)?;
+        if !self.handles[index].1.flags.can_write() {
+            return Err(VfsError::PermissionDenied);
+        }
+        let path = self.capability_path(handle)?;
+        if path.is_empty() {
+            return Err(VfsError::PermissionDenied);
+        }
+        let path = owned_path(path)?;
+        match self.stat_handle(handle)?.file_type {
+            FileType::File => self.remove(&path),
+            FileType::Directory => self.remove_dir(&path),
+            FileType::Device => Err(VfsError::Unsupported),
+        }
+    }
+
+    fn cap_move_to(&mut self, source: FileHandle, destination: FileHandle, leaf: &str) -> Result<()> {
+        if !super::file_cap::relative(leaf) || leaf.contains('/') {
+            return Err(VfsError::InvalidPath);
+        }
+        for handle in [source, destination] {
+            let index = self.handle_index(handle).ok_or(VfsError::InvalidDescriptor)?;
+            if !self.handles[index].1.flags.can_write() {
+                return Err(VfsError::PermissionDenied);
             }
         }
-        Ok(result)
-    }
-    fn cap_remove(&mut self, handle: FileHandle) -> Result<()> {
-        let i=self.handle_index(handle).ok_or(VfsError::InvalidDescriptor)?;
-        if !self.handles[i].1.flags.can_write(){return Err(VfsError::PermissionDenied);}
-        let path=self.capability_path(handle)?;
-        if path.is_empty(){return Err(VfsError::PermissionDenied);}
-        match self.stat_handle(handle)?.file_type {
-            FileType::File=>self.remove(&path),
-            FileType::Directory=>self.remove_dir(&path),
-            FileType::Device=>Err(VfsError::Unsupported),
+        if self.stat_handle(destination)?.file_type != FileType::Directory {
+            return Err(VfsError::NotADirectory);
         }
-    }
-    fn cap_move_to(&mut self, source:FileHandle,destination:FileHandle,leaf:&str)->Result<()> {
-        if !super::file_cap::relative(leaf)||leaf.contains('/'){return Err(VfsError::InvalidPath);}
-        for h in [source,destination] {
-            let i=self.handle_index(h).ok_or(VfsError::InvalidDescriptor)?;
-            if !self.handles[i].1.flags.can_write(){return Err(VfsError::PermissionDenied);}
+        let old = self.capability_path(source)?;
+        if old.is_empty() {
+            return Err(VfsError::PermissionDenied);
         }
-        let old=self.capability_path(source)?;
-        if old.is_empty(){return Err(VfsError::PermissionDenied);}
-        let mut new=self.capability_path(destination)?;
-        if self.stat_handle(destination)?.file_type!=FileType::Directory{return Err(VfsError::NotADirectory);}
-        if !new.is_empty(){new.push('/');}new.push_str(leaf);
-        let prefix=alloc::format!("{old}/");
-        if new.starts_with(&prefix){return Err(VfsError::InvalidPath);}
-        self.rename_node(&old,&new)
+        let old = owned_path(old)?;
+        let new = child_path(self.capability_path(destination)?, leaf)?;
+        self.rename_node(&old, &new)
     }
-    fn cap_create_child(&mut self,parent:FileHandle,leaf:&str,kind:FileType,flags:OpenFlags)->Result<FileHandle> {
-        if !super::file_cap::relative(leaf)||leaf.contains('/'){return Err(VfsError::InvalidPath);}
-        let i=self.handle_index(parent).ok_or(VfsError::InvalidDescriptor)?;
-        if !self.handles[i].1.flags.can_write(){return Err(VfsError::PermissionDenied);}
-        if self.stat_handle(parent)?.file_type!=FileType::Directory{return Err(VfsError::NotADirectory);}
-        let mut path=self.capability_path(parent)?;
-        if !path.is_empty(){path.push('/');}path.push_str(leaf);
-        match kind {FileType::File=>self.create(&path)?,FileType::Directory=>self.mkdir(&path)?,FileType::Device=>return Err(VfsError::Unsupported)}
-        self.cap_open(&path,flags)
+
+    fn cap_create_child(&mut self, parent: FileHandle, leaf: &str, kind: FileType, flags: OpenFlags) -> Result<FileHandle> {
+        if !super::file_cap::relative(leaf) || leaf.contains('/') {
+            return Err(VfsError::InvalidPath);
+        }
+        let index = self.handle_index(parent).ok_or(VfsError::InvalidDescriptor)?;
+        if !self.handles[index].1.flags.can_write() {
+            return Err(VfsError::PermissionDenied);
+        }
+        if self.stat_handle(parent)?.file_type != FileType::Directory {
+            return Err(VfsError::NotADirectory);
+        }
+        if kind == FileType::Device {
+            return Err(VfsError::Unsupported);
+        }
+        let path = child_path(self.capability_path(parent)?, leaf)?;
+        self.reserve_handle()?;
+        let index = self.create_node(&path, kind)?;
+        Ok(self.publish_handle(index, 0, flags))
     }
+
     fn open(&mut self, path: &str, flags: OpenFlags) -> Result<FileHandle> {
         if !flags.is_valid() {
             return Err(VfsError::PermissionDenied);
@@ -667,12 +622,10 @@ impl FileSystem for DunitFs {
         if flags.create() && flags.is_exclusive() && self.node_index(clean).is_some() {
             return Err(VfsError::AlreadyExists);
         }
+        self.reserve_handle()?;
         let index = match self.node_index(clean) {
             Some(index) => index,
-            None if flags.create() => {
-                self.create(clean)?;
-                self.node_index(clean).ok_or(VfsError::IoError)?
-            }
+            None if flags.create() => self.create_node(clean, FileType::File)?,
             None => return Err(VfsError::NotFound),
         };
         if self.nodes[index].as_ref().unwrap().file_type != FileType::File {
@@ -686,11 +639,7 @@ impl FileSystem for DunitFs {
         } else {
             0
         };
-        let handle = self.next_handle;
-        self.next_handle += 1;
-        self.handles
-            .push((handle, OpenHandle { node: index, offset, flags }));
-        Ok(handle)
+        Ok(self.publish_handle(index, offset, flags))
     }
 
     fn read(&mut self, handle: FileHandle, buf: &mut [u8]) -> Result<usize> {
@@ -821,50 +770,36 @@ impl FileSystem for DunitFs {
     fn cache_identity(&mut self, handle: FileHandle) -> Option<u64> {
         let hidx = self.handle_index(handle)?;
         let node = self.handles[hidx].1.node;
-        if node >= MAX_NODES {
-            return None;
-        }
-        let meta = self.nodes[node].as_ref()?;
+        let meta = self.nodes.get_mut(node)?.as_mut()?;
         if meta.file_type != FileType::File {
             return None;
         }
-        if self.cache_ids[node] == 0 {
-            self.cache_ids[node] =
-                NEXT_DUNITFS_CACHE_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        if meta.cache_id == 0 {
+            meta.cache_id = fresh_cache_id();
         }
-        Some(self.cache_ids[node])
+        Some(meta.cache_id)
     }
 
     fn readdir(&mut self, path: &str) -> Result<Vec<DirEntry>> {
-        let mut buffer = [DirEntry::empty(); 64];
-        let count = self.readdir_into(path, &mut buffer)?;
-        Ok(buffer[..count].to_vec())
+        self.read_listing(Self::clean(path), self.geom.version == Version::V3)
     }
 
     fn readdir_into(&mut self, path: &str, entries: &mut [DirEntry]) -> Result<usize> {
-        let clean = Self::clean(path);
-        if !clean.is_empty() {
-            let index = self.node_index(clean).ok_or(VfsError::NotFound)?;
-            if self.nodes[index].as_ref().unwrap().file_type != FileType::Directory {
-                return Err(VfsError::NotADirectory);
-            }
-        }
-        let mut count = 0usize;
-        for node in self.nodes.iter().flatten() {
-            if is_direct_child(clean, &node.path) && count < entries.len() {
-                entries[count] = DirEntry::new(basename(&node.path), node.file_type);
-                count += 1;
-            }
+        let strict_names = self.geom.version == Version::V3;
+        let mut count = 0;
+        for (entry, node) in entries.iter_mut().zip(self.listing(Self::clean(path))?) {
+            *entry = directory_entry(node, strict_names)?;
+            count += 1;
         }
         Ok(count)
     }
 
     fn create(&mut self, path: &str) -> Result<()> {
-        self.create_node(path, FileType::File)
+        self.create_node(path, FileType::File).map(|_| ())
     }
 
     fn mkdir(&mut self, path: &str) -> Result<()> {
-        self.create_node(path, FileType::Directory)
+        self.create_node(path, FileType::Directory).map(|_| ())
     }
 
     fn remove(&mut self, path: &str) -> Result<()> {
@@ -887,8 +822,9 @@ impl FileSystem for DunitFs {
         if clean.is_empty(){return Err(VfsError::PermissionDenied);}
         let index=self.node_index(clean).ok_or(VfsError::NotFound)?;
         if self.nodes[index].as_ref().unwrap().file_type!=FileType::Directory {return Err(VfsError::NotADirectory);}
-        let prefix=alloc::format!("{clean}/");
-        if self.nodes.iter().flatten().any(|n|n.path.starts_with(&prefix)){return Err(VfsError::DirectoryNotEmpty);}
+        if self.nodes.iter().flatten().any(|n| descendant(clean, &n.path).is_some()) {
+            return Err(VfsError::DirectoryNotEmpty);
+        }
         self.nodes[index]=None;
         self.handles.retain(|entry|entry.1.node!=index);
         self.dirty=true;self.commit()
@@ -909,7 +845,7 @@ impl FileSystem for DunitFs {
         let node = self.nodes[index].as_mut().unwrap();
         node.size = 0;
         node.mtime_ns = clock::monotonic_ns();
-        self.cache_ids[index] = NEXT_DUNITFS_CACHE_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        node.cache_id = fresh_cache_id();
         self.dirty = true;
         self.commit()
     }
@@ -933,86 +869,6 @@ impl FileSystem for DunitFs {
 }
 
 /// Сериализует узел в 256-байтовую запись (включая CRC в `[252..256)`).
-fn encode_node(entry: &mut [u8], node: &Node) {
-    entry.fill(0);
-    entry[0] = 1;
-    entry[1] = match node.file_type {
-        FileType::File => 1,
-        FileType::Directory => 2,
-        FileType::Device => 1,
-    };
-    put_u16(entry, 2, node.mode);
-    entry[4] = node.extent_count as u8;
-    put_u64(entry, 8, node.size);
-    put_u64(entry, 16, node.ctime_ns);
-    put_u64(entry, 24, node.mtime_ns);
-    for (i, (start, len)) in node.extents.iter().enumerate() {
-        put_u64(entry, 32 + i * 16, *start);
-        put_u64(entry, 40 + i * 16, *len);
-    }
-    put_u16(entry, 128, node.path.len() as u16);
-    entry[132..132 + node.path.len()].copy_from_slice(node.path.as_bytes());
-    let checksum = crc32(&entry[..NODE_CRC_OFFSET]);
-    put_u32(entry, NODE_CRC_OFFSET, checksum);
-}
-
-/// Разбирает 256-байтовую запись узла. CRC уже проверен вызывающей стороной.
-fn decode_node(entry: &[u8], geom: &Geometry) -> core::result::Result<Node, DunitFsError> {
-    let file_type = match entry[1] {
-        1 => FileType::File,
-        2 => FileType::Directory,
-        _ => return Err(DunitFsError::CorruptMetadata),
-    };
-    let extent_count = entry[4] as usize;
-    if extent_count > MAX_EXTENTS {
-        return Err(DunitFsError::CorruptMetadata);
-    }
-    let size = get_u64(entry, 8);
-    let mut extents = [(0u64, 0u64); MAX_EXTENTS];
-    for (i, slot) in extents.iter_mut().enumerate() {
-        let start = get_u64(entry, 32 + i * 16);
-        let len = get_u64(entry, 40 + i * 16);
-        *slot = (start, len);
-        if i < extent_count {
-            if len == 0
-                || start < geom.data_start
-                || start.checked_add(len).is_none()
-                || start + len > geom.total_blocks
-            {
-                return Err(DunitFsError::CorruptMetadata);
-            }
-        } else if start != 0 || len != 0 {
-            return Err(DunitFsError::CorruptMetadata);
-        }
-    }
-    let allocated: u64 = extents[..extent_count].iter().map(|(_, l)| *l).sum();
-    let path_len = get_u16(entry, 128) as usize;
-    if path_len == 0 || path_len > PATH_SIZE {
-        return Err(DunitFsError::CorruptMetadata);
-    }
-    let path = core::str::from_utf8(&entry[132..132 + path_len])
-        .map_err(|_| DunitFsError::CorruptMetadata)?;
-    if file_type == FileType::Directory && (size != 0 || extent_count != 0) {
-        return Err(DunitFsError::CorruptMetadata);
-    }
-    if size > allocated.saturating_mul(BLOCK_SIZE as u64) {
-        return Err(DunitFsError::CorruptMetadata);
-    }
-    let mut node_path = String::new();
-    node_path.try_reserve_exact(path_len).map_err(|_| DunitFsError::OutOfMemory)?;
-    node_path.push_str(path);
-    Ok(Node {
-        path: node_path,
-        file_type,
-        mode: get_u16(entry, 2),
-        size,
-        ctime_ns: get_u64(entry, 16),
-        mtime_ns: get_u64(entry, 24),
-        extents,
-        extent_count,
-    })
-}
-
 // --- allocation bitmap (1 бит на блок раздела, LSB-first) -----------
 fn bit_get(bitmap: &[u8], index: u64) -> bool {
     let byte = (index / 8) as usize;
@@ -1077,11 +933,22 @@ fn validate_geometry(
     partition_blocks: u64,
     geom: &Geometry,
 ) -> core::result::Result<(), DunitFsError> {
+    validate_partition(device, partition_start, partition_blocks)?;
+    if partition_blocks <= geom.data_start {
+        return Err(DunitFsError::PartitionTooSmall);
+    }
+    Ok(())
+}
+
+fn validate_partition(
+    device: BlockDeviceInfo,
+    partition_start: u64,
+    partition_blocks: u64,
+) -> core::result::Result<(), DunitFsError> {
     if device.block_size != BLOCK_SIZE {
         return Err(DunitFsError::InvalidBlockSize);
     }
-    if partition_blocks <= geom.data_start
-        || partition_start
+    if partition_blocks < FIRST_SLOT_START || partition_start
             .checked_add(partition_blocks)
             .map(|end| end > device.blocks)
             .unwrap_or(true)
@@ -1122,411 +989,51 @@ fn extents_overlap(left: &Node, right: &Node) -> bool {
     false
 }
 
+fn fresh_cache_id() -> u64 {
+    NEXT_DUNITFS_CACHE_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+}
+
+fn owned_path(path: &str) -> Result<String> {
+    let mut owned = String::new();
+    owned.try_reserve_exact(path.len()).map_err(|_| VfsError::OutOfMemory)?;
+    owned.push_str(path);
+    Ok(owned)
+}
+
+fn child_path(parent: &str, leaf: &str) -> Result<String> {
+    let mut path = String::new();
+    let len = parent.len().checked_add(leaf.len()).and_then(|n| n.checked_add(usize::from(!parent.is_empty())))
+        .filter(|&n| n <= PATH_SIZE).ok_or(VfsError::InvalidPath)?;
+    path.try_reserve_exact(len).map_err(|_| VfsError::OutOfMemory)?;
+    path.push_str(parent);
+    if !parent.is_empty() {
+        path.push('/');
+    }
+    path.push_str(leaf);
+    Ok(path)
+}
+
+fn directory_entry(node: &Node, strict: bool) -> Result<DirEntry> {
+    let name = basename(&node.path);
+    if strict && name.len() > DirEntry::NAME_CAPACITY {
+        return Err(VfsError::FileTooBig);
+    }
+    Ok(DirEntry::new(name, node.file_type))
+}
+
+fn descendant<'a>(parent: &str, path: &'a str) -> Option<&'a str> {
+    path.strip_prefix(parent)?.strip_prefix('/')
+}
+
 fn is_direct_child(parent: &str, child: &str) -> bool {
     if parent.is_empty() {
         return !child.is_empty() && !child.contains('/');
     }
-    child
-        .strip_prefix(parent)
-        .and_then(|suffix| suffix.strip_prefix('/'))
+    descendant(parent, child)
         .map(|suffix| !suffix.is_empty() && !suffix.contains('/'))
         .unwrap_or(false)
 }
 
 fn basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
-}
-
-fn get_u16(data: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes(data[offset..offset + 2].try_into().unwrap())
-}
-
-fn get_u32(data: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap())
-}
-
-fn get_u64(data: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes(data[offset..offset + 8].try_into().unwrap())
-}
-
-fn put_u16(data: &mut [u8], offset: usize, value: u16) {
-    data[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
-}
-
-fn put_u32(data: &mut [u8], offset: usize, value: u32) {
-    data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-}
-
-fn put_u64(data: &mut [u8], offset: usize, value: u64) {
-    data[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
-}
-
-// ====================================================================
-// Boot smoke self-test (feature `boot-smoke-tests`): проверяет оба
-// acceptance-критерия item 4 — (1) create/write/fsync/reboot/read и
-// (2) восстановление после прерванного обновления метаданных. Запускается
-// из drivers::init ПЕРЕД auto_mount на отдельном экземпляре ФС, который
-// полностью отбрасывается до монтирования /persist (нет двух писателей).
-// Деструктивный тест и переформатирование выполняются только на первой
-// загрузке (sentinel отсутствует), чтобы persist переживал перезагрузку
-// при повторном использовании того же диска.
-// ====================================================================
-#[cfg(feature = "boot-smoke-tests")]
-const SMOKE_PAYLOAD: &str = "DUNIT-PERSIST-V2";
-#[cfg(feature = "boot-smoke-tests")]
-const SMOKE_SENTINEL: &str = "smoke_persist";
-
-#[cfg(feature = "boot-smoke-tests")]
-fn smoke_write_flags() -> OpenFlags {
-    OpenFlags::from_bits(
-        OpenFlags::READ.bits()
-            | OpenFlags::WRITE.bits()
-            | OpenFlags::CREATE.bits()
-            | OpenFlags::TRUNC.bits(),
-    )
-}
-
-#[cfg(feature = "boot-smoke-tests")]
-fn smoke_append_flags() -> OpenFlags {
-    OpenFlags::from_bits(OpenFlags::WRITE.bits() | OpenFlags::APPEND.bits())
-}
-
-#[cfg(feature = "boot-smoke-tests")]
-fn write_whole(fs: &mut DunitFs, path: &str, data: &[u8]) -> Result<()> {
-    let handle = fs.open(path, smoke_write_flags())?;
-    fs.write(handle, data)?;
-    fs.close(handle)?; // close → commit
-    Ok(())
-}
-
-#[cfg(feature = "boot-smoke-tests")]
-fn read_whole(fs: &mut DunitFs, path: &str) -> Result<String> {
-    let handle = fs.open(path, OpenFlags::READ)?;
-    let mut out: Vec<u8> = Vec::new();
-    let mut chunk = [0u8; 128];
-    loop {
-        let read = fs.read(handle, &mut chunk)?;
-        if read == 0 {
-            break;
-        }
-        out.extend_from_slice(&chunk[..read]);
-    }
-    fs.close(handle)?;
-    String::from_utf8(out).map_err(|_| VfsError::IoError)
-}
-
-#[cfg(feature = "boot-smoke-tests")]
-impl DunitFs {
-    /// Симулирует прерванный коммит метаданных: сериализует отложенный образ и
-    /// его CRC как настоящий `commit`, пишет его в НЕактивный слот, но затем
-    /// портит ПОСЛЕДНИЙ блок слота (как при потере питания на последнем секторе
-    /// записи слота). После этого публикует валидный primary-суперблок (gen+1),
-    /// объявляющий CRC ЦЕЛОГО образа; backup остаётся на прошлом поколении.
-    /// Экземпляр затем отбрасывается без `commit` (у `DunitFs` нет `Drop`),
-    /// поэтому на диске: разорванный primary + целый backup. Загрузчик обязан
-    /// отвергнуть primary по несовпадению CRC и восстановить прошлое поколение
-    /// из backup. Порча последнего блока гарантирует несовпадение CRC
-    /// независимо от геометрии и прежнего содержимого слота.
-    fn commit_torn_for_test(&mut self) -> Result<()> {
-        self.refresh_node_table();
-        let slot_crc = crc32(&self.slot_image);
-        let inactive = 1 - self.active_slot;
-        write_slot(
-            self.device,
-            self.partition_start,
-            &self.geom,
-            inactive,
-            &self.slot_image,
-        )
-        .map_err(|_| VfsError::IoError)?;
-
-        // Прерываем запись на последнем секторе слота: инвертируем его байты,
-        // так что содержимое слота на диске заведомо отличается от CRC, который
-        // объявит суперблок.
-        let last = self.geom.slot_blocks - 1;
-        let offset = (last * BLOCK_SIZE as u64) as usize;
-        let mut torn = [0u8; BLOCK_SIZE];
-        for (dst, src) in torn.iter_mut().zip(&self.slot_image[offset..offset + BLOCK_SIZE]) {
-            *dst = !*src;
-        }
-        self.write_raw(self.geom.slot_start(inactive) + last, &torn)?;
-
-        let sb = SuperBlock {
-            generation: self.generation + 1,
-            active_slot: inactive,
-            slot_crc,
-            geom: self.geom,
-        };
-        let mut block = [0u8; BLOCK_SIZE];
-        sb.encode(&mut block);
-        self.write_raw(PRIMARY_SB, &block)?;
-        Ok(())
-    }
-}
-#[cfg(feature = "boot-smoke-tests")]
-fn run_recovery_test(device: BlockDeviceInfo, start: u64, blocks: u64) {
-    if format(device, start, blocks).is_err() {
-        crate::serial_write("[DUNITFS-V2] recovery format FAIL\r\n");
-        return;
-    }
-    crate::serial_write("[DUNITFS-V2] format ok\r\n");
-
-    let gen_before;
-    {
-        let Ok(mut fs) = DunitFs::load(device, start, blocks) else {
-            crate::serial_write("[DUNITFS-V2] recovery load FAIL\r\n");
-            return;
-        };
-        if write_whole(&mut fs, "keep", b"durable-A").is_err() {
-            crate::serial_write("[DUNITFS-V2] recovery seed FAIL\r\n");
-            return;
-        }
-        gen_before = fs.generation;
-        // Отложенное изменение метаданных: дописываем в "keep" данные, выделяя
-        // новый блок (size/extents/bitmap/mtime становятся dirty), и рвём коммит,
-        // НЕ закрывая файл (close иначе зафиксировал бы метаданные).
-        let staged = fs
-            .open("keep", smoke_append_flags())
-            .and_then(|handle| fs.write(handle, &[0x42u8; 600]).map(|_| ()))
-            .and_then(|_| fs.commit_torn_for_test());
-        if staged.is_err() {
-            crate::serial_write("[DUNITFS-V2] recovery torn-stage FAIL\r\n");
-            return;
-        }
-        // fs отбрасывается без commit → разорванный primary + целый backup.
-    }
-
-    match DunitFs::load(device, start, blocks) {
-        Ok(mut fs) => {
-            let recovered = fs.generation;
-            let content = read_whole(&mut fs, "keep").unwrap_or_default();
-            if recovered == gen_before && content == "durable-A" {
-                crate::serial_write(&format!(
-                    "[DUNITFS-V2] torn-commit recovered gen={} content={}\r\n",
-                    recovered, content
-                ));
-            } else {
-                crate::serial_write(&format!(
-                    "[DUNITFS-V2] torn-commit recovery FAIL gen={} expected={} content={}\r\n",
-                    recovered, gen_before, content
-                ));
-            }
-        }
-        Err(_) => crate::serial_write("[DUNITFS-V2] torn-commit recovery load FAIL\r\n"),
-    }
-}
-/// Портит запись узла на диске так, чтобы воспроизвести DEGRADED, а не
-/// Unrecoverable: ломает self-CRC целевого узла, но ПЕРЕСЧИТЫВАЕТ slot_crc под
-/// порчу и переиздаёт оба суперблока (то же поколение/слот). Итог: slot-CRC
-/// проходит (слот физически цел) ⇒ строгий `from_slot` падает на self-CRC узла
-/// ⇒ `load()` поднимает read-only degraded mount, отбросив только битый узел.
-#[cfg(feature = "boot-smoke-tests")]
-fn corrupt_node_on_disk(
-    device: BlockDeviceInfo,
-    start: u64,
-    blocks: u64,
-    node_index: usize,
-) -> Result<()> {
-    let geom = Geometry::derive(blocks);
-    let mut block = [0u8; BLOCK_SIZE];
-    read_partition_block(device, start, blocks, PRIMARY_SB, &mut block)
-        .map_err(|_| VfsError::IoError)?;
-    let sb = SuperBlock::decode(&block, &geom).ok_or(VfsError::IoError)?;
-    let mut slot_image = Vec::new();
-    reserve_slot(&mut slot_image, &geom).map_err(|_| VfsError::IoError)?;
-    read_slot(device, start, &geom, sb.active_slot, &mut slot_image)
-        .map_err(|_| VfsError::IoError)?;
-
-    // Байт внутри записи узла (в crc-покрытой области [..252]) → ломаем self-CRC.
-    let byte = geom.bitmap_len() + node_index * NODE_SIZE + 140;
-    slot_image[byte] ^= 0xff;
-    write_slot(device, start, &geom, sb.active_slot, &slot_image)
-        .map_err(|_| VfsError::IoError)?;
-
-    let new_sb = SuperBlock {
-        generation: sb.generation,
-        active_slot: sb.active_slot,
-        slot_crc: crc32(&slot_image),
-        geom,
-    };
-    let mut sb_block = [0u8; BLOCK_SIZE];
-    new_sb.encode(&mut sb_block);
-    write_partition_block(device, start, blocks, PRIMARY_SB, &sb_block)
-        .map_err(|_| VfsError::IoError)?;
-    write_partition_block(device, start, blocks, BACKUP_SB, &sb_block)
-        .map_err(|_| VfsError::IoError)?;
-    Ok(())
-}
-/// Деструктивный тест item 5: формат → два файла → fsck ждёт Clean → порча узла
-/// "bad" → fsck ждёт Degraded → load() даёт read-only degraded mount, уцелевший
-/// "good" читается, битый "bad" отброшен, запись отклонена. Маркеры [FSCK-TEST].
-#[cfg(feature = "boot-smoke-tests")]
-fn run_fsck_test(device: BlockDeviceInfo, start: u64, blocks: u64) {
-    if format(device, start, blocks).is_err() {
-        crate::serial_write("[FSCK-TEST] format FAIL\r\n");
-        return;
-    }
-    {
-        let Ok(mut fs) = DunitFs::load(device, start, blocks) else {
-            crate::serial_write("[FSCK-TEST] seed load FAIL\r\n");
-            return;
-        };
-        if write_whole(&mut fs, "good", b"hello").is_err()
-            || write_whole(&mut fs, "bad", b"corruptme").is_err()
-        {
-            crate::serial_write("[FSCK-TEST] seed FAIL\r\n");
-            return;
-        }
-    }
-
-    let bad_index = {
-        let Ok(fs) = DunitFs::load(device, start, blocks) else {
-            crate::serial_write("[FSCK-TEST] index load FAIL\r\n");
-            return;
-        };
-        match fs.node_index("bad") {
-            Some(i) => i,
-            None => {
-                crate::serial_write("[FSCK-TEST] seed FAIL\r\n");
-                return;
-            }
-        }
-    };
-
-    // (1) до порчи — Clean.
-    let Ok(clean) = fsck(device, start, blocks) else {
-        crate::serial_write("[FSCK-TEST] clean verdict FAIL\r\n");
-        return;
-    };
-    clean.emit();
-    if clean.verdict == FsckVerdict::Clean {
-        crate::serial_write("[FSCK-TEST] clean verdict ok\r\n");
-    } else {
-        crate::serial_write("[FSCK-TEST] clean verdict FAIL\r\n");
-        return;
-    }
-
-    if corrupt_node_on_disk(device, start, blocks, bad_index).is_err() {
-        crate::serial_write("[FSCK-TEST] corrupt FAIL\r\n");
-        return;
-    }
-
-    // (2) после порчи — Degraded, ≥1 битый узел.
-    let Ok(degraded) = fsck(device, start, blocks) else {
-        crate::serial_write("[FSCK-TEST] degraded verdict FAIL\r\n");
-        return;
-    };
-    degraded.emit();
-    if degraded.verdict == FsckVerdict::Degraded && degraded.nodes_corrupt >= 1 {
-        crate::serial_write("[FSCK-TEST] degraded verdict ok\r\n");
-    } else {
-        crate::serial_write("[FSCK-TEST] degraded verdict FAIL\r\n");
-        return;
-    }
-
-    // (3) load() на битой ФС → read-only degraded mount.
-    let Ok(mut fs) = DunitFs::load(device, start, blocks) else {
-        crate::serial_write("[FSCK-TEST] degraded mount load FAIL\r\n");
-        return;
-    };
-    if fs.read_only {
-        crate::serial_write("[FSCK-TEST] degraded mount read-only ok\r\n");
-    } else {
-        crate::serial_write("[FSCK-TEST] degraded mount read-only FAIL\r\n");
-        return;
-    }
-
-    let survivor = read_whole(&mut fs, "good").unwrap_or_default();
-    if survivor == "hello" {
-        crate::serial_write("[FSCK-TEST] survivor readable ok\r\n");
-    } else {
-        crate::serial_write(&format!(
-            "[FSCK-TEST] survivor readable FAIL content={}\r\n",
-            survivor
-        ));
-        return;
-    }
-
-    if fs.node_index("bad").is_none() {
-        crate::serial_write("[FSCK-TEST] corrupt node dropped ok\r\n");
-    } else {
-        crate::serial_write("[FSCK-TEST] corrupt node dropped FAIL\r\n");
-        return;
-    }
-
-    // Запись на read-only монтаже отклоняется (open успешен — мутатор нет).
-    let write_attempt = match fs.open("good", smoke_append_flags()) {
-        Ok(handle) => fs.write(handle, b"x").map(|_| ()),
-        Err(e) => Err(e),
-    };
-    if matches!(write_attempt, Err(VfsError::PermissionDenied)) {
-        crate::serial_write("[FSCK-TEST] write rejected ok\r\n");
-    } else {
-        crate::serial_write("[FSCK-TEST] write rejected FAIL\r\n");
-    }
-}
-/// Entry point вызывается из `drivers::init` ПЕРЕД `auto_mount` (единственный
-/// писатель). На первой загрузке (sentinel отсутствует) гоняет деструктивный
-/// recovery-тест и провиженит sentinel; на повторной — только читает sentinel,
-/// подтверждая персистентность через перезагрузку, и ничего не разрушает.
-#[cfg(feature = "boot-smoke-tests")]
-pub fn smoke_self_test() {
-    let Some((device, start, blocks)) = locate_dunit_partition() else {
-        crate::serial_write("[DUNITFS-V2] smoke skipped: no Dunit partition\r\n");
-        return;
-    };
-
-    let second_boot = match DunitFs::load(device, start, blocks) {
-        Ok(fs) => fs.node_index(SMOKE_SENTINEL).is_some(),
-        Err(DunitFsError::OutOfMemory) => {
-            crate::serial_write("[DUNITFS-V2] smoke skipped: insufficient memory for DunitFS metadata\r\n");
-            return;
-        }
-        Err(_) => false,
-    };
-
-    if second_boot {
-        match DunitFs::load(device, start, blocks) {
-            Ok(mut fs) => {
-                let content = read_whole(&mut fs, SMOKE_SENTINEL).unwrap_or_default();
-                if content == SMOKE_PAYLOAD {
-                    crate::serial_write(&format!(
-                        "[DUNITFS-V2] persist reboot verified content={}\r\n",
-                        content
-                    ));
-                } else {
-                    crate::serial_write(&format!(
-                        "[DUNITFS-V2] persist reboot MISMATCH content={}\r\n",
-                        content
-                    ));
-                }
-            }
-            Err(_) => crate::serial_write("[DUNITFS-V2] persist reboot load FAIL\r\n"),
-        }
-        return;
-    }
-
-    // Первая загрузка: деструктивный тест восстановления, затем тест fsck +
-    // degraded mount, затем чистый формат и запись sentinel, который должна
-    // подтвердить следующая загрузка.
-    run_recovery_test(device, start, blocks);
-    run_fsck_test(device, start, blocks);
-
-    if format(device, start, blocks).is_err() {
-        crate::serial_write("[DUNITFS-V2] persist reformat FAIL\r\n");
-        return;
-    }
-    match DunitFs::load(device, start, blocks) {
-        Ok(mut fs) => {
-            if write_whole(&mut fs, SMOKE_SENTINEL, SMOKE_PAYLOAD.as_bytes()).is_ok() {
-                crate::serial_write(&format!(
-                    "[DUNITFS-V2] persist first-boot wrote content={}\r\n",
-                    SMOKE_PAYLOAD
-                ));
-            } else {
-                crate::serial_write("[DUNITFS-V2] persist first-boot write FAIL\r\n");
-            }
-        }
-        Err(_) => crate::serial_write("[DUNITFS-V2] persist post-format load FAIL\r\n"),
-    }
 }

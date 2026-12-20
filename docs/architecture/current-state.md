@@ -29,7 +29,7 @@ paths. They must continue to work when userspace initialization fails.
 | Tasks | Timer preemption, per-thread GPR/kernel stack/FXSAVE/static TLS, spawn/wait/kill, fault isolation, futex waits | `tools/boot_markers.json`, `tools/m6_thread_lifecycle_markers.json` |
 | Ownership | Task registry pins, exclusive execution admission, deferred dispatch/fd retirement, locked PTY queues and scoped console/stdin transactions | `tools/test_process_resources.py`, `tools/test_pty.py`, `tools/boot_markers.json` |
 | Waiting | Blocking timer/IPC/futex and level-triggered mixed IPC/fd/timer/child wait-set | `tools/waitset_markers.json`, `tools/test_wait_queue.py` |
-| Files | MemFS root, initrd apps/assets, task snapshots, DunitFS v2 at `/persist`, fd duplication/pipes/flags/spawn actions | `tools/m6_fileops_markers.json`, `tools/m6_native_fd_markers.json` |
+| Files | Default MemFS root; opt-in Minimal DunitFS System root and separate Data at `/persist`; task snapshots, fd duplication/pipes/flags/spawn actions | `tools/test_installed_disk_root.py`, `tools/m6_fileops_markers.json`, `tools/m6_native_fd_markers.json` |
 | Devices | PS/2 input, serialized pointer queues/input-master leases, PCI, serialized framebuffer/Bochs display leases and modesets, AHCI and virtio-blk | driver-specific and GUI marker contracts |
 | Runtime | Static native Rust SDK, static Dunit musl, on-device TinyCC and full Lua interpreter | [SDK](../sdk/README.md), [libc tests](../libc-test.md), [Lua](lua-runtime.md) |
 | Desktop | Configurable panels/components, themes, input/focus, text clipboard, scoped file transfers, window motion and isolated Lua workers | [desktop manual](desktop.md), `tools/gui_smoke_markers.json` |
@@ -41,10 +41,14 @@ On q35, HPET supplies monotonic time and PIT supplies 100 Hz scheduling events.
 Realtime uses Limine's UTC boot timestamp plus monotonic elapsed time; an absent
 boot timestamp returns an error. Desktop clock widgets still display uptime.
 
-Root `/` is MemFS populated from initrd. DunitFS `/persist` stores persistent data;
-an installer and successful data readback do not establish a disk-backed system
-root or booting init from disk. Device discovery and proc diagnostics do not
-establish a mounted general-purpose DevFS/ProcFS interface.
+By default the root is MemFS populated from initrd. The opt-in installed
+Minimal profile instead reads apps and assets from a read-only DunitFS v2
+System root and mounts a separate writable Data partition at `/persist`; its
+recovery path still uses the boot archive. New staged images can opt in to
+DunitFS v3 for Data without changing the System format or rewriting existing
+v2 volumes. This profile does not establish full installed init/service or
+user provisioning. Device discovery and proc diagnostics do not establish a
+mounted general-purpose DevFS/ProcFS interface.
 
 ## Pre-OP4 review
 

@@ -1,0 +1,367 @@
+//! Exercise the v3 wire format through the real kernel DunitFS and VFS backend.
+
+use crate::drivers::block::{self, BlockDeviceInfo, BlockError};
+use crate::dunitfs::{self, DunitFs, DunitFsError, FsckVerdict};
+use crate::vfs::{DirEntry, FileSystem, FileType, OpenFlags as F, VfsError as E};
+use std::sync::Mutex;
+
+const SECTOR: usize = 512;
+const PART_START: usize = 13;
+const SECTORS: usize = 8195;
+const V3_NODES: usize = 1024;
+const RECORD: usize = 256;
+const BITMAP: usize = SECTORS.div_ceil(SECTOR * 8);
+const SLOT_SECTORS: usize = BITMAP + V3_NODES * RECORD / SECTOR;
+const DATA: usize = 2 + 2 * SLOT_SECTORS;
+const DEVICE: BlockDeviceInfo = BlockDeviceInfo {
+    name: "dunitfs-v3-fixture",
+    driver: "memory",
+    block_size: SECTOR,
+    blocks: (PART_START + SECTORS) as u64,
+    readonly: false,
+};
+
+struct Disk {
+    bytes: Vec<u8>,
+    writes: Vec<(usize, usize)>,
+    short_lba: Option<usize>,
+}
+static DISK: Mutex<Disk> = Mutex::new(Disk {
+    bytes: Vec::new(),
+    writes: Vec::new(),
+    short_lba: None,
+});
+
+fn read(lba: u64, buf: &mut [u8]) -> Result<usize, BlockError> {
+    let start = lba as usize * SECTOR;
+    buf.copy_from_slice(&DISK.lock().unwrap().bytes[start..start + buf.len()]);
+    Ok(buf.len())
+}
+
+fn write(lba: u64, buf: &[u8]) -> Result<usize, BlockError> {
+    let lba = lba as usize;
+    let mut disk = DISK.lock().unwrap();
+    let len = if disk.short_lba == Some(lba) {
+        disk.short_lba = None;
+        96
+    } else {
+        buf.len()
+    };
+    let start = lba * SECTOR;
+    disk.bytes[start..start + len].copy_from_slice(&buf[..len]);
+    disk.writes.push((lba, len));
+    Ok(len)
+}
+
+// Fixture builder independent of the kernel parser and serializer.
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = u32::MAX;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+        }
+    }
+    !crc
+}
+
+fn crc_tail(bytes: &mut [u8]) {
+    let last = bytes.len() - 4;
+    let crc = crc32(&bytes[..last]);
+    bytes[last..].copy_from_slice(&crc.to_le_bytes());
+}
+
+fn set_allocated(slot: &mut [u8], block: usize) {
+    slot[block / 8] |= 1 << (block % 8);
+}
+
+fn empty() -> Vec<u8> {
+    let mut slot = vec![0; SLOT_SECTORS * SECTOR];
+    for block in 0..DATA {
+        set_allocated(&mut slot, block);
+    }
+    slot
+}
+
+fn node(slot: &mut [u8], index: usize, kind: FileType, path: &str, extents: &[(usize, usize)]) {
+    for &(start, len) in extents {
+        for block in start..start + len {
+            set_allocated(slot, block);
+        }
+    }
+    let off = BITMAP * SECTOR + index * RECORD;
+    let record = &mut slot[off..off + RECORD];
+    record[0] = 1;
+    record[1] = if kind == FileType::Directory { 2 } else { 1 };
+    record[2..4].copy_from_slice(&0o644u16.to_le_bytes());
+    record[4] = extents.len() as u8;
+    let size = extents.iter().map(|(_, len)| len * SECTOR).sum::<usize>() as u64;
+    record[8..16].copy_from_slice(&size.to_le_bytes());
+    for (i, &(start, len)) in extents.iter().enumerate() {
+        let off = 32 + 16 * i;
+        record[off..off + 8].copy_from_slice(&(start as u64).to_le_bytes());
+        record[off + 8..off + 16].copy_from_slice(&(len as u64).to_le_bytes());
+    }
+    record[128..130].copy_from_slice(&(path.len() as u16).to_le_bytes());
+    record[132..132 + path.len()].copy_from_slice(path.as_bytes());
+    crc_tail(record);
+}
+
+fn header(version: u32, slot: usize, generation: u64, hash: u32) -> [u8; SECTOR] {
+    let nodes = if version == 3 { V3_NODES } else { 64 };
+    let slot_blocks = BITMAP + nodes * RECORD / SECTOR;
+    let mut header = [0; SECTOR];
+    header[..8].copy_from_slice(if version == 3 { b"DUNITFS3" } else { b"DUNITFS2" });
+    for (offset, value) in [
+        (8, version), (12, SECTOR as u32), (32, slot as u32),
+        (36, nodes as u32), (40, RECORD as u32), (44, BITMAP as u32),
+        (48, slot_blocks as u32), (52, 6), (56, 120), (88, hash),
+    ] {
+        header[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    for (offset, value) in [
+        (16, SECTORS as u64), (24, generation), (64, 2),
+        (72, (2 + slot_blocks) as u64), (80, (2 + 2 * slot_blocks) as u64),
+    ] {
+        header[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    crc_tail(&mut header);
+    header
+}
+
+fn publish(disk: &mut Disk, copy: usize, slot_index: usize, generation: u64, slot: &[u8]) {
+    let start = (PART_START + 2 + slot_index * SLOT_SECTORS) * SECTOR;
+    disk.bytes[start..start + slot.len()].copy_from_slice(slot);
+    set_header(disk, copy, header(3, slot_index, generation, crc32(slot)));
+}
+
+fn set_header(disk: &mut Disk, copy: usize, head: [u8; SECTOR]) {
+    let start = (PART_START + copy) * SECTOR;
+    disk.bytes[start..start + SECTOR].copy_from_slice(&head);
+}
+
+fn init(primary: &[u8], alternate: Option<(u64, &[u8])>) {
+    block::register_device(DEVICE, read, write);
+    let mut disk = DISK.lock().unwrap();
+    disk.bytes = vec![0; DEVICE.blocks as usize * SECTOR];
+    disk.writes.clear();
+    disk.short_lba = None;
+    publish(&mut disk, 0, 0, 10, primary);
+    if let Some((generation, backup)) = alternate {
+        publish(&mut disk, 1, 1, generation, backup);
+    } else {
+        set_header(&mut disk, 1, header(3, 0, 10, crc32(primary)));
+    }
+}
+
+fn load() -> Result<DunitFs, DunitFsError> {
+    DunitFs::load_installed_data(DEVICE, PART_START as u64, SECTORS as u64)
+}
+
+fn fsck() -> dunitfs::FsckVerdict {
+    dunitfs::fsck(DEVICE, PART_START as u64, SECTORS as u64).unwrap().verdict
+}
+
+fn no_mount(error: DunitFsError) {
+    assert_eq!(load().err(), Some(error));
+    assert!(DISK.lock().unwrap().writes.is_empty());
+}
+
+#[test]
+fn lists_thousand_and_full_table_preserves_handle_identity() {
+    let _kernel = crate::KERNEL.lock().unwrap();
+    let mut slot = empty();
+    // Put the parent at the end so validation cannot rely on table order.
+    node(&mut slot, 1023, FileType::Directory, "scale", &[]);
+    for i in 0..1000 {
+        node(&mut slot, i, FileType::File, &format!("scale/f{i:04}"), &[]);
+    }
+    init(&slot, None);
+    assert!(fsck() == FsckVerdict::Clean);
+    let mut fs = load().unwrap();
+    let mut entries = vec![DirEntry::empty(); V3_NODES];
+    let dir = fs.cap_open("scale", F::READ_WRITE).unwrap();
+    let file = fs.cap_child(dir, "f0999", F::READ_WRITE).unwrap();
+    for wanted in [1000, 1022, 1023] {
+        let previous = fs.readdir_into("scale", &mut entries).unwrap();
+        for i in previous..wanted {
+            fs.create(&format!("scale/f{i:04}")).unwrap();
+        }
+        let count = fs.readdir_into("scale", &mut entries).unwrap();
+        assert_eq!(count, wanted);
+        assert_eq!(fs.readdir("scale").unwrap(), entries[..count]);
+        assert_eq!(fs.cap_readdir(dir).unwrap(), entries[..count]);
+        assert!(entries[..count].iter().enumerate().all(|(i, entry)| {
+            entry.name() == format!("f{i:04}") && entry.file_type == FileType::File
+        }));
+    }
+    let create = F::from_bits(F::CREATE.bits() | F::READ_WRITE.bits());
+    assert_eq!(fs.open("scale/no-room", create), Err(E::NoSpace));
+    assert_eq!(fs.cap_create_child(dir, "no-room", FileType::File, F::READ_WRITE), Err(E::NoSpace));
+    assert_eq!(fs.rename("scale", "scale/nested"), Err(E::InvalidPath));
+    fs.rename("scale", "moved").unwrap();
+    assert_eq!(fs.cap_readdir(dir).unwrap().len(), 1023);
+    assert!(fs.stat("moved/f0999").is_ok());
+    fs.write(file, b"still the original file").unwrap();
+    fs.fsync(file).unwrap();
+    let original_identity = fs.cache_identity(file).unwrap();
+    fs.cap_remove(file).unwrap();
+    assert_eq!(fs.stat_handle(file), Err(E::InvalidDescriptor));
+    let replacement = fs.cap_create_child(dir, "f0999", FileType::File, F::READ_WRITE).unwrap();
+    assert_ne!(replacement, file);
+    assert_ne!(fs.cache_identity(replacement), Some(original_identity));
+    assert_eq!(fs.stat_handle(replacement).unwrap().size, 0);
+    drop(fs);
+    assert!(fsck() == FsckVerdict::Clean);
+    assert_eq!(load().unwrap().readdir("moved").unwrap().len(), 1023);
+}
+
+#[test]
+fn rejects_header_conflicts_and_unvalidated_alternate_without_writing() {
+    let _kernel = crate::KERNEL.lock().unwrap();
+    let clean = empty();
+    // Independently valid v2 and v3 slot locations, one partition.
+    init(&clean, None);
+    {
+        let mut disk = DISK.lock().unwrap();
+        let start = (PART_START + 2 + BITMAP + 32) * SECTOR;
+        let old_slot = vec![0; (BITMAP + 32) * SECTOR];
+        disk.bytes[start..start + old_slot.len()].copy_from_slice(&old_slot);
+        set_header(&mut disk, 0, header(2, 1, 9, crc32(&old_slot)));
+        // Publish a v3 slot that doesn't overlap that v2 slot.
+        publish(&mut disk, 1, 1, 10, &clean);
+    }
+    no_mount(DunitFsError::CorruptMetadata);
+    assert!(fsck() == FsckVerdict::Unrecoverable);
+
+    init(&clean, Some((10, &clean)));
+    no_mount(DunitFsError::CorruptMetadata);
+    assert!(fsck() == FsckVerdict::Unrecoverable);
+
+    for offset in [8, 36, 44, 48, 60, 64, 72, 80] {
+        init(&clean, None);
+        let mut primary = header(3, 0, 10, crc32(&clean));
+        primary[offset] ^= 0x80;
+        crc_tail(&mut primary);
+        set_header(&mut DISK.lock().unwrap(), 0, primary);
+        no_mount(DunitFsError::CorruptMetadata);
+    }
+
+    // Distinct valid publications load newest. A readable prior generation
+    // remains diagnostic-only if either advertised publication is rejected.
+    init(&clean, Some((9, &clean)));
+    assert!(load().is_ok());
+    for bad_slot in [0, 1] {
+        init(&clean, Some((9, &clean)));
+        let start = (PART_START + 2 + bad_slot * SLOT_SECTORS) * SECTOR;
+        DISK.lock().unwrap().bytes[start] ^= 1;
+        no_mount(DunitFsError::CorruptMetadata);
+        assert!(fsck() == FsckVerdict::Degraded);
+    }
+}
+
+#[test]
+fn rejects_bad_paths_extents_and_allocation_even_with_valid_crcs() {
+    let _kernel = crate::KERNEL.lock().unwrap();
+    let clean = empty();
+    for path in ["bad//child", "bad/./child", "bad/../child", "missing/parent", "nul\0name", "/absolute"] {
+        let mut bad = clean.clone();
+        node(&mut bad, 0, FileType::File, path, &[]);
+        init(&bad, Some((9, &clean)));
+        no_mount(DunitFsError::CorruptMetadata);
+    }
+    for (first, second) in [
+        (vec![(DATA, 2), (DATA + 1, 1)], None),
+        (vec![(DATA, 2)], Some(("two", vec![(DATA + 1, 1)]))),
+        (vec![], Some(("one", vec![]))),
+        (vec![], Some(("one/child", vec![]))),
+        (vec![(DATA - 1, 1)], None),
+    ] {
+        let mut bad = clean.clone();
+        node(&mut bad, 0, FileType::File, "one", &first);
+        if let Some((path, extents)) = second {
+            node(&mut bad, 1, FileType::File, path, &extents);
+        }
+        init(&bad, Some((9, &clean)));
+        no_mount(DunitFsError::CorruptMetadata);
+    }
+    let mut file = clean;
+    node(&mut file, 0, FileType::File, "one", &[(DATA + 1, 9)]);
+    for bit in [0, DATA - 1, DATA, DATA + 1, DATA + 9, SECTORS - 1] {
+        let mut bad = file.clone();
+        bad[bit / 8] ^= 1 << (bit % 8);
+        init(&bad, Some((9, &file)));
+        no_mount(DunitFsError::InvalidAllocationBitmap);
+        assert!(fsck() == FsckVerdict::Degraded);
+    }
+    // Bitmap padding beyond the partition is not an allocation.
+    set_allocated(&mut file, SECTORS);
+    init(&file, None);
+    assert!(load().is_ok());
+}
+
+#[test]
+fn failed_publication_fences_freed_blocks_through_repeated_write_faults() {
+    let _kernel = crate::KERNEL.lock().unwrap();
+    for short_lba in [PART_START, PART_START + 1, PART_START + 2 + SLOT_SECTORS] {
+        let mut slot = empty();
+        node(&mut slot, 0, FileType::File, "old", &[(DATA, 1)]);
+        node(&mut slot, 1, FileType::File, "next", &[]);
+        init(&slot, None);
+        let offset = (PART_START + DATA) * SECTOR;
+        DISK.lock().unwrap().bytes[offset..offset + SECTOR].fill(0xa6);
+        let mut fs = load().unwrap();
+        let next = fs.open("next", F::READ_WRITE).unwrap();
+        DISK.lock().unwrap().short_lba = Some(short_lba);
+        assert_eq!(fs.remove("old"), Err(E::IoError));
+        let writes_after_fault = DISK.lock().unwrap().writes.len();
+        assert_eq!(fs.write(next, b"new"), Err(E::IoError));
+        assert_eq!(fs.ftruncate_handle(next, SECTOR as u64), Err(E::IoError));
+        assert_eq!(fs.rename("next", "changed"), Err(E::IoError));
+        {
+            let disk = DISK.lock().unwrap();
+            assert_eq!(disk.writes.len(), writes_after_fault);
+            assert!(disk.bytes[offset..offset + SECTOR].iter().all(|&b| b == 0xa6));
+        }
+        // Fail the next retry on the *first* metadata-slot batch (which slot
+        // is inactive depends on whether the first header already completed).
+        {
+            let mut disk = DISK.lock().unwrap();
+            disk.short_lba = Some(PART_START + 2 + if short_lba == PART_START + 1 { 0 } else { SLOT_SECTORS });
+        }
+        assert_eq!(fs.fsync(next), Err(E::IoError));
+        assert_eq!(fs.write(next, b"again"), Err(E::IoError));
+        fs.fsync(next).unwrap();
+        assert_eq!(fs.write(next, b"new"), Ok(3));
+        fs.close(next).unwrap();
+        drop(fs);
+        assert!(fsck() == FsckVerdict::Clean);
+        let mut reopened = load().unwrap();
+        assert_eq!(reopened.stat("old"), Err(E::NotFound));
+        let next = reopened.open("next", F::READ).unwrap();
+        let mut out = [0; 3];
+        assert_eq!(reopened.read(next, &mut out), Ok(3));
+        assert_eq!(&out, b"new");
+    }
+}
+
+#[test]
+fn disk_full_is_explicit_and_unrepresentable_names_are_not_truncated() {
+    let _kernel = crate::KERNEL.lock().unwrap();
+    let mut slot = empty();
+    node(&mut slot, 0, FileType::File, "filled", &[(DATA, SECTORS - DATA)]);
+    let long = "é".repeat(34);
+    node(&mut slot, 1, FileType::File, &long, &[]);
+    init(&slot, None);
+    let mut fs = load().unwrap();
+    let file = fs.open(&long, F::READ_WRITE).unwrap();
+    assert_eq!(fs.write(file, b"no sector free"), Err(E::NoSpace));
+    assert_eq!(fs.ftruncate_handle(file, 1), Err(E::NoSpace));
+    assert_eq!(fs.stat_handle(file).unwrap().size, 0);
+    assert_eq!(fs.readdir(""), Err(E::FileTooBig));
+    let mut entries = [DirEntry::empty(); 2];
+    assert_eq!(fs.readdir_into("", &mut entries), Err(E::FileTooBig));
+    let dir = fs.cap_open("", F::READ).unwrap();
+    assert_eq!(fs.cap_readdir(dir), Err(E::FileTooBig));
+    assert!(DISK.lock().unwrap().writes.is_empty());
+}

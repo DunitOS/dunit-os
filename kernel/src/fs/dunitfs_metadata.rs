@@ -1,10 +1,11 @@
-//! DunitFS v2 slot I/O, generation selection and integrity checks.
+//! DunitFS slot I/O, generation selection and integrity checks.
 
 use super::{
-    bit_get, crc32, decode_node, encode_node, extents_overlap, get_u32, io, is_mounted, mark_used,
-    read_partition_block, validate_geometry, write_partition_block, BlockDeviceInfo, DunitFs,
-    DunitFsError, Geometry, Node, SuperBlock, BACKUP_SB, BLOCK_SIZE, MAX_EXTENTS, MAX_NODES,
-    NODE_CRC_OFFSET, NODE_SIZE, PRIMARY_SB,
+    bit_get, crc32, extents_overlap, io, is_mounted, mark_used, read_partition_block,
+    validate_geometry, validate_partition, write_partition_block, BlockDeviceInfo, DunitFs,
+    DunitFsError, Geometry, Node, Version, BACKUP_SB, BLOCK_SIZE, MAX_EXTENTS, NODE_CRC_OFFSET,
+    NODE_SIZE, PRIMARY_SB,
+    wire::{decode_node, encode_node, get_u32, SuperBlock},
 };
 use crate::fs::vfs::{Result as VfsResult, VfsError};
 use alloc::vec::Vec;
@@ -38,7 +39,8 @@ impl PreparedFormat {
         if is_mounted() {
             return Err(DunitFsError::AlreadyMounted);
         }
-        let geom = Geometry::derive(partition_blocks);
+        let geom = Geometry::derive(partition_blocks, Version::V2)
+            .ok_or(DunitFsError::InvalidSuperblock)?;
         validate_geometry(device, partition_start, partition_blocks, &geom)?;
         let mut slot = Vec::new();
         reserve_slot(&mut slot, &geom)?;
@@ -100,7 +102,7 @@ impl PreparedFormat {
         check_generations(
             self.device,
             self.partition_start,
-            &self.geom,
+            self.geom.total_blocks,
             &mut self.slot,
         )
     }
@@ -113,13 +115,25 @@ pub fn format(device: BlockDeviceInfo, partition_start: u64, partition_blocks: u
 fn read_superblocks(
     device: BlockDeviceInfo,
     start: u64,
-    geom: &Geometry,
-) -> [Option<SuperBlock>; 2] {
-    let mut block = [0u8; BLOCK_SIZE];
-    [PRIMARY_SB, BACKUP_SB].map(|lba| {
-        read_partition_block(device, start, geom.total_blocks, lba, &mut block).ok()?;
-        SuperBlock::decode(&block, geom)
-    })
+    blocks: u64,
+) -> Result<[Option<SuperBlock>; 2]> {
+    validate_partition(device, start, blocks)?;
+    let mut raw = [0; BLOCK_SIZE];
+    let mut v3_seen = false;
+    let headers = [PRIMARY_SB, BACKUP_SB].map(|lba| {
+        read_partition_block(device, start, blocks, lba, &mut raw).ok()?;
+        v3_seen |= &raw[..8] == Version::V3.magic();
+        SuperBlock::decode(&raw, blocks)
+    });
+    if v3_seen && headers.iter().flatten().any(|sb| sb.geom.version != Version::V3) {
+        return Err(DunitFsError::CorruptMetadata);
+    }
+    if let [Some(a), Some(b)] = headers {
+        if a.geom.version == Version::V3 && a.generation == b.generation && !a.same_publication(b) {
+            return Err(DunitFsError::CorruptMetadata);
+        }
+    }
+    Ok(headers)
 }
 
 fn newest_first(superblocks: [Option<SuperBlock>; 2]) -> impl Iterator<Item = (u64, SuperBlock)> {
@@ -175,83 +189,83 @@ pub(super) fn write_slot(
 }
 
 impl DunitFs {
-    /// Check the exact allocation map of the generation that would become
-    /// writable. The legacy loader and fsck reporting retain their policy.
     pub(crate) fn load_installed_data(
         device: BlockDeviceInfo,
         partition_start: u64,
         partition_blocks: u64,
     ) -> Result<Self> {
-        let fs = Self::load(device, partition_start, partition_blocks)?;
+        let headers = read_superblocks(device, partition_start, partition_blocks)?;
+        if headers.iter().flatten().any(|sb| sb.geom.version == Version::V3) {
+            return Self::load_v3_data(device, partition_start, headers);
+        }
+        let fs = Self::load_v2(device, partition_start, headers, true)?;
         if fs.read_only {
             return Err(DunitFsError::CorruptMetadata);
-        }
-        let bitmap = &fs.slot_image[..fs.geom.bitmap_len()];
-        if !exact_live_allocation(bitmap, &fs.geom, &fs.nodes) {
-            return Err(DunitFsError::InvalidAllocationBitmap);
         }
         Ok(fs)
     }
 
+    /// The legacy auto-mount and the installed System volume remain v2.
     pub(super) fn load(
         device: BlockDeviceInfo,
         partition_start: u64,
         partition_blocks: u64,
     ) -> Result<Self> {
-        let geom = Geometry::derive(partition_blocks);
-        validate_geometry(device, partition_start, partition_blocks, &geom)?;
-        let superblocks = read_superblocks(device, partition_start, &geom);
-        let mut candidates = newest_first(superblocks).peekable();
-        if candidates.peek().is_none() {
+        let headers = read_superblocks(device, partition_start, partition_blocks)?;
+        Self::load_v2(device, partition_start, headers, false)
+    }
+
+    fn load_v2(
+        device: BlockDeviceInfo,
+        partition_start: u64,
+        headers: [Option<SuperBlock>; 2],
+        installed_data: bool,
+    ) -> Result<Self> {
+        let (_, newest) = newest_first(headers).next().ok_or(DunitFsError::InvalidSuperblock)?;
+        let geom = newest.geom;
+        if geom.version != Version::V2 {
             return Err(DunitFsError::InvalidSuperblock);
         }
         let mut slot = Vec::new();
         reserve_slot(&mut slot, &geom)?;
+        let mut nodes = reserve_nodes(&geom)?;
 
-        // Test each generation in place. The selected slot becomes the mounted
-        // image, keeping its bitmap and workspace for future COW commits.
         let mut fallback = None;
-        for (lba, sb) in candidates {
+        for (lba, sb) in newest_first(headers) {
             if !read_verified_slot(device, partition_start, sb, &mut slot) {
+                if installed_data {
+                    return Err(DunitFsError::CorruptMetadata);
+                }
                 continue;
             }
-            let (nodes, report) = scan_nodes(&slot, &geom)?;
+            let report = scan_nodes(&slot, &geom, &mut nodes)?;
             if report.is_clean() {
-                // Preserve primary-first publication when the backup already
-                // references the same validated slot and generation.
-                let published_superblock = if superblocks[1].is_some_and(|backup| {
-                    (backup.generation, backup.active_slot, backup.slot_crc)
-                        == (sb.generation, sb.active_slot, sb.slot_crc)
-                }) {
-                    BACKUP_SB
-                } else {
-                    lba
-                };
-                return Ok(Self::from_metadata(
-                    device,
-                    partition_start,
-                    sb,
-                    published_superblock,
-                    slot,
-                    nodes,
-                    false,
-                ));
+                if installed_data && !exact_live_allocation(&slot[..geom.bitmap_len()], &geom, &nodes) {
+                    return Err(DunitFsError::InvalidAllocationBitmap);
+                }
+                let published = publication_lba(headers, lba, sb);
+                return Ok(Self::from_metadata(device, partition_start, sb, published, slot, nodes, false));
             }
-            if fallback.is_none() {
-                fallback = Some((lba, sb, nodes, report.nodes_corrupt));
+            if installed_data {
+                return Err(DunitFsError::CorruptMetadata);
             }
+            fallback.get_or_insert((lba, sb));
         }
 
-        let (lba, sb, mut nodes, mut dropped) = fallback.ok_or(DunitFsError::InvalidSuperblock)?;
+        // Re-decode the candidate only when needed rather than retaining a
+        // second decoded table alongside the working one.
+        let (lba, sb) = fallback.ok_or(DunitFsError::InvalidSuperblock)?;
+        if !read_verified_slot(device, partition_start, sb, &mut slot) {
+            return Err(DunitFsError::CorruptMetadata);
+        }
+        let mut dropped = scan_nodes(&slot, &geom, &mut nodes)?.nodes_corrupt;
         drop(slot);
         // Keep the lowest-index survivor for each path or overlapping extent.
-        for index in 0..MAX_NODES {
+        for index in 0..nodes.len() {
             if let Some(node) = &nodes[index] {
-                if nodes[..index]
-                    .iter()
-                    .flatten()
-                    .any(|prev| prev.path == node.path || extents_overlap(node, prev))
-                {
+                if nodes[..index].iter().flatten().any(|prev| {
+                    prev.path == node.path || extents_overlap(node, prev)
+                }) {
                     nodes[index] = None;
                     dropped += 1;
                 }
@@ -259,18 +273,43 @@ impl DunitFs {
         }
         crate::serial_write(&alloc::format!(
             "[DUNITFS] degraded read-only mount gen={} dropped={} node(s)\r\n",
-            sb.generation,
-            dropped,
+            sb.generation, dropped,
         ));
         Ok(Self::from_metadata(
-            device,
-            partition_start,
-            sb,
-            lba,
-            Vec::new(),
-            nodes,
-            true,
+            device, partition_start, sb, lba, Vec::new(), nodes, true,
         ))
+    }
+
+    fn load_v3_data(
+        device: BlockDeviceInfo,
+        start: u64,
+        headers: [Option<SuperBlock>; 2],
+    ) -> Result<Self> {
+        let mut candidates = newest_first(headers);
+        let (lba, newest) = candidates.next().ok_or(DunitFsError::InvalidSuperblock)?;
+        let (_, alternate) = candidates.next().ok_or(DunitFsError::CorruptMetadata)?;
+        let geom = newest.geom;
+        let mut slot = Vec::new();
+        reserve_slot(&mut slot, &geom)?;
+        let mut nodes = reserve_nodes(&geom)?;
+
+        // A bad advertised generation is a recovery condition, not permission
+        // to mount the other copy writable. Normal mirrored headers need only
+        // one read. Otherwise validate the alternate first and reuse the table.
+        for sb in [alternate, newest].into_iter().skip(usize::from(newest.same_publication(alternate))) {
+            if !read_verified_slot(device, start, sb, &mut slot) {
+                return Err(DunitFsError::CorruptMetadata);
+            }
+            let report = scan_nodes(&slot, &geom, &mut nodes)?;
+            if !report.is_clean() {
+                return Err(DunitFsError::CorruptMetadata);
+            }
+            if !exact_live_allocation(&slot[..geom.bitmap_len()], &geom, &nodes) {
+                return Err(DunitFsError::InvalidAllocationBitmap);
+            }
+        }
+        let published = publication_lba(headers, lba, newest);
+        Ok(Self::from_metadata(device, start, newest, published, slot, nodes, false))
     }
 
     fn from_metadata(
@@ -279,7 +318,7 @@ impl DunitFs {
         sb: SuperBlock,
         published_superblock: u64,
         slot_image: Vec<u8>,
-        nodes: [Option<Node>; MAX_NODES],
+        nodes: Vec<Option<Node>>,
         read_only: bool,
     ) -> Self {
         Self {
@@ -295,7 +334,7 @@ impl DunitFs {
             next_handle: 1,
             dirty: false,
             read_only,
-            cache_ids: [0; MAX_NODES],
+            publication_failed: false,
             readahead: io::ReadAheadCache::new(),
         }
     }
@@ -305,7 +344,17 @@ impl DunitFs {
         if !self.dirty {
             return Ok(());
         }
-        self.ensure_writable()?;
+        if self.read_only {
+            return Err(VfsError::PermissionDenied);
+        }
+        let result = self.publish_metadata();
+        if self.geom.version == Version::V3 {
+            self.publication_failed = result.is_err();
+        }
+        result
+    }
+
+    fn publish_metadata(&mut self) -> VfsResult<()> {
         let new_generation = self.generation.checked_add(1).ok_or(VfsError::IoError)?;
         self.refresh_node_table();
         let inactive = 1 - self.active_slot;
@@ -358,6 +407,12 @@ impl DunitFs {
             }
         }
     }
+}
+
+fn publication_lba(headers: [Option<SuperBlock>; 2], lba: u64, sb: SuperBlock) -> u64 {
+    // When the backup mirrors the selected publication, continue to write the
+    // primary first. Otherwise preserve whichever header carries that slot.
+    if headers[1].is_some_and(|backup| backup.same_publication(sb)) { BACKUP_SB } else { lba }
 }
 
 /// Find the first system or data partition with a Dunit type GUID.
@@ -443,8 +498,16 @@ impl FsckReport {
     }
 }
 
-fn scan_nodes(slot: &[u8], geom: &Geometry) -> Result<([Option<Node>; MAX_NODES], FsckReport)> {
-    let mut nodes: [Option<Node>; MAX_NODES] = core::array::from_fn(|_| None);
+fn reserve_nodes(geom: &Geometry) -> Result<Vec<Option<Node>>> {
+    let count = geom.version.nodes();
+    let mut nodes = Vec::new();
+    nodes.try_reserve_exact(count).map_err(|_| DunitFsError::OutOfMemory)?;
+    nodes.resize_with(count, || None);
+    Ok(nodes)
+}
+
+fn scan_nodes(slot: &[u8], geom: &Geometry, nodes: &mut [Option<Node>]) -> Result<FsckReport> {
+    nodes.fill_with(|| None);
     let mut report = FsckReport::default();
     let table = &slot[geom.bitmap_len()..];
     for (index, entry) in table.chunks_exact(NODE_SIZE).enumerate() {
@@ -468,17 +531,37 @@ fn scan_nodes(slot: &[u8], geom: &Geometry) -> Result<([Option<Node>; MAX_NODES]
             if node.path == previous.path {
                 report.duplicate_paths += 1;
             }
-            if extents_overlap(&node, previous) {
+            if geom.version == Version::V2 && extents_overlap(&node, previous) {
                 report.extent_errors += 1;
             }
         }
         nodes[index] = Some(node);
         report.nodes_ok += 1;
     }
-    Ok((nodes, report))
+    if geom.version == Version::V3 {
+        for node in nodes.iter().flatten() {
+            if let Some((parent, _)) = node.path.rsplit_once('/') {
+                if !nodes.iter().flatten().any(|candidate| {
+                    candidate.file_type == super::FileType::Directory && candidate.path == parent
+                }) {
+                    report.nodes_corrupt += 1;
+                    report.nodes_ok -= 1;
+                }
+            }
+        }
+        let ranges = sorted_extents(nodes, geom)?;
+        let mut end = geom.data_start;
+        for (start, next) in ranges {
+            if start < end {
+                report.extent_errors += 1;
+            }
+            end = end.max(next);
+        }
+    }
+    Ok(report)
 }
 
-fn exact_live_allocation(bitmap: &[u8], geom: &Geometry, nodes: &[Option<Node>; MAX_NODES]) -> bool {
+fn exact_live_allocation(bitmap: &[u8], geom: &Geometry, nodes: &[Option<Node>]) -> bool {
     if !allocated_range(bitmap, 0, geom.data_start) {
         return false;
     }
@@ -520,71 +603,112 @@ fn allocated_range(bitmap: &[u8], start: u64, end: u64) -> bool {
         && (aligned_end..end).all(|block| bit_get(bitmap, block))
 }
 
-fn bitmap_errors(bitmap: &[u8], nodes: &[Option<Node>; MAX_NODES]) -> u32 {
-    let mut ranges = [(0, 0); MAX_NODES * MAX_EXTENTS];
-    let mut count = 0;
+fn sorted_extents(nodes: &[Option<Node>], geom: &Geometry) -> Result<Vec<(u64, u64)>> {
+    let count = nodes.iter().flatten().map(|node| node.extent_count).sum::<usize>();
+    debug_assert!(count <= geom.version.nodes() * MAX_EXTENTS);
+    let mut ranges = Vec::new();
+    ranges.try_reserve_exact(count).map_err(|_| DunitFsError::OutOfMemory)?;
     for node in nodes.iter().flatten() {
         for &(start, len) in &node.extents[..node.extent_count] {
-            ranges[count] = (start, start + len);
-            count += 1;
+            ranges.push((start, start + len));
         }
     }
-    let ranges = &mut ranges[..count];
     ranges.sort_unstable();
+    Ok(ranges)
+}
 
-    // Count unset bits in the union of referenced extents. Overlapping corrupt
-    // extents must not count any block twice.
+fn bitmap_errors(bitmap: &[u8], nodes: &[Option<Node>], geom: &Geometry) -> Result<u32> {
+    let ranges = sorted_extents(nodes, geom)?;
     let mut covered_end = 0;
-    let mut errors = 0u32;
-    for &(start, end) in ranges.iter() {
-        for block in start.max(covered_end)..end {
-            if !bit_get(bitmap, block) {
-                errors = errors.saturating_add(1);
-            }
+    let mut missing = 0;
+    let mut required = 0;
+    let reserved = (0, geom.data_start);
+    let reserved = (geom.version == Version::V3).then_some(reserved);
+    // Compare the union, even if a corrupt record names the same block twice.
+    for (start, end) in reserved.into_iter().chain(ranges) {
+        let first = start.max(covered_end);
+        if first < end {
+            required += end - first;
+            missing += end - first - set_bits(bitmap, first, end);
         }
         covered_end = covered_end.max(end);
     }
-    errors
+    let errors = if geom.version == Version::V3 {
+        // Count missing required bits and nonreferenced live bits (but not
+        // padding bits that describe no sector).
+        let unexpected = set_bits(bitmap, 0, geom.total_blocks) - (required - missing);
+        missing + unexpected
+    } else {
+        missing
+    };
+    Ok(u32::try_from(errors).unwrap_or(u32::MAX))
+}
+
+fn set_bits(bitmap: &[u8], start: u64, end: u64) -> u64 {
+    let aligned_start = start.div_ceil(8) * 8;
+    let aligned_end = end / 8 * 8;
+    let count_partial = |first, last| (first..last).filter(|&bit| bit_get(bitmap, bit)).count() as u64;
+    if aligned_start >= aligned_end {
+        return count_partial(start, end);
+    }
+    count_partial(start, aligned_start)
+        + bitmap[(aligned_start / 8) as usize..(aligned_end / 8) as usize]
+            .iter().map(|b| u64::from(b.count_ones())).sum::<u64>()
+        + count_partial(aligned_end, end)
 }
 
 fn check_generations(
     device: BlockDeviceInfo,
     start: u64,
-    geom: &Geometry,
+    partition_blocks: u64,
     slot: &mut Vec<u8>,
 ) -> Result<FsckReport> {
-    let superblocks = read_superblocks(device, start, geom);
+    let headers = match read_superblocks(device, start, partition_blocks) {
+        Ok(headers) => headers,
+        Err(DunitFsError::CorruptMetadata | DunitFsError::PartitionTooSmall | DunitFsError::InvalidBlockSize) => {
+            return Ok(FsckReport::default());
+        }
+        Err(error) => return Err(error),
+    };
     let mut result = FsckReport {
-        primary_ok: superblocks[0].is_some(),
-        backup_ok: superblocks[1].is_some(),
+        primary_ok: headers[0].is_some(),
+        backup_ok: headers[1].is_some(),
         ..FsckReport::default()
     };
-    if !result.primary_ok && !result.backup_ok {
-        return Ok(result);
-    }
-    reserve_slot(slot, geom)?;
-    for (_, sb) in newest_first(superblocks) {
-        if !read_verified_slot(device, start, sb, slot) {
+    let Some((_, newest)) = newest_first(headers).next() else { return Ok(result) };
+    let geom = newest.geom;
+    reserve_slot(slot, &geom)?;
+    let mut nodes = reserve_nodes(&geom)?;
+    let v3 = geom.version == Version::V3;
+    let mut rejected = v3 && !(result.primary_ok && result.backup_ok);
+    let mut check_mirror = None;
+    for (_, sb) in newest_first(headers) {
+        if check_mirror.is_some_and(|prev| sb.same_publication(prev)) {
             continue;
         }
-        let (nodes, mut report) = scan_nodes(slot, geom)?;
-        let clean = report.is_clean();
-        if clean || !result.slot_crc_ok {
+        check_mirror = Some(sb);
+        if !read_verified_slot(device, start, sb, slot) {
+            rejected = true;
+            continue;
+        }
+        let mut report = scan_nodes(slot, &geom, &mut nodes)?;
+        report.bitmap_errors = bitmap_errors(&slot[..geom.bitmap_len()], &nodes, &geom)?;
+        let clean = report.is_clean() && (!v3 || report.bitmap_errors == 0);
+        rejected |= !clean;
+        if !result.slot_crc_ok || (clean && result.verdict != FsckVerdict::Clean) {
             report.primary_ok = result.primary_ok;
             report.backup_ok = result.backup_ok;
             report.slot_crc_ok = true;
             report.generation = sb.generation;
-            report.bitmap_errors = bitmap_errors(&slot[..geom.bitmap_len()], &nodes);
-            report.verdict = if clean {
-                FsckVerdict::Clean
-            } else {
-                FsckVerdict::Degraded
-            };
+            report.verdict = if clean { FsckVerdict::Clean } else { FsckVerdict::Degraded };
             result = report;
         }
-        if clean {
+        if clean && !v3 {
             break;
         }
+    }
+    if v3 && rejected && result.verdict == FsckVerdict::Clean {
+        result.verdict = FsckVerdict::Degraded;
     }
     Ok(result)
 }
@@ -595,9 +719,5 @@ pub fn fsck(
     partition_start: u64,
     partition_blocks: u64,
 ) -> Result<FsckReport> {
-    let geom = Geometry::derive(partition_blocks);
-    if validate_geometry(device, partition_start, partition_blocks, &geom).is_err() {
-        return Ok(FsckReport::default());
-    }
-    check_generations(device, partition_start, &geom, &mut Vec::new())
+    check_generations(device, partition_start, partition_blocks, &mut Vec::new())
 }

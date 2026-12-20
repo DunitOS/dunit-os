@@ -58,7 +58,7 @@ roadmaps for subsequent scheduler, runtime, memory and display results.
 | Runtime | Preemptive UP, schedulable threads, FXSAVE x87/MMX/SSE, static TLS, futex, wait queues, clocks | Concurrent AP applications, priorities/accounting, AVX/XSAVE, signals/interruption, process-image exec/fork |
 | Objects/ABI | Generated native ABI, bounded IPC with sender identity, narrowing-only handles, display/input exclusivity, process-owned Ethernet queues | Public release compatibility suite, edge/persistent wait-set, application sockets |
 | Files | VFS/MemFS root, fd/cwd/file APIs, dup/pipe/fcntl/poll/ioctl and atomic spawn actions | Independent complete DevFS/ProcFS contracts, disk root, ownership/groups/permissions and links |
-| Storage | AHCI DMA, direct PCI NVMe polling, legacy VirtIO polling, GPT policy/CRC, transactional AHCI/VirtIO/NVMe installer, DunitFS v2/fsck/degraded mount | Intel VMD, 64-node limit, 1,000-file acceptance, broader recovery/hardware and user provisioning |
+| Storage | AHCI DMA, direct PCI NVMe polling, legacy VirtIO polling, GPT policy/CRC, transactional AHCI/VirtIO/NVMe installer, DunitFS v2 by default, opt-in v3 Data with 1,024 nodes | Intel VMD, broader interruption/recovery and hardware coverage, and user provisioning |
 | Desktop | Userspace compositor/DWM, TOML/DSS/Lua, shared themes, SDK GUI apps, clipboard/DnD, pointer modes | Session geometry across reboot, declarative whole-window effects, frame budget, IME/a11y/shaping |
 | C | Static Dunit musl, native pthread subset, TinyCC on-device compile/link/run, thin generated C UI v1 | Secure entropy, broad POSIX/release gates, dynamic tier, in-memory TCC `-run` policy |
 | Hardware | PS/2, PCI, framebuffer, AHCI/VirtIO, reference E1000 INTx, reboot/poweroff, AP boot/park and HPET/IPIs | Broader NIC qualification, complete USB/audio, modern VirtIO, ACPI battery/thermal/suspend |
@@ -252,7 +252,12 @@ kernel rebuild. Brightness UI eventually uses display/power service control.
 - [ ] Load root, init, services, apps and assets from the installed system volume.
 - [ ] Enforce a read-mostly system volume and complete system/user provisioning.
 - [ ] Implement ownership/groups/permissions, links and orphan cleanup.
-- [ ] Scale metadata beyond 64 nodes and pass the 1,000-file acceptance scene.
+- [x] Scale metadata beyond 64 nodes and pass the 1,000-file acceptance scene.
+  Opt-in Data v3 keeps System and the default format at v2. BIOS/UEFI ×
+  AHCI/VirtIO verified 1,000 synced files through both listing interfaces,
+  explicit node-limit errors, rename/unlink and reuse, and clean read-back
+  after two resets per lane. This does not cover physical power loss.
+  [Scale acceptance](tools/test_dunitfs_scale.py)
 - [ ] Complete interruption/recovery coverage. Initrd-backed MemFS and writable
   /persist do not close installed-root acceptance.
 

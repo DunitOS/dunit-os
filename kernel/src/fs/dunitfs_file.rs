@@ -1,10 +1,9 @@
 //! Extent allocation and data updates under the mounted filesystem lock.
 use super::{
-    alloc_run, bit_clear, bit_get, clock, extent_run, io, mark_used, DunitFs, Result, VfsError,
-    BLOCK_SIZE, MAX_EXTENTS, NEXT_DUNITFS_CACHE_ID,
+    alloc_run, bit_clear, bit_get, clock, extent_run, fresh_cache_id, io, mark_used, DunitFs, Result, VfsError,
+    BLOCK_SIZE, MAX_EXTENTS,
 };
 use core::cmp::Ordering;
-use core::sync::atomic::Ordering::Relaxed;
 
 impl DunitFs {
     pub(super) fn trim_extents(&mut self, index: usize, keep: u64) {
@@ -34,22 +33,23 @@ impl DunitFs {
     }
 
     fn append_extents(&mut self, index: usize, mut remaining: u64) -> Result<()> {
+        let exhausted = self.exhausted();
         let node = self.nodes[index].as_mut().expect("live filesystem node");
         let bitmap = &mut self.slot_image[..self.geom.bitmap_len()];
         while remaining != 0 {
             if node.extent_count == MAX_EXTENTS {
                 let last = &mut node.extents[MAX_EXTENTS - 1];
                 let start = last.0 + last.1;
-                let end = start.checked_add(remaining).ok_or(VfsError::IoError)?;
+                let end = start.checked_add(remaining).ok_or(exhausted)?;
                 if end > self.geom.total_blocks || (start..end).any(|block| bit_get(bitmap, block))
                 {
-                    return Err(VfsError::IoError);
+                    return Err(exhausted);
                 }
                 mark_used(bitmap, start, remaining);
                 last.1 += remaining;
                 return Ok(());
             }
-            let (start, len) = alloc_run(bitmap, &self.geom, remaining).ok_or(VfsError::IoError)?;
+            let (start, len) = alloc_run(bitmap, &self.geom, remaining).ok_or(exhausted)?;
             if let Some(last) = node.extents[..node.extent_count].last_mut() {
                 if last.0 + last.1 == start {
                     last.1 += len;
@@ -83,7 +83,7 @@ impl DunitFs {
             return write(self);
         }
         if needed > self.geom.total_blocks - self.geom.data_start {
-            return Err(VfsError::IoError);
+            return Err(self.exhausted());
         }
         let result = self
             .append_extents(index, needed - owned)
@@ -220,7 +220,7 @@ impl DunitFs {
     }
 
     fn invalidate_file_cache(&mut self, index: usize) {
-        self.cache_ids[index] = NEXT_DUNITFS_CACHE_ID.fetch_add(1, Relaxed);
+        self.nodes[index].as_mut().expect("live filesystem node").cache_id = fresh_cache_id();
     }
 
     fn set_written_size(&mut self, index: usize, size: u64) {

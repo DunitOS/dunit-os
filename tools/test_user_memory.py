@@ -13,6 +13,15 @@ class UserMemory(unittest.TestCase):
         source=(ROOT/'tools/test_user_memory_host.rs.in').read_text()
         for name,path in [('SYNC','kernel/src/sync.rs'),('MEMORY','kernel/src/syscall/user_memory.rs')]:
             source=source.replace('@'+name+'@',json.dumps(str(ROOT/path)))
+        syscall = (ROOT / 'kernel/src/syscall/mod.rs').read_text()
+        caps = (ROOT / 'kernel/src/syscall/file_cap.rs').read_text()
+        entry_start = syscall.index('pub struct UserDirEntry {')
+        entry_end = syscall.index('\n}', entry_start) + 2
+        limit = next(line for line in syscall.splitlines() if line.startswith('const MAX_USER_DIRENTS:'))
+        common = syscall[syscall.index('fn user_file_type('):syscall.index('fn sys_stat(')]
+        capability = caps[caps.index('fn readdir('):caps.index('fn child(')]
+        source = source.replace('@DIRENT@', '#[repr(C)]\n' + syscall[entry_start:entry_end])
+        source = source.replace('@DIRECTORIES@', limit + '\n' + common + '\n' + capability)
         source=source.replace('@NEGATIVE@',negative)
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'memory.rs';path.write_text(source)

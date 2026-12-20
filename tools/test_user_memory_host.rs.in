@@ -33,15 +33,32 @@ mod memory {pub mod vmm {
     impl core::ops::BitOr for PageFlags {type Output=Self;fn bitor(self,other:Self)->Self {Self(self.0|other.0)}}
     pub struct Buffer {pub address:usize,pub length:usize}
     impl Buffer {
-        pub fn new()->Self {let layout=std::alloc::Layout::from_size_align(65536,4096).unwrap();let address=unsafe{std::alloc::alloc_zeroed(layout)} as usize;
-            assert_ne!(address,0);for i in 0..65536 {unsafe {*(address as *mut u8).add(i)=(i%253) as u8;}}Self{address,length:65536}}
+        pub fn new() -> Self { Self::with_length(65536) }
+        pub fn with_length(length: usize) -> Self {
+            let layout = std::alloc::Layout::from_size_align(length, 4096).unwrap();
+            let address = unsafe { std::alloc::alloc_zeroed(layout) } as usize;
+            assert_ne!(address, 0);
+            for i in 0..length { unsafe { *(address as *mut u8).add(i) = (i % 253) as u8; } }
+            Self { address, length }
+        }
     }
     impl Drop for Buffer {fn drop(&mut self) {unsafe {std::alloc::dealloc(self.address as *mut u8,std::alloc::Layout::from_size_align(self.length,4096).unwrap());}}}
-    pub struct AddressSpace {pub buffer:Option<Buffer>,pub flags:PageFlags}
-    impl AddressSpace {pub fn user_page_flags(&self,address:VirtualAddress)->Result<Option<PageFlags>,()> {
-        let Some(buffer)=self.buffer.as_ref() else {return Ok(None)};
-        Ok((address.0>=buffer.address && address.0<buffer.address+buffer.length).then_some(self.flags))
-    }}
+    pub struct AddressSpace {
+        pub buffer: Option<Buffer>,
+        pub flags: PageFlags,
+        pub readonly_start: usize,
+    }
+    impl AddressSpace {
+        pub fn user_page_flags(&self, address: VirtualAddress) -> Result<Option<PageFlags>, ()> {
+            let Some(buffer) = self.buffer.as_ref() else { return Ok(None); };
+            let flags = if address.0 >= self.readonly_start {
+                PageFlags(self.flags.0 & !PageFlags::WRITABLE.0)
+            } else {
+                self.flags
+            };
+            Ok((address.0 >= buffer.address && address.0 < buffer.address + buffer.length).then_some(flags))
+        }
+    }
 }}
 mod process {
     use std::sync::Arc;use crate::sync::SpinLock;use crate::memory::vmm::AddressSpace;
@@ -64,6 +81,38 @@ mod process {
         SELECTED.load(std::sync::atomic::Ordering::Acquire).then(||SPACE.get().unwrap().clone())
     }
 }
+// A namespace stub supplies ordinary and capability listings; the syscall
+// handlers, checked mapping logic and byte encoders below are production code.
+mod fs { pub mod vfs {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    pub static COUNT: AtomicUsize = AtomicUsize::new(1000);
+    #[derive(Clone, Copy)]
+    pub enum FileType { File, Directory, Device }
+    #[derive(Clone)]
+    pub struct DirEntry { name: String, pub file_type: FileType }
+    impl DirEntry {
+        pub fn empty() -> Self { Self { name: String::new(), file_type: FileType::File } }
+        pub fn name(&self) -> &str { &self.name }
+    }
+    fn entry(index: usize) -> DirEntry {
+        DirEntry { name: format!("f{index:04}"), file_type: FileType::File }
+    }
+    pub struct Directory;
+    impl Directory {
+        pub fn readdir(&self) -> Result<Vec<DirEntry>, i64> {
+            Ok((0..COUNT.load(Ordering::Relaxed)).map(entry).collect())
+        }
+        pub fn readdir_into(&self, path: &str, entries: &mut [DirEntry]) -> Result<usize, i64> {
+            assert_eq!(path, "scale");
+            let count = COUNT.load(Ordering::Relaxed).min(entries.len());
+            for (index, out) in entries[..count].iter_mut().enumerate() { *out = entry(index); }
+            Ok(count)
+        }
+    }
+    pub fn on_path<T>(path: &str, op: impl FnOnce(Directory, &str) -> Result<T, i64>) -> Result<T, i64> {
+        op(Directory, path)
+    }
+}}
 mod syscall {
     use alloc::{vec::Vec,string::String};
     const EFAULT:i64=-14;const EINVAL:i64=-22;const ENOMEM:i64=-12;const ENAMETOOLONG:i64=-36;const MAX_USER_COPY:usize=65536;
@@ -71,9 +120,23 @@ mod syscall {
     fn is_valid_user_pointer(ptr:u64,size:usize)->bool {size==0 || (ptr>=4096 && ptr.checked_add(size as u64).is_some_and(|end|end<=0x800000000000))}
     fn validate_user_range(ptr:u64,size:usize)->Result<(),i64> {if size>MAX_USER_COPY {Err(EINVAL)} else if !is_valid_user_pointer(ptr,size) {Err(EFAULT)} else {Ok(())}}
     #[path=@MEMORY@]pub mod user_memory;
+    use user_memory::{copy_buffer_to_user, copy_string_from_user_len, validate_user_pages};
+    const ENOBUFS: i64 = -105;
+    const MAX_USER_PATH: usize = 256;
+    const RIGHT_READ: u32 = 1;
+    fn owned(handle: u64, rights: u32) -> Result<crate::fs::vfs::Directory, i64> {
+        if handle == 1 && rights == RIGHT_READ { Ok(crate::fs::vfs::Directory) } else { Err(-9) }
+    }
+    fn vfs_error_to_errno(errno: i64) -> i64 { errno }
+    fn normalize_current_path<'a>(path: &str, buffer: &'a mut [u8; 256]) -> Result<&'a str, i64> {
+        buffer[..path.len()].copy_from_slice(path.as_bytes());
+        core::str::from_utf8(&buffer[..path.len()]).map_err(|_| EINVAL)
+    }
+    @DIRENT@
+    @DIRECTORIES@
     pub fn run() {
         use user_memory::*;use crate::memory::vmm::*;use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
-        let space=Arc::new(crate::sync::SpinLock::new(AddressSpace{buffer:Some(Buffer::new()),flags:PageFlags(7)}));
+        let space=Arc::new(crate::sync::SpinLock::new(AddressSpace{buffer:Some(Buffer::new()),flags:PageFlags(7),readonly_start:usize::MAX}));
         crate::process::SPACE.set(space.clone()).ok().unwrap();let ptr=space.lock().buffer.as_ref().unwrap().address as *mut u8;
         @NEGATIVE@
         assert_eq!(copy_buffer_from_user(ptr,64).unwrap(),(0..64u8).collect::<Vec<_>>());
@@ -151,7 +214,77 @@ mod syscall {
         reset(0);
         crate::process::SELECTED.store(false,Ordering::Release);assert_eq!(copy_buffer_from_user(ptr,1),Err(EFAULT));
         assert_eq!(copy_buffer_from_user(core::ptr::null(),0),Ok(Vec::new()));assert_eq!(copy_buffer_to_user(core::ptr::null_mut(),b""),Ok(()));
+        crate::process::SELECTED.store(true, Ordering::Release);
+        directory_bulk_fixture(&space);
         println!("user memory: page-bounded owned copies, MAX_USER_COPY, no heap under mapping guards, inter-chunk unmap/permission faults, UTF-8, mapping pin and no-context refusal OK");
+    }
+
+    fn directory_bulk_fixture(space: &crate::sync::SpinLock<crate::memory::vmm::AddressSpace>) {
+        use crate::memory::vmm::{Buffer, PageFlags};
+        use crate::fs::vfs::COUNT;
+        use std::sync::atomic::Ordering;
+        let width = core::mem::size_of::<UserDirEntry>();
+        let reserved = MAX_USER_DIRENTS * width;
+        assert_eq!(width, 80);
+        assert!(1000 * width > MAX_USER_COPY);
+        let arena = Buffer::with_length(reserved + 4096);
+        let path = arena.address;
+        let out = path + 17;
+        let previous = space.lock().buffer.replace(arena);
+        drop(previous);
+        copy_buffer_to_user(path as *mut u8, b"scale").unwrap();
+
+        // The larger directory buffer is allowed, but ordinary calls through
+        // the general copy API must still reject the single oversized transfer.
+        assert_eq!(copy_buffer_to_user(out as *mut u8, &vec![0; MAX_USER_COPY + 1]), Err(EINVAL));
+
+        let ordinary = |ptr, count| sys_readdir(path as *const u8, 5, ptr, count);
+        let check_records = |copied: usize| {
+            let bytes = unsafe { core::slice::from_raw_parts(out as *const u8, reserved) };
+            for (i, row) in bytes[..copied * width].chunks_exact(width).enumerate() {
+                let name = format!("f{i:04}");
+                assert_eq!(&row[..name.len()], name.as_bytes());
+                assert_eq!(u64::from_le_bytes(row[64..72].try_into().unwrap()), name.len() as u64);
+                assert_eq!(u32::from_le_bytes(row[72..76].try_into().unwrap()), 1);
+                assert!(row[name.len()..64].iter().chain(&row[76..]).all(|&b| b == 0));
+            }
+            assert!(bytes[copied * width..].iter().all(|&b| b == 0xd5));
+        };
+        let reset_tail = || unsafe { core::ptr::write_bytes(out as *mut u8, 0xd5, reserved) };
+        reset_tail();
+        assert_eq!(readdir(1, out as u64, MAX_USER_DIRENTS as u64, 0, 0), Ok(1000));
+        check_records(1000);
+        reset_tail();
+        assert_eq!(ordinary(out as *mut UserDirEntry, MAX_USER_DIRENTS), 1000);
+        check_records(1000);
+        reset_tail();
+        assert_eq!(readdir(1, out as u64, 8, 0, 0), Ok(1000));
+        check_records(8);
+        reset_tail();
+        assert_eq!(ordinary(out as *mut UserDirEntry, 8), 8);
+        check_records(8);
+
+        reset_tail();
+        space.lock().readonly_start = path + reserved;
+        // The unwritable page is only in the tail beyond all actual records.
+        // Validate the entire capacity before copying even the first record.
+        assert_eq!(readdir(1, out as u64, MAX_USER_DIRENTS as u64, 0, 0), Err(EFAULT));
+        assert_eq!(ordinary(out as *mut UserDirEntry, MAX_USER_DIRENTS), EFAULT);
+        check_records(0);
+        space.lock().readonly_start = usize::MAX;
+
+        assert_eq!(readdir(1, u64::MAX - 31, 1, 0, 0), Err(EFAULT));
+        assert_eq!(ordinary((u64::MAX - 31) as *mut UserDirEntry, 1), EFAULT);
+        assert_eq!(readdir(1, out as u64, MAX_USER_DIRENTS as u64 + 1, 0, 0), Err(EINVAL));
+        assert_eq!(ordinary(out as *mut UserDirEntry, MAX_USER_DIRENTS + 1), EINVAL);
+        assert_eq!(readdir(1, 0, 0, 0, 0), Ok(1000));
+        assert_eq!(ordinary(core::ptr::null_mut(), 0), 0);
+        assert_eq!(readdir(2, 0, 0, 0, 0), Err(-9));
+        COUNT.store(MAX_USER_DIRENTS + 1, Ordering::Relaxed);
+        assert_eq!(readdir(1, out as u64, MAX_USER_DIRENTS as u64, 0, 0), Err(ENOBUFS));
+        COUNT.store(1000, Ordering::Relaxed);
+        check_records(0);
+        assert!(space.lock().flags.contains(PageFlags::WRITABLE));
     }
 }
 fn main() {syscall::run();}

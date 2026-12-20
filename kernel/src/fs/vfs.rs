@@ -102,15 +102,16 @@ pub enum FileType {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DirEntry {
-    name: [u8; 64],
+    name: [u8; Self::NAME_CAPACITY],
     name_len: usize,
     pub file_type: FileType,
 }
 
 impl DirEntry {
+    pub(crate) const NAME_CAPACITY: usize = 64;
     pub const fn empty() -> Self {
         Self {
-            name: [0; 64],
+            name: [0; Self::NAME_CAPACITY],
             name_len: 0,
             file_type: FileType::File,
         }
@@ -118,7 +119,7 @@ impl DirEntry {
 
     pub fn new(name: &str, file_type: FileType) -> Self {
         let mut entry = Self {
-            name: [0; 64],
+            name: [0; Self::NAME_CAPACITY],
             name_len: 0,
             file_type,
         };
@@ -155,6 +156,8 @@ pub enum VfsError {
     InvalidPath,
     Unsupported,
     IoError,
+    OutOfMemory,
+    NoSpace,
     DirectoryNotEmpty,
     FileTooBig,
     InvalidInput,
@@ -175,6 +178,8 @@ impl fmt::Display for VfsError {
             VfsError::InvalidPath => write!(f, "Invalid path"),
             VfsError::Unsupported => write!(f, "Operation unsupported"),
             VfsError::IoError => write!(f, "I/O error"),
+            VfsError::OutOfMemory => write!(f, "Out of memory"),
+            VfsError::NoSpace => write!(f, "No space left on device"),
             VfsError::DirectoryNotEmpty => write!(f, "Directory not empty"),
             VfsError::FileTooBig => write!(f, "File too large"),
             VfsError::InvalidInput => write!(f, "Invalid input"),
