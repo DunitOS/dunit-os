@@ -37,27 +37,54 @@ pub fn init() {
 pub(crate) fn init_persistent_storage(
     boot_identity: Option<crate::storage::boot_disk::BootGptIdentity>,
 ) {
+    use crate::hal::{installed_root_mode, InstalledRootMode};
+
+    let mode = installed_root_mode();
     #[cfg(feature = "boot-smoke-tests")]
-    {
+    if mode == InstalledRootMode::Default {
         // The clock is initialized here, so bulk smoke I/O can use elapsed
         // completion deadlines. Finish scratch writes before auto_mount.
         crate::fs::dunitfs::smoke_self_test();
         crate::storage::installer::installer_self_test();
     }
     nvme::init();
-    report_boot_system_partition(boot_identity);
-    if let Some(mut vfs) = crate::fs::vfs::get_vfs() {
-        crate::fs::dunitfs::auto_mount(&mut vfs);
+    let candidate = report_boot_system_partition(boot_identity);
+    match mode {
+        InstalledRootMode::Default => {
+            if let Some(mut vfs) = crate::fs::vfs::get_vfs() {
+                crate::fs::dunitfs::auto_mount(&mut vfs);
+            }
+        }
+        InstalledRootMode::Recovery => report_installed_root(Err("explicit-recovery")),
+        InstalledRootMode::Installed => report_installed_root(
+            candidate.map_err(|error| error.reason()).and_then(crate::fs::dunitfs::activate_installed),
+        ),
     }
 }
 
-fn report_boot_system_partition(identity: Option<crate::storage::boot_disk::BootGptIdentity>) {
+fn report_installed_root(result: Result<(), &'static str>) {
+    match result {
+        Ok(()) => crate::serial_write("[DUNIT-ROOT] installed system=read-only data=/persist tmp=volatile\r\n"),
+        Err(reason) => {
+            // The archive VFS was never replaced. Do not mount any candidate
+            // /persist in this recovery mode, even on a different device.
+            crate::serial_write("[DUNIT-ROOT] recovery persist=volatile reason=");
+            crate::serial_write(reason);
+            crate::serial_write("\r\n");
+        }
+    }
+}
+
+fn report_boot_system_partition(
+    identity: Option<crate::storage::boot_disk::BootGptIdentity>,
+) -> Result<crate::storage::boot_disk::SystemPartition, crate::storage::boot_disk::SelectionError> {
     use crate::{serial_write, storage::boot_disk, FmtBuf};
 
     let mut devices = [None; block::MAX_BLOCK_DEVICES];
     let count = block::snapshot(&mut devices);
     let mut line = FmtBuf::new();
-    match boot_disk::select(identity, devices[..count].iter().flatten().copied()) {
+    let candidate = boot_disk::select(identity, devices[..count].iter().flatten().copied());
+    match &candidate {
         Ok(candidate) => {
             line.push_str("[BOOT-GPT] candidate device=");
             line.push_str(candidate.device.name);
@@ -73,6 +100,7 @@ fn report_boot_system_partition(identity: Option<crate::storage::boot_disk::Boot
     }
     line.push_str("\r\n");
     serial_write(line.as_str());
+    candidate
 }
 
 pub(crate) fn probe_wifi_firmware() {

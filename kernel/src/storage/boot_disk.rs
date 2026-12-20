@@ -2,8 +2,8 @@
 //!
 //! The match uses the Limine kernel file's GPT disk and partition UUIDs. A
 //! match describes topology, not a verified filesystem, trusted payload, or
-//! authority to mount or write. The existing initrd and /persist paths do not
-//! consume this diagnostic.
+//! authority to mount or write. The candidate is consumed by the opt-in
+//! installed path only; the default initrd and /persist paths are unchanged.
 
 use super::{gpt, policy};
 use crate::drivers::block::BlockDeviceInfo;
@@ -18,6 +18,7 @@ pub struct BootGptIdentity {
 pub(crate) struct SystemPartition {
     pub(crate) device: BlockDeviceInfo,
     pub(crate) partition: gpt::Partition,
+    pub(crate) data: Result<gpt::Partition, SelectionError>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +31,8 @@ pub(crate) enum SelectionError {
     PartitionNotEsp,
     SystemNotFound,
     AmbiguousSystem,
+    DataNotFound,
+    AmbiguousData,
 }
 
 impl SelectionError {
@@ -43,6 +46,8 @@ impl SelectionError {
             Self::PartitionNotEsp => "partition-not-esp",
             Self::SystemNotFound => "system-not-found",
             Self::AmbiguousSystem => "ambiguous-system",
+            Self::DataNotFound => "data-not-found",
+            Self::AmbiguousData => "ambiguous-data",
         }
     }
 }
@@ -76,8 +81,11 @@ pub(crate) fn select(
             return Err(SelectionError::AmbiguousDisk);
         }
         matched_disk = Some(
-            on_boot_disk(&table, identity.partition_guid)
-                .map(|partition| SystemPartition { device, partition }),
+            on_boot_disk(&table, identity.partition_guid).map(|partition| SystemPartition {
+                device,
+                partition,
+                data: select_data(&table),
+            }),
         );
     }
 
@@ -117,4 +125,16 @@ fn on_boot_disk(
         return Err(SelectionError::AmbiguousSystem);
     }
     Ok(system)
+}
+
+
+fn select_data(table: &gpt::Table) -> Result<gpt::Partition, SelectionError> {
+    let mut parts = table.partitions.iter().flatten().filter(|partition| {
+        policy::classify(&partition.type_guid) == policy::PartitionKind::DunitData
+    });
+    let data = parts.next().copied().ok_or(SelectionError::DataNotFound)?;
+    if parts.next().is_some() {
+        return Err(SelectionError::AmbiguousData);
+    }
+    Ok(data)
 }

@@ -1,7 +1,7 @@
 //! Check the DunitFS v2 recovery report against a read-only disk image.
 
 use crate::drivers::block::{self, BlockDeviceInfo, BlockError};
-use crate::dunitfs::{self, FsckVerdict};
+use crate::dunitfs::{self, DunitFs, DunitFsError, FsckVerdict};
 use std::sync::Mutex;
 
 const BLOCK_SIZE: usize = 512;
@@ -141,4 +141,48 @@ fn fsck_recovers_clean_generation_and_counts_overlapping_missing_blocks_once() {
     assert_eq!(degraded.duplicate_paths, 0);
     // The two extents span seven distinct blocks, and two bits are set.
     assert_eq!(degraded.bitmap_errors, 5);
+}
+
+#[test]
+fn installed_data_rejects_crc_valid_allocation_mismatches_without_writes() {
+    let _up = crate::KERNEL.lock().unwrap();
+    let writable = BlockDeviceInfo { readonly: false, ..DEVICE };
+    block::register_device(writable, read_block, |_, _| unreachable!("mount validation must not write"));
+    // Start and length exercise partial bytes at both ends plus a full byte.
+    let start = DATA_START + 1;
+    let live: Vec<usize> = (start..start + 18).collect();
+    let clean = slot(&[("durable", start, 18)], &live);
+    let load = || DunitFs::load_installed_data(writable, 0, PARTITION_BLOCKS as u64);
+    let generation = |image: &[u8; SLOT_BYTES]| {
+        let mut disk = IMAGE.lock().unwrap();
+        write_generation(&mut disk[..], 0, 2, image);
+        write_generation(&mut disk[..], 1, 1, &clean);
+    };
+
+    generation(&clean);
+    assert!(load().is_ok());
+    for block in [0, DATA_START - 1, start, start + 7, start + 17, start + 18] {
+        let mut inconsistent = clean;
+        inconsistent[block / 8] ^= 1 << (block % 8);
+        generation(&inconsistent);
+        let before = *IMAGE.lock().unwrap();
+        let legacy = dunitfs::fsck(writable, 0, PARTITION_BLOCKS as u64).unwrap();
+        assert_eq!(legacy.generation, 2, "both CRC layers validate");
+        assert!(legacy.slot_crc_ok && legacy.primary_ok && legacy.backup_ok);
+        assert!(matches!(legacy.verdict, FsckVerdict::Clean));
+        assert_eq!(load().err(), Some(DunitFsError::InvalidAllocationBitmap), "block {block}");
+        assert_eq!(*IMAGE.lock().unwrap(), before);
+    }
+
+    // One CRC-valid file can contain self-overlapping extents even if the
+    // old node scan reports no intersections between distinct files.
+    let mut overlapping = clean;
+    let node = &mut overlapping[BLOCK_SIZE..BLOCK_SIZE + NODE_SIZE];
+    node[4] = 2;
+    node[48..56].copy_from_slice(&((start + 8) as u64).to_le_bytes());
+    node[56..64].copy_from_slice(&2u64.to_le_bytes());
+    let checksum = crc32(&node[..NODE_SIZE - 4]);
+    node[NODE_SIZE - 4..].copy_from_slice(&checksum.to_le_bytes());
+    generation(&overlapping);
+    assert_eq!(load().err(), Some(DunitFsError::InvalidAllocationBitmap));
 }

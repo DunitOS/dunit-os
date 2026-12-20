@@ -1314,6 +1314,9 @@ pub fn run_terminal_diag(out: &mut dyn ShellSink, line: &str) -> bool {
         Some(i) => (&trimmed[..i], trimmed[i..].trim_start()),
         None => (trimmed, ""),
     };
+    if block_raw_disk_access(out, cmd) {
+        return true;
+    }
     match cmd {
         "lspci" => cmd_lspci(out),
         "usb" => cmd_usb(out),
@@ -1336,14 +1339,33 @@ pub fn run_terminal_diag(out: &mut dyn ShellSink, line: &str) -> bool {
     true
 }
 
+fn is_storage_admin(command: &str) -> bool {
+    matches!(command, "blkwrite" | "mkfs.dunit" | "mount.dunit" | "install.dunit")
+}
+
+fn is_raw_disk_command(command: &str) -> bool {
+    command == "blkread" || is_storage_admin(command)
+}
+
+pub(crate) fn terminal_diag_is_raw_disk(line: &str) -> bool {
+    is_raw_disk_command(line.split_whitespace().next().unwrap_or(""))
+}
+
+fn block_raw_disk_access(out: &mut dyn ShellSink, command: &str) -> bool {
+    if is_raw_disk_command(command)
+        && crate::hal::installed_root_mode() != crate::hal::InstalledRootMode::Default
+    {
+        out.write_str("Raw disk access requires a Live or default terminal\n");
+        return true;
+    }
+    false
+}
+
 /// Terminal diagnostics that write to devices require system-control authority.
 pub fn terminal_diag_is_mutating(line: &str) -> bool {
     let mut tokens = line.split_whitespace();
     let cmd = tokens.next().unwrap_or("");
-    matches!(
-        cmd,
-        "blkwrite" | "mkfs.dunit" | "mount.dunit" | "install.dunit"
-    ) || (cmd == "audio" && matches!(tokens.next(), Some("test" | "play")))
+    is_storage_admin(cmd) || (cmd == "audio" && matches!(tokens.next(), Some("test" | "play")))
 }
 
 /// Dispatch a command line shared by both terminals. `cwd` is owned by the
@@ -1351,7 +1373,7 @@ pub fn terminal_diag_is_mutating(line: &str) -> bool {
 pub fn run_command(out: &mut dyn ShellSink, cwd: &mut String, line: &str) -> ShellOutcome {
     let trimmed = line.trim();
 
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || block_raw_disk_access(out, trimmed.split_whitespace().next().unwrap_or("")) {
         return ShellOutcome::Handled;
     }
 

@@ -77,7 +77,8 @@ class NetworkConfiguration(unittest.TestCase):
     def test_actual_hal_parser_requires_an_exact_bounded_token(self):
         source = (ROOT / 'hal/src/boot_main.c').read_text()
         start = source.index('static int cmdline_has_token(')
-        end = source.index('\n\nextern void kernel_main(', start)
+        # Stop at the parser's top-level closing brace, not a later HAL declaration.
+        end = source.index('\n}\n', start) + len('\n}')
         actual = source[start:end]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

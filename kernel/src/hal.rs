@@ -13,6 +13,7 @@ pub unsafe fn mmio_write32(register: *mut u32, value: u32) {
 }
 
 extern "C" {
+    fn hal_installed_root_mode() -> i32;
     pub fn hal_init();
     pub fn hal_boot_epoch_seconds() -> i64;
     pub fn hal_init_gdt();
@@ -42,6 +43,21 @@ extern "C" {
     pub fn set_user_fpu_state(state: *mut u8);
     pub fn set_fs_base(base: u64);
     pub fn get_fs_base() -> u64;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InstalledRootMode {
+    Default,
+    Installed,
+    Recovery,
+}
+
+pub(crate) fn installed_root_mode() -> InstalledRootMode {
+    match unsafe { hal_installed_root_mode() } {
+        1 => InstalledRootMode::Installed,
+        2 => InstalledRootMode::Recovery,
+        _ => InstalledRootMode::Default,
+    }
 }
 
 #[no_mangle]

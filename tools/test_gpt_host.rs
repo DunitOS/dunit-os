@@ -284,7 +284,35 @@ mod boot_identity {
             assert_eq!(selected.partition.index, 2);
             assert_eq!(selected.partition.first_lba, 80);
             assert_eq!(selected.partition.blocks(), 80);
+            let data = selected.data.unwrap();
+            assert_eq!((data.index, data.first_lba, data.blocks()), (3, 160, 50));
         }
+    }
+
+    #[test]
+    fn installed_data_is_never_selected_from_an_unrelated_device() {
+        let other = disk("vd0", [0x91; 16], &[DATA]);
+        let boot = disk("sda", BOOT.disk_guid, &[ESP, SYSTEM]);
+        for order in [[other, boot], [boot, other]] {
+            let selected = boot_disk::select(Some(BOOT), order).unwrap();
+            assert_eq!(selected.data.err(), Some(SelectionError::DataNotFound));
+            // The diagnostic remains useful for legacy installed layouts.
+            assert_eq!(selected.partition.first_lba, SYSTEM.first_lba);
+        }
+    }
+
+    #[test]
+    fn duplicate_data_invalidates_only_the_opt_in_layout() {
+        let extra = PartitionSpec {
+            unique_guid: [0x66; 16],
+            first_lba: 210,
+            last_lba: 220,
+            ..DATA
+        };
+        let boot = disk("sda", BOOT.disk_guid, &[ESP, SYSTEM, DATA, extra]);
+        let selected = boot_disk::select(Some(BOOT), [boot]).unwrap();
+        assert_eq!(selected.data.err(), Some(SelectionError::AmbiguousData));
+        assert_eq!(selected.partition.first_lba, SYSTEM.first_lba);
     }
 
     #[test]

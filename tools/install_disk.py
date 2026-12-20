@@ -13,6 +13,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import zlib
 
 
@@ -20,9 +21,11 @@ SECTOR_SIZE = 512
 ESP_START_MIB = 1
 ESP_END_MIB = 145
 MIN_DISK_MIB = 160
+SYSTEM_END_MIB = 177
+MIN_DISK_ROOT_MIB = 192
 ESP_SIZE_MIB = ESP_END_MIB - ESP_START_MIB
 # DunitFS v2 on-disk format — single source of truth is kernel/src/fs/dunitfs.rs.
-# These constants and the empty-image geometry below MUST stay byte-identical to
+# These constants and the metadata geometry below MUST stay byte-identical to
 # the kernel's `format()`/`Geometry::derive`, so a disk provisioned here mounts
 # and the kernel's `load()` accepts it. See format_dunitfs() for the layout.
 DUNITFS_MAGIC = b"DUNITFS2"
@@ -36,13 +39,10 @@ DUNITFS_FIRST_SLOT_START = 2
 DUNITFS_SB_CRC_OFFSET = 508
 
 # Dunit GPT partition policy — single source of truth is kernel/src/storage/policy.rs.
-# These on-disk bytes MUST stay identical to policy::DUNIT_SYSTEM_TYPE_GUID so the kernel's
-# dunitfs::auto_mount recognises the installed root by its Dunit System type GUID. The bytes
-# spell "DUNIT\0SYSTEM\0\0\0\x01"; they replace the generic Linux-data GUID that parted would
-# otherwise assign (which the kernel policy no longer treats as a DunitFS root).
-DUNIT_SYSTEM_TYPE_GUID = bytes(
-    [0x44, 0x55, 0x4E, 0x49, 0x54, 0x00, 0x53, 0x59, 0x53, 0x54, 0x45, 0x4D, 0x00, 0x00, 0x00, 0x01]
-)
+# Mirror the kernel's System and Data type GUIDs instead of using the generic
+# Linux data type. The GUIDs select roles, not trust or payload authenticity.
+DUNIT_SYSTEM_TYPE_GUID = b"DUNIT\0SYSTEM\0\0\0\x01"
+DUNIT_DATA_TYPE_GUID = b"DUNIT\0DATA\0\0\0\0\0\x02"
 
 
 def run(command: list[str], *, env: dict[str, str] | None = None) -> None:
@@ -144,7 +144,7 @@ def build_initrd(root: Path, config: Path, profile: str = "full", overlay: Path 
     return out
 
 
-def partition_disk(path: Path) -> None:
+def partition_disk(path: Path, disk_root: bool = False) -> None:
     run(["parted", "-s", str(path), "mklabel", "gpt"])
     run(
         [
@@ -167,9 +167,11 @@ def partition_disk(path: Path) -> None:
             "mkpart",
             "DUNIT-SYSTEM",
             f"{ESP_END_MIB}MiB",
-            "100%",
+            f"{SYSTEM_END_MIB}MiB" if disk_root else "100%",
         ]
     )
+    if disk_root:
+        run(["parted", "-s", str(path), "mkpart", "DUNIT-DATA", f"{SYSTEM_END_MIB}MiB", "100%"])
 
 
 def partition_ranges(path: Path) -> dict[int, tuple[int, int]]:
@@ -208,17 +210,19 @@ def set_partition_type_guid(path: Path, part_number: int, type_guid: bytes) -> N
     def read_header(disk, lba: int) -> bytearray:
         disk.seek(lba * SECTOR_SIZE)
         header = bytearray(disk.read(SECTOR_SIZE))
-        if header[:8] != b"EFI PART":
+        if len(header) != SECTOR_SIZE or header[:8] != b"EFI PART":
             raise RuntimeError(f"missing GPT header at LBA {lba}")
         return header
 
     def patch_entry_array(disk, entries_lba: int, count: int, size: int) -> int:
         disk.seek(entries_lba * SECTOR_SIZE)
         entries = bytearray(disk.read(count * size))
+        if len(entries) != count * size:
+            raise RuntimeError(f"incomplete GPT entries at LBA {entries_lba}")
         offset = (part_number - 1) * size
         entries[offset : offset + 16] = type_guid
         disk.seek(entries_lba * SECTOR_SIZE)
-        disk.write(entries)
+        write_all(disk, entries)
         return zlib.crc32(entries) & 0xFFFFFFFF
 
     def rewrite_header(disk, header: bytearray, lba: int, entries_crc: int) -> None:
@@ -228,7 +232,7 @@ def set_partition_type_guid(path: Path, part_number: int, type_guid: bytes) -> N
         header_crc = zlib.crc32(header[:header_size]) & 0xFFFFFFFF
         struct.pack_into("<I", header, 16, header_crc)
         disk.seek(lba * SECTOR_SIZE)
-        disk.write(header)
+        write_all(disk, header)
 
     with path.open("r+b", buffering=0) as disk:
         primary = read_header(disk, 1)
@@ -323,7 +327,8 @@ def load_installed_module_manifest(root: Path) -> set[str]:
     return modules
 
 
-def copy_boot_files(root: Path, fat_image: str, config: Path, profile: str = "full") -> None:
+def copy_boot_files(root: Path, fat_image: str, config: Path, profile: str = "full",
+                    disk_root: bool = False) -> None:
     env = os.environ.copy()
     env["MTOOLS_SKIP_CHECK"] = "1"
     for directory in ("EFI", "EFI/BOOT", "boot", "boot/limine"):
@@ -352,10 +357,20 @@ def copy_boot_files(root: Path, fat_image: str, config: Path, profile: str = "fu
         if line.lstrip().startswith("module_path:") else line
         for line in config_lines
     )
-    installed_config.write_text(
-        "".join(filter(keep_config_line, installed_lines)),
-        encoding="utf-8",
-    )
+    config_text = "".join(filter(keep_config_line, installed_lines))
+    if disk_root:
+        header, separator, entry = config_text.partition("/Dunit Minimal - Terminal\n")
+        if not separator or entry.count("cmdline: mode=terminal\n") != 1:
+            raise RuntimeError("expected the stock Minimal terminal boot entry")
+        header, changed = re.subn(r"^timeout: 0$", "timeout: 3", header, flags=re.MULTILINE)
+        if changed != 1:
+            raise RuntimeError("expected the stock Minimal boot timeout")
+        config_text = header
+        for label, mode in (("Installed", "installed"), ("Archive Recovery", "recovery")):
+            config_text += f"/Dunit Minimal - {label}\n"
+            config_text += entry.replace("cmdline: mode=terminal\n",
+                                         f"cmdline: mode=terminal dunit.root={mode}\n") + "\n"
+    installed_config.write_text(config_text, encoding="utf-8")
     files = [
         (root / "limine/BOOTX64.EFI", "::/EFI/BOOT/BOOTX64.EFI"),
         (root / "build/kernel.elf", "::/boot/kernel.elf"),
@@ -414,36 +429,146 @@ def _dunitfs_superblock(geom: dict, generation: int, active_slot: int,
     struct.pack_into("<I", block, DUNITFS_SB_CRC_OFFSET,
                      zlib.crc32(bytes(block[:DUNITFS_SB_CRC_OFFSET])) & 0xFFFFFFFF)
     return bytes(block)
-def format_dunitfs(path: Path, start: int, sectors: int) -> None:
-    """Write an empty DunitFS v2 (gen=1, active slot 0), mirroring the kernel.
+def archive_entries(file: Path) -> dict[str, bytes]:
+    """Read the exact Minimal files that also ship independently on the ESP."""
+    from pack_initrd import MAGIC
 
-    Builds the whole metadata region [0..data_start) in memory: primary +
-    backup superblocks, slot 0 (allocation bitmap with the metadata region
-    marked used + an empty node table), slot 1 left zeroed. Byte-for-byte the
-    image the kernel's `format()` produces, so its `load()` recovers it.
-    """
+    data = file.read_bytes()
+    if len(data) < 12 or data[:8] != MAGIC:
+        raise RuntimeError("invalid root archive header")
+    count, = struct.unpack_from("<I", data, 8)
+    if not 0 < count <= DUNITFS_MAX_NODES:
+        raise RuntimeError("invalid root archive entry count")
+    entries: dict[str, bytes] = {}
+    offset = 12
+    for _ in range(count):
+        if len(data) - offset < 8:
+            raise RuntimeError("truncated root archive entry header")
+        path_size, size = struct.unpack_from("<II", data, offset)
+        offset += 8
+        end = offset + path_size + size
+        if not 1 < path_size <= DUNITFS_PATH_SIZE + 1 or end > len(data):
+            raise RuntimeError("invalid root archive entry length")
+        try:
+            path = data[offset:offset + path_size].decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise RuntimeError("invalid root archive path encoding") from error
+        if not path.startswith(("/app/", "/assets/", "/system/")) or path in entries:
+            raise RuntimeError(f"unexpected or duplicate root archive path: {path!r}")
+        if (path == "/app/init" or path.split("/")[1:3] in
+                (["system", "boot-services"], ["system", "libexec"])):
+            raise RuntimeError(f"boot-authority path cannot be seeded on System: {path!r}")
+        entries[path] = data[offset + path_size:end]
+        offset = end
+    if offset != len(data):
+        raise RuntimeError("trailing bytes in root archive")
+    if not any(path.startswith("/app/") and value for path, value in entries.items()):
+        raise RuntimeError("root archive contains no runnable application payload")
+    return entries
+
+
+def system_nodes(entries: dict[str, bytes]) -> dict[str, bytes | None]:
+    """Create explicit mount directories and all file parents; root is implicit."""
+    directories = {"app", "assets", "system", "dev", "tmp", "persist"}
+    files = {}
+    for path, payload in entries.items():
+        relative = path.removeprefix("/")
+        parts = relative.split("/")
+        if (path == relative or "\0" in path or len(relative.encode()) > DUNITFS_PATH_SIZE
+                or any(part in ("", ".", "..") or len(part.encode()) > 64 for part in parts)):
+            raise RuntimeError(f"invalid System path: {path!r}")
+        directories.update("/".join(parts[:end]) for end in range(1, len(parts)))
+        files[relative] = payload
+    if directories & files.keys():
+        raise RuntimeError("System path is both file and directory")
+    nodes = dict.fromkeys(directories)
+    nodes.update(files)
+    return nodes
+
+
+def write_all(disk, data: bytes | bytearray) -> None:
+    remaining = memoryview(data)
+    while remaining:
+        written = disk.write(remaining)
+        if written is None or not 0 < written <= len(remaining):
+            raise OSError("incomplete disk image write")
+        remaining = remaining[written:]
+
+
+def format_dunitfs(path: Path, start: int, sectors: int,
+                   entries: dict[str, bytes] | None = None) -> None:
+    """Write DunitFS v2 gen=1 slot 0 as the kernel does, optionally seeded."""
     geom = _dunitfs_geometry(sectors)
-    if sectors <= geom["data_start"]:
+    if start < 0 or sectors <= geom["data_start"]:
         raise RuntimeError("DunitFS partition is too small")
+    nodes = system_nodes(entries) if entries is not None else {}
+    if len(nodes) > DUNITFS_MAX_NODES:
+        raise RuntimeError("System payload exceeds DunitFS node limit")
+    payload_blocks = sum((len(data) + SECTOR_SIZE - 1) // SECTOR_SIZE
+                         for data in nodes.values() if data is not None)
+    if geom["data_start"] + payload_blocks > sectors:
+        raise RuntimeError("System payload exceeds DunitFS partition capacity")
 
-    # Slot 0: [allocation bitmap | node table]. Mark blocks [0..data_start) used
-    # (LSB-first: byte[b // 8] |= 1 << (b % 8)); the node table stays all-zero.
+    # Slot 0: [allocation bitmap | node table]. Mark metadata and payload
+    # allocated LSB-first. Slot 1 is left zeroed as in kernel format().
     slot = bytearray(geom["slot_blocks"] * SECTOR_SIZE)
-    for block in range(geom["data_start"]):
+    for block in range(geom["data_start"] + payload_blocks):
         slot[block // 8] |= 1 << (block % 8)
-    slot_crc = zlib.crc32(bytes(slot)) & 0xFFFFFFFF
+    next_block = geom["data_start"]
+    payloads = []
+    for index, (node_path, data) in enumerate(sorted(nodes.items())):
+        at = geom["bitmap_blocks"] * SECTOR_SIZE + index * DUNITFS_NODE_SIZE
+        name = node_path.encode()
+        blocks = 0 if data is None else (len(data) + SECTOR_SIZE - 1) // SECTOR_SIZE
+        struct.pack_into("<BBHB", slot, at, 1, 2 if data is None else 1,
+                         0o755 if data is None or node_path.startswith("app/") else 0o644,
+                         int(blocks != 0))
+        struct.pack_into("<Q", slot, at + 8, 0 if data is None else len(data))
+        if blocks:
+            struct.pack_into("<QQ", slot, at + 32, next_block, blocks)
+            payloads.append((next_block, blocks, data))
+            next_block += blocks
+        struct.pack_into("<H", slot, at + 128, len(name))
+        slot[at + 132:at + 132 + len(name)] = name
+        struct.pack_into("<I", slot, at + 252, zlib.crc32(slot[at:at + 252]))
 
-    meta = bytearray(geom["data_start"] * SECTOR_SIZE)
     slot0_off = geom["slot0_start"] * SECTOR_SIZE
+    meta = bytearray(geom["data_start"] * SECTOR_SIZE)
     meta[slot0_off:slot0_off + len(slot)] = slot
-    sb = _dunitfs_superblock(geom, 1, 0, slot_crc)
-    meta[0:SECTOR_SIZE] = sb                       # primary superblock
-    meta[SECTOR_SIZE:2 * SECTOR_SIZE] = sb         # backup superblock
+    sb = _dunitfs_superblock(geom, 1, 0, zlib.crc32(slot))
+    meta[0:SECTOR_SIZE] = sb
+    meta[SECTOR_SIZE:2 * SECTOR_SIZE] = sb
 
     with path.open("r+b", buffering=0) as disk:
+        info = os.fstat(disk.fileno())
+        if stat.S_ISREG(info.st_mode) and info.st_size < (start + sectors) * SECTOR_SIZE:
+            raise RuntimeError("DunitFS partition extends beyond regular image")
+        for block, blocks, data in payloads:
+            disk.seek((start + block) * SECTOR_SIZE)
+            write_all(disk, data)
+            padding = blocks * SECTOR_SIZE - len(data)
+            if padding:
+                write_all(disk, bytes(padding))
+        if payloads:
+            os.fsync(disk.fileno())
         disk.seek(start * SECTOR_SIZE)
-        disk.write(meta)
+        write_all(disk, meta)
         os.fsync(disk.fileno())
+
+
+def build_full_disk(target: Path, root: Path, config: Path, profile: str,
+                    archive: Path, disk_root: bool) -> None:
+    partition_disk(target, disk_root)
+    ranges = partition_ranges(target)
+    set_partition_type_guid(target, 2, DUNIT_SYSTEM_TYPE_GUID)
+    if disk_root:
+        set_partition_type_guid(target, 3, DUNIT_DATA_TYPE_GUID)
+    fat_image = format_esp(target, *ranges[1])
+    copy_boot_files(root, fat_image, config, profile, disk_root)
+    format_dunitfs(target, *ranges[2], archive_entries(archive) if disk_root else None)
+    if disk_root:
+        format_dunitfs(target, *ranges[3])
+    run([str(root / "limine/limine"), "bios-install", str(target)])
 
 
 def parse_args() -> argparse.Namespace:
@@ -455,6 +580,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--initrd-overlay", type=Path)
     parser.add_argument("--no-build", action="store_true")
     parser.add_argument("--esp-image-only", action="store_true")
+    parser.add_argument("--disk-root", action="store_true",
+                        help="opt-in installed Minimal System + Data, regular image only")
     parser.add_argument(
         "--yes-i-know-this-erases-the-disk",
         action="store_true",
@@ -474,6 +601,16 @@ def main() -> int:
     selected_config = args.config or Path(load_profile(args.profile)["boot_config"])
     config = selected_config if selected_config.is_absolute() else root / selected_config
     block_device = is_block_device(target)
+    if args.disk_root:
+        if (args.profile != "minimal" or args.config is not None
+                or args.esp_image_only or args.initrd_overlay is not None):
+            raise RuntimeError("--disk-root requires stock Minimal without ESP-only or overlay options")
+        if block_device or target.is_symlink() or target.resolve().is_relative_to("/dev"):
+            raise RuntimeError("--disk-root only supports a named regular image")
+        if target.exists() and not target.is_file():
+            raise RuntimeError("--disk-root only supports a named regular image")
+        if args.image_size_mib < MIN_DISK_ROOT_MIB:
+            raise RuntimeError(f"--disk-root requires at least {MIN_DISK_ROOT_MIB} MiB")
     if str(target).startswith("/dev/") and not block_device:
         raise RuntimeError("target under /dev is not an existing whole block device")
     tools = ["mkfs.fat", "mmd", "mcopy"]
@@ -485,21 +622,28 @@ def main() -> int:
     if not args.no_build:
         subprocess.run(["make", "all", "userspace", f"IMAGE_PROFILE={args.profile}", f"LIMINE_CONFIG={config}"], cwd=root, check=True)
     validate_payload(root, config)
-    build_initrd(root, config, args.profile, args.initrd_overlay)
+    archive = build_initrd(root, config, args.profile, args.initrd_overlay)
     if args.esp_image_only:
         if block_device:
             raise RuntimeError("ESP payload target must be a regular image file")
         build_esp_image(target, root, config, args.profile)
         print(f"[INSTALL] ESP payload ready: {target}")
         return 0
-    prepare_target(target, args.image_size_mib, block_device)
-    partition_disk(target)
-    ranges = partition_ranges(target)
-    set_partition_type_guid(target, 2, DUNIT_SYSTEM_TYPE_GUID)
-    fat_image = format_esp(target, *ranges[1])
-    copy_boot_files(root, fat_image, config, args.profile)
-    format_dunitfs(target, *ranges[2])
-    run([str(root / "limine/limine"), "bios-install", str(target)])
+    if args.disk_root:
+        # Stage a newly created regular file in the same target directory.
+        # Neither parted nor our formatter is ever pointed at a host device.
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".dunit-root-", dir=target.parent) as scratch:
+            staged = Path(scratch) / "disk.img"
+            prepare_target(staged, args.image_size_mib, False)
+            build_full_disk(staged, root, config, args.profile, archive, True)
+            # Flush final boot-loader writes before publishing the staged file.
+            with staged.open("rb") as complete:
+                os.fsync(complete.fileno())
+            staged.replace(target)
+    else:
+        prepare_target(target, args.image_size_mib, block_device)
+        build_full_disk(target, root, config, args.profile, archive, False)
     print(f"[INSTALL] complete: {target}")
     print("[INSTALL] firmware support: BIOS and x86_64 UEFI")
     return 0

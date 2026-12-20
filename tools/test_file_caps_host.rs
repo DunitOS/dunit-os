@@ -1,4 +1,5 @@
 //! Exercises VFS open descriptions and capabilities over MemFS and DunitFS.
+#![feature(allocator_ext)]
 extern crate alloc;
 #[path = "../kernel/src/sync.rs"]
 mod actual_sync;
@@ -54,8 +55,10 @@ mod drivers {
 mod gpt;
 #[path = "../kernel/src/storage/policy.rs"]
 mod policy;
+#[path = "../kernel/src/storage/boot_disk.rs"]
+mod boot_disk;
 mod storage {
-    pub(crate) use crate::{gpt, policy};
+    pub(crate) use crate::{boot_disk, gpt, policy};
 }
 #[path = "../kernel/src/fs/dunitfs.rs"]
 mod dunitfs;
@@ -248,4 +251,32 @@ fn ancestry_uses_inode_locations_and_component_boundaries_after_rename() {
         ab.relation(&child),
         Ok(dunit_file_cap_abi::Relation::SourceAncestor)
     );
+}
+
+
+#[test]
+fn installed_namespace_switch_is_atomic_and_tmp_has_no_synthetic_base_tree() {
+    let _up = KERNEL.lock().unwrap();
+    let mut vfs = tree();
+    let mounted = |name| {
+        let mut mem = memfs::MemFs::without_base_dirs();
+        mem.add_file(name, b"fixture".to_vec());
+        std::sync::Arc::new(sync::SpinLock::new(mem))
+    };
+
+    let handle = vfs.open_at("/", "/tmp/source/old", F::READ).unwrap();
+    assert_eq!(
+        vfs.publish_installed_root(mounted("system-file"), mounted("data-file")),
+        Err(E::Busy),
+    );
+    assert!(vfs.stat_at("/", "/tmp/source/old").is_ok());
+    assert_eq!(vfs.stat_at("/", "/system-file").err(), Some(E::NotFound));
+    vfs.close(handle).unwrap();
+
+    vfs.publish_installed_root(mounted("system-file"), mounted("data-file")).unwrap();
+    assert!(vfs.stat_at("/", "/system-file").is_ok());
+    assert!(vfs.stat_at("/", "/persist/data-file").is_ok());
+    assert_eq!(vfs.stat_at("/", "/tmp/source/old").err(), Some(E::NotFound));
+    assert_eq!(vfs.stat_at("/", "/tmp/app").err(), Some(E::NotFound));
+    assert!(vfs.create_at("/", "/tmp/volatile-file").is_ok());
 }

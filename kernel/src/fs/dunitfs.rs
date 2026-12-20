@@ -78,6 +78,7 @@ pub enum DunitFsError {
     PartitionTooSmall,
     InvalidSuperblock,
     CorruptMetadata,
+    InvalidAllocationBitmap,
     AlreadyMounted,
     OutOfMemory,
     Io,
@@ -91,6 +92,7 @@ impl DunitFsError {
             Self::PartitionTooSmall => "partition is too small",
             Self::InvalidSuperblock => "invalid DunitFS superblock",
             Self::CorruptMetadata => "corrupt DunitFS metadata",
+            Self::InvalidAllocationBitmap => "inconsistent DunitFS allocation bitmap",
             Self::AlreadyMounted => "DunitFS is already mounted",
             Self::OutOfMemory => "insufficient memory for DunitFS metadata",
             Self::Io => "block I/O error",
@@ -271,6 +273,81 @@ pub fn mount_global(
     vfs.mount(path, fs.clone()).map_err(DunitFsError::Vfs)?;
     MOUNTED_FS.set(fs).map_err(|_| DunitFsError::AlreadyMounted)?;
     Ok(())
+}
+
+/// Opt-in archive-to-disk handoff. GPT selects topology and DunitFS CRCs
+/// check storage consistency; neither grants execution privilege or verifies
+/// program bytes. Bootstrap services still resolve directly from the archive.
+pub(crate) fn activate_installed(
+    selected: crate::storage::boot_disk::SystemPartition,
+) -> core::result::Result<(), &'static str> {
+    use alloc::sync::Arc;
+    use crate::sync::SpinLock;
+
+    let data = selected.data.map_err(|error| error.reason())?;
+    if selected.device.readonly {
+        return Err("data-read-only-device");
+    }
+    let mut system = DunitFs::load(selected.device, selected.partition.first_lba, selected.partition.blocks())
+        .map_err(|error| match error {
+            DunitFsError::OutOfMemory => "system-metadata-memory",
+            _ => "system-filesystem",
+        })?;
+    if system.read_only {
+        return Err("system-degraded");
+    }
+    for path in ["app", "assets", "system", "dev", "tmp", "persist"] {
+        if !system.stat(path).is_ok_and(|stat| stat.file_type == FileType::Directory) {
+            return Err("system-layout");
+        }
+    }
+    let archive = crate::initrd::get_initrd().ok_or("no-recovery-archive")?;
+    let mut has_app = false;
+    for entry in archive.entries() {
+        let path = entry.name.trim_start_matches('/');
+        if path == "app/init" || super::memfs::MemFs::boot_service_path(path) {
+            continue;
+        }
+        if !system.stat(path).is_ok_and(|stat| {
+            stat.file_type == FileType::File && stat.size == entry.data.len()
+        }) {
+            return Err("system-payload");
+        }
+        has_app |= path.starts_with("app/") && !entry.data.is_empty();
+    }
+    if !has_app {
+        return Err("system-payload");
+    }
+    system.read_only = true;
+
+    let data_fs = DunitFs::load_installed_data(selected.device, data.first_lba, data.blocks())
+        .map_err(|error| match error {
+            DunitFsError::OutOfMemory => "data-metadata-memory",
+            DunitFsError::CorruptMetadata => "data-degraded",
+            DunitFsError::InvalidAllocationBitmap => "data-allocation",
+            _ => "data-filesystem",
+        })?;
+    let mut vfs = crate::fs::vfs::get_vfs().ok_or("vfs-unavailable")?;
+    if MOUNTED_FS.get().is_some() {
+        return Err("vfs-already-mounted");
+    }
+    let data_fs = Arc::try_new(SpinLock::new(data_fs)).map_err(|_| "data-backend-memory")?;
+    let system = Arc::try_new(SpinLock::new(system)).map_err(|_| "system-backend-memory")?;
+    vfs.publish_installed_root(system, data_fs.clone()).map_err(|_| "vfs-layout")?;
+    // Called before APs/userspace, with the VFS lock held. With no other
+    // publisher the checked empty cell must accept the live Data backend.
+    if MOUNTED_FS.set(data_fs).is_err() {
+        unreachable!("installed root has a concurrent publisher");
+    }
+    Ok(())
+}
+
+/// The only fsck target exposed in an activated opt-in namespace. Explicit
+/// and automatic archive recovery have no mounted Data and never scan disks
+/// for an implicit substitute.
+pub(crate) fn installed_data_partition() -> Option<(BlockDeviceInfo, u64, u64)> {
+    let fs = MOUNTED_FS.get()?.lock();
+    Some((fs.device, fs.partition_start, fs.geom.total_blocks))
 }
 
 pub fn auto_mount(vfs: &mut VirtualFileSystem) -> bool {
@@ -513,7 +590,9 @@ impl FileSystem for DunitFs {
         Ok(dunit_file_cap_abi::Relation::paths(&source,&destination))
     }
     fn cap_open(&mut self, path: &str, flags: OpenFlags) -> Result<FileHandle> {
-        if flags.can_write() { self.ensure_writable()?; }
+        if flags.can_write() || flags.create() || flags.trunc() {
+            self.ensure_writable()?;
+        }
         let clean=Self::clean(path);
         let node=if clean.is_empty() {usize::MAX} else {self.node_index(clean).ok_or(VfsError::NotFound)?};
         let handle=self.next_handle;self.next_handle+=1;
@@ -579,6 +658,9 @@ impl FileSystem for DunitFs {
     fn open(&mut self, path: &str, flags: OpenFlags) -> Result<FileHandle> {
         if !flags.is_valid() {
             return Err(VfsError::PermissionDenied);
+        }
+        if flags.can_write() || flags.create() || flags.trunc() {
+            self.ensure_writable()?;
         }
         let clean = Self::clean(path);
         // O_EXCL: exclusive create must fail if the path already exists.

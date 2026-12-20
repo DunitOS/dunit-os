@@ -55,6 +55,8 @@ pub fn read_vfs_file(cwd: &str, path: &str) -> Result<Vec<u8>, VfsError> {
         if count == 0 {
             return Ok(data);
         }
+        // VFS bytes (including writable Data) may not be trusted or fit in RAM.
+        data.try_reserve(count).map_err(|_| VfsError::IoError)?;
         data.extend_from_slice(&buf[..count]);
     }
 }
@@ -107,6 +109,11 @@ pub(crate) fn run_boot_supervisor(
     path: &str,
     input: &mut impl ExecInput,
 ) -> Result<(String, ProcessExit), ExecRunError> {
+    // The opt-in terminal has no supervisor. Fail closed even if a future
+    // caller attempts to start one while ELF interpreter lookup uses the VFS.
+    if crate::hal::installed_root_mode() != crate::hal::InstalledRootMode::Default {
+        return Err(ExecRunError::Vfs(String::from(path), VfsError::PermissionDenied));
+    }
     run_foreground("/", path, ProcessOutputSink::SerialOnly, input, true)
 }
 
@@ -140,8 +147,11 @@ fn run_foreground(
             .map_err(|error| ExecRunError::Vfs(normalized.clone(), error))?;
         &owned
     };
-    // Launched from the kernel console / init: privileged (system-control).
-    let pid = process::create_user_process_record(normalized.clone(), true, true)
+    // The supervisor is archive-only. In either installed terminal mode,
+    // VFS executables and their descendants never inherit system-control.
+    let privileged = boot_supervisor
+        || crate::hal::installed_root_mode() == crate::hal::InstalledRootMode::Default;
+    let pid = process::create_user_process_record(normalized.clone(), true, privileged)
         .map_err(|_| ExecRunError::ProcessCreate)?;
 
     let prepared = if boot_supervisor {

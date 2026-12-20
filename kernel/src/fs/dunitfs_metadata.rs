@@ -175,6 +175,24 @@ pub(super) fn write_slot(
 }
 
 impl DunitFs {
+    /// Check the exact allocation map of the generation that would become
+    /// writable. The legacy loader and fsck reporting retain their policy.
+    pub(crate) fn load_installed_data(
+        device: BlockDeviceInfo,
+        partition_start: u64,
+        partition_blocks: u64,
+    ) -> Result<Self> {
+        let fs = Self::load(device, partition_start, partition_blocks)?;
+        if fs.read_only {
+            return Err(DunitFsError::CorruptMetadata);
+        }
+        let bitmap = &fs.slot_image[..fs.geom.bitmap_len()];
+        if !exact_live_allocation(bitmap, &fs.geom, &fs.nodes) {
+            return Err(DunitFsError::InvalidAllocationBitmap);
+        }
+        Ok(fs)
+    }
+
     pub(super) fn load(
         device: BlockDeviceInfo,
         partition_start: u64,
@@ -458,6 +476,48 @@ fn scan_nodes(slot: &[u8], geom: &Geometry) -> Result<([Option<Node>; MAX_NODES]
         report.nodes_ok += 1;
     }
     Ok((nodes, report))
+}
+
+fn exact_live_allocation(bitmap: &[u8], geom: &Geometry, nodes: &[Option<Node>; MAX_NODES]) -> bool {
+    if !allocated_range(bitmap, 0, geom.data_start) {
+        return false;
+    }
+    let mut expected = geom.data_start;
+    for node in nodes.iter().flatten() {
+        let extents = &node.extents[..node.extent_count];
+        for (index, &(start, len)) in extents.iter().enumerate() {
+            let end = start + len; // a decoded extent fits in the partition
+            // scan_nodes checks overlap across distinct nodes; also check
+            // duplicate physical blocks within one file's extent list.
+            if extents[..index].iter().any(|&(first, blocks)| first < end && start < first + blocks)
+                || !allocated_range(bitmap, start, end)
+            {
+                return false;
+            }
+            expected += len;
+        }
+    }
+
+    // All required bits are set with no overlap. An exact population count
+    // excludes unreferenced allocations without allocating a second bitmap.
+    // The padding beyond total_blocks does not describe any disk sector.
+    let bytes = (geom.total_blocks / 8) as usize;
+    let tail = geom.total_blocks % 8;
+    let actual = bitmap[..bytes].iter().map(|b| u64::from(b.count_ones())).sum::<u64>()
+        + if tail == 0 { 0 } else { u64::from((bitmap[bytes] & ((1 << tail) - 1)).count_ones()) };
+    actual == expected
+}
+
+fn allocated_range(bitmap: &[u8], start: u64, end: u64) -> bool {
+    let aligned_start = start.saturating_add((8 - start % 8) % 8).min(end);
+    let aligned_end = end - end % 8;
+    if aligned_start >= aligned_end {
+        return (start..end).all(|block| bit_get(bitmap, block));
+    }
+    let bytes = (aligned_start / 8) as usize..(aligned_end / 8) as usize;
+    (start..aligned_start).all(|block| bit_get(bitmap, block))
+        && bitmap[bytes].iter().all(|&byte| byte == u8::MAX)
+        && (aligned_end..end).all(|block| bit_get(bitmap, block))
 }
 
 fn bitmap_errors(bitmap: &[u8], nodes: &[Option<Node>; MAX_NODES]) -> u32 {

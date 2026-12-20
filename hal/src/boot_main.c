@@ -86,6 +86,10 @@ static int module_has_initrd_magic(const struct limine_file *module) {
     return 1;
 }
 
+/* 0: existing boot, 1: installed System/Data, 2: archive recovery. */
+static int installed_root_mode;
+int hal_installed_root_mode(void) { return installed_root_mode; }
+
 static int network_irq_test;
 int hal_network_irq_test_enabled(void) { return network_irq_test; }
 static int wifi_gen2_probe;
@@ -213,7 +217,14 @@ void boot_main(void) {
         smp_disabled = cmdline_has_token(kernel_file->cmdline, "smp=off");
         bsp_pit_irq_masked = cmdline_has_token(kernel_file->cmdline,
                                               "bsp_pit_irq=off");
-        if (strstr_contains(kernel_file->cmdline, "mode=terminal")) {
+        if (cmdline_has_token(kernel_file->cmdline, "dunit.root=recovery")) {
+            installed_root_mode = 2;
+        } else if (cmdline_has_token(kernel_file->cmdline, "dunit.root=installed")) {
+            installed_root_mode = 1;
+        }
+        // Keep disk-controlled applications out of the privileged desktop
+        // supervisor path, including when activation falls back to the archive.
+        if (installed_root_mode || strstr_contains(kernel_file->cmdline, "mode=terminal")) {
             terminal_mode = 1;
             serial_write("[BOOT] terminal mode OK\r\n");
         }

@@ -70,6 +70,52 @@ python3 tools/install_disk.py build/minimal-disk.img --profile minimal \
 The example target is a regular image file. Real disk installation remains an
 explicit destructive operation.
 
+## Experimental Minimal disk root
+
+This is a separate, opt-in **regular-file image**. It does not change standard
+Minimal, DWM, the Live kernel installer, or the default installed boot.
+
+```bash
+make iso-minimal
+python3 tools/install_disk.py build/minimal-root.img --profile minimal --disk-root \
+  --no-build --yes-i-know-this-erases-the-disk
+```
+
+The boot menu defaults to **Dunit Minimal - Installed**. The kernel checks the
+Limine-reported GPT disk and ESP identity, then requires unique System and Data
+partitions on that same disk. The host image seeds ordinary applications and
+assets in DunitFS v2 without changing the on-disk format. System mounts
+read-only at `/`, Data is writable at `/persist`, `/tmp` is temporary RAM,
+and the kernel device filesystem remains at `/dev`. GPT identity and DunitFS
+consistency checks do not authenticate code. Ordinary installed terminal
+applications and descendants run without system-control. Neither the installed
+nor recovery terminal starts a privileged supervisor, so VFS interpreter lookups
+do not run with system-control. The kernel terminal keeps the physical display
+and input seat; applications still use foreground standard input and output,
+and ordinary device files such as `/dev/audio` are unchanged. In the installed
+terminal `fsck_dunit` inspects Data; in archive recovery it has no implicit
+on-disk target. An inconsistent Data allocation bitmap prevents writable mount.
+
+Choose **Dunit Minimal - Archive Recovery** to boot the ESP archive instead.
+An unavailable, ambiguous, or unusable installed layout also falls back to the
+archive. In either case `/persist` is temporary RAM, not an automatically
+discovered disk; rebooting discards those recovery writes. Use the Live or
+default terminal for raw disk reads or explicit disk administration. This does not migrate
+existing installations or qualify installed desktop/service boot.
+
+Run the opt-in acceptance suite after building Minimal:
+
+```bash
+python3 tools/test_disk_root_format.py
+python3 tools/test_installed_disk_root.py --accel kvm  # or --accel tcg
+```
+
+The suite uses disposable disk images and checks BIOS/UEFI × AHCI/VirtIO
+boot, distinct disk/archive executable bytes, denied admin rights in parent
+and child processes, System immutability, Data persistence, empty or damaged
+volumes (including CRC-valid allocation mismatches), metadata resource pressure,
+and manual/automatic archive recovery.
+
 ## Verify
 
 Build and boot either release through the standard harness:

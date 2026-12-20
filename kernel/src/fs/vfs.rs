@@ -391,6 +391,30 @@ impl VirtualFileSystem {
         Ok(())
     }
 
+    /// One BSP boot-time publication: both partitions were checked without
+    /// the namespace lock. Keep /dev, and leave the archive pinned for kernel
+    /// boot assets. No half-installed namespace on a recoverable failure.
+    pub(super) fn publish_installed_root(&mut self, system: Backend, data: Backend) -> Result<()> {
+        if self.root_fs.is_none() || !self.open_files.is_empty() || self.pending_opens != 0
+            || self.mounts.iter().any(|mount| mount.path != "/dev")
+        {
+            return Err(VfsError::Busy);
+        }
+        self.mounts.try_reserve(2).map_err(|_| VfsError::IoError)?;
+        let mut persist = String::new();
+        let mut tmp = String::new();
+        persist.try_reserve_exact(8).map_err(|_| VfsError::IoError)?;
+        tmp.try_reserve_exact(4).map_err(|_| VfsError::IoError)?;
+        persist.push_str("/persist");
+        tmp.push_str("/tmp");
+        let volatile_tmp = Arc::try_new(SpinLock::new(MemFs::without_base_dirs()))
+            .map_err(|_| VfsError::IoError)?;
+        self.root_fs = Some(system);
+        self.mounts.push(MountPoint { path: persist, fs: data });
+        self.mounts.push(MountPoint { path: tmp, fs: volatile_tmp });
+        Ok(())
+    }
+
     fn resolve_path<'a>(
         &self,
         path: &str,

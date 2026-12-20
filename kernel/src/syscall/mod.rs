@@ -526,6 +526,19 @@ pub extern "C" fn syscall_handler(
             return ENOSYS;
         }
     };
+    // The opt-in terminal keeps the physical seat with the kernel. Deny
+    // legacy global keyboard/snapshot calls as well as master acquisition;
+    // foreground stdin and the default (including GUI) ABI are unchanged.
+    if matches!(syscall,
+        Syscall::HandleDisplayAcquire | Syscall::GetFramebuffer | Syscall::DrawPixel
+        | Syscall::DrawRect | Syscall::FbPresent | Syscall::SetVideoMode
+        | Syscall::DisplaySetCursor | Syscall::DisplayMoveCursor | Syscall::DisplayPresentShared
+        | Syscall::HandleInputAcquire | Syscall::GetKey | Syscall::GetChar | Syscall::GetKeyEvent
+        | Syscall::GetMousePos | Syscall::GetMouseState | Syscall::ReadPointerEvent)
+        && crate::hal::installed_root_mode() != crate::hal::InstalledRootMode::Default
+    {
+        return EPERM;
+    }
     #[cfg(all(feature = "boot-smoke-tests", target_os = "none"))]
     let _io_sample = crate::ipc::profile::Call::begin(&syscall, arg2);
 
@@ -1364,6 +1377,11 @@ fn sys_terminal_diag(
     // the installer — require the privileged capability so an ordinary process
     // cannot reformat the disk through this diagnostic syscall. Read-only
     // diagnostics stay open to any caller.
+    if crate::shell::terminal_diag_is_raw_disk(&line)
+        && crate::hal::installed_root_mode() != crate::hal::InstalledRootMode::Default
+    {
+        return EPERM;
+    }
     if crate::shell::terminal_diag_is_mutating(&line) && !crate::process::current_is_privileged() {
         return EPERM;
     }
@@ -1493,7 +1511,12 @@ fn sys_fsck(out: *mut UserFsckReport) -> i64 {
     if let Err(error) = validate_user_mapping(out as u64, core::mem::size_of::<UserFsckReport>(), true) {
         return error;
     }
-    let Some((device, start, blocks)) = crate::fs::dunitfs::locate_dunit_partition() else {
+    let target = match crate::hal::installed_root_mode() {
+        crate::hal::InstalledRootMode::Default => crate::fs::dunitfs::locate_dunit_partition(),
+        crate::hal::InstalledRootMode::Installed => crate::fs::dunitfs::installed_data_partition(),
+        crate::hal::InstalledRootMode::Recovery => None,
+    };
+    let Some((device, start, blocks)) = target else {
         return ENOENT;
     };
     let report = match crate::fs::dunitfs::fsck(device, start, blocks) {

@@ -81,6 +81,7 @@ struct OpenMemHandle {
 }
 
 pub struct MemFs {
+    base_dirs: &'static [&'static str],
     // Node IDs preserve creation order for directory listings and stay valid
     // while an open description survives a rename or unlink.
     nodes: BTreeMap<usize, MemNode>,
@@ -101,7 +102,16 @@ pub struct MemFsStats {
 
 impl MemFs {
     pub const fn empty() -> Self {
+        Self::with_dirs(&BASE_DIRS)
+    }
+
+    pub(super) const fn without_base_dirs() -> Self {
+        Self::with_dirs(&[])
+    }
+
+    const fn with_dirs(base_dirs: &'static [&'static str]) -> Self {
         Self {
+            base_dirs,
             nodes: BTreeMap::new(),
             paths: BTreeMap::new(),
             boot_services_sealed: false,
@@ -191,7 +201,7 @@ impl MemFs {
 
     pub fn stats(&self) -> MemFsStats {
         let mut stats = MemFsStats {
-            directories: BASE_DIRS.len() as u64,
+            directories: self.base_dirs.len() as u64,
             ..MemFsStats::default()
         };
         for (_, node) in self.linked_nodes() {
@@ -212,9 +222,9 @@ impl MemFs {
         path.trim_matches('/')
     }
 
-    fn is_base_dir(path: &str) -> bool {
+    fn is_base_dir(&self, path: &str) -> bool {
         let clean = Self::clean(path);
-        BASE_DIRS.iter().any(|dir| clean == *dir)
+        self.base_dirs.iter().any(|dir| clean == *dir)
     }
 
     fn node_id(&self, path: &str) -> Option<usize> {
@@ -279,7 +289,7 @@ impl MemFs {
 
     fn node_type(&self, path: &str) -> Option<FileType> {
         let clean = Self::clean(path);
-        if clean.is_empty() || Self::is_base_dir(clean) {
+        if clean.is_empty() || self.is_base_dir(clean) {
             return Some(FileType::Directory);
         }
         self.node_id(clean).map(|id| self.nodes[&id].file_type)
@@ -318,8 +328,8 @@ impl MemFs {
 
     fn capability_path(&self, handle: FileHandle) -> Result<String> {
         let h = self.handle(handle)?;
-        if let Some(i) = usize::MAX.checked_sub(h.node_id).filter(|i| *i < BASE_DIRS.len()) {
-            return Ok(String::from(BASE_DIRS[i]));
+        if let Some(i) = usize::MAX.checked_sub(h.node_id).filter(|i| *i < self.base_dirs.len()) {
+            return Ok(String::from(self.base_dirs[i]));
         }
         self.nodes.get(&h.node_id).and_then(|node| node.path.as_deref())
             .map(String::from).ok_or(VfsError::NotFound)
@@ -352,7 +362,7 @@ impl FileSystem for MemFs {
         let clean = Self::clean(path);
         // The virtual root spans mount points, not one backend inode.
         if clean.is_empty() { return Err(VfsError::Unsupported); }
-        let node_id = if let Some(i) = BASE_DIRS.iter().position(|p| *p == clean) {
+        let node_id = if let Some(i) = self.base_dirs.iter().position(|p| *p == clean) {
             usize::MAX - i
         } else {
             self.node_id(clean).ok_or(VfsError::NotFound)?
@@ -414,7 +424,7 @@ impl FileSystem for MemFs {
         }
         let clean = Self::clean(path);
         let id = self.node_id(clean);
-        let virtual_dir = clean.is_empty() || Self::is_base_dir(clean);
+        let virtual_dir = clean.is_empty() || self.is_base_dir(clean);
         // O_EXCL: exclusive create must fail if the path already exists.
         if flags.create() && flags.is_exclusive() && (virtual_dir || id.is_some()) {
             return Err(VfsError::AlreadyExists);
@@ -547,7 +557,7 @@ impl FileSystem for MemFs {
 
     fn stat_handle(&mut self, handle: FileHandle) -> Result<FileStat> {
         let node_id = self.handle(handle)?.node_id;
-        if usize::MAX.checked_sub(node_id).is_some_and(|i| i < BASE_DIRS.len()) {
+        if usize::MAX.checked_sub(node_id).is_some_and(|i| i < self.base_dirs.len()) {
             return Ok(FileStat { file_type: FileType::Directory, size: 0 });
         }
         let node = self.nodes.get(&node_id)
@@ -594,11 +604,11 @@ impl FileSystem for MemFs {
         let mut entries = Vec::new();
 
         if clean.is_empty() {
-            for base_dir in BASE_DIRS.iter() {
+            for base_dir in self.base_dirs.iter() {
                 entries.push(DirEntry::new(base_dir, FileType::Directory));
             }
             for (name, node) in self.linked_nodes() {
-                if Self::is_direct_child("", name) && !Self::is_base_dir(name) {
+                if Self::is_direct_child("", name) && !self.is_base_dir(name) {
                     entries.push(DirEntry::new(Self::basename(name), node.file_type));
                 }
             }
@@ -624,7 +634,7 @@ impl FileSystem for MemFs {
         let clean = Self::clean(path);
 
         if clean.is_empty() {
-            for base_dir in BASE_DIRS.iter() {
+            for base_dir in self.base_dirs.iter() {
                 if count < entries.len() {
                     entries[count] = DirEntry::new(base_dir, FileType::Directory);
                     count += 1;
@@ -632,7 +642,7 @@ impl FileSystem for MemFs {
             }
 
             for (name, node) in self.linked_nodes() {
-                if Self::is_direct_child("", name) && !Self::is_base_dir(name) {
+                if Self::is_direct_child("", name) && !self.is_base_dir(name) {
                     if count < entries.len() {
                         entries[count] = DirEntry::new(Self::basename(name), node.file_type);
                         count += 1;
@@ -781,7 +791,7 @@ impl FileSystem for MemFs {
 
     fn stat(&mut self, path: &str) -> Result<FileStat> {
         let clean = Self::clean(path);
-        if clean.is_empty() || Self::is_base_dir(clean) {
+        if clean.is_empty() || self.is_base_dir(clean) {
             return Ok(FileStat {
                 file_type: FileType::Directory,
                 size: 0,
