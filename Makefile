@@ -1,4 +1,5 @@
 .PHONY: cpu-layout all clean hal kernel userspace list-cargo list-userspace-apps iso disk-image run run-gui run-dwm iso-dwm iso-minimal iso-release
+.PHONY: installed-native-c
 
 CC = gcc
 AS = nasm
@@ -379,6 +380,11 @@ iso-release:
 
 disk-image: all userspace
 	python3 tools/install_disk.py $(BUILD_DIR)/dunit-disk.img --config $(LIMINE_CONFIG) --profile $(IMAGE_PROFILE) --no-build --yes-i-know-this-erases-the-disk
+
+# Optional native-C fixtures for a separately built installed image. This
+# target neither runs the stock userspace recipe nor fetches submodules.
+installed-native-c:
+	CC="$(CC)" python3 tools/build_installed_native_c.py
 
 run: iso
 	$(QEMU) $(QEMU_ACCEL) $(QEMU_EXTRA) -boot d -cdrom $(ISO_PATH) -m $(QEMU_MEM) -serial stdio -display $(QEMU_DISPLAY) $(QEMU_VGA) $(QEMU_USB_INPUT) -boot menu=on

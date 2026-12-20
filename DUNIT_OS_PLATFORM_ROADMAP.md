@@ -118,8 +118,9 @@ P1 closes with the [OP9 acceptance matrix](DUNIT_OS_PERFORMANCE_ROADMAP.md#op9--
 ## P2 — Installed Disk Root, Demand Paging & Memory Scalability
 
 The installer can write a bootable ESP with an initrd and format a DunitFS system
-partition. Boot still populates the MemFS root from initrd and mounts DunitFS at
-`/persist`. [Installer](kernel/src/storage/installer.rs) ·
+partition. The default Live profile uses MemFS and a separate `/persist`; the
+opt-in Installed Minimal session instead boots with a read-only DunitFS System.
+[Installer](kernel/src/storage/installer.rs) ·
 [Image writer](tools/install_disk.py) · [VFS](kernel/src/fs/vfs.rs)
 
 - [x] Demand-page read-only file mappings and share physical cache pages across
@@ -136,6 +137,12 @@ partition. Boot still populates the MemFS root from initrd and mounts DunitFS at
   byte for byte. Execute the payloads from `/persist/ldso`, confirm both DSO
   paths and exercise relocations, dynamic TLS and RELRO. The ESP initrd supplies
   MemFS and the interpreter. [Disk loader suite](tools/test_installed_disk_ldso.py)
+- [x] Qualify native C PIE and `ET_EXEC` with the interpreter and DSOs read
+  from installed read-only System, not from ESP rescue or Data. The opt-in
+  Minimal add-on passed BIOS/UEFI × AHCI/VirtIO, including missing-runtime
+  behavior and continued use of the static shell. This qualifies C loading,
+  not a C++/Rust port or demand paging of the main ELF.
+  [Installed-System loader gate](tools/test_installed_system_ldso.py)
 - [ ] Close [M5 installed root](DUNIT_OS_TECHNICAL_ROADMAP.md#m5--installed-root-provisioning-and-recoverable-storage).
   Produce a disk image where `/system/{bin,lib,share,services}` and `/apps/<id>`
   come from DunitFS. Qualify full boot into init and userspace without the ISO or

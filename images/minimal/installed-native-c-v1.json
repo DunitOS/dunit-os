@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "entries": {
+    "/apps/native-c/bin/musl_ldso": {
+      "artifact": "musl_ldso",
+      "role": "pie"
+    },
+    "/apps/native-c/bin/musl_ldso_nopie": {
+      "artifact": "musl_ldso_nopie",
+      "role": "dynamic-exec"
+    },
+    "/system/lib/ld-musl-x86_64.so.1": {
+      "artifact": "ld-musl-x86_64.so.1",
+      "role": "loader"
+    },
+    "/system/lib/libc.so": {
+      "artifact": "libc.so",
+      "role": "runtime"
+    },
+    "/system/lib/libdunit_test_dep.so": {
+      "artifact": "libdunit_test_dep.so",
+      "role": "dso"
+    },
+    "/system/lib/libdunit_test_plugin.so": {
+      "artifact": "libdunit_test_plugin.so",
+      "role": "dso"
+    }
+  }
+}

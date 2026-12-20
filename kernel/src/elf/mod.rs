@@ -1,8 +1,10 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+mod interpreter;
 mod parser;
 pub use parser::*;
+use interpreter::{read_installed_interpreter, installed_interpreter_path, MAX_INTERP_BYTES};
 
 use crate::memory::pmm::PhysicalAddress;
 use crate::memory::vmm::{AddressSpace, PageFlags, VirtualAddress};
@@ -57,7 +59,6 @@ impl<'a> StaticProcessImage<'a> {
 }
 
 const MAX_INTERP_PATH: usize = 256;
-const MAX_INTERP_BYTES: usize = 8 * 1024 * 1024;
 const PIE_MAIN_BIAS: usize = 0x40_0000;
 const INTERPRETER_BIAS: usize = 0x2000_0000;
 
@@ -68,7 +69,18 @@ fn valid_interpreter_path(path: &str) -> bool {
         && !path.split('/').skip(1).any(|part| part.is_empty() || part == "." || part == "..")
 }
 
+fn interpreter_path_allowed(path: &str) -> bool {
+    if crate::hal::installed_root_mode() == crate::hal::InstalledRootMode::SessionV1 {
+        installed_interpreter_path(path)
+    } else {
+        valid_interpreter_path(path)
+    }
+}
+
 fn read_vfs_interpreter(path: &str) -> Result<Vec<u8>, ElfError> {
+    if crate::hal::installed_root_mode() == crate::hal::InstalledRootMode::SessionV1 {
+        return read_installed_interpreter(path, crate::fs::vfs::pin_installed_system);
+    }
     if !valid_interpreter_path(path) {
         return Err(ElfError::UnsupportedDynamicLinking);
     }
@@ -98,7 +110,7 @@ pub fn validate_executable(data: &[u8]) -> Result<(), ElfError> {
     let (dynamic, interp) = parser.linker_requirement()?;
     match interp {
         Some(path) => {
-            if !valid_interpreter_path(path) {
+            if !interpreter_path_allowed(path) {
                 return Err(ElfError::UnsupportedDynamicLinking);
             }
             let main_bias = if parser.header().elf_type == ELF_TYPE_DYN {

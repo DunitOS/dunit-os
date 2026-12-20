@@ -2,6 +2,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <pthread.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -11,6 +12,7 @@
 #include <unistd.h>
 
 #include "disk_ldso_fixture.h"
+#include "system_ldso_fixture.h"
 
 extern char **environ;
 extern int dep_copy_value;
@@ -44,32 +46,37 @@ static void *tls_worker(void *arg)
     return 0;
 }
 
-static int loaded_from(const void *address, const char *path)
+static int loaded_from(const void *address, const char *path, const char *scene)
 {
     Dl_info info;
-    if (!dladdr(address, &info) || strcmp(info.dli_fname, path))
+    if (!address || !dladdr(address, &info) || !info.dli_fname || strcmp(info.dli_fname, path))
         return 0;
-    printf("[DISK-LDSO] loaded %s\n", info.dli_fname);
+    printf("%s loaded %s\n", scene, info.dli_fname);
     return 1;
 }
 
 int main(int argc, char **argv)
 {
     int disk = argc == 2 && !strcmp(argv[1], DISK_LDSO_ARG);
-    const char *nopie = disk ? DISK_LDSO_DIR "/musl_ldso_nopie" : "/app/musl_ldso_nopie";
-    CHECK(argc == 1 || disk);
+    int system = argc == 2 && !strcmp(argv[1], SYSTEM_LDSO_ARG);
+    const char *nopie = system ? SYSTEM_LDSO_EXEC :
+                        disk ? DISK_LDSO_DIR "/musl_ldso_nopie" : "/app/musl_ldso_nopie";
+    CHECK(argc == 1 || disk || system);
     CHECK(dep_init_seq() == 1);
     CHECK(dep_copy_value == 77);
     CHECK(dep_relro_fn(4) == 13);
     CHECK(dep_compute(5) == 93);
-    CHECK(!disk || loaded_from((const void *)dep_compute, DISK_LDSO_DIR "/libdunit_test_dep.so"));
+    CHECK(!disk || loaded_from((const void *)dep_compute, DISK_LDSO_DIR "/libdunit_test_dep.so", "[DISK-LDSO]"));
+    CHECK(!system || loaded_from((const void *)dep_compute, SYSTEM_LDSO_DEP, "[SYSTEM-LDSO]"));
+    CHECK(!system || loaded_from(dlsym(RTLD_DEFAULT, "malloc"), SYSTEM_LDSO_INTERP, "[SYSTEM-LDSO]"));
 
     unsigned char r1[32] = {0}, r2[32] = {0};
     CHECK(getrandom(r1, sizeof r1, 0) == (ssize_t)sizeof r1);
     CHECK(getentropy(r2, sizeof r2) == 0);
     CHECK(memcmp(r1, r2, sizeof r1) != 0);
-    puts(disk ? "[DISK-LDSO] dynamic PIE + DT_NEEDED + getrandom PASS"
-              : "[LDSO] dynamic PIE + DT_NEEDED + /system/lib + getrandom PASS");
+    puts(system ? "[SYSTEM-LDSO] dynamic PIE + DT_NEEDED + getrandom PASS" :
+         disk ? "[DISK-LDSO] dynamic PIE + DT_NEEDED + getrandom PASS" :
+                "[LDSO] dynamic PIE + DT_NEEDED + /system/lib + getrandom PASS");
 
     void *missing = dlopen("missing_dso_that_does_not_exist.so", RTLD_NOW);
     CHECK(missing == NULL && dlerror() != NULL);
@@ -83,7 +90,8 @@ int main(int argc, char **argv)
     int (*plugin_tls_add)(int) = (int (*)(int))dlsym(handle, "plugin_tls_add");
     int *(*plugin_dep_addr)(void) = (int *(*)(void))dlsym(handle, "plugin_dep_copy_addr");
     CHECK(set_fini && init_info && plugin_run && plugin_tls_add && plugin_dep_addr);
-    CHECK(!disk || loaded_from((const void *)plugin_run, DISK_LDSO_DIR "/libdunit_test_plugin.so"));
+    CHECK(!disk || loaded_from((const void *)plugin_run, DISK_LDSO_DIR "/libdunit_test_plugin.so", "[DISK-LDSO]"));
+    CHECK(!system || loaded_from((const void *)plugin_run, SYSTEM_LDSO_PLUGIN, "[SYSTEM-LDSO]"));
 
     int dep_seq = 0, plug_seq = 0;
     init_info(&dep_seq, &plug_seq);
@@ -121,8 +129,12 @@ int main(int argc, char **argv)
     CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 
     char *relro_argv[] = { "musl_ldso_nopie", "relro-fault", NULL };
-    CHECK(posix_spawn(&pid, nopie, NULL, NULL, relro_argv, environ) == 0);
+    char *system_relro_argv[] = { "musl_ldso_nopie", "relro-fault", SYSTEM_LDSO_ARG, NULL };
+    CHECK(posix_spawn(&pid, nopie, NULL, NULL, system ? system_relro_argv : relro_argv, environ) == 0);
+    if (system)
+        printf("[SYSTEM-LDSO] expected RELRO fault child pid=%ld\n", (long)pid);
     CHECK(waitpid(pid, &status, 0) == pid && WIFSIGNALED(status));
+    CHECK(!system || WTERMSIG(status) == SIGSEGV);
     puts("[LDSO] PT_GNU_RELRO read-only enforcement PASS");
 
     puts("[LDSO] all checks PASS");

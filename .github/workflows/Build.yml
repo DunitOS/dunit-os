@@ -102,6 +102,9 @@ jobs:
           python3 tools/test_dunitfs_recovery_host.py
           python3 tools/test_installed_system_image.py
           python3 tools/test_installed_session_host.py
+          python3 tools/test_installed_native_c_build.py
+          python3 tools/test_installed_native_c_image.py
+          python3 tools/test_installed_system_ldso_host.py
           rustc --edition=2021 --test -D warnings tools/test_installed_init_host.rs -o /tmp/dunit-installed-init-host
           /tmp/dunit-installed-init-host
           RUSTUP_TOOLCHAIN=nightly python3 tools/test_sdk_init.py

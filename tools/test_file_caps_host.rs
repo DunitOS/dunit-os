@@ -70,6 +70,12 @@ mod dunitfs_publication_host;
 #[path = "../kernel/src/storage/installed_session_contract.rs"]
 mod installed_session_contract;
 mod installed_session_host;
+#[path = "../kernel/src/elf/parser.rs"]
+mod elf_parser;
+use elf_parser::ElfError;
+#[path = "../kernel/src/elf/interpreter.rs"]
+mod elf_interpreter;
+mod installed_interpreter_host;
 mod initrd {
     pub struct Entry {
         pub name: alloc::string::String,

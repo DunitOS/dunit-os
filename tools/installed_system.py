@@ -2,16 +2,19 @@
 """Read the opt-in installed System and independent ESP rescue payloads."""
 
 from dataclasses import dataclass
+import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
 import stat
+import tempfile
 
 from check_userspace_elf import check, InvalidElf
 from pack_initrd import pack
 
 
 MANIFEST = Path("images/minimal/installed-system-v1.json")
+NATIVE_C_MANIFEST = Path("images/minimal/installed-native-c-v1.json")
 LAYOUT_MARKER = b"DUNIT-LAYOUT-V1\n"
 RESCUE_LIMIT = 2 * 1024 * 1024
 TERMINAL_MANIFEST = "/system/services/terminal.toml"
@@ -26,6 +29,18 @@ _REQUIRED_SYSTEM_EXECUTABLES = {"/system/bin/init", "/system/bin/dsh", "/system/
 _REQUIRED_SYSTEM_DATA = {TERMINAL_MANIFEST, LAYOUT_PATH}
 _DATA_ANCHORS = {"/users", "/var"}
 _RESCUE_PATHS = {"/app/dsh", "/assets/exec-path"}
+
+# Add-on v1 is a closed inventory. The manifest declares its typed layout;
+# the loader checks this exact set so it cannot override init, provision
+# arbitrary executables, or change which paths/roles belong to the rescue.
+_NATIVE_C_LAYOUT = {
+    "/apps/native-c/bin/musl_ldso": ("musl_ldso", "pie"),
+    "/apps/native-c/bin/musl_ldso_nopie": ("musl_ldso_nopie", "dynamic-exec"),
+    "/system/lib/ld-musl-x86_64.so.1": ("ld-musl-x86_64.so.1", "loader"),
+    "/system/lib/libc.so": ("libc.so", "runtime"),
+    "/system/lib/libdunit_test_dep.so": ("libdunit_test_dep.so", "dso"),
+    "/system/lib/libdunit_test_plugin.so": ("libdunit_test_plugin.so", "dso"),
+}
 
 
 @dataclass(frozen=True)
@@ -87,7 +102,93 @@ def _path_map(value):
     return value
 
 
-def load_installed_system(root: Path, system_limit: int) -> InstalledSystem:
+def _read_native_artifact(directory: int, name: str, limit: int) -> bytes:
+    # All callers supply fixed producer basenames. Open a regular file under
+    # the pinned directory, without following a swapped symlink or blocking on
+    # a FIFO before we can verify its kind.
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    except OSError as error:
+        raise RuntimeError(f"missing or invalid installed native-C artifact: {name}") from error
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
+            raise RuntimeError(f"installed native-C artifact exceeds size bound or is not regular: {name}")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read(info.st_size + 1)
+    finally:
+        os.close(fd)
+    if len(data) != info.st_size:
+        raise RuntimeError(f"installed native-C artifact changed during read: {name}")
+    return data
+
+
+def _native_c_files(root: Path, remaining: int) -> tuple[dict[str, bytes], frozenset[str]]:
+    # Only the explicit add-on needs the producer or readelf. The default
+    # image and the static installed session do not depend on either.
+    from build_installed_native_c import (
+        ARTIFACTS, INTERPRETER, MAX_ARTIFACT_BYTES, MUSL_COMMIT, OUTPUT_NAME,
+        build_environment, verify_artifacts,
+    )
+
+    try:
+        spec = json.loads(_read_bounded(root, str(NATIVE_C_MANIFEST), 4096), object_pairs_hook=_unique_pairs)
+    except ValueError as error:
+        raise RuntimeError("invalid installed native-C layout manifest") from error
+    entries = {path: {"artifact": name, "role": role} for path, (name, role) in _NATIVE_C_LAYOUT.items()}
+    if spec != {"version": 1, "entries": entries} or type(spec.get("version")) is not int:
+        raise RuntimeError("unexpected installed native-C v1 artifact layout or role")
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        build = os.open(root / "build", flags)
+        try:
+            directory = os.open(OUTPUT_NAME, flags, dir_fd=build)
+        finally:
+            os.close(build)
+    except OSError as error:
+        raise RuntimeError("missing or invalid build/installed-native-c; run make installed-native-c") from error
+    chunks = {}
+    try:
+        try:
+            provenance = json.loads(_read_native_artifact(directory, "artifacts.json", 4096),
+                                    object_pairs_hook=_unique_pairs)
+        except ValueError as error:
+            raise RuntimeError("invalid installed native-C producer provenance") from error
+        if (not isinstance(provenance, dict) or set(provenance) != {"target", "musl_commit", "artifacts"}
+                or provenance["target"] != "x86_64-dunit" or provenance["musl_commit"] != MUSL_COMMIT
+                or not isinstance(provenance["artifacts"], dict)
+                or set(provenance["artifacts"]) != set(ARTIFACTS)):
+            raise RuntimeError("installed native-C producer requires exact artifacts from pinned Dunit musl")
+        for name in ARTIFACTS:
+            record = provenance["artifacts"][name]
+            if not isinstance(record, dict) or type(record.get("bytes")) is not int:
+                raise RuntimeError(f"invalid installed native-C provenance record: {name}")
+            data = _read_native_artifact(directory, name, min(remaining, MAX_ARTIFACT_BYTES))
+            if record != {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}:
+                raise RuntimeError(f"installed native-C artifact does not match provenance: {name}")
+            chunks[name] = data
+            remaining -= len(data)
+    finally:
+        os.close(directory)
+
+    if chunks[INTERPRETER] != chunks["libc.so"]:
+        raise RuntimeError("installed native-C interpreter does not match libc.so")
+    # Check the exact bytes that will be formatted, not a second read of a
+    # producer path that could have changed since validation. The same strict
+    # ELF/PT_INTERP/DT_NEEDED/RUNPATH checks run even with --no-build.
+    with tempfile.TemporaryDirectory(prefix="dunit-native-c-validate-") as temporary:
+        snapshot = Path(temporary)
+        for name, data in chunks.items():
+            (snapshot / name).write_bytes(data)
+        verify_artifacts(snapshot, build_environment())
+    files = {path: chunks[name] for path, (name, _) in _NATIVE_C_LAYOUT.items()}
+    executables = frozenset(path for path, (_, role) in _NATIVE_C_LAYOUT.items()
+                            if role in {"pie", "dynamic-exec", "loader"})
+    return files, executables
+
+
+def load_installed_system(root: Path, system_limit: int, *, native_c_v1: bool = False) -> InstalledSystem:
     """Load only declared artifacts, bounding reads before image staging."""
     root = root.resolve()
     try:
@@ -140,4 +241,11 @@ def load_installed_system(root: Path, system_limit: int) -> InstalledSystem:
     rescue_archive = pack([("/app/dsh", rescue_dsh), ("/assets/exec-path", rescue_asset)])
     if len(rescue_archive) > RESCUE_LIMIT:
         raise RuntimeError("installed System rescue archive exceeds 2 MiB")
-    return InstalledSystem(directories, system_files, frozenset(programs), data_dirs, rescue_archive)
+    executables = frozenset(programs)
+    if native_c_v1:
+        addon, addon_execs = _native_c_files(root, remaining)
+        if system_files.keys() & addon.keys():
+            raise RuntimeError("installed native-C add-on overlaps the static System inventory")
+        system_files.update(addon)
+        executables |= addon_execs
+    return InstalledSystem(directories, system_files, executables, data_dirs, rescue_archive)

@@ -343,8 +343,21 @@ impl Drop for OpenFile {
     }
 }
 
+/// Authority to read the immutable System root of a published v1 session.
+/// This is not a namespace lookup: later aliases and unrelated mounts cannot
+/// change which backend these reads use.
+#[derive(Clone)]
+pub(crate) struct InstalledSystemOrigin(Backend);
+
+impl InstalledSystemOrigin {
+    pub(crate) fn open_file(&self, relative_path: &str) -> Result<OpenFile> {
+        OpenFile::open(self.0.clone(), relative_path, OpenFlags::READ)
+    }
+}
+
 pub struct VirtualFileSystem {
     root_fs: Option<Backend>,
+    installed_system: Option<InstalledSystemOrigin>,
     mounts: Vec<MountPoint>,
     open_files: BTreeMap<FileDescriptor, OpenFileEntry>,
     next_fd: FileDescriptor,
@@ -390,6 +403,7 @@ impl VirtualFileSystem {
     pub fn new() -> Self {
         Self {
             root_fs: None,
+            installed_system: None,
             mounts: Vec::new(),
             open_files: BTreeMap::new(),
             next_fd: 3,
@@ -444,7 +458,8 @@ impl VirtualFileSystem {
     /// anchors and its prepared, unprivileged init have both been validated.
     /// All persistent names share one backend; /run and /tmp are independent.
     pub(super) fn publish_installed_session(&mut self, system: Backend, data: Backend) -> Result<()> {
-        if self.root_fs.is_none() || !self.open_files.is_empty() || self.pending_opens != 0
+        if self.root_fs.is_none() || self.installed_system.is_some()
+            || !self.open_files.is_empty() || self.pending_opens != 0
             || self.mounts.iter().any(|mount| mount.path != "/dev")
         {
             return Err(VfsError::Busy);
@@ -462,9 +477,16 @@ impl VirtualFileSystem {
             MountPoint::try_new("/tmp", tmp, Relative)?,
         ];
         self.mounts.try_reserve_exact(mounts.len()).map_err(|_| VfsError::OutOfMemory)?;
+        // The caller supplies the verified, sealed System backend. Retain
+        // its provenance in the same no-fail publication as the namespace.
+        self.installed_system = Some(InstalledSystemOrigin(system.clone()));
         self.root_fs = Some(system);
         self.mounts.extend(mounts);
         Ok(())
+    }
+
+    pub(crate) fn pin_installed_system(&self) -> Result<InstalledSystemOrigin> {
+        self.installed_system.clone().ok_or(VfsError::NotFound)
     }
 
     fn resolve_path<'a>(
@@ -866,6 +888,11 @@ pub(crate) fn rename_path(old: &str, new: &str) -> Result<()> {
     };
     let result = backend.lock().rename(old, new);
     result
+}
+
+/// Pin provenance while the namespace lock is held, not during file I/O.
+pub(crate) fn pin_installed_system() -> Result<InstalledSystemOrigin> {
+    get_vfs().ok_or(VfsError::IoError)?.pin_installed_system()
 }
 
 pub(crate) fn open_kernel_file(cwd: &str, path: &str) -> Result<OpenFile> {

@@ -655,6 +655,8 @@ def parse_args() -> argparse.Namespace:
                         help="opt-in installed Minimal System + Data, regular image only")
     parser.add_argument("--installed-system-v1", action="store_true",
                         help="opt in to a disk-backed Minimal session on a new --disk-root image")
+    parser.add_argument("--installed-native-c-v1", action="store_true",
+                        help="add pinned dynamic C fixtures to a new installed Minimal System image")
     parser.add_argument("--data-fs-version", type=int, choices=(DUNITFS_V3_VERSION,),
                         default=DUNITFS_VERSION,
                         help="opt in to DunitFS v3 on Data with --disk-root; default is v2")
@@ -676,6 +678,9 @@ def main() -> int:
     target = args.target.expanduser().absolute()
     selected_config = args.config or Path(load_profile(args.profile)["boot_config"])
     config = selected_config if selected_config.is_absolute() else root / selected_config
+    if args.installed_native_c_v1 and not (args.disk_root and args.installed_system_v1
+                                          and args.profile == "minimal"):
+        raise RuntimeError("--installed-native-c-v1 requires --profile minimal --disk-root --installed-system-v1")
     if args.data_fs_version == DUNITFS_V3_VERSION and not args.disk_root:
         raise RuntimeError("--data-fs-version 3 requires --disk-root")
     if args.installed_system_v1 and not args.disk_root:
@@ -699,12 +704,16 @@ def main() -> int:
     if str(target).startswith("/dev/") and not block_device:
         raise RuntimeError("target under /dev is not an existing whole block device")
     tools = ["mkfs.fat", "mmd", "mcopy"]
+    if args.installed_native_c_v1:
+        tools.append("readelf")
     if not args.esp_image_only:
         tools.extend(["parted", "lsblk"])
     if not args.no_build:
         tools.append("make")
     require_tools(tools)
     if not args.no_build:
+        if args.installed_native_c_v1:
+            subprocess.run(["make", "installed-native-c"], cwd=root, check=True)
         build_command = ["make", "all", "userspace", f"IMAGE_PROFILE={args.profile}",
                          f"LIMINE_CONFIG={config}"]
         if args.installed_system_v1:
@@ -715,7 +724,8 @@ def main() -> int:
     if args.installed_system_v1:
         system_sectors = (SYSTEM_END_MIB - ESP_END_MIB) * MIB // SECTOR_SIZE
         geom = _dunitfs_geometry(system_sectors)
-        session = load_installed_system(root, (system_sectors - geom["data_start"]) * SECTOR_SIZE)
+        session = load_installed_system(root, (system_sectors - geom["data_start"]) * SECTOR_SIZE,
+                                        native_c_v1=args.installed_native_c_v1)
         _dunitfs_payload_blocks(geom, system_nodes(session.system_files, session.system_directories))
     else:
         archive = build_initrd(root, config, args.profile, args.initrd_overlay)
