@@ -15,6 +15,10 @@
         "timeout": 60
       },
       {
+        "wait_marker": "[GUI-BROWSER] HTTPS shared-buffer response rendered",
+        "timeout": 60
+      },
+      {
         "wait_marker": "gui_server: desktop ready",
         "timeout": 60
       }
@@ -26,6 +30,7 @@
     "[BROWSER-RENDERER] ambient sockets denied OK",
     "[GUI-BROWSER] HTTPS shared-buffer response rendered",
     "[GUI-BROWSER] surface presented OK",
+    "startup_request=1",
     "[NET-BROWSER] client ambient socket denial passed",
     "[NET-BROWSER] origin, private-IP and method policy passed",
     "[NET-BROWSER] HTTPS cache, cookies, download policy and CONNECT proxy passed",

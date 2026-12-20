@@ -219,6 +219,7 @@ label = "SET"
 [application.gui_browser]
 name  = "Browser"
 label = "WEB"
+arguments = ["--open-url=https://https.du.net.test/viewer"]
 
 # Pinned dock icons, left-edge strip, top-to-bottom. Ids resolve to registry
 # entries; unknown ids reject the document. Omit to pin the whole registry.

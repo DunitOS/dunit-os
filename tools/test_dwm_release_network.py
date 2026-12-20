@@ -16,8 +16,9 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 
-from check_image_profile import check_iso
+from check_image_profile import check_iso, read_archive
 from net_dhcp_transport import CONFLICT_STAGE, DISCOVERY_STAGES, LEASE_STAGES
 
 
@@ -31,6 +32,15 @@ FOOTER = "DUNIT_M8_TERMINAL_READY"
 NO_NIC = "[NET] no PCI network controller detected"
 E1000 = "[NET] packet queue driver=e1000"
 LEASE = "[NETD] DHCP bound 192.0.2.2"
+VIEWER_APP = "gui_browser"
+VIEWER_STATE = "[GUI-BROWSER] surface presented OK state=catalog-absent startup_request=0"
+VIEWER_CLOSE = "[GUI-BROWSER] close OK"
+VIEWER_DENIAL = "[BROWSER-RENDERER] ambient sockets denied OK"
+VIEWER_FORBIDDEN = ("[BROWSER-NETD] ready", "[GUI-BROWSER] HTTPS shared-buffer response rendered",
+                    "[GUI-BROWSER] FAIL", "[BROWSER-RENDERER] FAIL")
+VIEWER_ABSENT = {"/system/boot-services/browser-netd.toml", "/system/boot-services/browser-netd.conf",
+                 "/system/boot-services/browser-netd-fault.conf", "/system/libexec/browser_netd",
+                 "/app/browser_netd", "/system/etc/ssl/roots.dcrt"}
 
 
 def terminal_actions(folder):
@@ -59,10 +69,74 @@ def terminal_actions(folder):
     ]
 
 
-def manifest(folder, firmware, nic):
+def viewer_launcher_index(entries):
+    if "/app/gui_browser" not in entries or VIEWER_ABSENT & entries.keys():
+        raise RuntimeError("expected the stock viewer without a broker, fixture policy or trust data")
+    desktop = tomllib.loads(entries["/system/share/dwm/default.toml"].decode())
+    app = desktop["application"][VIEWER_APP]
+    launcher = desktop["launcher"]["entries"]
+    shortcuts = desktop["shortcuts"]
+    if (app.get("arguments") or app.get("exec", "/app/gui_browser") != "/app/gui_browser"
+            or VIEWER_APP in desktop["startup"]["entries"] or launcher.count(VIEWER_APP) != 1
+            or shortcuts.get("cmd_mod") != "super" or not shortcuts.get("launcher")
+            or not shortcuts.get("win_close")):
+        raise RuntimeError("viewer must be a single opt-in launcher entry without arguments")
+    return launcher.index(VIEWER_APP)
+
+
+def stock_viewer_index(iso, workdir):
+    with tempfile.TemporaryDirectory(prefix="viewer-inventory-", dir=workdir) as folder:
+        archive = Path(folder) / "root.bin"
+        subprocess.run(["xorriso", "-osirrox", "on", "-indev", str(iso),
+                        "-extract", "/boot/root-archive.bin", str(archive)],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        return viewer_launcher_index(read_archive(archive.read_bytes()))
+
+
+def viewer_actions(folder, index):
+    def key(*codes):
+        return [{"execute": "send-key", "arguments": {
+            "keys": [{"type": "qcode", "data": code} for code in codes], "hold-time": 80}},
+            {"delay_ms": 180}]
+
+    def wait(marker, occurrence):
+        return {"wait_marker": marker, "occurrences": occurrence, "timeout": 12}
+
+    actions = []
+    for occurrence in (1, 2):
+        actions += key("meta_l", "spc")
+        for _ in range(index):
+            actions += key("down")
+        actions += key("ret")
+        actions += [
+            wait(VIEWER_STATE, occurrence),
+            wait(f"[GUI-PRESENT] app={VIEWER_APP}", occurrence),
+            {"delay_ms": 500},
+            {"execute": "screendump", "arguments": {"filename": str(folder / f"viewer-{occurrence}.ppm")}},
+            *key("meta_l", "q"),
+            wait(VIEWER_CLOSE, occurrence),
+        ]
+    return actions
+
+
+def verify_viewer(serial):
+    records = re.findall(
+        r"(?m)^(?:\[STDOUT\] )?(\[GUI-BROWSER\] (?:surface presented OK|close OK)[^\r\n]*)\r?$",
+        serial,
+    )
+    if (records != [VIEWER_STATE, VIEWER_CLOSE] * 2 or serial.count(VIEWER_DENIAL) != 2
+            or any(marker in serial for marker in VIEWER_FORBIDDEN)):
+        raise RuntimeError("missing exact normal viewer launch/close evidence, or unexpected broker activity")
+
+
+def manifest(folder, firmware, nic, viewer_index=None):
     result = json.loads((ROOT / "tools/dwm_release_markers.json").read_text(encoding="utf-8"))
     result["description"] = f"Stock DWM network and desktop Terminal: {firmware} {nic}"
     result["run"] = {"actions": terminal_actions(folder)}
+    if viewer_index is not None:
+        result["run"]["actions"] += viewer_actions(folder, viewer_index)
+        result["required"] += [VIEWER_STATE, VIEWER_CLOSE, VIEWER_DENIAL, f"[GUI-PRESENT] app={VIEWER_APP}"]
+        result["forbidden"] += list(VIEWER_FORBIDDEN)
     result["required"] += [f"[BOOT] firmware={firmware.upper()}", "[GUI-PRESENT] app=gui_terminal",
                            PRESENT, PROMPT, DENIAL, f"[STDOUT] {FOOTER}"]
     result["forbidden"] += ["gui_terminal: FAIL", "dsh: command not found: nmcli",
@@ -130,10 +204,10 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def boot(folder, iso, firmware, nic, accel):
+def boot(folder, iso, firmware, nic, accel, viewer_index=None):
     folder.mkdir()
     markers = folder / "markers.json"
-    markers.write_text(json.dumps(manifest(folder, firmware, nic), indent=2) + "\n", encoding="utf-8")
+    markers.write_text(json.dumps(manifest(folder, firmware, nic, viewer_index), indent=2) + "\n", encoding="utf-8")
     # --iso only: never use --build with a developer image, fixture, overlay,
     # network flags outside the enumerated rows, or profile override.
     command = [sys.executable, "tools/qemu_test.py", "--iso", str(iso), "--accel", accel, "--cpus", "4",
@@ -149,20 +223,33 @@ def boot(folder, iso, firmware, nic, accel):
     if result.get("ok") is not True or result.get("commands") != []:
         raise RuntimeError(f"unexpected QEMU qualification result: {folder}")
     stages = verify_peer(result.get("network_test"), nic)
-    pid = verify_terminal((folder / "qemu-serial.full.log").read_text(encoding="utf-8"))
-    screenshot = folder / "terminal.ppm"
-    with screenshot.open("rb") as f:
-        if f.read(2) != b"P6" or screenshot.stat().st_size <= 1920 * 1080:
-            raise RuntimeError("no valid DWM terminal capture")
+    serial = (folder / "qemu-serial.full.log").read_text(encoding="utf-8")
+    pid = verify_terminal(serial)
+    screenshots = ["terminal"]
+    if viewer_index is not None:
+        verify_viewer(serial)
+        screenshots += ["viewer-1", "viewer-2"]
+    hashes = {}
+    for name in screenshots:
+        screenshot = folder / f"{name}.ppm"
+        with screenshot.open("rb") as f:
+            if f.read(2) != b"P6" or screenshot.stat().st_size <= 1920 * 1080:
+                raise RuntimeError(f"no valid DWM {name} capture")
+        hashes[name] = digest(screenshot)
     print(f"[DWM-NET] {firmware}/{nic}: stock terminal exit=1; isolated peer stages={len(stages)}", flush=True)
-    return {"firmware": firmware, "nic": nic, "peer_stages": stages, "nmcli_pid": pid,
-            "nmcli_exit": 1, "terminal_screenshot_sha256": digest(screenshot)}
+    report = {"firmware": firmware, "nic": nic, "peer_stages": stages, "nmcli_pid": pid,
+              "nmcli_exit": 1, "terminal_screenshot_sha256": hashes["terminal"]}
+    if viewer_index is not None:
+        report["viewer"] = {"catalog": "absent", "startup_request": False, "clean_closes": 2,
+                            "screenshot_sha256": [hashes[f"viewer-{index}"] for index in (1, 2)]}
+    return report
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--iso", type=Path, default=ROOT / "build/dunit_dwm.iso")
     parser.add_argument("--accel", choices=("kvm", "tcg"), required=True)
+    parser.add_argument("--viewer", action="store_true", help="also open, record and close the stock Response Viewer twice")
     parser.add_argument("--firmware", choices=("bios", "uefi", "both"), default="bios")
     parser.add_argument("--run-dir", type=Path, default=ROOT / "build/dwm-release-network")
     args = parser.parse_args()
@@ -173,10 +260,11 @@ def main():
     run = Path(tempfile.mkdtemp(prefix="run-", dir=args.run_dir.resolve()))
     source_hash = digest(iso)
     check_iso(iso, "dwm")
+    viewer_index = stock_viewer_index(iso, run) if args.viewer else None
     rows = []
     for firmware in ("bios", "uefi") if args.firmware == "both" else (args.firmware,):
         for nic in ("e1000", "none"):
-            rows.append(boot(run / f"{firmware}-{nic}", iso, firmware, nic, args.accel))
+            rows.append(boot(run / f"{firmware}-{nic}", iso, firmware, nic, args.accel, viewer_index))
     if digest(iso) != source_hash:
         raise RuntimeError("the DWM release ISO changed during qualification")
     (run / "summary.json").write_text(json.dumps({"iso_sha256": source_hash, "accel": args.accel,

@@ -4,21 +4,23 @@
 
 extern crate alloc;
 
+mod readiness;
+
 use alloc::{format, string::String, vec};
 use dunit::{
     args,
     browser::{read_pipe_frame, write_pipe_frame, BrowserClient, FetchOutcome, FetchRequest, Method, ResourceIntent},
-    env, errno, process,
+    env, errno, fs, process,
     time::Duration,
     ui::{Component, ComponentWindow, InputOptions, View},
     window::WindowEvent,
     Error, Result,
 };
 use libdunit::{self as sys, process::SpawnAction};
+use readiness::{fetch_once, PipeFailure, Readiness};
 
 const W: u32 = 680;
 const H: u32 = 440;
-const DEFAULT_URL: &str = "https://https.du.net.test/viewer";
 const MAX_BRIDGE_FRAME: usize = 1024 * 1024;
 const STYLE: &str = "\
 Column#win { padding: 10; gap: 6; } \
@@ -29,6 +31,26 @@ Button#reload { padding: 6; font-size: 13; } \
 Text#status { font-size: 12; color: $accent; } \
 Text#headers { font-size: 11; } \
 Textarea#body { padding: 6; font-size: 12; }";
+
+fn service_readiness() -> Readiness {
+    // The catalog tells us what this image includes. Neither the file nor the
+    // endpoint grants rights or proves that the network is up.
+    match fs::metadata(readiness::CATALOG) {
+        Ok(meta) if meta.file_type == fs::FileType::File && meta.len != 0 => {}
+        Err(Error(errno::ENOENT)) => return Readiness::NotIncluded,
+        _ => return Readiness::Unknown,
+    }
+    match fs::read_bounded(dunit::browser::ENDPOINT_PATH, 256) {
+        Ok(bytes)
+            if core::str::from_utf8(&bytes).ok()
+                .and_then(dunit::browser::EndpointInfo::parse).is_some() =>
+        {
+            Readiness::EndpointPublished
+        }
+        Err(Error(errno::ENOENT)) => Readiness::NotReady,
+        _ => Readiness::Unknown,
+    }
+}
 
 fn deny_ambient_sockets() -> bool {
     let has_net_root = env::var("DUNIT_NET_ROOT").ok().flatten().is_some();
@@ -190,7 +212,11 @@ impl BridgeChannel {
         })
     }
 
-    fn fetch(&self, url: &str, bypass_cache: bool) -> (bool, String, String, String) {
+    fn fetch(
+        &self,
+        url: &str,
+        bypass_cache: bool,
+    ) -> core::result::Result<(bool, String, String, String), PipeFailure> {
         let req = FetchRequest {
             method: Method::Get,
             intent: ResourceIntent::Document,
@@ -202,29 +228,23 @@ impl BridgeChannel {
             }],
             body: vec![],
         };
-        if write_pipe_frame(self.req_w, &req.encode()).is_err() {
-            return (
-                false,
-                String::from("IPC pipe closed"),
-                String::new(),
-                String::from("Bridge unavailable"),
-            );
-        }
-        let Ok(raw) = read_pipe_frame(self.resp_r, MAX_BRIDGE_FRAME) else {
-            return (
-                false,
-                String::from("IPC read error"),
-                String::new(),
-                String::from("Bridge timed out"),
-            );
-        };
+        write_pipe_frame(self.req_w, &req.encode()).map_err(|Error(code)| match code {
+            errno::EPIPE => PipeFailure::Closed,
+            _ => PipeFailure::Send,
+        })?;
+        let raw = read_pipe_frame(self.resp_r, MAX_BRIDGE_FRAME)
+            .map_err(|Error(code)| match code {
+                errno::EPIPE => PipeFailure::Closed,
+                errno::EINVAL => PipeFailure::InvalidFrame,
+                _ => PipeFailure::Receive,
+            })?;
         let text = core::str::from_utf8(&raw).unwrap_or("ERR\ninvalid utf-8\n\n");
         let mut lines = text.splitn(4, '\n');
         let tag = lines.next().unwrap_or("ERR");
         let status = lines.next().unwrap_or("unknown");
         let headers = lines.next().unwrap_or("");
         let body = lines.next().unwrap_or("");
-        (tag == "OK", String::from(status), String::from(headers), String::from(body))
+        Ok((tag == "OK", String::from(status), String::from(headers), String::from(body)))
     }
 }
 
@@ -335,38 +355,57 @@ fn main() -> Result<()> {
         return Err(Error(errno::EIO));
     }
 
-    let bridge = BridgeChannel::spawn()?;
-    let (ok, status, headers, body) = bridge.fetch(DEFAULT_URL, false);
-    if ok {
-        dunit::println!("[GUI-BROWSER] HTTPS shared-buffer response rendered")?;
-    }
-
+    let launch = service_readiness();
+    let open = readiness::initial_url(argv.get(1..).unwrap_or_default())
+        .filter(|_| launch.can_fetch(true));
+    let mut startup_fetch = open.is_some();
     let mut ui = ComponentWindow::open_themed_with_style(
         W,
         H,
         BrowserViewer {
-            url: String::from(DEFAULT_URL),
-            status,
-            headers,
-            body,
-            pending_fetch: None,
+            url: String::from(open.unwrap_or_default()),
+            status: String::from(launch.message()),
+            headers: String::new(),
+            body: String::new(),
+            pending_fetch: open.map(|address| (String::from(address), false)),
         },
         STYLE,
     )?;
-    dunit::println!("[GUI-BROWSER] surface presented OK")?;
+    dunit::println!(
+        "[GUI-BROWSER] surface presented OK state={} startup_request={}",
+        launch.launch_label(),
+        u8::from(startup_fetch)
+    )?;
 
+    // No bridge, service wait or fetch before the first frame. The usual
+    // release launch has no queued request at all.
+    let mut bridge = None;
     loop {
         if let Some(WindowEvent::CloseRequested) = ui.next_event(Duration::from_millis(60))? {
             break;
         }
-        if let Some((target, bypass)) = ui.component().pending_fetch.clone() {
-            let (_, s, h, b) = bridge.fetch(&target, bypass);
-            ui.update(Msg::Loaded {
-                status: s,
-                headers: h,
-                body: b,
-            })?;
+        let Some((target, bypass)) = ui.component().pending_fetch.clone() else { continue };
+        let explicit_startup = core::mem::take(&mut startup_fetch);
+        let state = service_readiness();
+        let response = if !state.can_fetch(explicit_startup) {
+            (false, String::from(state.message()), String::new(), String::new())
+        } else if target.trim().is_empty() {
+            (false, String::from("Enter an HTTPS address first."), String::new(), String::new())
+        } else {
+            fetch_once(
+                &mut bridge,
+                || BridgeChannel::spawn().ok(),
+                |transport| transport.fetch(&target, bypass),
+            ).unwrap_or_else(|err| {
+                (false, String::from(err.message()), String::new(), String::new())
+            })
+        };
+        let (ok, status, headers, body) = response;
+        ui.update(Msg::Loaded { status, headers, body })?;
+        if explicit_startup && ok {
+            dunit::println!("[GUI-BROWSER] HTTPS shared-buffer response rendered")?;
         }
     }
-    ui.close()
+    ui.close()?;
+    dunit::println!("[GUI-BROWSER] close OK")
 }
