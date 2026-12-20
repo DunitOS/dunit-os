@@ -241,6 +241,31 @@ fn split_reload_heals_before_mutating_and_only_explicit_sync_retries_on_error() 
 
 #[test]
 fn unknown_transport_is_fail_closed_only_for_writable_v3() {
+    // The resize tests perform a real global DunitFS mount. Its boot-lifetime
+    // cell cannot be cleared by the mutex that serializes the host fixtures.
+    // Test the production formatter in a fresh process, never by bypassing
+    // its mounted-filesystem refusal or relying on libtest's execution order.
+    const TEST: &str = concat!(
+        "dunitfs_publication_host::",
+        stringify!(unknown_transport_is_fail_closed_only_for_writable_v3)
+    );
+    const FRESH_PROCESS: &str = "DUNIT_HOST_UNMOUNTED_PUBLICATION_CHILD";
+    if std::env::var_os(FRESH_PROCESS).as_deref() != Some(std::ffi::OsStr::new(TEST)) {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--test-threads", "1", "--format", "pretty", "--color", "never"])
+            .env(FRESH_PROCESS, TEST)
+            .output()
+            .expect("start the unmounted DunitFS publication test in a fresh process");
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        let passed = format!("test {TEST} ... ok");
+        assert!(
+            run.status.success() && stdout.lines().filter(|line| *line == passed).count() == 1,
+            "fresh DunitFS publication test did not pass ({})\n{stdout}\n{}",
+            run.status,
+            String::from_utf8_lossy(&run.stderr),
+        );
+        return;
+    }
     let _kernel = crate::KERNEL.lock().unwrap();
     install(initial_image());
     block::register_device(DEVICE, read_live, write_live);

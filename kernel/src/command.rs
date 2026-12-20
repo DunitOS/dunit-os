@@ -170,6 +170,39 @@ fn run_foreground(
         return Err(ExecRunError::ElfLaunch);
     }
 
+    let exit = run_prepared_foreground(pid, sink, input)?;
+    crate::serial_write("[EXEC] ");
+    crate::serial_write(&normalized);
+    match exit.status {
+        process::ProcessExitStatus::Exited(code) => {
+            crate::serial_write(" returned code=");
+            serial_write_i32(code);
+        }
+        process::ProcessExitStatus::Fault(fault) => {
+            crate::serial_write(" killed by ");
+            crate::serial_write(fault.reason());
+        }
+    }
+    crate::serial_write("\r\n");
+
+    if let Some(vfs) = vfs::get_vfs() {
+        if vfs.open_file_count() == 0 {
+            crate::serial_write("[PROCESS-RUN] VFS handles clean\r\n");
+        } else {
+            crate::serial_write("[PROCESS-RUN] VFS handles leaked\r\n");
+        }
+    }
+
+    Ok((normalized, exit))
+}
+
+/// Dispatch an already prepared, suspended process with the common foreground
+/// routing. The caller selected its executable and authority before this point.
+pub(crate) fn run_prepared_foreground(
+    pid: ProcessId,
+    sink: ProcessOutputSink,
+    input: &mut impl ExecInput,
+) -> Result<ProcessExit, ExecRunError> {
     crate::serial_write("[ELF-TEST] userspace app started\r\n");
     process::set_foreground_process(Some(pid), sink);
     if process::mark_process_prepared_as_ready(pid).is_err() {
@@ -212,30 +245,7 @@ fn run_foreground(
     };
     process::set_foreground_process(None, ProcessOutputSink::SerialOnly);
 
-    let exit = run_result?;
-    crate::serial_write("[EXEC] ");
-    crate::serial_write(&normalized);
-    match exit.status {
-        process::ProcessExitStatus::Exited(code) => {
-            crate::serial_write(" returned code=");
-            serial_write_i32(code);
-        }
-        process::ProcessExitStatus::Fault(fault) => {
-            crate::serial_write(" killed by ");
-            crate::serial_write(fault.reason());
-        }
-    }
-    crate::serial_write("\r\n");
-
-    if let Some(vfs) = vfs::get_vfs() {
-        if vfs.open_file_count() == 0 {
-            crate::serial_write("[PROCESS-RUN] VFS handles clean\r\n");
-        } else {
-            crate::serial_write("[PROCESS-RUN] VFS handles leaked\r\n");
-        }
-    }
-
-    Ok((normalized, exit))
+    run_result
 }
 
 /// Prove default-on preemption and SSE isolation with CPU-bound parent/child.

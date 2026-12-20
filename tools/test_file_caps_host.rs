@@ -67,6 +67,9 @@ mod dunitfs_resize_host;
 mod dunitfs_v3_host;
 mod dunitfs_recovery_device;
 mod dunitfs_publication_host;
+#[path = "../kernel/src/storage/installed_session_contract.rs"]
+mod installed_session_contract;
+mod installed_session_host;
 mod initrd {
     pub struct Entry {
         pub name: alloc::string::String,

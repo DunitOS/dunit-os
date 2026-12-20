@@ -213,6 +213,29 @@ impl DunitFs {
         Ok(fs)
     }
 
+    /// session-v1 is built as an immutable v2 System image. Require both
+    /// matching headers and the exact bitmap; do not fall back or write.
+    pub(super) fn load_session_system(
+        device: BlockDeviceInfo,
+        start: u64,
+        blocks: u64,
+    ) -> Result<Self> {
+        let headers = read_superblocks(device, start, blocks)?;
+        let [Some(a), Some(b)] = headers else {
+            return Err(DunitFsError::InvalidSuperblock);
+        };
+        if a.geom.version != Version::V2 || !a.same_publication(b) {
+            return Err(DunitFsError::CorruptMetadata);
+        }
+        let fs = Self::load_v2(device, start, headers, true)?;
+        for node in fs.nodes.iter().flatten() {
+            if !super::canonical_path(&node.path) || !fs.parent_exists(&node.path) {
+                return Err(DunitFsError::CorruptMetadata);
+            }
+        }
+        Ok(fs)
+    }
+
     /// The legacy auto-mount and the installed System volume remain v2.
     pub(super) fn load(
         device: BlockDeviceInfo,
@@ -361,6 +384,7 @@ impl DunitFs {
             dirty: false,
             read_only,
             publication: None,
+            installed_anchors_pinned: false,
             publication_failed: false,
             readahead: io::ReadAheadCache::new(),
         }

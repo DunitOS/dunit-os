@@ -46,9 +46,12 @@ Minimal profile instead reads apps and assets from a read-only DunitFS v2
 System root and mounts a separate writable Data partition at `/persist`; its
 recovery path still uses the boot archive. New staged images can opt in to
 DunitFS v3 for Data without changing the System format or rewriting existing
-v2 volumes. This profile does not establish full installed init/service or
-user provisioning. Device discovery and proc diagnostics do not establish a
-mounted general-purpose DevFS/ProcFS interface.
+v2 volumes. The separate opt-in Installed Minimal session starts static
+`init` and its terminal service from System without giving them Live
+bootstrap privileges. It preserves configuration on Data via `/users` and
+`/var`; `/run` and `/tmp` are volatile. This provisions one local layout,
+not user accounts or POSIX ownership. Device discovery and proc diagnostics
+do not establish a mounted general-purpose DevFS/ProcFS interface.
 
 ## Pre-OP4 review
 

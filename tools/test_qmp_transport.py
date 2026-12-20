@@ -124,6 +124,21 @@ class StdioTests(unittest.TestCase):
         self.assertEqual(qmp.execute('shutdown-after-reply', data), {'return': {}})
         qmp.wait_for_guest_shutdown('guest-reset', timeout=1)
 
+    def test_host_reset_requires_its_real_reason_and_non_guest_origin(self):
+        expected = 'host-qmp-system-reset'
+        correct = self.peer()
+        correct.connect(timeout=2)
+        self.assertEqual(correct.execute('shutdown-after-reply', {'guest': False, 'reason': expected}),
+                         {'return': {}})
+        correct.wait_for_shutdown(expected, timeout=1, guest=False)
+        for data in ({'guest': True, 'reason': expected}, {'guest': False, 'reason': 'host-qmp-quit'}):
+            with self.subTest(data=data):
+                wrong = self.peer()
+                wrong.connect(timeout=2)
+                wrong.execute('shutdown-after-reply', data)
+                with self.assertRaisesRegex(RuntimeError, 'expected host shutdown'):
+                    wrong.wait_for_shutdown(expected, timeout=1, guest=False)
+
     def test_guest_shutdown_reason_must_match(self):
         qmp = self.peer()
         qmp.connect(timeout=2)

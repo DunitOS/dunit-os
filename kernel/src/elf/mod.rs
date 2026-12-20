@@ -37,6 +37,25 @@ pub fn prepare_process_elf_env_suspended(
 ) -> Result<(), ElfError> {
     prepare_process_elf_env_impl(pid, data, argv, extra_env)
 }
+/// Complete static-only execution plan for a boot session. It cannot resolve
+/// a dynamic interpreter through the pre-publication archive namespace.
+pub(crate) struct StaticProcessImage<'a> {
+    parser: ElfParser<'a>,
+    plan: ImageLoadPlan<'a>,
+}
+
+impl<'a> StaticProcessImage<'a> {
+    pub(crate) fn validate(data: &'a [u8], max_mapped: usize) -> Result<Self, ElfError> {
+        let parser = ElfParser::new(data)?;
+        let plan = parser.bounded_boot_plan(PAGE_SIZE..USER_STACK_TOP - USER_STACK_SIZE, max_mapped)?;
+        Ok(Self { parser, plan })
+    }
+
+    pub(crate) fn prepare(self, pid: ProcessId, argv: &[String]) -> Result<(), ElfError> {
+        prepare_process_image(pid, &self.parser, &self.plan, None, argv, &[])
+    }
+}
+
 const MAX_INTERP_PATH: usize = 256;
 const MAX_INTERP_BYTES: usize = 8 * 1024 * 1024;
 const PIE_MAIN_BIAS: usize = 0x40_0000;

@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "system_directories": [
+    "/dev",
+    "/devices",
+    "/persist",
+    "/run",
+    "/system/lib",
+    "/tmp",
+    "/users",
+    "/var"
+  ],
+  "system_executables": {
+    "/system/bin/init": "build/userspace/init",
+    "/system/bin/dsh": "build/userspace/dsh",
+    "/system/bin/fsck_dunit": "build/userspace/fsck_dunit",
+    "/apps/calc/bin/calc": "build/userspace/calc",
+    "/apps/dufetch/bin/dufetch": "build/userspace/dufetch"
+  },
+  "system_data": {
+    "/system/services/terminal.toml": "images/minimal/installed-system-v1/terminal.toml",
+    "/system/share/dunit-layout.v1": "images/minimal/installed-system-v1/dunit-layout.v1"
+  },
+  "data_directories": [
+    "/users",
+    "/var"
+  ],
+  "rescue_files": {
+    "/app/dsh": "build/userspace/dsh",
+    "/assets/exec-path": "assets/exec-path"
+  }
+}

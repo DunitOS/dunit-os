@@ -356,9 +356,28 @@ struct OpenFileEntry {
     refs: usize,
 }
 
+#[derive(Clone, Copy)]
+enum MountPathMode {
+    Relative,
+    /// Resolve a top-level alias into its identically named backend directory.
+    /// The caller's normalized path already has that prefix; no join or extra
+    /// allocation is needed.
+    RetainTopLevel,
+}
+
 struct MountPoint {
     path: String,
     fs: Backend,
+    path_mode: MountPathMode,
+}
+
+impl MountPoint {
+    fn try_new(path: &str, fs: Backend, path_mode: MountPathMode) -> Result<Self> {
+        let mut name = String::new();
+        name.try_reserve_exact(path.len()).map_err(|_| VfsError::OutOfMemory)?;
+        name.push_str(path);
+        Ok(Self { path: name, fs, path_mode })
+    }
 }
 
 impl VirtualFileSystem {
@@ -392,6 +411,7 @@ impl VirtualFileSystem {
         self.mounts.push(MountPoint {
             path: String::from(path),
             fs,
+            path_mode: MountPathMode::Relative,
         });
         Ok(())
     }
@@ -415,8 +435,35 @@ impl VirtualFileSystem {
         let volatile_tmp = Arc::try_new(SpinLock::new(MemFs::without_base_dirs()))
             .map_err(|_| VfsError::IoError)?;
         self.root_fs = Some(system);
-        self.mounts.push(MountPoint { path: persist, fs: data });
-        self.mounts.push(MountPoint { path: tmp, fs: volatile_tmp });
+        self.mounts.push(MountPoint { path: persist, fs: data, path_mode: MountPathMode::Relative });
+        self.mounts.push(MountPoint { path: tmp, fs: volatile_tmp, path_mode: MountPathMode::Relative });
+        Ok(())
+    }
+
+    /// Publish the installed session in one operation after its disk Data
+    /// anchors and its prepared, unprivileged init have both been validated.
+    /// All persistent names share one backend; /run and /tmp are independent.
+    pub(super) fn publish_installed_session(&mut self, system: Backend, data: Backend) -> Result<()> {
+        if self.root_fs.is_none() || !self.open_files.is_empty() || self.pending_opens != 0
+            || self.mounts.iter().any(|mount| mount.path != "/dev")
+        {
+            return Err(VfsError::Busy);
+        }
+        let tmp = Arc::try_new(SpinLock::new(MemFs::without_base_dirs()))
+            .map_err(|_| VfsError::OutOfMemory)?;
+        let run = Arc::try_new(SpinLock::new(MemFs::without_base_dirs()))
+            .map_err(|_| VfsError::OutOfMemory)?;
+        use MountPathMode::{Relative, RetainTopLevel};
+        let mounts = [
+            MountPoint::try_new("/persist", data.clone(), Relative)?,
+            MountPoint::try_new("/users", data.clone(), RetainTopLevel)?,
+            MountPoint::try_new("/var", data, RetainTopLevel)?,
+            MountPoint::try_new("/run", run, Relative)?,
+            MountPoint::try_new("/tmp", tmp, Relative)?,
+        ];
+        self.mounts.try_reserve_exact(mounts.len()).map_err(|_| VfsError::OutOfMemory)?;
+        self.root_fs = Some(system);
+        self.mounts.extend(mounts);
         Ok(())
     }
 
@@ -444,7 +491,10 @@ impl VirtualFileSystem {
             }
         }
         let (fs, relative) = if let Some(mount) = selected {
-            let relative = normalized[mount.path.len()..].trim_start_matches('/');
+            let relative = match mount.path_mode {
+                MountPathMode::Relative => normalized[mount.path.len()..].trim_start_matches('/'),
+                MountPathMode::RetainTopLevel => normalized.trim_start_matches('/'),
+            };
             (mount.fs.clone(), relative)
         } else {
             (

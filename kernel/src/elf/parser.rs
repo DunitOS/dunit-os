@@ -340,6 +340,21 @@ impl<'a> ElfParser<'a> {
     /// Locate the complete header table in a file-backed LOAD. A declared PHDR
     /// must describe the same mapped bytes. The static stack can copy the table
     /// when the image has no mapped or declared table.
+    pub(super) fn bounded_boot_plan(
+        &self,
+        allowed: Range<usize>,
+        max_mapped: usize,
+    ) -> Result<ImageLoadPlan<'a>, ElfError> {
+        let plan = self.load_plan(0, allowed)?;
+        let mapped = plan.segments.iter().try_fold(0usize, |total, segment| {
+            total.checked_add(segment.pages.len()).ok_or(ElfError::InvalidProgramHeader)
+        })?;
+        if mapped > max_mapped || plan.executable_stack {
+            return Err(ElfError::InvalidProgramHeader);
+        }
+        Ok(plan)
+    }
+
     pub(super) fn aux_program_headers(&self) -> Result<AuxProgramHeaders<'a>, ElfError> {
         let bytes = self.program_header_bytes()?;
         let table_start = self.header.phoff;
@@ -583,6 +598,30 @@ mod tests {
         bytes[124..128].copy_from_slice(&PF_R.to_le_bytes());
         bytes[24..32].copy_from_slice(&0x401000_u64.to_le_bytes());
         assert!(!check(&bytes));
+    }
+
+    #[test]
+    fn boot_plan_bounds_resident_pages_and_rejects_an_executable_stack() {
+        let mut bytes = image(2);
+        bytes.resize(PAGE_SIZE, 0);
+        set_segment(&mut bytes, 0, PT_LOAD, 0, 0x400000, PAGE_SIZE as u64);
+        bytes[68..72].copy_from_slice(&(PF_R | PF_X).to_le_bytes());
+        set_segment(&mut bytes, 1, PT_GNU_STACK, 0, 0, 0);
+        let allowed = PAGE_SIZE..0x60000000;
+        let check = |data: &[u8]| {
+            ElfParser::new(data).unwrap()
+                .bounded_boot_plan(allowed.clone(), PAGE_SIZE * 2)
+                .is_ok()
+        };
+        assert!(check(&bytes));
+        // A small file must not ask the bootstrap loader to zero a huge BSS.
+        bytes[104..112].copy_from_slice(&(33 * 1024 * 1024u64).to_le_bytes());
+        assert!(!check(&bytes));
+        bytes[104..112].copy_from_slice(&(PAGE_SIZE as u64).to_le_bytes());
+        bytes[124..128].copy_from_slice(&(PF_R | PF_W | PF_X).to_le_bytes());
+        assert!(!check(&bytes));
+        bytes[124..128].copy_from_slice(&(PF_R | PF_W).to_le_bytes());
+        assert!(check(&bytes));
     }
 
     #[test]

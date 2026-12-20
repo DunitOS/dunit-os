@@ -372,3 +372,73 @@ fn disk_full_is_explicit_and_unrepresentable_names_are_not_truncated() {
     assert_eq!(fs.cap_readdir(dir), Err(E::FileTooBig));
     assert!(DISK.lock().unwrap().writes.is_empty());
 }
+
+#[test]
+fn installed_session_aliases_share_the_pinned_data_backend() {
+    use crate::{memfs::MemFs, sync::SpinLock, vfs::VirtualFileSystem};
+    use std::sync::Arc;
+
+    let _kernel = crate::KERNEL.lock().unwrap();
+    init(&empty(), None);
+    let mut fs = load().unwrap();
+    let writes_before = DISK.lock().unwrap().writes.len();
+    assert_eq!(fs.pin_installed_anchors(), Err(DunitFsError::CorruptMetadata));
+    assert_eq!(DISK.lock().unwrap().writes.len(), writes_before);
+    // Failing validation and the old installed profile never pin ordinary
+    // top-level names, even on a v3 Data volume.
+    fs.mkdir("users").unwrap();
+    fs.rename("users", "retired").unwrap();
+    fs.remove_dir("retired").unwrap();
+
+    fs.mkdir("users").unwrap();
+    fs.mkdir("var").unwrap();
+    fs.mkdir("users/child").unwrap();
+    fs.mkdir("var2").unwrap();
+    fs.create("var2/not-an-alias").unwrap();
+    let writes_before = DISK.lock().unwrap().writes.len();
+    fs.pin_installed_anchors().unwrap();
+    assert_eq!(DISK.lock().unwrap().writes.len(), writes_before);
+    let data = Arc::new(SpinLock::new(fs));
+    let mut system = MemFs::without_base_dirs();
+    system.add_file("root-proof", b"installed".to_vec());
+    let system = Arc::new(SpinLock::new(system));
+
+    let mut vfs = VirtualFileSystem::new();
+    let mut archive = MemFs::without_base_dirs();
+    archive.add_file("archive-proof", b"archive".to_vec());
+    vfs.mount("/", Arc::new(SpinLock::new(archive))).unwrap();
+    // Existing /dev mount is retained, no broader alias is installed.
+    let mut dev = MemFs::without_base_dirs();
+    dev.add_file("unchanged", b"dev".to_vec());
+    vfs.mount("/dev", Arc::new(SpinLock::new(dev))).unwrap();
+    let pending = vfs.open("/archive-proof", F::READ).unwrap();
+    assert_eq!(vfs.publish_installed_session(system.clone(), data.clone()), Err(E::Busy));
+    assert_eq!(vfs.stat_at("/", "/root-proof").err(), Some(E::NotFound));
+    vfs.close(pending).unwrap();
+    vfs.publish_installed_session(system, data).unwrap();
+    assert!(vfs.stat_at("/", "/root-proof").is_ok());
+    assert!(vfs.stat_at("/", "/dev/unchanged").is_ok());
+    assert_eq!(vfs.stat_at("/", "/devices/unchanged").err(), Some(E::NotFound));
+    assert_eq!(vfs.stat_at("/", "/var2/not-an-alias").err(), Some(E::NotFound));
+
+    let users = vfs.open_capability("/", "/users", F::READ_WRITE).unwrap();
+    let same = vfs.open_capability("/", "/persist/users", F::READ_WRITE).unwrap();
+    let var = vfs.open_capability("/", "/var", F::READ_WRITE).unwrap();
+    let root = vfs.open_capability("/", "/persist", F::READ_WRITE).unwrap();
+    assert_eq!(users.relation(&same), Ok(dunit_file_cap_abi::Relation::Same));
+    assert_eq!(root.relation(&users), Ok(dunit_file_cap_abi::Relation::SourceAncestor));
+    let writes_before = DISK.lock().unwrap().writes.len();
+    assert_eq!(vfs.rename_at("/", "/users", "/persist/moved"), Err(E::PermissionDenied));
+    assert_eq!(vfs.remove_dir_at("/", "/persist/var"), Err(E::PermissionDenied));
+    assert_eq!(same.move_to(&var, "moved"), Err(E::PermissionDenied));
+    assert_eq!(var.remove(), Err(E::PermissionDenied));
+    assert_eq!(DISK.lock().unwrap().writes.len(), writes_before);
+
+    vfs.create_at("/", "/users/child/data").unwrap();
+    vfs.rename_at("/", "/persist/users/child/data", "/var/persisted").unwrap();
+    assert_eq!(vfs.stat_at("/", "/users/child/data").err(), Some(E::NotFound));
+    assert!(vfs.stat_at("/", "/persist/var/persisted").is_ok());
+    vfs.create_at("/", "/run/only-run").unwrap();
+    assert_eq!(vfs.stat_at("/", "/tmp/only-run").err(), Some(E::NotFound));
+    assert_eq!(vfs.stat_at("/", "/persist/only-run").err(), Some(E::NotFound));
+}

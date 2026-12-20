@@ -1514,7 +1514,9 @@ fn sys_fsck(out: *mut UserFsckReport) -> i64 {
     }
     let target = match crate::hal::installed_root_mode() {
         crate::hal::InstalledRootMode::Default => crate::fs::dunitfs::locate_dunit_partition(),
-        crate::hal::InstalledRootMode::Installed => crate::fs::dunitfs::installed_data_partition(),
+        crate::hal::InstalledRootMode::Installed | crate::hal::InstalledRootMode::SessionV1 => {
+            crate::fs::dunitfs::installed_data_partition()
+        },
         crate::hal::InstalledRootMode::Recovery => None,
     };
     let Some((device, start, blocks)) = target else {

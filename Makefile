@@ -70,6 +70,10 @@ USERSPACE_APPS = pointer_queue_test pointer_queue_denied pty_args_test pty_termi
 USERSPACE_APPS += nmcli
 ifneq ($(IMAGE_PROFILE),full)
 USERSPACE_APPS := $(shell python3 tools/image_profile.py $(IMAGE_PROFILE) --field programs)
+ifeq ($(IMAGE_PROFILE):$(INSTALLED_SYSTEM_V1),minimal:1)
+# Build disk-backed init without adding it to the Minimal Live archive.
+USERSPACE_APPS += init
+endif
 MUSL_CTESTS :=
 MUSL_SOCKET_CTESTS :=
 MUSL_DSO_TESTS :=

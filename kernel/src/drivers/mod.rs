@@ -36,7 +36,8 @@ pub fn init() {
 
 pub(crate) fn init_persistent_storage(
     boot_identity: Option<crate::storage::boot_disk::BootGptIdentity>,
-) {
+    session_console_available: bool,
+) -> Option<crate::storage::installed_session::InstalledSession> {
     use crate::hal::{installed_root_mode, InstalledRootMode};
 
     let mode = installed_root_mode();
@@ -59,7 +60,23 @@ pub(crate) fn init_persistent_storage(
         InstalledRootMode::Installed => report_installed_root(
             candidate.map_err(|error| error.reason()).and_then(crate::fs::dunitfs::activate_installed),
         ),
+        InstalledRootMode::SessionV1 => {
+            let activated = if session_console_available {
+                candidate.map_err(|error| error.reason())
+                    .and_then(crate::storage::installed_session::activate)
+            } else {
+                Err("session-terminal-unavailable")
+            };
+            match activated {
+                Ok(session) => {
+                    crate::serial_write("[DUNIT-ROOT] session-v1 system=read-only data=/persist tmp=volatile\r\n");
+                    return Some(session);
+                }
+                Err(reason) => report_installed_root(Err(reason)),
+            }
+        }
     }
+    None
 }
 
 fn report_installed_root(result: Result<(), &'static str>) {

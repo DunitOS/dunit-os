@@ -50,12 +50,14 @@ pub(crate) enum InstalledRootMode {
     Default,
     Installed,
     Recovery,
+    SessionV1,
 }
 
 pub(crate) fn installed_root_mode() -> InstalledRootMode {
     match unsafe { hal_installed_root_mode() } {
         1 => InstalledRootMode::Installed,
         2 => InstalledRootMode::Recovery,
+        3 => InstalledRootMode::SessionV1,
         _ => InstalledRootMode::Default,
     }
 }

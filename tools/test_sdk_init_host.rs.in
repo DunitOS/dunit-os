@@ -63,7 +63,7 @@ impl Child {
     fn id(&self) -> u32 { self.pid }
     fn spawn_with_env(path: &str, args: &[&str], env: &[&str]) -> Result<Self> {
         assert_eq!(args, [path]);
-        assert_eq!(env, ["DUNIT_NET_SUPERVISOR=21", "DUNIT_NET_ROOT="]);
+        assert_eq!(env, ["DUNIT_NET_SUPERVISOR=21", "DUNIT_NET_COUNT=1", "DUNIT_NET_ROOT="]);
         Self::spawn(path)
     }
     fn terminate_and_wait(&mut self) -> Result<ExitStatus> {
@@ -195,7 +195,7 @@ fn never_stops_after_fault_while_always_restarts_success_and_honors_budget() {
 fn privileged_field_is_boot_catalog_only_and_executable_cannot_escape_libexec() {
     let trusted = "name=netd\nexec=/system/libexec/netd\nnet_device=0";
     assert!(parse_service(trusted, false).is_none());
-    assert_eq!(parse_service(trusted, true).unwrap().net_device, Some(0));
+    assert_eq!(parse_service(trusted, true).unwrap().net_devices, [0]);
     for path in ["/app/netd", "/system/libexec/../netd", "/system/libexec/net/netd", "/system/libexec/.."] {
         assert!(parse_service(&format!("exec={path}\nnet_device=0"), true).is_none());
     }
@@ -245,8 +245,12 @@ fn only_sealed_catalog_can_grant_connect_or_register_netd() {
     let daemon = "exec=/system/libexec/netd\nnet_device=0\nnet_service=true";
     assert!(parse_service(client, false).is_none());
     assert!(parse_service(daemon, false).is_none());
+    // ABI socket scope bit 4 is UDP bind, not an unknown bit. Reject both
+    // empty scope and bits outside the current ABI instead.
+    assert_eq!(parse_service("exec=/system/libexec/client\nnet_connect=4", true).unwrap().net_connect, Some(4));
     for invalid in [
-        "exec=/system/libexec/client\nnet_connect=4",
+        "exec=/system/libexec/client\nnet_connect=0",
+        "exec=/system/libexec/client\nnet_connect=128",
         "exec=/system/libexec/client\nnet_connect=3\nnet_service=true",
         "exec=/system/libexec/client\nnet_connect=3\nnet_device=0",
         "exec=/system/libexec/client\nnet_connect=1\nnet_connect=2",

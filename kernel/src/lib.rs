@@ -192,21 +192,22 @@ fn load_terminal_theme() -> &'static term_theme::TermTheme {
     term_theme::DEFAULT
 }
 
-fn terminal_exec(console: &mut terminal::Console, cwd: &str, command_line: &str) {
-    struct TerminalInput<'a> {
-        console: &'a mut terminal::Console,
-    }
+struct TerminalInput<'a> {
+    console: &'a mut terminal::Console,
+}
 
-    impl command::ExecInput for TerminalInput<'_> {
-        fn collect_stdin(&mut self, pid: process::ProcessId) -> command::ExecInputResult {
-            if terminal_collect_foreground_input(self.console, pid) {
-                command::ExecInputResult::Provided
-            } else {
-                command::ExecInputResult::Interrupted
-            }
+impl command::ExecInput for TerminalInput<'_> {
+    fn collect_stdin(&mut self, pid: process::ProcessId) -> command::ExecInputResult {
+        if terminal_collect_foreground_input(self.console, pid) {
+            command::ExecInputResult::Provided
+        } else {
+            command::ExecInputResult::Interrupted
         }
     }
+}
 
+
+fn terminal_exec(console: &mut terminal::Console, cwd: &str, command_line: &str) {
     let result = {
         let mut input = TerminalInput { console };
         command::run_foreground_exec(
@@ -275,6 +276,43 @@ fn terminal_exec(console: &mut terminal::Console, cwd: &str, command_line: &str)
             console.write_str("exec: stdin unsupported\n")
         }
         Err(command::ExecRunError::ElfLaunch) => console.write_str("exec: ELF launch failed\n"),
+    }
+}
+
+fn run_installed_session(
+    session: storage::installed_session::InstalledSession,
+    console: &mut terminal::Console,
+) -> ! {
+    let mut input = TerminalInput { console };
+    match session.run(&mut input) {
+        Ok(exit) => {
+            let mut line = FmtBuf::new();
+            line.push_str("[INSTALLED-SESSION] stopped pid=");
+            line.push_u64(exit.pid.0);
+            match exit.status {
+                process::ProcessExitStatus::Exited(code) => {
+                    line.push_str(" exit=");
+                    if code < 0 {
+                        line.push_str("-");
+                    }
+                    line.push_u64(u64::from(code.unsigned_abs()));
+                }
+                process::ProcessExitStatus::Fault(fault) => {
+                    line.push_str(" fault=");
+                    line.push_str(fault.reason());
+                }
+            }
+            line.push_str("\r\n");
+            serial_write(line.as_str());
+        }
+        Err(_) => serial_write("[INSTALLED-SESSION] unable to continue installed init\r\n"),
+    }
+    // A published disk session is never silently replaced by the rescue
+    // namespace after its initial user process stops.
+    console.write_str("Installed session stopped. Reboot to start again or select recovery.\n");
+    loop {
+        interrupts::service_deferred();
+        unsafe { core::arch::asm!("hlt"); }
     }
 }
 
@@ -869,7 +907,7 @@ pub extern "C" fn kernel_main(
     // The HAL boot stack stays live, and the compiler may use SSE to copy the
     // UUID record. Read it only after the BSP enables the FPU/SSE above.
     let boot_identity = unsafe { boot_identity.as_ref().copied() };
-    drivers::init_persistent_storage(boot_identity);
+    let installed_session = drivers::init_persistent_storage(boot_identity, fb.is_some());
     cpu::start_multiprocessor();
     drivers::probe_wifi_firmware();
     #[cfg(feature = "boot-smoke-tests")]
@@ -968,6 +1006,12 @@ pub extern "C" fn kernel_main(
             screen_log("[ .. ] Getting console instance", false);
             if let Some(mut console) = terminal::console() {
                 screen_log("[ OK ] Console instance obtained", false);
+
+                if let Some(session) = installed_session {
+                    console.clear_top_area(48);
+                    serial_write("[TERM-007] Starting main loop\r\n");
+                    run_installed_session(session, &mut console);
+                }
 
                 // Apply the configured kernel-terminal color theme BEFORE the
                 // first paint, so the banner comes up already themed. Presets

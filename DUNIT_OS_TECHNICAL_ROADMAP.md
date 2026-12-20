@@ -249,7 +249,13 @@ kernel rebuild. Brightness UI eventually uses display/power service control.
   [Installed boot assertions](tools/m5_boot_gpt_markers.json)
 - [ ] Preserve partition/device identity, bounds and explicit authorization on real disks.
 
-- [ ] Load root, init, services, apps and assets from the installed system volume.
+- [x] Boot the opt-in Installed Minimal session with root, unprivileged static
+  init, a terminal service, and native applications from a read-only System
+  volume, separate from the ESP rescue archive. All four BIOS/UEFI ×
+  AHCI/VirtIO lanes start `calc` from the disk-only shell and check persistent
+  Data and volatile mounts after two resets.
+  [Installed-session fixture](tools/test_installed_session.py)
+- [ ] Extend disk-backed init, services, apps and assets beyond Installed Minimal.
 - [ ] Enforce a read-mostly system volume and complete system/user provisioning.
 - [ ] Implement ownership/groups/permissions, links and orphan cleanup.
 - [x] Scale metadata beyond 64 nodes and pass the 1,000-file acceptance scene.

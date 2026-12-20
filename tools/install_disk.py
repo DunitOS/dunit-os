@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 from image_profile import load_profile
+from installed_system import InstalledSystem, load_installed_system
 import os
 from pathlib import Path
 import re
@@ -331,7 +332,7 @@ def load_installed_module_manifest(root: Path) -> set[str]:
 
 
 def copy_boot_files(root: Path, fat_image: str, config: Path, profile: str = "full",
-                    disk_root: bool = False) -> None:
+                    disk_root: bool = False, *, rescue_archive: Path | None = None) -> None:
     env = os.environ.copy()
     env["MTOOLS_SKIP_CHECK"] = "1"
     for directory in ("EFI", "EFI/BOOT", "boot", "boot/limine"):
@@ -351,7 +352,8 @@ def copy_boot_files(root: Path, fat_image: str, config: Path, profile: str = "fu
         basename = stripped.split(":", 1)[1].strip().rsplit("/", 1)[-1]
         return basename in installed_modules
 
-    installed_config = root / "build/installed-limine.conf"
+    installed_config = (rescue_archive.with_name("installed-limine.conf") if rescue_archive
+                        else root / "build/installed-limine.conf")
     # Keep the installed ESP's existing archive path. The Live ISO uses a
     # distinct filename for Ventoy compatibility.
     config_lines = config.read_text(encoding="utf-8").splitlines(keepends=True)
@@ -369,7 +371,8 @@ def copy_boot_files(root: Path, fat_image: str, config: Path, profile: str = "fu
         if changed != 1:
             raise RuntimeError("expected the stock Minimal boot timeout")
         config_text = header
-        for label, mode in (("Installed", "installed"), ("Archive Recovery", "recovery")):
+        installed_mode = "session-v1" if rescue_archive is not None else "installed"
+        for label, mode in (("Installed", installed_mode), ("Archive Recovery", "recovery")):
             config_text += f"/Dunit Minimal - {label}\n"
             config_text += entry.replace("cmdline: mode=terminal\n",
                                          f"cmdline: mode=terminal dunit.root={mode}\n") + "\n"
@@ -377,7 +380,7 @@ def copy_boot_files(root: Path, fat_image: str, config: Path, profile: str = "fu
     files = [
         (root / "limine/BOOTX64.EFI", "::/EFI/BOOT/BOOTX64.EFI"),
         (root / "build/kernel.elf", "::/boot/kernel.elf"),
-        (root / "build/initrd.img", "::/boot/initrd.img"),
+        (rescue_archive or root / "build/initrd.img", "::/boot/initrd.img"),
         (installed_config, "::/boot/limine/limine.conf"),
         (root / "limine/limine-bios.sys", "::/boot/limine/limine-bios.sys"),
     ]
@@ -480,23 +483,42 @@ def archive_entries(file: Path) -> dict[str, bytes]:
     return entries
 
 
-def system_nodes(entries: dict[str, bytes]) -> dict[str, bytes | None]:
+def system_nodes(entries: dict[str, bytes],
+                 directories: tuple[str, ...] | None = None) -> dict[str, bytes | None]:
     """Create explicit mount directories and all file parents; root is implicit."""
-    directories = {"app", "assets", "system", "dev", "tmp", "persist"}
-    files = {}
-    for path, payload in entries.items():
+    dirs: set[str] = set()
+
+    def tree_path(path: str) -> str:
         relative = path.removeprefix("/")
         parts = relative.split("/")
         if (path == relative or "\0" in path or len(relative.encode()) > DUNITFS_PATH_SIZE
                 or any(part in ("", ".", "..") or len(part.encode()) > 64 for part in parts)):
             raise RuntimeError(f"invalid System path: {path!r}")
-        directories.update("/".join(parts[:end]) for end in range(1, len(parts)))
-        files[relative] = payload
-    if directories & files.keys():
+        dirs.update("/".join(parts[:end]) for end in range(1, len(parts)))
+        return relative
+
+    if directories is None:
+        directories = ("/app", "/assets", "/system", "/dev", "/tmp", "/persist")
+    for path in directories:
+        dirs.add(tree_path(path))
+    files = {tree_path(path): payload for path, payload in entries.items()}
+    if dirs & files.keys():
         raise RuntimeError("System path is both file and directory")
-    nodes = dict.fromkeys(directories)
+    nodes = dict.fromkeys(dirs)
     nodes.update(files)
     return nodes
+
+
+def _dunitfs_payload_blocks(geom: dict, nodes: dict[str, bytes | None]) -> int:
+    if geom["total_blocks"] <= geom["data_start"]:
+        raise RuntimeError("DunitFS partition is too small")
+    if len(nodes) > geom["max_nodes"]:
+        raise RuntimeError("System payload exceeds DunitFS node limit")
+    payload_blocks = sum((len(data) + SECTOR_SIZE - 1) // SECTOR_SIZE
+                         for data in nodes.values() if data is not None)
+    if geom["data_start"] + payload_blocks > geom["total_blocks"]:
+        raise RuntimeError("System payload exceeds DunitFS partition capacity")
+    return payload_blocks
 
 
 def write_all(disk, data: bytes | bytearray) -> None:
@@ -510,18 +532,16 @@ def write_all(disk, data: bytes | bytearray) -> None:
 
 def format_dunitfs(path: Path, start: int, sectors: int,
                    entries: dict[str, bytes] | None = None, *,
-                   version: int = DUNITFS_VERSION) -> None:
+                   version: int = DUNITFS_VERSION,
+                   directories: tuple[str, ...] | None = None,
+                   executables: frozenset[str] = frozenset()) -> None:
     """Write generation 1 in slot 0 as the kernel does, optionally seeded."""
     geom = _dunitfs_geometry(sectors, version)
-    if start < 0 or sectors <= geom["data_start"]:
+    if start < 0:
         raise RuntimeError("DunitFS partition is too small")
-    nodes = system_nodes(entries) if entries is not None else {}
-    if len(nodes) > geom["max_nodes"]:
-        raise RuntimeError("System payload exceeds DunitFS node limit")
-    payload_blocks = sum((len(data) + SECTOR_SIZE - 1) // SECTOR_SIZE
-                         for data in nodes.values() if data is not None)
-    if geom["data_start"] + payload_blocks > sectors:
-        raise RuntimeError("System payload exceeds DunitFS partition capacity")
+    nodes = (system_nodes(entries or {}, directories)
+             if entries is not None or directories is not None else {})
+    payload_blocks = _dunitfs_payload_blocks(geom, nodes)
 
     if version == DUNITFS_V3_VERSION and (path.is_symlink() or not path.is_file()):
         raise RuntimeError("DunitFS v3 formatting requires a regular image")
@@ -551,9 +571,9 @@ def format_dunitfs(path: Path, start: int, sectors: int,
             at = geom["bitmap_blocks"] * SECTOR_SIZE + index * DUNITFS_NODE_SIZE
             name = node_path.encode()
             blocks = 0 if data is None else (len(data) + SECTOR_SIZE - 1) // SECTOR_SIZE
+            executable = node_path.startswith("app/") or "/" + node_path in executables
             struct.pack_into("<BBHB", slot, at, 1, 2 if data is None else 1,
-                             0o755 if data is None or node_path.startswith("app/") else 0o644,
-                             int(blocks != 0))
+                             0o755 if data is None or executable else 0o644, int(blocks != 0))
             struct.pack_into("<Q", slot, at + 8, 0 if data is None else len(data))
             if blocks:
                 struct.pack_into("<QQ", slot, at + 32, next_block, blocks)
@@ -579,39 +599,46 @@ def format_dunitfs(path: Path, start: int, sectors: int,
         os.fsync(disk.fileno())
 
 
-def validate_v3_data_range(target: Path, ranges: dict[int, tuple[int, int]]) -> None:
+def validate_installed_ranges(target: Path, ranges: dict[int, tuple[int, int]],
+                              data_fs_version: int) -> None:
     """Verify parted produced the expected installed layout before formatting."""
     sectors_per_mib = MIB // SECTOR_SIZE
     esp = (ESP_START_MIB * sectors_per_mib, ESP_SIZE_MIB * sectors_per_mib)
     system = (ESP_END_MIB * sectors_per_mib,
               (SYSTEM_END_MIB - ESP_END_MIB) * sectors_per_mib)
     if set(ranges) != {1, 2, 3} or ranges[1] != esp or ranges[2] != system:
-        raise RuntimeError("unexpected GPT layout for DunitFS v3 Data")
+        raise RuntimeError(f"unexpected GPT layout for DunitFS v{data_fs_version} Data")
     start, sectors = ranges[3]
     # The fresh GPT reserves its default 128-entry backup array and header.
     backup_gpt_blocks = (128 * 128 // SECTOR_SIZE) + 1
     if (start != SYSTEM_END_MIB * sectors_per_mib or
             start + sectors + backup_gpt_blocks > target.stat().st_size // SECTOR_SIZE):
-        raise RuntimeError("unexpected GPT bounds for DunitFS v3 Data")
-    if sectors <= _dunitfs_geometry(sectors, DUNITFS_V3_VERSION)["data_start"]:
-        raise RuntimeError("DunitFS partition is too small")
+        raise RuntimeError(f"unexpected GPT bounds for DunitFS v{data_fs_version} Data")
+    _dunitfs_payload_blocks(_dunitfs_geometry(sectors, data_fs_version), {})
 
 
 def build_full_disk(target: Path, root: Path, config: Path, profile: str,
-                    archive: Path, disk_root: bool, *,
-                    data_fs_version: int = DUNITFS_VERSION) -> None:
+                    archive: Path, disk_root: bool, *, data_fs_version: int = DUNITFS_VERSION,
+                    session: InstalledSystem | None = None) -> None:
     partition_disk(target, disk_root)
     ranges = partition_ranges(target)
-    if data_fs_version == DUNITFS_V3_VERSION:
-        validate_v3_data_range(target, ranges)
+    if session is not None or data_fs_version == DUNITFS_V3_VERSION:
+        validate_installed_ranges(target, ranges, data_fs_version)
     set_partition_type_guid(target, 2, DUNIT_SYSTEM_TYPE_GUID)
     if disk_root:
         set_partition_type_guid(target, 3, DUNIT_DATA_TYPE_GUID)
     fat_image = format_esp(target, *ranges[1])
-    copy_boot_files(root, fat_image, config, profile, disk_root)
-    format_dunitfs(target, *ranges[2], archive_entries(archive) if disk_root else None)
-    if disk_root:
-        format_dunitfs(target, *ranges[3], version=data_fs_version)
+    if session is not None:
+        copy_boot_files(root, fat_image, config, profile, disk_root, rescue_archive=archive)
+        format_dunitfs(target, *ranges[2], session.system_files,
+                       directories=session.system_directories, executables=session.executables)
+        format_dunitfs(target, *ranges[3], version=data_fs_version,
+                       directories=session.data_directories)
+    else:
+        copy_boot_files(root, fat_image, config, profile, disk_root)
+        format_dunitfs(target, *ranges[2], archive_entries(archive) if disk_root else None)
+        if disk_root:
+            format_dunitfs(target, *ranges[3], version=data_fs_version)
     run([str(root / "limine/limine"), "bios-install", str(target)])
 
 
@@ -626,6 +653,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--esp-image-only", action="store_true")
     parser.add_argument("--disk-root", action="store_true",
                         help="opt-in installed Minimal System + Data, regular image only")
+    parser.add_argument("--installed-system-v1", action="store_true",
+                        help="opt in to a disk-backed Minimal session on a new --disk-root image")
     parser.add_argument("--data-fs-version", type=int, choices=(DUNITFS_V3_VERSION,),
                         default=DUNITFS_VERSION,
                         help="opt in to DunitFS v3 on Data with --disk-root; default is v2")
@@ -649,6 +678,8 @@ def main() -> int:
     config = selected_config if selected_config.is_absolute() else root / selected_config
     if args.data_fs_version == DUNITFS_V3_VERSION and not args.disk_root:
         raise RuntimeError("--data-fs-version 3 requires --disk-root")
+    if args.installed_system_v1 and not args.disk_root:
+        raise RuntimeError("--installed-system-v1 requires --disk-root")
     block_device = is_block_device(target)
     if args.disk_root:
         if (args.profile != "minimal" or args.config is not None
@@ -658,6 +689,8 @@ def main() -> int:
             raise RuntimeError("--disk-root only supports a named regular image")
         if target.exists() and not target.is_file():
             raise RuntimeError("--disk-root only supports a named regular image")
+        if args.installed_system_v1 and target.exists():
+            raise RuntimeError("--installed-system-v1 requires a new output path")
         if args.image_size_mib < MIN_DISK_ROOT_MIB:
             raise RuntimeError(f"--disk-root requires at least {MIN_DISK_ROOT_MIB} MiB")
         if (args.data_fs_version == DUNITFS_V3_VERSION and
@@ -672,9 +705,20 @@ def main() -> int:
         tools.append("make")
     require_tools(tools)
     if not args.no_build:
-        subprocess.run(["make", "all", "userspace", f"IMAGE_PROFILE={args.profile}", f"LIMINE_CONFIG={config}"], cwd=root, check=True)
+        build_command = ["make", "all", "userspace", f"IMAGE_PROFILE={args.profile}",
+                         f"LIMINE_CONFIG={config}"]
+        if args.installed_system_v1:
+            build_command.append("INSTALLED_SYSTEM_V1=1")
+        subprocess.run(build_command, cwd=root, check=True)
     validate_payload(root, config)
-    archive = build_initrd(root, config, args.profile, args.initrd_overlay)
+    session = None
+    if args.installed_system_v1:
+        system_sectors = (SYSTEM_END_MIB - ESP_END_MIB) * MIB // SECTOR_SIZE
+        geom = _dunitfs_geometry(system_sectors)
+        session = load_installed_system(root, (system_sectors - geom["data_start"]) * SECTOR_SIZE)
+        _dunitfs_payload_blocks(geom, system_nodes(session.system_files, session.system_directories))
+    else:
+        archive = build_initrd(root, config, args.profile, args.initrd_overlay)
     if args.esp_image_only:
         if block_device:
             raise RuntimeError("ESP payload target must be a regular image file")
@@ -687,13 +731,22 @@ def main() -> int:
         target.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".dunit-root-", dir=target.parent) as scratch:
             staged = Path(scratch) / "disk.img"
+            if session is not None:
+                archive = staged.with_name("rescue-initrd.img")
+                with archive.open("xb", buffering=0) as rescue:
+                    write_all(rescue, session.rescue_archive)
             prepare_target(staged, args.image_size_mib, False)
             build_full_disk(staged, root, config, args.profile, archive, True,
-                            data_fs_version=args.data_fs_version)
+                            data_fs_version=args.data_fs_version, session=session)
             # Flush final boot-loader writes before publishing the staged file.
             with staged.open("rb") as complete:
                 os.fsync(complete.fileno())
-            staged.replace(target)
+            if session is not None:
+                # The destination did not exist at validation; link without a
+                # replacement so a concurrent creator is also left untouched.
+                os.link(staged, target, follow_symlinks=False)
+            else:
+                staged.replace(target)
     else:
         prepare_target(target, args.image_size_mib, block_device)
         build_full_disk(target, root, config, args.profile, archive, False)

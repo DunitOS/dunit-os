@@ -111,6 +111,7 @@ class RunResult:
     full_serial_log: str | None = None
     exit_code: int | None = None
     guest_shutdown: str | None = None
+    host_reset: str | None = None
     # Marker budget (M0): required markers that were missing and forbidden
     # markers that showed up. Empty lists mean the marker budget passed.
     markers_checked: bool = False
@@ -220,14 +221,18 @@ class Qmp:
                 return reply
 
     def wait_for_guest_shutdown(self, reason: str, timeout: float) -> None:
+        self.wait_for_shutdown(reason, timeout, guest=True)
+
+    def wait_for_shutdown(self, reason: str, timeout: float, *, guest: bool) -> None:
         deadline = time.monotonic() + timeout
         while self._shutdown is None:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(f"QMP did not report {reason}")
             self._read_json(remaining)
-        if self._shutdown.get("guest") is not True or self._shutdown.get("reason") != reason:
-            raise RuntimeError(f"expected guest shutdown {reason}, observed {self._shutdown}")
+        if self._shutdown.get("guest") is not guest or self._shutdown.get("reason") != reason:
+            actor = "guest" if guest else "host"
+            raise RuntimeError(f"expected {actor} shutdown {reason}, observed {self._shutdown}")
 
     def send_key(self, qcodes: list[str], hold_ms: int = 40) -> None:
         keys = [{"type": "qcode", "data": code} for code in qcodes]
@@ -733,6 +738,11 @@ def run(args: argparse.Namespace) -> RunResult:
         raise ValueError("guest_shutdown must be guest-reset or guest-shutdown")
     if expected_shutdown is not None and args.interactive:
         raise ValueError("guest_shutdown requires an automated run")
+    host_reset = run_defaults.get("host_reset", False)
+    if type(host_reset) is not bool:
+        raise ValueError("host_reset must be boolean")
+    if host_reset and (expected_shutdown is not None or args.interactive or not args.disk):
+        raise ValueError("host_reset requires an automated disk run without guest_shutdown")
     block_stats_file = getattr(args, "block_stats_file", None)
     if block_stats_file is not None and (args.interactive or expected_shutdown is not None):
         raise ValueError("--block-stats-file requires an automated run stopped by the harness")
@@ -1075,7 +1085,19 @@ def run(args: argparse.Namespace) -> RunResult:
             block_stats["after_commands"] = query_block_stats(qmp)
             block_stats_file.write_text(json.dumps(block_stats, indent=2) + "\n", encoding="utf-8")
 
-        if expected_shutdown is None:
+        if host_reset:
+            # -no-reboot turns system_reset into the corresponding host
+            # shutdown event. No power-control privilege is granted to the
+            # guest, and the next run opens the same disk in a fresh QEMU.
+            reset_reason = "host-qmp-system-reset"
+            reply = qmp.execute("system_reset", timeout=remaining())
+            if "error" in reply:
+                raise RuntimeError(f"QMP system_reset failed: {reply['error']}")
+            qmp.wait_for_shutdown(reset_reason, remaining(), guest=False)
+            if proc.wait(timeout=remaining()) != 0:
+                raise RuntimeError("QEMU returned a nonzero exit code after host reset")
+            result.host_reset = reset_reason
+        elif expected_shutdown is None:
             force_quit("completed")
         else:
             qmp.wait_for_guest_shutdown(expected_shutdown, remaining())
@@ -1160,6 +1182,8 @@ def print_human(result: RunResult) -> None:
     print(f"Result    : {'OK' if result.ok else 'FAIL'} ({result.reason})")
     if result.guest_shutdown is not None:
         print(f"QMP exit  : {result.guest_shutdown}")
+    if result.host_reset is not None:
+        print(f"QMP exit  : {result.host_reset}")
     print(f"Serial log: {result.full_serial_log or 'unavailable'} ({result.full_serial_len} bytes)")
     if result.markers_checked:
         if not result.missing_markers and not result.forbidden_hits:

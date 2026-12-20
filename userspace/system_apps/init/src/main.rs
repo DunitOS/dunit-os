@@ -36,6 +36,9 @@ use dunit::{
     time::{self, Duration},
 };
 
+mod installed;
+mod installed_policy;
+
 const SERVICES_DIR: &str = "/system/services";
 const BOOT_SERVICES_DIR: &str = "/system/boot-services";
 const BOOT_EXEC_PREFIX: &str = "/system/libexec/";
@@ -48,6 +51,10 @@ const MAX_SERVICES: usize = 32;
 
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
+    if installed::ACTIVE.load(core::sync::atomic::Ordering::Relaxed) {
+        let _ = io::stdout().write(b"[INIT] installed-system-v1: panic\n");
+        dunit::process::exit(3);
+    }
     let _ = io::stdout().write(b"[INIT] PANIC in init (PID 1)\n");
     loop {
         core::hint::spin_loop();
@@ -553,6 +560,9 @@ fn step(svc: &mut Service) {
 #[no_mangle]
 pub extern "C" fn _start(argc: usize, argv: libdunit::RawArgv, envp: libdunit::RawEnvp) -> ! {
     libdunit::init_runtime(argc, argv, envp);
+    if libdunit::arg(1) == Some(installed_policy::ARG) {
+        installed::run();
+    }
     log("start: PID 1 userspace service manager");
     provision();
 

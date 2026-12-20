@@ -152,6 +152,7 @@ pub struct DunitFs {
     read_only: bool,
     /// The v3 slot image and publication bytes are immutable while this exists.
     publication: Option<FrozenPublication>,
+    installed_anchors_pinned: bool,
     /// An error requires an explicit fsync before another mutator may proceed.
     publication_failed: bool,
     readahead: io::ReadAheadCache,
@@ -174,27 +175,101 @@ pub fn mount_global(
     Ok(())
 }
 
-/// Opt-in archive-to-disk handoff. GPT selects topology and DunitFS CRCs
-/// check storage consistency; neither grants execution privilege or verifies
-/// program bytes. Bootstrap services still resolve directly from the archive.
+/// Keep the two opt-in System layouts distinct. The legacy mode checks its
+/// archive mirror; session-v1 uses a versioned installed layout instead.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InstalledProfile {
+    Legacy,
+    SessionV1,
+}
+
+pub(crate) struct InstalledVolumes {
+    pub(crate) system: DunitFs,
+    data: DunitFs,
+}
+
+impl InstalledVolumes {
+    /// Resolve and verify both partitions before any namespace is exposed.
+    /// GPT and DunitFS CRCs check consistency, not program trust.
+    pub(crate) fn load(
+        selected: crate::storage::boot_disk::SystemPartition,
+        profile: InstalledProfile,
+    ) -> core::result::Result<Self, &'static str> {
+        let data = selected.data.map_err(|error| error.reason())?;
+        if selected.device.readonly {
+            return Err("data-read-only-device");
+        }
+        let partition = selected.partition;
+        let mut system = match profile {
+            InstalledProfile::Legacy => DunitFs::load(selected.device, partition.first_lba, partition.blocks()),
+            InstalledProfile::SessionV1 => {
+                DunitFs::load_session_system(selected.device, partition.first_lba, partition.blocks())
+            }
+        }.map_err(|error| match error {
+            DunitFsError::OutOfMemory => "system-metadata-memory",
+            DunitFsError::CorruptMetadata | DunitFsError::InvalidAllocationBitmap
+                if profile == InstalledProfile::SessionV1 => "system-degraded",
+            _ => "system-filesystem",
+        })?;
+        if system.read_only {
+            return Err("system-degraded");
+        }
+        if profile == InstalledProfile::Legacy {
+            verify_legacy_system(&mut system)?;
+        }
+        system.read_only = true;
+        system.slot_image = Vec::new();
+
+        let mut data = DunitFs::load_installed_data(selected.device, data.first_lba, data.blocks())
+            .map_err(|error| match error {
+                DunitFsError::OutOfMemory => "data-metadata-memory",
+                DunitFsError::CorruptMetadata => "data-degraded",
+                DunitFsError::InvalidAllocationBitmap => "data-allocation",
+                DunitFsError::UnsupportedOrdering => "data-ordering",
+                _ => "data-filesystem",
+            })?;
+        if profile == InstalledProfile::SessionV1 {
+            data.pin_installed_anchors().map_err(|_| "data-layout")?;
+        }
+        Ok(Self { system, data })
+    }
+
+    pub(crate) fn publish_session(self) -> core::result::Result<(), &'static str> {
+        self.publish(VirtualFileSystem::publish_installed_session)
+    }
+
+    fn publish(
+        self,
+        publish: impl FnOnce(
+            &mut VirtualFileSystem, super::vfs::Backend, super::vfs::Backend,
+        ) -> Result<()>,
+    ) -> core::result::Result<(), &'static str> {
+        use alloc::sync::Arc;
+        use crate::sync::SpinLock;
+        let data = Arc::try_new(SpinLock::new(self.data)).map_err(|_| "data-backend-memory")?;
+        let system = Arc::try_new(SpinLock::new(self.system)).map_err(|_| "system-backend-memory")?;
+        let mut vfs = crate::fs::vfs::get_vfs().ok_or("vfs-unavailable")?;
+        if MOUNTED_FS.get().is_some() {
+            return Err("vfs-already-mounted");
+        }
+        publish(&mut vfs, system, data.clone()).map_err(|_| "vfs-layout")?;
+        // Called before APs/userspace, with the VFS lock held. With no other
+        // publisher the checked empty cell must accept the live Data backend.
+        if MOUNTED_FS.set(data).is_err() {
+            unreachable!("installed root has a concurrent publisher");
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn activate_installed(
     selected: crate::storage::boot_disk::SystemPartition,
 ) -> core::result::Result<(), &'static str> {
-    use alloc::sync::Arc;
-    use crate::sync::SpinLock;
+    InstalledVolumes::load(selected, InstalledProfile::Legacy)?
+        .publish(VirtualFileSystem::publish_installed_root)
+}
 
-    let data = selected.data.map_err(|error| error.reason())?;
-    if selected.device.readonly {
-        return Err("data-read-only-device");
-    }
-    let mut system = DunitFs::load(selected.device, selected.partition.first_lba, selected.partition.blocks())
-        .map_err(|error| match error {
-            DunitFsError::OutOfMemory => "system-metadata-memory",
-            _ => "system-filesystem",
-        })?;
-    if system.read_only {
-        return Err("system-degraded");
-    }
+fn verify_legacy_system(system: &mut DunitFs) -> core::result::Result<(), &'static str> {
     for path in ["app", "assets", "system", "dev", "tmp", "persist"] {
         if !system.stat(path).is_ok_and(|stat| stat.file_type == FileType::Directory) {
             return Err("system-layout");
@@ -216,29 +291,6 @@ pub(crate) fn activate_installed(
     }
     if !has_app {
         return Err("system-payload");
-    }
-    system.read_only = true;
-    system.slot_image = Vec::new();
-
-    let data_fs = DunitFs::load_installed_data(selected.device, data.first_lba, data.blocks())
-        .map_err(|error| match error {
-            DunitFsError::OutOfMemory => "data-metadata-memory",
-            DunitFsError::CorruptMetadata => "data-degraded",
-            DunitFsError::InvalidAllocationBitmap => "data-allocation",
-            DunitFsError::UnsupportedOrdering => "data-ordering",
-            _ => "data-filesystem",
-        })?;
-    let mut vfs = crate::fs::vfs::get_vfs().ok_or("vfs-unavailable")?;
-    if MOUNTED_FS.get().is_some() {
-        return Err("vfs-already-mounted");
-    }
-    let data_fs = Arc::try_new(SpinLock::new(data_fs)).map_err(|_| "data-backend-memory")?;
-    let system = Arc::try_new(SpinLock::new(system)).map_err(|_| "system-backend-memory")?;
-    vfs.publish_installed_root(system, data_fs.clone()).map_err(|_| "vfs-layout")?;
-    // Called before APs/userspace, with the VFS lock held. With no other
-    // publisher the checked empty cell must accept the live Data backend.
-    if MOUNTED_FS.set(data_fs).is_err() {
-        unreachable!("installed root has a concurrent publisher");
     }
     Ok(())
 }
@@ -300,6 +352,27 @@ pub fn auto_mount(vfs: &mut VirtualFileSystem) -> bool {
     false
 }
 impl DunitFs {
+    /// Protect the two real directories published as mount aliases, even
+    /// when a caller obtains the same node through /persist or a file handle.
+    /// This is adopted only by the explicit session profile; no write on load.
+    pub(super) fn pin_installed_anchors(&mut self) -> core::result::Result<(), DunitFsError> {
+        for path in ["users", "var"] {
+            if !self.stat(path).is_ok_and(|stat| stat.file_type == FileType::Directory) {
+                return Err(DunitFsError::CorruptMetadata);
+            }
+        }
+        self.installed_anchors_pinned = true;
+        Ok(())
+    }
+
+    fn check_installed_anchor_change(&self, path: &str) -> Result<()> {
+        if self.installed_anchors_pinned && matches!(path, "users" | "var") {
+            Err(VfsError::PermissionDenied)
+        } else {
+            Ok(())
+        }
+    }
+
     fn capability_path(&self, handle: FileHandle) -> Result<&str> {
         let index = self.handle_index(handle).ok_or(VfsError::InvalidDescriptor)?;
         let node = self.handles[index].1.node;
@@ -503,6 +576,8 @@ impl DunitFs {
         self.check_writable_access()?;
         let old_clean = Self::clean(old);
         let new_clean = Self::clean(new);
+        self.check_installed_anchor_change(old_clean)?;
+        self.check_installed_anchor_change(new_clean)?;
         let index = self.node_index(old_clean).ok_or(VfsError::NotFound)?;
         if !self.valid_node_path(new_clean) || descendant(old_clean, new_clean).is_some() {
             return Err(VfsError::InvalidPath);
@@ -847,6 +922,7 @@ impl FileSystem for DunitFs {
         self.check_writable_access()?;
         let clean=Self::clean(path);
         if clean.is_empty(){return Err(VfsError::PermissionDenied);}
+        self.check_installed_anchor_change(clean)?;
         let index=self.node_index(clean).ok_or(VfsError::NotFound)?;
         if self.nodes[index].as_ref().unwrap().file_type!=FileType::Directory {return Err(VfsError::NotADirectory);}
         if self.nodes.iter().flatten().any(|n| descendant(clean, &n.path).is_some()) {
