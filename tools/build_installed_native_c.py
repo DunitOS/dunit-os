@@ -19,7 +19,7 @@ from ensure_musl_sysroot import install_headers
 ROOT = Path(__file__).resolve().parents[1]
 MUSL_PATH = Path("toolchains/dunit-musl")
 MUSL_URL = "https://github.com/DunitOS/dunit-musl.git"
-MUSL_COMMIT = "78efb09d71557b7b932fda61d0faa20c9fca93a2"
+MUSL_COMMIT = "da0463d673b32860c2b7020f343c6e26d4d250a7"
 INTERPRETER = "ld-musl-x86_64.so.1"
 SYSTEM_LIB = "/system/lib"
 DEP = "libdunit_test_dep.so"

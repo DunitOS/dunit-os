@@ -141,6 +141,9 @@ jobs:
       - name: Native C SDK header, files and processes
         run: python3 tools/qemu_test.py --build --markers-file tools/c_sdk_core_markers.json --post-boot-delay 3 --settle 3 --cmd-timeout 90 --timeout 300 --boot-timeout 180
 
+      - name: Build and verify the static musl exec fixture with the release pin
+        run: python3 tools/test_musl_execve.py --prepare-only
+
       - name: OP3 terminal ownership and transport contracts
         run: |
           python3 tools/test_qmp_transport.py

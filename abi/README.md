@@ -75,8 +75,8 @@ The block is at most 4,128 bytes, with no trailing padding or extra strings.
 
 Supports only native x86-64 static ELF ET_EXEC with an NX stack, regular-file
 input up to 8 MiB and up to 16 MiB of LOAD pages. PIE, PT_INTERP, PT_DYNAMIC,
-scripts, libc exec wrappers, owner-bound or device descriptors, shared VM
-ownership, and fork/COW are not supported. No capability or identity change
+scripts, owner-bound or device descriptors, shared VM ownership, and fork/COW
+are not supported. No capability or identity change
 comes from executable bytes. Only an unprivileged current main thread with
 no sibling records (including unjoined exits), capabilities, attachment
 opt-in, or PTY master may replace its image. PTY slave descriptors and ordinary
@@ -100,8 +100,19 @@ user-copy/image and transaction allocation failures return ENOMEM; this does not
 change existing backends' general heap allocation policy. Ordinary path and
 filesystem errors propagate.
 
-Qualification: `python3 tools/test_execve_v1.py --accel tcg` builds an SDK
-fixture only for a disposable test boot. It is not a stock-profile app.
+The pinned Dunit musl exposes static `execve(path, argv, envp)` through this
+native call and `execv(path, argv)` with the current `environ`. Neither looks
+up PATH. The adapter returns `-1` with POSIX `errno` on failure (empty path is
+`ENOENT`); a null `envp` means an empty environment. The raw three-argument
+`SYS_execve`, `execveat`, `fork`/`vfork`, and dynamic exec are not supported by
+this bridge. This is not qualification of the rest of the exec family.
+
+Qualification: `python3 tools/test_execve_v1.py --accel tcg` exercises the
+native ABI; `python3 tools/test_musl_execve.py --accel tcg` exercises the
+pinned C wrappers. The C parent observes child exit with a bounded native wait
+set and then reaps through `waitpid(WNOHANG)`. Add `--uefi` for the other
+firmware or `--prepare-only` for host ELF checks. Neither fixture is a stock
+profile app.
 
 ## Memory and records
 
