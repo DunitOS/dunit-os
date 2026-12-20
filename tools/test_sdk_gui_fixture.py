@@ -224,6 +224,14 @@ def main(fixture=None):
             command[command.index('--cmd-timeout')+1]='1500'
         status = subprocess.run(command, cwd=ROOT).returncode
         run_dir = args.run_dir or ROOT / "build"
+        if not status and fixture == 'matrix':
+            from dnd_matrix import verify_image_transfers
+            serial = (run_dir / 'qemu-serial.full.log').read_text(errors='replace')
+            try:
+                verify_image_transfers(serial, json.loads(markers.read_text()))
+            except ValueError as error:
+                print(error, file=sys.stderr)
+                status = 1
         if not status and fixture == 'console' and args.markers_file is None:
             serial = (run_dir / 'qemu-serial.full.log').read_text(errors='replace')
             listing = serial.partition('[STDOUT] dsh /app $ ls\n')[2]

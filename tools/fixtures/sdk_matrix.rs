@@ -12,6 +12,11 @@ fn native(error: transfer::Error) -> dunit::Error {
     dunit::Error(error.0)
 }
 const SENTINEL: &str = "m77-empty";
+#[derive(Clone, Copy)]
+enum Readback {
+    Target,
+    FilesRenameReady,
+}
 #[dunit::main]
 fn main() -> dunit::Result<()> {
     let cases: Vec<String> = dunit::fs::read_to_string("/sdk-matrix.tsv")?
@@ -25,6 +30,7 @@ fn main() -> dunit::Result<()> {
     let mut choosing: Option<String> = None;
     let mut publication = None;
     let mut reading = None;
+    let mut rename_ready = None;
     let mut watching = false;
     let mut fs_ready = false;
     let mut move_check = false;
@@ -74,19 +80,28 @@ fn main() -> dunit::Result<()> {
                             )
                             .map_err(native)?,
                     );
-                } else if input.value == b'v' as u32 {
+                } else if input.value == b'r' as u32 || input.value == b'v' as u32 {
                     let fields: Vec<_> = cases[index].split('\t').collect();
+                    let readiness = input.value == b'r' as u32;
+                    if readiness {
+                        assert_eq!(fields[1], "gui_files");
+                        assert_eq!(fields[2], "clipboard");
+                    }
                     if fields[2] == "clipboard" {
-                        reading = Some(
-                            window
-                                .transfers()?
-                                .read_clipboard(Offer {
-                                    formats: alloc::vec![Format::Text],
-                                    actions: 1,
-                                    preferred: Action::Copy,
-                                })
-                                .map_err(native)?,
-                        );
+                        let request = window
+                            .transfers()?
+                            .read_clipboard(Offer {
+                                formats: alloc::vec![Format::Text],
+                                actions: 1,
+                                preferred: Action::Copy,
+                            })
+                            .map_err(native)?;
+                        let probe = if readiness {
+                            Readback::FilesRenameReady
+                        } else {
+                            Readback::Target
+                        };
+                        assert!(reading.replace((request, probe)).is_none());
                     } else {
                         assert!(fs_ready, "filesystem result not observed");
                         let path = if fields[2] == "file" {
@@ -134,25 +149,57 @@ fn main() -> dunit::Result<()> {
                     dunit::io::stdout().write_all(
                         alloc::format!("[MATRIX] case {} ready\n", index + 1).as_bytes(),
                     )?;
-                } else if m.kind == Kind::Data && reading == Some(m.request) {
+                } else if m.kind == Kind::Data
+                    && reading.is_some_and(|(request, _)| request == m.request)
+                {
                     let fields: Vec<_> = cases[index].split('\t').collect();
                     let payload = event.payload.unwrap();
-                    assert_eq!(
-                        payload.text_value(),
-                        Some(fields[3]),
-                        "native target field readback"
-                    );
+                    let (_, probe) = reading.take().unwrap();
+                    let marker = match probe {
+                        Readback::Target => {
+                            if fields[1] == "gui_files" {
+                                assert_eq!(
+                                    rename_ready.take(),
+                                    Some(index),
+                                    "Files rename was not proved ready"
+                                );
+                            }
+                            assert_eq!(
+                                payload.text_value(),
+                                Some(fields[3]),
+                                "native target field readback"
+                            );
+                            assert!(!checked.contains(&index));
+                            checked.push(index);
+                            alloc::format!("[DND] {}->{} ok\n", fields[0], fields[1])
+                        }
+                        Readback::FilesRenameReady => {
+                            let expected = if fields[3] == SENTINEL {
+                                SENTINEL
+                            } else {
+                                ".anchor"
+                            };
+                            assert_eq!(
+                                payload.text_value(),
+                                Some(expected),
+                                "native Files rename field before drag"
+                            );
+                            assert!(rename_ready.replace(index).is_none());
+                            alloc::format!(
+                                "[MATRIX] Files rename field ready for case {}\n",
+                                index + 1
+                            )
+                        }
+                    };
                     window
                         .transfers()?
                         .complete(m.transfer, Status::Ok)
                         .map_err(native)?;
-                    reading = None;
-                    dunit::io::stdout().write_all(
-                        alloc::format!("[DND] {}->{} ok\n", fields[0], fields[1]).as_bytes(),
-                    )?;
-                    assert!(!checked.contains(&index));
-                    checked.push(index);
-                } else if m.kind == Kind::Result && reading == Some(m.request) && m.arg0 != 0 {
+                    dunit::io::stdout().write_all(marker.as_bytes())?;
+                } else if m.kind == Kind::Result
+                    && reading.is_some_and(|(request, _)| request == m.request)
+                    && m.arg0 != 0
+                {
                     panic!("clipboard read failed {}", m.arg0);
                 }
             }

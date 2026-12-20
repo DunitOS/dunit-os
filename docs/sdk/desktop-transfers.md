@@ -425,7 +425,15 @@ after registration. The policy does not dispatch by application name.
 `tools/dnd_matrix.json` declares all production GUI pairs; `test_dnd_matrix.py`
 rejects desktop entries absent from it. `tools/test_sdk_gui_fixture.py matrix`
 runs real binaries under distinct identities and observes actual clipboard/file/
-shell receiver content. The `transfer` fixture covers lazy delivery, Escape, bad
+shell receiver content. Browser URL, Editor document and Reader filter use the
+standard SDK text controls. Image Viewer opens a capability-backed PNG rather
+than copying it; the fixture requires the real viewer's exact decoded dimensions
+inside the matching Files-to-Image case and rejects unexpected image loads.
+For a Files text target it proves the real Rename field before the drag, then
+requires a fresh exact readback after the attempt, including the unchanged
+sentinel for an unsupported source. These filename cases use a separate Files
+identity and directory so an earlier Files-to-Files copy cannot change the
+selection used by Rename. The `transfer` fixture covers lazy delivery, Escape, bad
 targets, RGBA/custom MIME, Link, workspace changes, file identity and dock. The
 `clipboard` fixture covers controlled text paste/cut/drop/undo, UTF-8, read-only,
 password and source-exit lifetime. `tools/m6_handle_markers.json` verifies rights,

@@ -28,6 +28,22 @@
     "gui_settings": {
       "source": "text",
       "target": "field"
+    },
+    "gui_browser": {
+      "source": "text",
+      "target": "field"
+    },
+    "gui_editor": {
+      "source": "text",
+      "target": "field"
+    },
+    "gui_reader": {
+      "source": "text",
+      "target": "field"
+    },
+    "gui_image": {
+      "source": "none",
+      "target": "image_files"
     }
   },
   "cells": [
@@ -275,6 +291,366 @@
       "source": "gui_settings",
       "target": "gui_settings",
       "expected": "text"
+    },
+    {
+      "source": "gui_client",
+      "target": "gui_browser",
+      "expected": "unsupported_source"
+    },
+    {
+      "source": "gui_client",
+      "target": "gui_editor",
+      "expected": "unsupported_source"
+    },
+    {
+      "source": "gui_client",
+      "target": "gui_reader",
+      "expected": "unsupported_source"
+    },
+    {
+      "source": "gui_client",
+      "target": "gui_image",
+      "expected": "unsupported_source"
+    },
+    {
+      "source": "gui_demo",
+      "target": "gui_browser",
+      "expected": "unsupported_source"
+    },
+    {
+      "source": "gui_demo",
+      "target": "gui_editor",
+      "expected": "unsupported_source"
+    },
+    {
+      "source": "gui_demo",
+      "target": "gui_reader",
+      "expected": "unsupported_source"
+    },
+    {
+      "source": "gui_demo",
+      "target": "gui_image",
+      "expected": "unsupported_source"
+    },
+    {
+      "source": "gui_calc",
+      "target": "gui_browser",
+      "expected": "text"
+    },
+    {
+      "source": "gui_calc",
+      "target": "gui_editor",
+      "expected": "text"
+    },
+    {
+      "source": "gui_calc",
+      "target": "gui_reader",
+      "expected": "text"
+    },
+    {
+      "source": "gui_calc",
+      "target": "gui_image",
+      "expected": "unsupported_target"
+    },
+    {
+      "source": "gui_stat",
+      "target": "gui_browser",
+      "expected": "unsupported_source"
+    },
+    {
+      "source": "gui_stat",
+      "target": "gui_editor",
+      "expected": "unsupported_source"
+    },
+    {
+      "source": "gui_stat",
+      "target": "gui_reader",
+      "expected": "unsupported_source"
+    },
+    {
+      "source": "gui_stat",
+      "target": "gui_image",
+      "expected": "unsupported_source"
+    },
+    {
+      "source": "gui_files",
+      "target": "gui_browser",
+      "expected": "text"
+    },
+    {
+      "source": "gui_files",
+      "target": "gui_editor",
+      "expected": "text"
+    },
+    {
+      "source": "gui_files",
+      "target": "gui_reader",
+      "expected": "text"
+    },
+    {
+      "source": "gui_files",
+      "target": "gui_image",
+      "expected": "image_open"
+    },
+    {
+      "source": "gui_terminal",
+      "target": "gui_browser",
+      "expected": "text"
+    },
+    {
+      "source": "gui_terminal",
+      "target": "gui_editor",
+      "expected": "text"
+    },
+    {
+      "source": "gui_terminal",
+      "target": "gui_reader",
+      "expected": "text"
+    },
+    {
+      "source": "gui_terminal",
+      "target": "gui_image",
+      "expected": "unsupported_target"
+    },
+    {
+      "source": "gui_settings",
+      "target": "gui_browser",
+      "expected": "text"
+    },
+    {
+      "source": "gui_settings",
+      "target": "gui_editor",
+      "expected": "text"
+    },
+    {
+      "source": "gui_settings",
+      "target": "gui_reader",
+      "expected": "text"
+    },
+    {
+      "source": "gui_settings",
+      "target": "gui_image",
+      "expected": "unsupported_target"
+    },
+    {
+      "source": "gui_browser",
+      "target": "gui_client",
+      "expected": "unsupported_target"
+    },
+    {
+      "source": "gui_browser",
+      "target": "gui_demo",
+      "expected": "unsupported_target"
+    },
+    {
+      "source": "gui_browser",
+      "target": "gui_calc",
+      "expected": "unsupported_target"
+    },
+    {
+      "source": "gui_browser",
+      "target": "gui_stat",
+      "expected": "unsupported_target"
+    },
+    {
+      "source": "gui_browser",
+      "target": "gui_files",
+      "expected": "text"
+    },
+    {
+      "source": "gui_browser",
+      "target": "gui_terminal",
+      "expected": "text"
+    },
+    {
+      "source": "gui_browser",
+      "target": "gui_settings",
+      "expected": "text"
+    },
+    {
+      "source": "gui_browser",
+      "target": "gui_browser",
+      "expected": "text"
+    },
+    {
+      "source": "gui_browser",
+      "target": "gui_editor",
+      "expected": "text"
+    },
+    {
+      "source": "gui_browser",
+      "target": "gui_reader",
+      "expected": "text"
+    },
+    {
+      "source": "gui_browser",
+      "target": "gui_image",
+      "expected": "unsupported_target"
+    },
+    {
+      "source": "gui_editor",
+      "target": "gui_client",
+      "expected": "unsupported_target"
+    },
+    {
+      "source": "gui_editor",
+      "target": "gui_demo",
+      "expected": "unsupported_target"
+    },
+    {
+      "source": "gui_editor",
+      "target": "gui_calc",
+      "expected": "unsupported_target"
+    },
+    {
+      "source": "gui_editor",
+      "target": "gui_stat",
+      "expected": "unsupported_target"
+    },
+    {
+      "source": "gui_editor",
+      "target": "gui_files",
+      "expected": "text"
+    },
+    {
+      "source": "gui_editor",
+      "target": "gui_terminal",
+      "expected": "text"
+    },
+    {
+      "source": "gui_editor",
+      "target": "gui_settings",
+      "expected": "text"
+    },
+    {
+      "source": "gui_editor",
+      "target": "gui_browser",
+      "expected": "text"
+    },
+    {
+      "source": "gui_editor",
+      "target": "gui_editor",
+      "expected": "text"
+    },
+    {
+      "source": "gui_editor",
+      "target": "gui_reader",
+      "expected": "text"
+    },
+    {
+      "source": "gui_editor",
+      "target": "gui_image",
+      "expected": "unsupported_target"
+    },
+    {
+      "source": "gui_reader",
+      "target": "gui_client",
+      "expected": "unsupported_target"
+    },
+    {
+      "source": "gui_reader",
+      "target": "gui_demo",
+      "expected": "unsupported_target"
+    },
+    {
+      "source": "gui_reader",
+      "target": "gui_calc",
+      "expected": "unsupported_target"
+    },
+    {
+      "source": "gui_reader",
+      "target": "gui_stat",
+      "expected": "unsupported_target"
+    },
+    {
+      "source": "gui_reader",
+      "target": "gui_files",
+      "expected": "text"
+    },
+    {
+      "source": "gui_reader",
+      "target": "gui_terminal",
+      "expected": "text"
+    },
+    {
+      "source": "gui_reader",
+      "target": "gui_settings",
+      "expected": "text"
+    },
+    {
+      "source": "gui_reader",
+      "target": "gui_browser",
+      "expected": "text"
+    },
+    {
+      "source": "gui_reader",
+      "target": "gui_editor",
+      "expected": "text"
+    },
+    {
+      "source": "gui_reader",
+      "target": "gui_reader",
+      "expected": "text"
+    },
+    {
+      "source": "gui_reader",
+      "target": "gui_image",
+      "expected": "unsupported_target"
+    },
+    {
+      "source": "gui_image",
+      "target": "gui_client",
+      "expected": "unsupported_source"
+    },
+    {
+      "source": "gui_image",
+      "target": "gui_demo",
+      "expected": "unsupported_source"
+    },
+    {
+      "source": "gui_image",
+      "target": "gui_calc",
+      "expected": "unsupported_source"
+    },
+    {
+      "source": "gui_image",
+      "target": "gui_stat",
+      "expected": "unsupported_source"
+    },
+    {
+      "source": "gui_image",
+      "target": "gui_files",
+      "expected": "unsupported_source"
+    },
+    {
+      "source": "gui_image",
+      "target": "gui_terminal",
+      "expected": "unsupported_source"
+    },
+    {
+      "source": "gui_image",
+      "target": "gui_settings",
+      "expected": "unsupported_source"
+    },
+    {
+      "source": "gui_image",
+      "target": "gui_browser",
+      "expected": "unsupported_source"
+    },
+    {
+      "source": "gui_image",
+      "target": "gui_editor",
+      "expected": "unsupported_source"
+    },
+    {
+      "source": "gui_image",
+      "target": "gui_reader",
+      "expected": "unsupported_source"
+    },
+    {
+      "source": "gui_image",
+      "target": "gui_image",
+      "expected": "unsupported_source"
     }
   ]
 }
