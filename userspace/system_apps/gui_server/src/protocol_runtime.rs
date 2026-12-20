@@ -623,9 +623,12 @@ pub(super) fn refresh_client(server:&Server,c:&mut ClientState) {
             for r in rects {
                 c.dirty=Some(match c.dirty {
                     None=>*r,
-                    Some(a)=>{let x=a.x.min(r.x);let y=a.y.min(r.y);
-                        gui_protocol_v1::Rect{x,y,w:((a.x as i64+a.w as i64).max(r.x as i64+r.w as i64)-x as i64)as u32,
-                            h:((a.y as i64+a.h as i64).max(r.y as i64+r.h as i64)-y as i64)as u32}}
+                    Some(a)=> {
+                        let (x,y,w,h)=crate::gpu_scanout_damage::union(
+                            (a.x,a.y,a.w,a.h), (r.x,r.y,r.w,r.h),
+                        );
+                        gui_protocol_v1::Rect{x,y,w,h}
+                    }
                 });
             }
         }

@@ -30,6 +30,7 @@ mod damage_runtime;
 use protocol_runtime::*;
 mod cursor;
 mod gpu_scanout;
+mod gpu_scanout_damage;
 mod drawing;
 use drawing::*;
 mod composite;

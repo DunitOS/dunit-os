@@ -1,0 +1,53 @@
+[meta]
+schema_version = 2
+
+[startup]
+entries = ["sdk_scanout_scene_fixture"]
+self_test = false
+
+[layout]
+title_h = 0
+border = 0
+traffic_lights = false
+
+[effects]
+corner_radius = 0
+shadow = 0
+blur = false
+gradient = false
+anim = false
+
+# Keep non-client pixels deterministic across the exact frame comparison.
+[widgets]
+enabled = false
+
+[panels.hidden]
+enabled = false
+reserve = false
+
+[rules.scene]
+app = "sdk_scanout_scene_fixture"
+x = 0
+y = 0
+floating = true
+width = 800
+height = 600
+
+[bindings.test-maximize]
+scancode = 63
+modifiers = "none"
+action = "maximize"
+
+[bindings.test-overlay]
+scancode = 64
+modifiers = "none"
+action = "launcher"
+
+[bindings.test-close]
+scancode = 65
+modifiers = "none"
+action = "close"
+
+[application.sdk_scanout_scene_fixture]
+name = "DWM Scanout Scene"
+label = "SCAN"

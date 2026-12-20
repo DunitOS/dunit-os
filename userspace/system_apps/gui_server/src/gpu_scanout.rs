@@ -3,6 +3,8 @@
 use alloc::vec::Vec;
 use gui_protocol_v1::wire::FORMAT_XRGB8888;
 
+use crate::gpu_scanout_damage as damage;
+
 struct SharedBack {
     handle: u32,
     ptr: *mut u32,
@@ -205,17 +207,11 @@ impl Scanout {
             return true;
         }
 
-        let mut rects = [[0u32; 4]; 8];
-        let mut rcount = 0usize;
-        if self.direct_active && self.direct_last.map(|(p, _, _)| p) == Some(w.pid) {
-            for r in frame.damage.rects() {
-                if rcount < rects.len() && r.x >= 0 && r.y >= 0 && r.w > 0 && r.h > 0 {
-                    rects[rcount] = [r.x as u32, r.y as u32, r.w, r.h];
-                    rcount += 1;
-                }
-            }
-        }
-        let slice = if rcount > 0 { &rects[..rcount] } else { &[] };
+        let dirty = client.dirty.map(|r| (r.x, r.y, r.w, r.h));
+        let rects = damage::transfer_rect(
+            self.direct_active, self.direct_last, key, dirty, bw as u32, bh as u32,
+        );
+        let slice = rects.as_ref().map_or(&[][..], core::slice::from_ref);
         let start = performance.stamp();
         let result = libdunit::display_present_shared(handle, bw as u32, bh as u32, slice, None);
         if performance.collecting() {

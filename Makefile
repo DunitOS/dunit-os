@@ -187,6 +187,40 @@ list-cargo:
 list-userspace-apps:
 	@printf '%s\n' $(USERSPACE_APPS)
 
+# The production and focused host builds use exactly the same four links.
+# Keep consumer objects before -ldunit_test_dep for linkers using --as-needed.
+define build_musl_ldso_fixtures
+echo "  [MUSL-DSO] libdunit_test_dep.so"; \
+CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -shared -O2 -Wall -Wextra -Werror \
+	-Wl,-soname,libdunit_test_dep.so -Wl,-z,relro,-z,now \
+	-o $(USERSPACE_BUILD_DIR)/libdunit_test_dep.so \
+	$(USERSPACE_DIR)/ctests/dso_dep.c; \
+echo "  [MUSL-DSO] libdunit_test_plugin.so"; \
+CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -shared -O2 -Wall -Wextra -Werror \
+	-Wl,-soname,libdunit_test_plugin.so -Wl,-z,relro,-z,now \
+	-L$(USERSPACE_BUILD_DIR) \
+	-o $(USERSPACE_BUILD_DIR)/libdunit_test_plugin.so \
+	$(USERSPACE_DIR)/ctests/dso_plugin.c -ldunit_test_dep; \
+echo "  [MUSL-DSO] musl_ldso"; \
+CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -dynamic -O2 -Wall -Wextra -Werror \
+	-Wl,-z,relro,-z,now -Wl,--hash-style=gnu -Wl,-rpath,/system/lib \
+	-L$(USERSPACE_BUILD_DIR) \
+	-o $(USERSPACE_BUILD_DIR)/musl_ldso \
+	$(USERSPACE_DIR)/ctests/musl_ldso.c -ldunit_test_dep; \
+echo "  [MUSL-DSO] musl_ldso_nopie"; \
+CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -dynamic -no-pie -O2 -Wall -Wextra -Werror \
+	-Wl,-z,relro -L$(USERSPACE_BUILD_DIR) \
+	-o $(USERSPACE_BUILD_DIR)/musl_ldso_nopie \
+	$(USERSPACE_DIR)/ctests/musl_ldso_nopie.c -ldunit_test_dep; \
+python3 tools/check_musl_ldso_fixtures.py $(USERSPACE_BUILD_DIR);
+endef
+
+.PHONY: musl-ldso-fixtures
+musl-ldso-fixtures:
+	@test -x $(abspath $(MUSL_SYSROOT))/bin/dunit-cc || { echo "Prepare the Dunit musl sysroot with tools/ensure_musl_sysroot.py" >&2; exit 1; }
+	mkdir -p $(USERSPACE_BUILD_DIR)
+	@set -e; $(build_musl_ldso_fixtures)
+
 userspace:
 	mkdir -p $(USERSPACE_BUILD_DIR)
 	rm -f $(USERSPACE_BUILD_DIR)/*
@@ -229,28 +263,7 @@ ifneq ($(WITH_TOOLCHAIN),false)
 				-o $(USERSPACE_BUILD_DIR)/$$prog $(USERSPACE_DIR)/ctests/$$prog.c \
 				-ldunit_posix_sockets; \
 		done; \
-		echo "  [MUSL-DSO] libdunit_test_dep.so"; \
-		CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -shared -O2 -Wall -Wextra -Werror \
-			-Wl,-soname,libdunit_test_dep.so -Wl,-z,relro,-z,now \
-			-o $(USERSPACE_BUILD_DIR)/libdunit_test_dep.so \
-			$(USERSPACE_DIR)/ctests/dso_dep.c; \
-		echo "  [MUSL-DSO] libdunit_test_plugin.so"; \
-		CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -shared -O2 -Wall -Wextra -Werror \
-			-Wl,-soname,libdunit_test_plugin.so -Wl,-z,relro,-z,now \
-			-L$(USERSPACE_BUILD_DIR) -ldunit_test_dep \
-			-o $(USERSPACE_BUILD_DIR)/libdunit_test_plugin.so \
-			$(USERSPACE_DIR)/ctests/dso_plugin.c; \
-		echo "  [MUSL-DSO] musl_ldso"; \
-		CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -dynamic -O2 -Wall -Wextra -Werror \
-			-Wl,-z,relro,-z,now -Wl,--hash-style=gnu -Wl,-rpath,/system/lib \
-			-L$(USERSPACE_BUILD_DIR) -ldunit_test_dep \
-			-o $(USERSPACE_BUILD_DIR)/musl_ldso \
-			$(USERSPACE_DIR)/ctests/musl_ldso.c; \
-		echo "  [MUSL-DSO] musl_ldso_nopie"; \
-		CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -dynamic -no-pie -O2 -Wall -Wextra -Werror \
-			-Wl,-z,relro -L$(USERSPACE_BUILD_DIR) -ldunit_test_dep \
-			-o $(USERSPACE_BUILD_DIR)/musl_ldso_nopie \
-			$(USERSPACE_DIR)/ctests/musl_ldso_nopie.c; \
+		$(build_musl_ldso_fixtures) \
 		echo "  [MUSL-DSO] libdunit_disk_pressure.so"; \
 		CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -shared -O2 -Wall -Wextra -Werror \
 			-Wl,-soname,libdunit_disk_pressure.so -Wl,-z,relro,-z,now \

@@ -4,6 +4,22 @@ The SDK supports source-checkout and [standalone distribution](standalone.md)
 layouts. Native execution uses a complete OS checkout and its existing image
 builder, initrd packer and `tools/qemu_test.py`.
 
+## Host check for the native musl loader fixtures
+
+With `toolchains/dunit-musl` checked out at the repository's pinned revision:
+
+```sh
+CC=gcc python3 tools/ensure_musl_sysroot.py
+make musl-ldso-fixtures CC=gcc USERSPACE_BUILD_DIR=build/musl-ldso-check
+```
+
+This runs the same native fixture link recipes as `make userspace`, without
+Rust, TinyCC or a VM. The host check reads the generated ELF files and verifies
+that the plugin and both applications actually need `libdunit_test_dep.so`,
+and that their ELF types, interpreter and search paths match the Live fixtures.
+GCC's default `--as-needed` is supported without disabling it. The separate
+QEMU loader tests are still needed to verify runtime behavior.
+
 ## Application manifests
 
 Approved by the project owner on 26 October 2026 (M7.2 and roadmap §31).
