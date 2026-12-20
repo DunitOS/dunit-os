@@ -603,6 +603,10 @@ after measuring the copied path. The copied interface also serves the added
 Intel profiles, RTL8139, RTL8168H XID `541` and transitional VirtIO-net.
 [Controller matrix](docs/network/native-packet-queue.md#ethernet-controllers)
 
+The [stock DWM Live gate](docs/network/terminal-diagnostics.md#stock-image-qualification)
+covers virtual Ethernet DHCPv4 and Terminal diagnostics only. It does not
+close M8 or N6, or grant ordinary sessions network status access.
+
 ### N0 — E1000 packet I/O
 
 - [x] Implement the private reference diagnostic: bounded DMA descriptors/buffers,

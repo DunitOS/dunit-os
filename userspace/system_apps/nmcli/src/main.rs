@@ -4,26 +4,31 @@
 
 extern crate alloc;
 
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 use dunit::{
     args::args,
     env, errno,
     io::{self, Write},
-    net::{query_status, NetGrant},
+    net::{query_routes, query_status, NetGrant},
     process,
     time::{sleep, Duration, Instant},
     Error, Result,
 };
-use nmcli::{general_state, parse_command, parse_status, Command, Interface};
+use nmcli::{
+    diagnostics::{query_error, render, should_query_routes, QueryStage, Routes},
+    general_state, parse_command, parse_status, Command, Interface,
+};
 
 const HELP: &str = "\
 Usage: nmcli [general status | device status | device show [nicN]]\n\
+       nmcli diagnose (read-only; requires network status permission)\n\
        nmcli device wifi [list | rescan]\n\
        nmcli --ask device wifi connect SSID\n\
        nmcli --help | --version\n";
 const GRANT_TIMEOUT: Duration = Duration::from_secs(15);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 const STATUS_RETRY_DELAY: Duration = Duration::from_millis(50);
+const ROUTES_TIMEOUT: Duration = Duration::from_secs(3);
 
 fn acquire_grant() -> Result<NetGrant> {
     if let Some(grant) = env::var("DUNIT_NET_GRANT")?
@@ -84,15 +89,14 @@ fn show(interface: &Interface<'_>) -> Result<()> {
     Ok(())
 }
 
-fn status_command(command: Command<'_>) -> Result<()> {
-    let grant = acquire_grant()?;
+fn query_status_ready(grant: &NetGrant) -> Result<String> {
     let started = Instant::now()?;
-    let payload = loop {
+    loop {
         let remaining = STATUS_TIMEOUT.saturating_sub(started.elapsed()?);
         if remaining.is_zero() {
             return Err(Error(errno::EAGAIN));
         }
-        match query_status(&grant, remaining) {
+        match query_status(grant, remaining) {
             Err(Error(errno::EPIPE)) => {
                 // The supervisor can deliver the grant before netd registers.
                 let delay = STATUS_TIMEOUT
@@ -102,9 +106,14 @@ fn status_command(command: Command<'_>) -> Result<()> {
                     sleep(delay)?;
                 }
             }
-            result => break result?,
+            result => return result,
         }
-    };
+    }
+}
+
+fn status_command(command: Command<'_>) -> Result<()> {
+    let grant = acquire_grant()?;
+    let payload = query_status_ready(&grant)?;
     let interfaces = parse_status(&payload).map_err(|_| Error(errno::EIO))?;
     match command {
         Command::GeneralStatus => {
@@ -135,6 +144,34 @@ fn status_command(command: Command<'_>) -> Result<()> {
     }
 }
 
+fn diagnose_error(stage: QueryStage, Error(code): Error) -> ! {
+    let (status, message) = query_error(stage, code);
+    leave(status, message)
+}
+
+fn diagnose_command() -> Result<()> {
+    let grant = acquire_grant().unwrap_or_else(|error| diagnose_error(QueryStage::Grant, error));
+    let payload = query_status_ready(&grant)
+        .unwrap_or_else(|error| diagnose_error(QueryStage::Status, error));
+    let interfaces = parse_status(&payload).unwrap_or_else(|_| {
+        leave(
+            1,
+            "network diagnostics unavailable: invalid response from netd",
+        )
+    });
+    let routes;
+    let route_evidence = if should_query_routes(&interfaces) {
+        routes = query_routes(&grant, ROUTES_TIMEOUT);
+        match &routes {
+            Ok(reply) => Routes::Reply(reply),
+            Err(_) => Routes::Unavailable,
+        }
+    } else {
+        Routes::NotQueried
+    };
+    dunit::print!("{}", render(&interfaces, route_evidence))
+}
+
 fn leave(code: i32, message: &str) -> ! {
     let _ = writeln!(io::stderr(), "nmcli: {message}");
     process::exit(code)
@@ -152,6 +189,7 @@ fn main() -> Result<()> {
         parse_command(&args).unwrap_or_else(|_| leave(2, "invalid arguments. See nmcli --help"));
     match command {
         Command::Help => dunit::print!("{HELP}"),
+        Command::Diagnose => diagnose_command(),
         Command::Version => dunit::println!("nmcli (Dunit) {}", env!("CARGO_PKG_VERSION")),
         Command::WifiList | Command::WifiRescan | Command::WifiConnect => {
             leave(8, "Wi-Fi control service is unavailable (EOPNOTSUPP)")

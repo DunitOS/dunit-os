@@ -166,6 +166,8 @@ radio interface remain open.
 DWM and Full ship the native `/app/nmcli`. A client with the existing
 `SCOPE_STATUS` grant can run `nmcli general status`, `nmcli device status`
 and `nmcli device show [nicN]` through the live `netd` status protocol.
+For a human-readable snapshot and first-boot limitations, see
+[Terminal network diagnostics](terminal-diagnostics.md).
 `nmcli device wifi list`, `rescan` and `connect` return exit 8 until the
 radio control path is available. Upstream `nmcli` uses GLib/GIO, libnm and
 NetworkManager's D-Bus API. Porting the daemon also needs a Dunit adapter for

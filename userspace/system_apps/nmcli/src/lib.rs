@@ -4,11 +4,14 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
+pub mod diagnostics;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Command<'a> {
     Help,
     Version,
     GeneralStatus,
+    Diagnose,
     DeviceStatus,
     DeviceShow(Option<&'a str>),
     WifiList,
@@ -22,6 +25,7 @@ pub struct InvalidArguments;
 pub fn parse_command<'a>(args: &'a [&str]) -> Result<Command<'a>, InvalidArguments> {
     match args {
         [] | ["general"] | ["general", "status"] => Ok(Command::GeneralStatus),
+        ["diagnose"] => Ok(Command::Diagnose),
         ["help" | "--help" | "-h"] => Ok(Command::Help),
         ["--version" | "-v"] => Ok(Command::Version),
         ["device" | "dev"] | ["device" | "dev", "status"] => Ok(Command::DeviceStatus),
@@ -138,6 +142,11 @@ mod tests {
     #[test]
     fn parses_status_commands_and_rejects_extra_arguments() {
         assert_eq!(parse_command(&[]), Ok(Command::GeneralStatus));
+        assert_eq!(parse_command(&["diagnose"]), Ok(Command::Diagnose));
+        assert_eq!(
+            parse_command(&["diagnose", "online"]),
+            Err(InvalidArguments)
+        );
         assert_eq!(parse_command(&["dev", "status"]), Ok(Command::DeviceStatus));
         assert_eq!(
             parse_command(&["device", "show", "nic0"]),
