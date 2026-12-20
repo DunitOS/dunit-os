@@ -1,6 +1,5 @@
-//! Shared command core used by both the kernel terminal (terminal mode) and the
-//! GUI terminal. Command handlers write to a `ShellSink` so the same dispatcher
-//! drives `terminal::Console` and the GUI line buffer without duplication.
+//! Built-in controls for the kernel terminal and hardware diagnostics exposed
+//! to userspace shells via the gated terminal_diag syscall.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -15,7 +14,6 @@ mod audio;
 /// Canonical command-name registry used by terminal discovery/autocomplete.
 pub const COMMAND_NAMES: &[&str] = &[
     "help",
-    "dufetch",
     "ls",
     "pwd",
     "cd",
@@ -1264,7 +1262,6 @@ fn handle_fs_command(out: &mut dyn ShellSink, cwd: &mut String, trimmed: &str) -
 fn cmd_help(out: &mut dyn ShellSink) {
     out.write_str("Available commands:\n");
     out.write_str("  help       - Show this help\n");
-    out.write_str("  dufetch    - Show Dunit OS system summary\n");
     out.write_str("  ls         - List files\n");
     out.write_str("  pwd        - Print working directory\n");
     out.write_str("  cd         - Change directory\n");
@@ -1275,7 +1272,7 @@ fn cmd_help(out: &mut dyn ShellSink) {
     out.write_str("  rm         - Remove file\n");
     out.write_str("  tree       - Show directory tree\n");
     out.write_str("  clear      - Clear the screen\n");
-    out.write_str("  exec       - Execute a program (GUI apps open a window)\n");
+    out.write_str("  exec <path> - Run a program by absolute path or ./relative-path\n");
     out.write_str("  devs       - Show registered devices\n");
     out.write_str("  blk        - Show block devices\n");
     out.write_str("  lsblk      - Show disks and GPT partitions\n");
@@ -1368,8 +1365,8 @@ pub fn terminal_diag_is_mutating(line: &str) -> bool {
     is_storage_admin(cmd) || (cmd == "audio" && matches!(tokens.next(), Some("test" | "play")))
 }
 
-/// Dispatch a command line shared by both terminals. `cwd` is owned by the
-/// caller and mutated by `cd`.
+/// Dispatch the kernel terminal's built-ins. The caller owns `cwd`; only
+/// `exec` requests a program launch, with a path supplied by the caller.
 pub fn run_command(out: &mut dyn ShellSink, cwd: &mut String, line: &str) -> ShellOutcome {
     let trimmed = line.trim();
 
@@ -1388,13 +1385,6 @@ pub fn run_command(out: &mut dyn ShellSink, cwd: &mut String, line: &str) -> She
     if trimmed == "exec" || trimmed.starts_with("exec ") {
         let args = trimmed.strip_prefix("exec").unwrap_or("").trim();
         return ShellOutcome::Exec(String::from(args));
-    }
-
-    // `dufetch` is a standalone userspace program now (/app/dufetch) — route it
-    // through the SAME exec path a user would (`exec dufetch`), so there is ONE
-    // dufetch implementation shared by both terminals (no kernel builtin).
-    if trimmed == "dufetch" {
-        return ShellOutcome::Exec(String::from("/app/dufetch"));
     }
 
     if handle_fs_command(out, cwd, trimmed) {

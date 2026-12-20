@@ -15,6 +15,9 @@ The DWM image includes the shared musl runtime at `/system/lib/libc.so` and
 ships the static base utilities without those runtime files.
 [Music playback](architecture/audio.md)
 
+At the Minimal ISO's kernel-terminal prompt, use an explicit path, for example
+`exec /app/dufetch`. Command-name lookup belongs to the userspace shell (`dsh`).
+
 Both retain the live installer and BIOS/UEFI boot support. Minimal uses a 64 MiB
 FAT32 installer payload instead of DWM's 128 MiB payload. The in-OS installer
 already derives the ESP partition size from the payload length. This preserves

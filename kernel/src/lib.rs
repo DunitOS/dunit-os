@@ -1197,13 +1197,7 @@ pub extern "C" fn kernel_main(
                                                     }
                                                 }
                                                 shell::ShellOutcome::NotFound => {
-                                                    if cmd_str.starts_with("kill ") {
-                                                        "kill: not implemented"
-                                                    } else if cmd_str.starts_with("killall ") {
-                                                        "killall: not implemented"
-                                                    } else {
-                                                        "Command not found. Type 'help' for available commands."
-                                                    }
+                                                    "Command not found. Type 'help' for available commands."
                                                 }
                                             }
                                         };
