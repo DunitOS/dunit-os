@@ -64,14 +64,22 @@ fn main() -> dunit::Result<()> {
         assert_eq!(file.read(&mut [0])?, 0);
     }
     assert_eq!(copy, bulk);
-    assert_eq!(libdunit::read_binary_checked("sdk-api-bulk.bin", bulk.len()).map_err(Error)?, bulk);
-    assert_eq!(libdunit::read_binary_checked("sdk-api-bulk.bin", bulk.len() - 1), Err(libdunit::EFBIG));
-    assert_eq!(libdunit::read_binary("sdk-api-bulk.bin", bulk.len() - 1), None);
-    assert_eq!(libdunit::read_binary_checked("sdk-api-missing.bin", 10), Err(libdunit::ENOENT));
+    assert_eq!(fs::read_bounded("sdk-api-bulk.bin", bulk.len())?, bulk);
+    assert_eq!(
+        fs::read_bounded("sdk-api-bulk.bin", bulk.len() - 1),
+        Err(Error(errno::EFBIG))
+    );
+    assert_eq!(
+        fs::read_bounded("sdk-api-missing.bin", 10),
+        Err(Error(errno::ENOENT))
+    );
     fs::write("sdk-api-empty.bin", &[])?;
-    assert_eq!(libdunit::read_binary_checked("sdk-api-empty.bin", 0).map_err(Error)?, []);
+    assert_eq!(fs::read_bounded("sdk-api-empty.bin", 0)?, []);
     fs::write("sdk-api-empty.bin", &[1])?;
-    assert_eq!(libdunit::read_binary_checked("sdk-api-empty.bin", 0), Err(libdunit::EFBIG));
+    assert_eq!(
+        fs::read_bounded("sdk-api-empty.bin", 0),
+        Err(Error(errno::EFBIG))
+    );
     fs::remove_file("sdk-api-empty.bin")?;
     assert_eq!(system::stats()?.fs_open_handles, handles);
     dunit::println!("[SDKAPI] bounded assets exact limit errors cleanup OK")?;

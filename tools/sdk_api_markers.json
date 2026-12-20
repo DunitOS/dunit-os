@@ -5,7 +5,8 @@
     "cmd": [
       "exec /app/sdk_api_test --probe",
       "exec /app/sdk_api_test --error",
-      "exec /app/dsh_calc_test"
+      "exec /app/dsh_calc_test",
+      "exec /app/file_api_test"
     ]
   },
   "required": [
@@ -21,7 +22,9 @@
     "[EXEC] /app/dsh_calc_test returned code=0",
     "calc: bye",
     "[SDKAPI] bulk exact read write OK",
-    "[SDKAPI] bounded assets exact limit errors cleanup OK"
+    "[SDKAPI] bounded assets exact limit errors cleanup OK",
+    "file_api_test: bounded exact limit errors cleanup OK",
+    "[EXEC] /app/file_api_test returned code=0"
   ],
   "forbidden": [
     "[PANIC]",

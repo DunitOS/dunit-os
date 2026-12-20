@@ -111,6 +111,24 @@ static int cmdline_has_token(const char *line, const char *token) {
     return 0;
 }
 
+/* Kernel-private handoff; UUID byte order is the on-disk GPT order on x86. */
+struct boot_gpt_identity {
+    uint8_t disk_guid[16];
+    uint8_t partition_guid[16];
+};
+
+_Static_assert(sizeof(struct limine_uuid) == 16, "unexpected Limine UUID layout");
+
+static void copy_boot_gpt_identity(struct boot_gpt_identity *out,
+                                   const struct limine_file *file) {
+    const unsigned char *disk = (const unsigned char *)&file->gpt_disk_uuid;
+    const unsigned char *partition = (const unsigned char *)&file->gpt_part_uuid;
+    for (unsigned i = 0; i < sizeof(out->disk_guid); i++) {
+        out->disk_guid[i] = disk[i];
+        out->partition_guid[i] = partition[i];
+    }
+}
+
 extern void kernel_main(
     struct limine_framebuffer *fb,
     int terminal_mode,
@@ -120,7 +138,8 @@ extern void kernel_main(
     const void *bios_payload,
     uint64_t bios_payload_size,
     const void *initrd_payload,
-    uint64_t initrd_payload_size
+    uint64_t initrd_payload_size,
+    const struct boot_gpt_identity *boot_identity
 );
 
 void boot_main(void) {
@@ -175,18 +194,26 @@ void boot_main(void) {
         serial_write("[BOOT] firmware=unknown\r\n");
     }
 
+    const struct limine_file *kernel_file = kf_resp ? kf_resp->kernel_file : NULL;
+    struct boot_gpt_identity boot_identity;
+    const struct boot_gpt_identity *identity_ptr = NULL;
+    if (kernel_file && kernel_file->media_type == LIMINE_MEDIA_TYPE_GENERIC) {
+        copy_boot_gpt_identity(&boot_identity, kernel_file);
+        identity_ptr = &boot_identity;
+    }
+
     int terminal_mode = 0;
-    if (kf_resp && kf_resp->kernel_file && kf_resp->kernel_file->cmdline) {
-        network_irq_test = cmdline_has_token(kf_resp->kernel_file->cmdline,
+    if (kernel_file && kernel_file->cmdline) {
+        network_irq_test = cmdline_has_token(kernel_file->cmdline,
                                             "net_irq_test=1");
-        wifi_gen2_probe = cmdline_has_token(kf_resp->kernel_file->cmdline,
+        wifi_gen2_probe = cmdline_has_token(kernel_file->cmdline,
                                            "wifi_gen2_probe=1");
-        wifi_gen2_scan = cmdline_has_token(kf_resp->kernel_file->cmdline,
+        wifi_gen2_scan = cmdline_has_token(kernel_file->cmdline,
                                           "wifi_gen2_scan=1");
-        smp_disabled = cmdline_has_token(kf_resp->kernel_file->cmdline, "smp=off");
-        bsp_pit_irq_masked = cmdline_has_token(kf_resp->kernel_file->cmdline,
+        smp_disabled = cmdline_has_token(kernel_file->cmdline, "smp=off");
+        bsp_pit_irq_masked = cmdline_has_token(kernel_file->cmdline,
                                               "bsp_pit_irq=off");
-        if (strstr_contains(kf_resp->kernel_file->cmdline, "mode=terminal")) {
+        if (strstr_contains(kernel_file->cmdline, "mode=terminal")) {
             terminal_mode = 1;
             serial_write("[BOOT] terminal mode OK\r\n");
         }
@@ -248,7 +275,8 @@ void boot_main(void) {
         bios ? bios->address : NULL,
         bios ? bios->size : 0,
         initrd ? initrd->address : NULL,
-        initrd ? initrd->size : 0
+        initrd ? initrd->size : 0,
+        identity_ptr
     );
     serial_write("[BOOT] kernel handoff FAIL\r\n");
 

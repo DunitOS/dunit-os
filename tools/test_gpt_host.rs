@@ -17,29 +17,37 @@ mod drivers {
         }
 
         thread_local! {
-            static DISK: RefCell<BTreeMap<u64, Vec<u8>>> = RefCell::new(BTreeMap::new());
+            static DISK: RefCell<BTreeMap<(String, u64), Vec<u8>>> = RefCell::new(BTreeMap::new());
         }
 
-        pub fn read_block(_: &str, lba: u64, buf: &mut [u8]) -> Result<usize, BlockError> {
+        pub fn read_block(name: &str, lba: u64, buf: &mut [u8]) -> Result<usize, BlockError> {
             DISK.with_borrow(|disk| {
-                buf.copy_from_slice(disk.get(&lba).ok_or(BlockError::Io)?);
+                buf.copy_from_slice(disk.get(&(name.to_owned(), lba)).ok_or(BlockError::Io)?);
                 Ok(buf.len())
             })
         }
 
-        pub fn write_block(_: &str, lba: u64, buf: &[u8]) -> Result<usize, BlockError> {
-            DISK.with_borrow_mut(|disk| disk.insert(lba, buf.to_vec()));
+        pub fn write_block(name: &str, lba: u64, buf: &[u8]) -> Result<usize, BlockError> {
+            DISK.with_borrow_mut(|disk| disk.insert((name.to_owned(), lba), buf.to_vec()));
             Ok(buf.len())
         }
 
         pub fn change(lba: u64, offset: usize, mask: u8) {
-            DISK.with_borrow_mut(|disk| disk.get_mut(&lba).unwrap()[offset] ^= mask);
+            change_on("host fixture", lba, offset, mask);
+        }
+
+        pub fn change_on(name: &str, lba: u64, offset: usize, mask: u8) {
+            DISK.with_borrow_mut(|disk| disk.get_mut(&(name.to_owned(), lba)).unwrap()[offset] ^= mask);
         }
     }
 }
 
+#[path = "../kernel/src/storage/boot_disk.rs"]
+mod boot_disk;
 #[path = "../kernel/src/storage/gpt.rs"]
 mod gpt;
+#[path = "../kernel/src/storage/policy.rs"]
+mod policy;
 use drivers::block::{self, BlockDeviceInfo};
 use gpt::{GptError, PartitionSpec, GPT_ENTRY_COUNT};
 
@@ -204,4 +212,191 @@ fn accepts_only_the_expected_limine_bios_entry_count() {
         gpt::verify_written_layout(device, GUID, &LAYOUT, GPT_ENTRY_COUNT),
         Err(GptError::InvalidHeader),
     );
+}
+
+mod boot_identity {
+    use super::{block, boot_disk, gpt, policy, BlockDeviceInfo, PartitionSpec};
+    use boot_disk::{BootGptIdentity, SelectionError};
+
+    const BOOT: BootGptIdentity = BootGptIdentity {
+        disk_guid: [0x61; 16],
+        partition_guid: [0x62; 16],
+    };
+    const ESP: PartitionSpec<'static> = PartitionSpec {
+        type_guid: policy::ESP_TYPE_GUID,
+        unique_guid: BOOT.partition_guid,
+        first_lba: 40,
+        last_lba: 79,
+        attributes: 0,
+        name: "unrelated name",
+    };
+    const SYSTEM: PartitionSpec<'static> = PartitionSpec {
+        type_guid: policy::DUNIT_SYSTEM_TYPE_GUID,
+        unique_guid: [0x63; 16],
+        first_lba: 80,
+        last_lba: 159,
+        attributes: 0,
+        name: "not a policy input",
+    };
+    const DATA: PartitionSpec<'static> = PartitionSpec {
+        type_guid: policy::DUNIT_DATA_TYPE_GUID,
+        unique_guid: [0x64; 16],
+        first_lba: 160,
+        last_lba: 209,
+        attributes: 0,
+        name: "DUNIT-SYSTEM",
+    };
+    const FOREIGN: [u8; 16] = [0x65; 16];
+
+    fn disk(
+        name: &'static str,
+        guid: [u8; 16],
+        partitions: &[PartitionSpec<'_>],
+    ) -> BlockDeviceInfo {
+        let device = BlockDeviceInfo {
+            block_size: 512,
+            blocks: 256,
+            name,
+            readonly: false,
+        };
+        gpt::write(device, guid, partitions).unwrap();
+        device
+    }
+
+    #[test]
+    fn root_candidate_policy_does_not_change_the_existing_persist_partition_types() {
+        let data = policy::classify(&policy::DUNIT_DATA_TYPE_GUID);
+        let system = policy::classify(&policy::DUNIT_SYSTEM_TYPE_GUID);
+        assert!(data.is_dunitfs() && system.is_dunitfs());
+        assert_eq!((data.as_str(), system.as_str()), ("data", "system"));
+    }
+
+    #[test]
+    fn exact_boot_disk_and_esp_choose_one_system_ignoring_device_order_and_labels() {
+        let other = disk("vd0", [0x91; 16], &[PartitionSpec {
+            unique_guid: [0x92; 16],
+            ..ESP
+        }, SYSTEM]);
+        let boot = disk("sda", BOOT.disk_guid, &[ESP, SYSTEM, DATA]);
+        for order in [[other, boot], [boot, other]] {
+            let selected = boot_disk::select(Some(BOOT), order).unwrap();
+            assert_eq!(selected.device.name, "sda");
+            assert_eq!(selected.partition.index, 2);
+            assert_eq!(selected.partition.first_lba, 80);
+            assert_eq!(selected.partition.blocks(), 80);
+        }
+    }
+
+    #[test]
+    fn missing_or_zero_boot_identity_never_scans_disks() {
+        let cases = [
+            None,
+            Some(BootGptIdentity { disk_guid: [0; 16], ..BOOT }),
+            Some(BootGptIdentity { partition_guid: [0; 16], ..BOOT }),
+        ];
+        for identity in cases {
+            let devices = std::iter::from_fn(|| -> Option<BlockDeviceInfo> {
+                panic!("an absent boot identity must not probe devices")
+            });
+            let error = boot_disk::select(identity, devices).err().unwrap();
+            assert_eq!(error, SelectionError::MissingIdentity);
+            assert_eq!(error.reason(), "no-boot-gpt");
+        }
+    }
+
+    #[test]
+    fn unknown_boot_disk_never_selects_another_gpt() {
+        let other = disk("vd0", [0x91; 16], &[ESP, SYSTEM]);
+        assert_eq!(
+            boot_disk::select(Some(BOOT), [other]).err(),
+            Some(SelectionError::DiskNotFound),
+        );
+    }
+
+    #[test]
+    fn invalid_boot_primary_gpt_never_falls_back_to_the_backup() {
+        let boot = disk("sda", BOOT.disk_guid, &[ESP, SYSTEM]);
+        block::change_on("sda", 1, 16, 1);
+        assert!(matches!(gpt::read(boot), Err(gpt::GptError::InvalidHeaderCrc)));
+        assert_eq!(
+            boot_disk::select(Some(BOOT), [boot]).err(),
+            Some(SelectionError::DiskNotFound),
+        );
+    }
+
+    #[test]
+    fn matching_disk_without_exact_boot_partition_is_rejected() {
+        let boot = disk("sda", BOOT.disk_guid, &[PartitionSpec {
+            unique_guid: [0x92; 16],
+            ..ESP
+        }, SYSTEM]);
+        assert_eq!(
+            boot_disk::select(Some(BOOT), [boot]).err(),
+            Some(SelectionError::PartitionNotOnDisk),
+        );
+    }
+
+    #[test]
+    fn data_system_and_foreign_partition_uuid_are_not_boot_esp_identity() {
+        for type_guid in [policy::DUNIT_DATA_TYPE_GUID, policy::DUNIT_SYSTEM_TYPE_GUID, FOREIGN] {
+            let boot = disk("sda", BOOT.disk_guid, &[PartitionSpec { type_guid, ..ESP }, SYSTEM]);
+            assert_eq!(
+                boot_disk::select(Some(BOOT), [boot]).err(),
+                Some(SelectionError::PartitionNotEsp),
+            );
+        }
+    }
+
+    #[test]
+    fn data_and_foreign_partitions_do_not_substitute_for_system() {
+        let boot = disk("sda", BOOT.disk_guid, &[ESP, DATA, PartitionSpec {
+            type_guid: FOREIGN,
+            ..SYSTEM
+        }]);
+        assert_eq!(
+            boot_disk::select(Some(BOOT), [boot]).err(),
+            Some(SelectionError::SystemNotFound),
+        );
+    }
+
+    #[test]
+    fn duplicate_disk_uuid_refuses_selection_even_with_only_one_esp_match() {
+        let boot = disk("sda", BOOT.disk_guid, &[ESP, SYSTEM]);
+        let duplicate = disk("vd0", BOOT.disk_guid, &[PartitionSpec {
+            unique_guid: [0x92; 16],
+            ..ESP
+        }, SYSTEM]);
+        for order in [[duplicate, boot], [boot, duplicate]] {
+            assert_eq!(
+                boot_disk::select(Some(BOOT), order).err(),
+                Some(SelectionError::AmbiguousDisk),
+            );
+        }
+    }
+
+    #[test]
+    fn boot_partition_uuid_on_another_disk_refuses_split_or_duplicated_identity() {
+        let other = disk("vd0", [0x91; 16], &[ESP, SYSTEM]);
+        for esp in [ESP, PartitionSpec { unique_guid: [0x92; 16], ..ESP }] {
+            let boot = disk("sda", BOOT.disk_guid, &[esp, SYSTEM]);
+            for order in [[other, boot], [boot, other]] {
+                assert_eq!(
+                    boot_disk::select(Some(BOOT), order).err(),
+                    Some(SelectionError::PartitionOnAnotherDisk),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn two_dunit_system_partitions_on_the_boot_disk_are_ambiguous() {
+        let boot = disk("sda", BOOT.disk_guid, &[ESP, SYSTEM, PartitionSpec {
+            type_guid: policy::DUNIT_SYSTEM_TYPE_GUID,
+            ..DATA
+        }]);
+        assert_eq!(
+            boot_disk::select(Some(BOOT), [boot]).err(),
+            Some(SelectionError::AmbiguousSystem),
+        );
+    }
 }

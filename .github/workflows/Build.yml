@@ -258,6 +258,8 @@ jobs:
         run: |
           python3 tools/qemu_test.py --iso build/dunit_minimal.iso \
             --markers-file tools/minimal_markers.json --accel tcg \
+            --require-marker '[BOOT-GPT] unavailable reason=no-boot-gpt' \
+            --forbid-marker '[BOOT-GPT] candidate' \
             --boot-timeout 180 --cmd-timeout 60 --timeout 300
 
       - name: Type into Minimal with an xHCI USB keyboard
@@ -283,11 +285,32 @@ jobs:
         run: |
           python3 tools/qemu_test.py --iso build/dunit_minimal.iso --uefi \
             --markers-file tools/minimal_markers.json --accel tcg \
+            --require-marker '[BOOT-GPT] unavailable reason=no-boot-gpt' \
+            --forbid-marker '[BOOT-GPT] candidate' \
             --boot-timeout 180 --cmd-timeout 60 --timeout 300
           python3 tools/qemu_test.py --iso build/dunit_dwm.iso --uefi \
             --markers-file tools/dwm_release_markers.json --accel tcg \
             --ready-marker 'gui_server: desktop ready' --linger 3 \
             --boot-timeout 240 --timeout 300
+
+      - name: Match installed Minimal boot GPT on BIOS and UEFI
+        run: |
+          make disk-image IMAGE_PROFILE=minimal
+          for bus in ahci virtio; do
+            device=sda
+            if [[ "$bus" == virtio ]]; then device=vd0; fi
+            for firmware in BIOS UEFI; do
+              flags=()
+              if [[ "$firmware" == UEFI ]]; then flags+=(--uefi); fi
+              python3 tools/qemu_test.py --disk build/dunit-disk.img --disk-bus "$bus" \
+                --markers-file tools/m5_boot_gpt_markers.json --accel tcg \
+                --workdir "build/m5-boot-gpt/$bus-$firmware" \
+                --require-marker "[BOOT] firmware=$firmware" \
+                --require-marker "[BOOT-GPT] candidate device=$device partition=2 start=" \
+                --require-marker "[DUNITFS] auto-mounted $device kind=system at /persist" \
+                --boot-timeout 180 --timeout 240 "${flags[@]}"
+            done
+          done
 
       - name: Verify guest reset through ACPI and CF9
         run: |

@@ -603,6 +603,7 @@ pub extern "C" fn kernel_main(
     bios_payload_size: u64,
     initrd_payload: *const u8,
     initrd_payload_size: u64,
+    boot_identity: *const storage::boot_disk::BootGptIdentity,
 ) -> ! {
     serial_write("[KERNEL] START\r\n");
 
@@ -863,7 +864,10 @@ pub extern "C" fn kernel_main(
     }, false);
     screen_log("[ OK ] Hardware interrupts configured", false);
 
-    drivers::init_persistent_storage();
+    // The HAL boot stack stays live, and the compiler may use SSE to copy the
+    // UUID record. Read it only after the BSP enables the FPU/SSE above.
+    let boot_identity = unsafe { boot_identity.as_ref().copied() };
+    drivers::init_persistent_storage(boot_identity);
     cpu::start_multiprocessor();
     drivers::probe_wifi_firmware();
     #[cfg(feature = "boot-smoke-tests")]

@@ -47,7 +47,7 @@ pub unsafe fn copy_from_dma_pages(pages: &[DmaPage], target: *mut u8, length: us
     }
 }
 
-const MAX_BLOCK_DEVICES: usize = 8;
+pub(crate) const MAX_BLOCK_DEVICES: usize = 8;
 pub const RAMBLK0_NAME: &str = "ramblk0";
 const RAMBLK0_BLOCK_SIZE: usize = 512;
 const RAMBLK0_BLOCKS: u64 = 8;

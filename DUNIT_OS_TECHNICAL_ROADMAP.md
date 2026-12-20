@@ -239,6 +239,14 @@ kernel rebuild. Brightness UI eventually uses display/power service control.
   [Recovery regression](tools/dunitfs_resize_host.rs)
 - [x] Honor VirtIO read-only disks in device metadata, block writes and installer
   validation; rejected writes keep reads available and leave the image unchanged.
+- [x] Qualify the installed System candidate diagnostic before /persist discovery.
+  The kernel matches both Limine GPT UUIDs against one readable primary GPT,
+  requires the boot partition to be an ESP, and requires one Dunit System
+  partition on that disk. Identity conflicts produce a reason instead of a
+  candidate. This is read-only topology evidence, not a filesystem check,
+  trusted payload, or a mount decision. Minimal passed BIOS/UEFI × AHCI/VirtIO
+  in QEMU/KVM, with a separate Live UEFI boot reporting no GPT identity.
+  [Installed boot assertions](tools/m5_boot_gpt_markers.json)
 - [ ] Preserve partition/device identity, bounds and explicit authorization on real disks.
 
 - [ ] Load root, init, services, apps and assets from the installed system volume.
