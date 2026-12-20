@@ -27,7 +27,9 @@ def install(sysroot):
     # points and LTO bitcode. Resolve the declared C roots into one relocatable
     # machine-code object, retaining its real undefined libc dependencies.
     schema=json.loads((ROOT/'runtime/dunit-c/api.json').read_text())
-    with tempfile.TemporaryDirectory(prefix='c-ui-',dir=ROOT/'build') as folder:
+    workspace=ROOT/'build'
+    workspace.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='c-ui-',dir=workspace) as folder:
         folder=Path(folder);obj=folder/'ui.o';archive=folder/'libdunit_ui.a'
         subprocess.run(['ld.lld','-r','--gc-sections','-T',str(ROOT/'runtime/dunit-c/staticlib.ld'),
             *('--undefined='+name for name in schema['functions']),str(artifacts[0]),'-o',str(obj)],check=True)
@@ -35,7 +37,12 @@ def install(sysroot):
             *('--keep-global-symbol='+name for name in schema['functions']),'--strip-unneeded',str(obj)],check=True)
         subprocess.run(['ar','rcs',str(archive),str(obj)],check=True)
         if not destination.exists()or not filecmp.cmp(archive,destination,shallow=False):
-            shutil.copy2(archive,destination)
+            # Finish the copy on the destination filesystem before replacing a
+            # usable archive. An interrupted copy leaves the old one intact.
+            with tempfile.TemporaryDirectory(prefix='.c-ui-install-',dir=destination.parent) as staged:
+                output=Path(staged)/destination.name
+                shutil.copy2(archive,output)
+                output.replace(destination)
     print(f'[CUI] installed {destination.name} ({destination.stat().st_size} bytes)')
 
 if __name__=='__main__':

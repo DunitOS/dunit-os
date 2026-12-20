@@ -19,9 +19,21 @@ class Archive(unittest.TestCase):
             subprocess.run(['cc','-ffunction-sections','-fdata-sections','-c',str(source),'-o',str(obj)],check=True)
             subprocess.run(['ar','rcs',str(raw),str(obj)],check=True)
             compiler=root/'cargo';compiler.write_text('#!/usr/bin/env python3\nprint('+repr(json.dumps({'reason':'compiler-artifact','target':{'name':'dunit_c'},'filenames':[str(raw)]}))+')\n');compiler.chmod(0o755)
+            checkout=root/'clean-checkout'
+            runtime=checkout/'runtime/dunit-c'
+            runtime.mkdir(parents=True)
+            for name in ('api.json','staticlib.ld'):
+                (runtime/name).write_bytes((ensure_c_ui.ROOT/'runtime/dunit-c'/name).read_bytes())
+            build=checkout/'build'
+            self.assertFalse(build.exists())
             sysroot=root/'sysroot'
-            with patch.object(ensure_c_ui,'cargo',return_value=str(compiler)),contextlib.redirect_stdout(io.StringIO()):
-                ensure_c_ui.install(sysroot)
+            def install():
+                with (patch.object(ensure_c_ui,'ROOT',checkout),
+                      patch.object(ensure_c_ui,'cargo',return_value=str(compiler)),
+                      contextlib.redirect_stdout(io.StringIO())):
+                    ensure_c_ui.install(sysroot)
+            install()
+            self.assertEqual(list(build.iterdir()),[])
             archive=sysroot/'lib/libdunit_ui.a'
             symbols=subprocess.check_output(['nm','-g','--defined-only',str(archive)],text=True)
             self.assertIn(' dunit_ui_run_v1',symbols);self.assertNotIn(' unused',symbols)
@@ -39,4 +51,18 @@ class Archive(unittest.TestCase):
             subprocess.run(['cc',str(client),str(archive),'-o',str(exe)],check=True)
             result=subprocess.run([str(exe)],capture_output=True,text=True)
             self.assertEqual(result.returncode,0);self.assertEqual(result.stdout,'archive callable\nstyled archive callable\ntext archive callable\napp archive callable\n')
+
+            # Seed a different, valid archive so the next run really replaces
+            # it. A failure during the copy must only touch private staging.
+            previous=raw.read_bytes()
+            archive.write_bytes(previous)
+            def broken_copy(_, destination):
+                Path(destination).write_bytes(b'incomplete')
+                raise OSError('fixture copy interrupted')
+            with patch.object(ensure_c_ui.shutil,'copy2',side_effect=broken_copy):
+                with self.assertRaisesRegex(OSError,'fixture copy interrupted'):
+                    install()
+            self.assertEqual(archive.read_bytes(),previous)
+            self.assertEqual(list(archive.parent.iterdir()),[archive])
+            self.assertEqual(list(build.iterdir()),[])
 if __name__=='__main__':unittest.main()
