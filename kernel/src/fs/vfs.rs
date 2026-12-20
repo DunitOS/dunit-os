@@ -902,6 +902,56 @@ pub(crate) fn open_kernel_file(cwd: &str, path: &str) -> Result<OpenFile> {
     OpenFile::open(backend, relative, OpenFlags::READ)
 }
 
+/// Snapshot one regular open incarnation; never open a Device as an executable.
+pub(crate) fn read_exec_image(
+    cwd: &str, path: &str, max_bytes: usize,
+) -> Result<(String, Vec<u8>)> {
+    let mut normalized = [0; 256];
+    let path = normalize_path_into(path, cwd, &mut normalized)?;
+    let mut record_path = String::new();
+    record_path.try_reserve_exact(path.len()).map_err(|_| VfsError::OutOfMemory)?;
+    record_path.push_str(path);
+    let (backend, relative) = get_vfs().ok_or(VfsError::IoError)?.resolve_normalized(path)?;
+    let handle = {
+        let mut fs = backend.lock();
+        match fs.stat(relative)?.file_type {
+            FileType::File => fs.open(relative, OpenFlags::READ)?,
+            FileType::Directory => return Err(VfsError::IsADirectory),
+            FileType::Device => return Err(VfsError::PermissionDenied),
+        }
+    };
+    let file = OpenFile { fs: backend, handle, append: AtomicBool::new(false) };
+    let first = file.stat()?;
+    if first.file_type != FileType::File {
+        return Err(VfsError::PermissionDenied);
+    }
+    if first.size > max_bytes {
+        return Err(VfsError::FileTooBig);
+    }
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(first.size).map_err(|_| VfsError::OutOfMemory)?;
+    bytes.resize(first.size, 0);
+    {
+        // A writer cannot change the image between chunks. The namespace and
+        // process registry are not held, nor is there allocation under this guard.
+        let mut fs = file.fs.lock();
+        let checked = fs.stat_handle(file.handle)?;
+        if checked.file_type != FileType::File || checked.size != first.size {
+            return Err(VfsError::Busy);
+        }
+        let mut read = 0;
+        while read < bytes.len() {
+            let end = bytes.len().min(read + 32 * 1024);
+            let n = fs.read(file.handle, &mut bytes[read..end])?;
+            if n == 0 || n > end - read {
+                return Err(VfsError::IoError);
+            }
+            read += n;
+        }
+    }
+    Ok((record_path, bytes))
+}
+
 pub fn open_capability(
     cwd: &str,
     path: &str,

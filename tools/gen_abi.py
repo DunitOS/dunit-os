@@ -138,7 +138,7 @@ def load_errno() -> list[tuple[int, str]]:
 def check_kernel_errno(manifest: list[tuple[int, str]]) -> None:
     text = KERNEL.read_text(encoding="utf-8")
     kernel = {name: -int(v) for name, v in
-              re.findall(r"(?:pub )?const (E[A-Z]+): i64 = (-\d+);", text)}
+              re.findall(r"(?:pub )?const (E[A-Z0-9]+): i64 = (-\d+);", text)}
     want = {name: n for n, name in manifest}
     if kernel != want:
         lines = ["kernel errno consts disagree with abi/errno.abi:"]

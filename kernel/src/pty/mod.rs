@@ -72,6 +72,11 @@ impl Drop for Endpoint {
 fn slave_alive(pty: &Pty) -> bool {
     pty.slave.as_ref().map(|endpoint| endpoint.strong_count() != 0).unwrap_or(false)
 }
+/// A master is an owner-bound numeric channel, not a POSIX descriptor.
+pub(crate) fn has_master(pid: ProcessId) -> bool {
+    table().values().any(|pty| pty.master == pid && !pty.master_closed)
+}
+
 /// Create a channel owned by master; an endpoint can be attached once at a time.
 pub fn create(master: ProcessId) -> u32 {
     let next = NEXT_PTY_ID.fetch_add(1, Ordering::SeqCst);

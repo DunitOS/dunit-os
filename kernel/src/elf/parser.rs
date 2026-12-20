@@ -67,6 +67,7 @@ pub enum ElfError {
     UnsupportedDynamicLinking,
     InvalidProgramHeader,
     TooManyProgramHeaders,
+    OutOfMemory,
 }
 
 pub struct ElfParser<'a> {
@@ -278,6 +279,8 @@ impl<'a> ElfParser<'a> {
         let entry = rebase(self.entry_point())?;
         let entry_page = entry & !(PAGE_SIZE - 1);
         let mut segments = Vec::new();
+        segments.try_reserve_exact(self.header.phnum as usize)
+            .map_err(|_| ElfError::OutOfMemory)?;
         let mut executable_stack = false;
         for ph in self.program_headers()? {
             if ph.p_type == PT_GNU_STACK {

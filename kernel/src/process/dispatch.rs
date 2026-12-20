@@ -126,6 +126,10 @@ impl DispatchFrame {
         })
     }
 
+    pub(super) fn take_returned_lease(&mut self) -> Option<execution::Lease> {
+        self.lease.take()
+    }
+
     /// Exclusive admission is revalidated immediately before touching hardware.
     pub(super) unsafe fn run(&mut self, scope: &mut DispatchScope) -> Result<(), ProcessError> {
         assert!(
@@ -167,6 +171,21 @@ impl DispatchFrame {
 
 pub(super) fn prepare(pid: ProcessId) -> Result<DispatchFrame, ProcessError> {
     let owner = owner_of(pid).ok_or(ProcessError::NoSuchProcess)?;
+    if owner == pid {
+        // Exec changes the main task's address space and saved context together.
+        // Clone the space in the same locked admission transaction; a scheduler
+        // racing the old lease must never pair its sampled old root with the
+        // newly Ready registers after the lease is released.
+        return with_task_record(pid, |process, record| {
+            if record.state != ProcessState::Ready { return Err(ProcessError::NotRunnable); }
+            let space = process.address_space.as_ref().ok_or(ProcessError::NoAddressSpace)?.clone();
+            let mut frame = DispatchFrame::new(process, &space)?;
+            frame.lease = Some(execution::Lease::reserve(pid, record)?);
+            Ok(frame)
+        });
+    }
+    // A group with a sibling cannot exec. Keep owner and sibling task locks
+    // disjoint and allow retirement to invalidate the old owner sample.
     let address_space = current_access::with_process(owner, |process| {
         process.address_space.clone().ok_or_else(|| {
             // Remote retirement may have detached the backing since the

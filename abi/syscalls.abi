@@ -125,3 +125,4 @@
 115	DisplaySetCursor
 116	DisplayMoveCursor
 117	DisplayPresentShared
+118	Execve

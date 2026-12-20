@@ -62,6 +62,47 @@ static segments, non-executable stack and named undefined symbols. Stripped
 files cannot prove symbol information that has been removed; OSABI metadata
 alone does not prove native syscall usage.
 
+### Native in-place static exec v1
+
+`Execve=118` is additive to ABI major 0; discover it with `AbiQuery(2,118)`.
+Its six native arguments are `path_ptr, path_len, strings_ptr, strings_len,
+argc, envc`. The path is nonempty UTF-8 of at most 255 bytes without a NUL
+and is interpreted absolutely or relative to cwd, with no PATH search.
+The packed block contains exactly argc argv strings followed by envc environment
+strings, each NUL-terminated (1–16 arguments, 0–16 environment entries, up
+to 128 bytes each before the NUL; empty strings and non-UTF-8 data are valid).
+The block is at most 4,128 bytes, with no trailing padding or extra strings.
+
+Supports only native x86-64 static ELF ET_EXEC with an NX stack, regular-file
+input up to 8 MiB and up to 16 MiB of LOAD pages. PIE, PT_INTERP, PT_DYNAMIC,
+scripts, libc exec wrappers, owner-bound or device descriptors, shared VM
+ownership, and fork/COW are not supported. No capability or identity change
+comes from executable bytes. Only an unprivileged current main thread with
+no sibling records (including unjoined exits), capabilities, attachment
+opt-in, or PTY master may replace its image. PTY slave descriptors and ordinary
+files, pipes and stdio can survive.
+
+Success does not return to the old caller. PID/TID, parent/children, cwd and
+ordinary non-CLOEXEC descriptors keep their identity and shared offsets/status.
+CLOEXEC descriptors close only at commit. A fresh stack, auxv, GPR, FPU and static
+TLS are installed; old clear-child-TID and alternate-stack addresses do not
+carry over. Signal mask, pending signals and ignored dispositions persist;
+caught dispositions and old restart state reset. Failed preparation changes
+none of this; concurrently arriving signals/cancellation still take effect
+under the ordinary scheduler rules. The existing spawn and native linker paths
+are unchanged.
+
+Exceeds argument bounds: E2BIG. Invalid wire encoding: EINVAL. Unreadable user
+memory: EFAULT. Oversized file: EFBIG. Invalid static image: ENOEXEC. Unsupported
+dynamic images, descriptors or state: EOPNOTSUPP. Authority outside this profile:
+EPERM. Additional threads or unavailable execution admission: EBUSY. Fallible
+user-copy/image and transaction allocation failures return ENOMEM; this does not
+change existing backends' general heap allocation policy. Ordinary path and
+filesystem errors propagate.
+
+Qualification: `python3 tools/test_execve_v1.py --accel tcg` builds an SDK
+fixture only for a disposable test boot. It is not a stock-profile app.
+
 ## Memory and records
 
 VM page size is 4096. Anonymous private mappings are zero-filled. Protection

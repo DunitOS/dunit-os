@@ -10,6 +10,8 @@
 #define DUNIT_ESRCH 3
 #define DUNIT_EINTR 4
 #define DUNIT_EIO 5
+#define DUNIT_E2BIG 7
+#define DUNIT_ENOEXEC 8
 #define DUNIT_EBADF 9
 #define DUNIT_ECHILD 10
 #define DUNIT_EAGAIN 11

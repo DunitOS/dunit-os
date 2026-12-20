@@ -1,6 +1,9 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+mod exec;
+pub(crate) use exec::{prepare_exec, PreparedExec};
+use crate::exec_limits::{MAX_ITEMS as EXEC_ARGS_MAX, MAX_ITEM_BYTES as EXEC_STRING_MAX};
 mod interpreter;
 mod parser;
 pub use parser::*;
@@ -12,8 +15,7 @@ use crate::process::{Process, ProcessId};
 
 pub const USER_STACK_SIZE: usize = 0x10000;
 pub const USER_STACK_TOP: usize = 0x00007FFF_FFFFF000;
-const MAX_EXEC_ARGS: usize = 16;
-const MAX_EXEC_ARG_LEN: usize = 128;
+
 
 // SysV auxiliary-vector types the initial stack carries (static-first subset).
 const AT_PHDR: u64 = 3;
@@ -184,8 +186,9 @@ fn prepare_process_image(
             return Err(crate::process::ProcessError::InvalidUserContext);
         }
 
-        let initial_stack =
-            match prepare_initial_stack(process, parser, main, interpreter, argv, env) {
+        let initial_stack = match process.address_space().ok_or(ElfError::InvalidProgramHeader).and_then(|space| {
+            prepare_initial_stack(&space, parser, main, interpreter, argv, env)
+        }) {
                 Ok(stack) => stack,
                 Err(_) => {
                     crate::memory::serial_write("[ELF-TEST] argv stack setup failed\r\n");
@@ -258,38 +261,35 @@ struct InitialStack {
 /// reads after the envp NULL; a no-libc Rust `_start` simply ignores everything
 /// above `envp`. `envp` is intentionally minimal for now.
 fn prepare_initial_stack(
-    process: &mut Process,
+    space: &AddressSpace,
     parser: &ElfParser,
     plan: &ImageLoadPlan<'_>,
     interpreter: Option<&InterpreterLoadPlan<'_>>,
-    argv: &[String],
-    env: &[&str],
+    argv: &[impl AsRef<[u8]>],
+    env: &[impl AsRef<[u8]>],
 ) -> Result<InitialStack, ElfError> {
-    if argv.is_empty() || argv.len() > MAX_EXEC_ARGS || env.len() > MAX_EXEC_ARGS {
+    if argv.is_empty() || argv.len() > EXEC_ARGS_MAX || env.len() > EXEC_ARGS_MAX {
         return Err(ElfError::InvalidProgramHeader);
     }
 
     let mut sp = initial_user_stack();
-    let mut argv_ptrs = Vec::new();
-    let mut env_ptrs = Vec::new();
+    let mut argv_storage = [0; EXEC_ARGS_MAX];
+    let mut env_storage = [0; EXEC_ARGS_MAX];
+    let argv_ptrs = &mut argv_storage[..argv.len()];
+    let env_ptrs = &mut env_storage[..env.len()];
 
-    for value in argv.iter().rev() {
-        let ptr = write_stack_string(process, &mut sp, value.as_str())?;
-        argv_ptrs.push(ptr);
+    for (value, slot) in argv.iter().zip(argv_ptrs.iter_mut()).rev() {
+        *slot = write_stack_string(space, &mut sp, value.as_ref())?;
     }
-    argv_ptrs.reverse();
-
-    for value in env.iter().rev() {
-        let ptr = write_stack_string(process, &mut sp, value)?;
-        env_ptrs.push(ptr);
+    for (value, slot) in env.iter().zip(env_ptrs.iter_mut()).rev() {
+        *slot = write_stack_string(space, &mut sp, value.as_ref())?;
     }
-    env_ptrs.reverse();
 
     // 16 random bytes for the auxv AT_RANDOM entry (libc seeds its stack guard
     // / TLS canary from these). Written in the strings region before alignment.
     let mut random = [0u8; 16];
     crate::entropy::fill_bytes(&mut random);
-    let random_ptr = write_stack_bytes(process, &mut sp, &random)?;
+    let random_ptr = write_stack_bytes(space, &mut sp, &random)?;
 
     // Use the actual mapped table when a LOAD contains it. musl derives its
     // static TLS template from these records, rather than the kernel's TCB.
@@ -299,7 +299,7 @@ fn prepare_initial_stack(
             // Header-less LOAD layouts are valid static ET_EXECs. With no
             // PT_PHDR load-bias record, absolute vaddrs remain valid when the
             // exact header table is copied into the bounded initial stack.
-            write_stack_bytes(process, &mut sp, plan.program_headers.bytes)? as u64
+            write_stack_bytes(space, &mut sp, plan.program_headers.bytes)? as u64
         }
     };
     let auxv: [(u64, u64); 7] = [
@@ -318,35 +318,35 @@ fn prepare_initial_stack(
     sp &= !0xF;
     if words % 2 == 0 {
         sp = sp.checked_sub(8).ok_or(ElfError::InvalidProgramHeader)?;
-        write_user_u64(process, sp, 0)?;
+        write_user_u64(space, sp, 0)?;
     }
 
     // auxv, top-down: AT_NULL terminator highest, then entries (type at the
     // lower address of each pair). Order among non-NULL entries is irrelevant.
-    push_user_u64(process, &mut sp, 0)?;
-    push_user_u64(process, &mut sp, 0)?;
+    push_user_u64(space, &mut sp, 0)?;
+    push_user_u64(space, &mut sp, 0)?;
     if let Some(interpreter) = interpreter {
-        push_user_u64(process, &mut sp, interpreter.base as u64)?;
-        push_user_u64(process, &mut sp, AT_BASE)?;
+        push_user_u64(space, &mut sp, interpreter.base as u64)?;
+        push_user_u64(space, &mut sp, AT_BASE)?;
     }
     for (a_type, a_val) in auxv.iter().rev() {
-        push_user_u64(process, &mut sp, *a_val)?;
-        push_user_u64(process, &mut sp, *a_type)?;
+        push_user_u64(space, &mut sp, *a_val)?;
+        push_user_u64(space, &mut sp, *a_type)?;
     }
 
-    push_user_u64(process, &mut sp, 0)?;
+    push_user_u64(space, &mut sp, 0)?;
     for ptr in env_ptrs.iter().rev() {
-        push_user_u64(process, &mut sp, *ptr as u64)?;
+        push_user_u64(space, &mut sp, *ptr as u64)?;
     }
     let envp = sp;
 
-    push_user_u64(process, &mut sp, 0)?;
+    push_user_u64(space, &mut sp, 0)?;
     for ptr in argv_ptrs.iter().rev() {
-        push_user_u64(process, &mut sp, *ptr as u64)?;
+        push_user_u64(space, &mut sp, *ptr as u64)?;
     }
     let argv_addr = sp;
 
-    push_user_u64(process, &mut sp, argv_ptrs.len() as u64)?;
+    push_user_u64(space, &mut sp, argv_ptrs.len() as u64)?;
 
     if sp & 0xF != 8 {
         return Err(ElfError::InvalidProgramHeader);
@@ -361,11 +361,11 @@ fn prepare_initial_stack(
 }
 
 fn write_stack_string(
-    process: &mut Process,
+    space: &AddressSpace,
     sp: &mut usize,
-    value: &str,
+    value: &[u8],
 ) -> Result<usize, ElfError> {
-    if value.len() > MAX_EXEC_ARG_LEN {
+    if value.len() > EXEC_STRING_MAX {
         return Err(ElfError::InvalidProgramHeader);
     }
 
@@ -373,15 +373,15 @@ fn write_stack_string(
     *sp = sp
         .checked_sub(total)
         .ok_or(ElfError::InvalidProgramHeader)?;
-    write_user_bytes(process, *sp, value.as_bytes())?;
-    write_user_bytes(process, *sp + value.len(), &[0])?;
+    write_user_bytes(space, *sp, value)?;
+    write_user_bytes(space, *sp + value.len(), &[0])?;
     Ok(*sp)
 }
 
 /// Write raw bytes into the stack strings region and return their (16-aligned)
 /// address — used for the auxv AT_RANDOM blob.
 fn write_stack_bytes(
-    process: &mut Process,
+    space: &AddressSpace,
     sp: &mut usize,
     bytes: &[u8],
 ) -> Result<usize, ElfError> {
@@ -389,23 +389,20 @@ fn write_stack_bytes(
         .checked_sub(bytes.len())
         .ok_or(ElfError::InvalidProgramHeader)?;
     *sp &= !0xF;
-    write_user_bytes(process, *sp, bytes)?;
+    write_user_bytes(space, *sp, bytes)?;
     Ok(*sp)
 }
 
-fn push_user_u64(process: &mut Process, sp: &mut usize, value: u64) -> Result<(), ElfError> {
+fn push_user_u64(space: &AddressSpace, sp: &mut usize, value: u64) -> Result<(), ElfError> {
     *sp = sp.checked_sub(8).ok_or(ElfError::InvalidProgramHeader)?;
-    write_user_u64(process, *sp, value)
+    write_user_u64(space, *sp, value)
 }
 
-fn write_user_u64(process: &mut Process, addr: usize, value: u64) -> Result<(), ElfError> {
-    write_user_bytes(process, addr, &value.to_le_bytes())
+fn write_user_u64(space: &AddressSpace, addr: usize, value: u64) -> Result<(), ElfError> {
+    write_user_bytes(space, addr, &value.to_le_bytes())
 }
 
-fn write_user_bytes(process: &mut Process, addr: usize, bytes: &[u8]) -> Result<(), ElfError> {
-    let address_space = process
-        .address_space()
-        .ok_or(ElfError::InvalidProgramHeader)?;
+fn write_user_bytes(space: &AddressSpace, addr: usize, bytes: &[u8]) -> Result<(), ElfError> {
     let mut written = 0;
 
     while written < bytes.len() {
@@ -414,7 +411,7 @@ fn write_user_bytes(process: &mut Process, addr: usize, bytes: &[u8]) -> Result<
             .ok_or(ElfError::InvalidProgramHeader)?;
         let page_left = PAGE_SIZE - (user_addr & (PAGE_SIZE - 1));
         let chunk_len = page_left.min(bytes.len() - written);
-        let phys = address_space
+        let phys = space
             .translate_user_page(VirtualAddress::from_usize(user_addr))
             .map_err(|_| ElfError::InvalidProgramHeader)?
             .ok_or(ElfError::InvalidProgramHeader)?;
@@ -439,12 +436,20 @@ fn load_into_process_address_space(
         .address_space_mut()
         .ok_or(ElfError::InvalidProgramHeader)?;
 
+    load_into_address_space(plan, interpreter, &mut address_space)
+}
+
+fn load_into_address_space(
+    plan: &ImageLoadPlan<'_>,
+    interpreter: Option<&InterpreterLoadPlan<'_>>,
+    address_space: &mut AddressSpace,
+) -> Result<(), ElfError> {
     for segment in &plan.segments {
-        load_segment_process(&mut address_space, segment)?;
+        load_segment_process(address_space, segment)?;
     }
     if let Some(interpreter) = interpreter {
         for segment in &interpreter.image.segments {
-            load_segment_process(&mut address_space, segment)?;
+            load_segment_process(address_space, segment)?;
         }
     }
 
@@ -458,13 +463,19 @@ fn load_into_process_address_space(
     }
     for page in 1..=(USER_STACK_SIZE / PAGE_SIZE) {
         let virt = VirtualAddress::from_usize(USER_STACK_TOP - (page * PAGE_SIZE));
-        ensure_process_page(&mut address_space, virt, stack_flags)?;
+        ensure_process_page(address_space, virt, stack_flags)?;
     }
 
     Ok(())
 }
 
-fn install_initial_tls(parser: &ElfParser, process: &mut Process) -> Result<(), ElfError> {
+struct TlsTemplate<'a> {
+    image: &'a [u8],
+    mem_size: usize,
+    align: usize,
+}
+
+fn initial_tls<'a>(parser: &ElfParser<'a>) -> Result<Option<TlsTemplate<'a>>, ElfError> {
     let mut tls = None;
     for ph in parser.program_headers()? {
         if ph.p_type != PT_TLS {
@@ -484,11 +495,15 @@ fn install_initial_tls(parser: &ElfParser, process: &mut Process) -> Result<(), 
         if !align.is_power_of_two() || align > PAGE_SIZE {
             return Err(ElfError::InvalidProgramHeader);
         }
-        tls = Some((&parser.data[start..end], ph.p_memsz as usize, align));
+        tls = Some(TlsTemplate { image: &parser.data[start..end], mem_size: ph.p_memsz as usize, align });
     }
-    if let Some((image, mem_size, align)) = tls {
+    Ok(tls)
+}
+
+fn install_initial_tls(parser: &ElfParser, process: &mut Process) -> Result<(), ElfError> {
+    if let Some(template) = initial_tls(parser)? {
         process
-            .install_tls_template(image, mem_size, align)
+            .install_tls_template(template.image, template.mem_size, template.align)
             .map_err(|_| ElfError::InvalidProgramHeader)?;
     }
     Ok(())
@@ -562,7 +577,10 @@ fn ensure_process_page(
         }
         Ok(None) => address_space
             .map_user_page(virt, flags)
-            .map_err(|_| ElfError::InvalidProgramHeader),
+            .map_err(|error| match error {
+                crate::memory::vmm::AddressSpaceError::OutOfMemory => ElfError::OutOfMemory,
+                _ => ElfError::InvalidProgramHeader,
+            }),
         Err(_) => Err(ElfError::InvalidProgramHeader),
     }
 }

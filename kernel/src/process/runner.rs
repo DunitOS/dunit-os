@@ -142,13 +142,25 @@ fn finish_group_exit(owner: ProcessId) -> Result<(), ProcessError> {
 fn release_yielded_dispatch(
     pid: ProcessId,
     scope: &mut dispatch::DispatchScope,
-    frame: dispatch::DispatchFrame,
+    mut frame: dispatch::DispatchFrame,
 ) -> Result<(), ProcessError> {
     let owner = owner_of(pid);
     // A concurrent finalizer can claim this group as soon as the returned
     // lease drops, including on a park.
     scope.restore_root();
-    drop(frame);
+    if crate::cpu::runtime().exec_handoff.swap(false, Ordering::AcqRel) {
+        let retired = with_process_mut(pid, |process| Ok(process.exec_retirement.take()))
+            .expect("exec task stays admitted through HAL handback")
+            .expect("exec handback stages old image");
+        // New dispatch cannot start until old CR3/FPU pins and image-owned
+        // mappings have been retired. Lease drop alone publishes Ready.
+        let lease = frame.take_returned_lease().expect("returned exec lease");
+        drop(frame);
+        drop(retired);
+        drop(lease);
+    } else {
+        drop(frame);
+    }
     if let Some(owner) = owner {
         finish_group_exit(owner)?;
     }

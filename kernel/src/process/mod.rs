@@ -1,4 +1,8 @@
 mod fd;
+mod exec;
+pub(crate) use exec::{ExecError, ExecStart};
+mod static_tls;
+pub(crate) use static_tls::{static_tls_layout, write_static_tls};
 mod packet;
 pub(crate) use packet::{bootstrap_net_root, grant_net_connect, grant_net_device};
 mod runner;
@@ -324,6 +328,7 @@ pub struct Process {
     lazy_vmas: Vec<lazy_vma::LazyVma>,
     cached_pages: BTreeMap<usize, PhysicalAddress>,
     retired_lazy: lazy_vma::RetiredLazy,
+    exec_retirement: Option<exec::ExecRetirement>,
     tls_image: Vec<u8>,
     tls_mem_size: usize,
     tls_align: usize,
@@ -339,7 +344,7 @@ pub struct Process {
     pub(crate) shared_signals: Arc<SpinLock<signal::ProcessSignals>>,
 }
 
-const USER_MMAP_BASE: usize = 0x0000_0010_0000_0000;
+pub(crate) const USER_MMAP_BASE: usize = 0x0000_0010_0000_0000;
 const USER_MMAP_END: usize = 0x0000_7000_0000_0000;
 // Exclusive top of the user half: first address past the canonical lower half.
 // Checks use `base >= USER_ADDRESS_END`, equivalent to `base > 0x7FFF_FFFF_FFFF`
@@ -403,6 +408,7 @@ impl Process {
             lazy_vmas: Vec::new(),
             cached_pages: BTreeMap::new(),
             retired_lazy: lazy_vma::RetiredLazy::default(),
+            exec_retirement: None,
             tls_image: Vec::new(),
             tls_mem_size: 0,
             tls_align: 1,
@@ -456,6 +462,7 @@ impl Process {
             lazy_vmas: Vec::new(),
             cached_pages: BTreeMap::new(),
             retired_lazy: lazy_vma::RetiredLazy::default(),
+            exec_retirement: None,
             tls_image: Vec::new(),
             tls_mem_size: 0,
             tls_align: 1,
@@ -916,42 +923,10 @@ impl Process {
         if self.tls_mem_size == 0 {
             return Ok((0, 0, 0));
         }
-        let tls_size = self.tls_mem_size.checked_add(self.tls_align - 1)
-            .map(|value| value & !(self.tls_align - 1))
-            .ok_or(ProcessError::InvalidMemoryRange)?;
-        // Dunit static TLS follows x86_64 variant II: TLS data is directly
-        // below the thread pointer and FS:0 contains the thread pointer itself.
-        let mapped_length = tls_size.checked_add(core::mem::size_of::<u64>())
-            .and_then(|value| value.checked_add(USER_PAGE_SIZE - 1))
-            .map(|value| value & !(USER_PAGE_SIZE - 1))
-            .ok_or(ProcessError::InvalidMemoryRange)?;
+        let (tls_size, mapped_length) = static_tls_layout(self.tls_mem_size, self.tls_align)?;
         let base = self.map_anonymous(0, mapped_length, true, false, false, true)?;
         let address_space = self.address_space().ok_or(ProcessError::NoAddressSpace)?;
-        let mut copied = 0;
-        while copied < self.tls_image.len() {
-            let addr = base + copied;
-            let chunk = (USER_PAGE_SIZE - (addr & (USER_PAGE_SIZE - 1)))
-                .min(self.tls_image.len() - copied);
-            let phys = address_space.translate_user_page(VirtualAddress(addr))
-                .map_err(|_| ProcessError::InvalidMemoryRange)?
-                .ok_or(ProcessError::InvalidMemoryRange)?;
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    self.tls_image.as_ptr().add(copied),
-                    crate::memory::vmm::phys_to_virt(phys.as_usize()) as *mut u8,
-                    chunk,
-                );
-            }
-            copied += chunk;
-        }
-        let thread_pointer = base + tls_size;
-        let tp_phys = address_space.translate_user_page(VirtualAddress(thread_pointer))
-            .map_err(|_| ProcessError::InvalidMemoryRange)?
-            .ok_or(ProcessError::InvalidMemoryRange)?;
-        unsafe {
-            (crate::memory::vmm::phys_to_virt(tp_phys.as_usize()) as *mut u64)
-                .write_unaligned(thread_pointer as u64);
-        }
+        let thread_pointer = write_static_tls(&address_space, base, tls_size, &self.tls_image)?;
         Ok((base, mapped_length, thread_pointer))
     }
 

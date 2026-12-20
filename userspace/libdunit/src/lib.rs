@@ -446,6 +446,14 @@ pub const ABI_QUERY_VERSION: usize = 0;
 pub const ABI_QUERY_SYSCALL_COUNT: usize = 1;
 pub const ABI_QUERY_HAS_SYSCALL: usize = 2;
 
+/// Native process-image replacement v1. The block holds exactly `argc` argv
+/// strings then `envc` environment strings, all NUL terminated. Absolute or
+/// cwd-relative paths only; no PATH lookup. Success does not return.
+pub fn execve_v1(path: &str, strings: &[u8], argc: usize, envc: usize) -> isize {
+    syscall6(SYSCALL_EXECVE, path.as_ptr() as usize, path.len(),
+        strings.as_ptr() as usize, strings.len(), argc, envc)
+}
+
 /// Query the kernel's ABI contract: version, syscall count, or whether a given
 /// syscall number is implemented. Lets programs negotiate features explicitly
 /// instead of guessing from a kernel version. Returns the field value, or a

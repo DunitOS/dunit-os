@@ -132,12 +132,10 @@ impl ProcessSignals {
 
     pub fn reset_for_exec(&mut self) {
         for action in &mut self.actions {
-            if action.handler != SIG_IGN {
-                *action = SignalAction::default();
-            }
+            let handler = if action.handler == SIG_IGN { SIG_IGN } else { SIG_DFL };
+            *action = SignalAction { handler, ..SignalAction::default() };
         }
-        self.pending = 0;
-        self.info.clear();
+        // Process-directed pending notifications belong to the same PID.
     }
 
     pub fn action(&self, sig: i32) -> Option<SignalAction> {
@@ -196,6 +194,15 @@ impl ThreadSignalState {
             altstack_flags: SS_DISABLE,
             interrupted_wait: None,
         }
+    }
+
+    pub(super) fn reset_for_exec(&mut self) {
+        self.saved_suspend_mask = None;
+        self.altstack_sp = 0;
+        self.altstack_size = 0;
+        self.altstack_flags = SS_DISABLE;
+        self.interrupted_wait = None;
+        // Mask and thread-directed pending notifications survive a new image.
     }
 
     pub fn on_altstack(&self, rsp: u64) -> bool {

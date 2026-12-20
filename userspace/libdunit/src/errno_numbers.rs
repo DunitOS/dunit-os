@@ -7,6 +7,8 @@ pub const ENOENT: isize = -2;
 pub const ESRCH: isize = -3;
 pub const EINTR: isize = -4;
 pub const EIO: isize = -5;
+pub const E2BIG: isize = -7;
+pub const ENOEXEC: isize = -8;
 pub const EBADF: isize = -9;
 pub const ECHILD: isize = -10;
 pub const EAGAIN: isize = -11;
@@ -38,6 +40,8 @@ pub fn error_name(code: isize) -> &'static str {
         -3 => "ESRCH",
         -4 => "EINTR",
         -5 => "EIO",
+        -7 => "E2BIG",
+        -8 => "ENOEXEC",
         -9 => "EBADF",
         -10 => "ECHILD",
         -11 => "EAGAIN",

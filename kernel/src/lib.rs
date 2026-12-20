@@ -15,6 +15,7 @@ pub mod clock;
 pub mod cpu;
 pub mod drivers;
 pub mod elf;
+mod exec_limits;
 pub mod entropy;
 pub mod fs;
 pub mod hal;

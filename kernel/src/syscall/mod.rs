@@ -146,6 +146,7 @@ pub enum Syscall {
     DisplaySetCursor = 115,
     DisplayMoveCursor = 116,
     DisplayPresentShared = 117,
+    Execve = 118,
 }
 
 impl Syscall {
@@ -269,11 +270,14 @@ impl Syscall {
             115 => Some(Syscall::DisplaySetCursor),
             116 => Some(Syscall::DisplayMoveCursor),
             117 => Some(Syscall::DisplayPresentShared),
+            118 => Some(Syscall::Execve),
             _ => None,
         }
     }
 }
 
+pub const E2BIG: i64 = -7;
+pub const ENOEXEC: i64 = -8;
 pub const EFAULT: i64 = -14;
 pub const EINVAL: i64 = -22;
 pub const EBADF: i64 = -9;
@@ -501,6 +505,8 @@ fn is_valid_fd_number(fd: u32) -> bool {
 }
 
 mod user_memory;
+mod execve;
+mod execve_args;
 pub use user_memory::user_copy_is_range_checked_only;
 pub(crate) use user_memory::{copy_string_from_user_len,copy_buffer_from_user,copy_buffer_to_user};
 use user_memory::validate_user_pages;
@@ -708,6 +714,10 @@ pub extern "C" fn syscall_handler(
         Syscall::SetTidAddress => sys_set_tid_address(arg0),
         Syscall::ClockGetTime => sys_clock_gettime(arg0, arg1 as *mut u64),
         Syscall::Rmdir => sys_rmdir(arg0 as *const u8, arg1 as usize),
+        Syscall::Execve => execve::run(
+            arg0 as *const u8, arg1 as usize, arg2 as *const u8,
+            arg3 as usize, arg4 as usize, arg5 as usize,
+        ),
         Syscall::SpawnArgs => spawn_actions::spawn(
             arg0 as *const u8, arg1 as usize, arg2 as *const u8,
             arg3 as usize, arg4 as usize, arg5 as usize,
