@@ -22,11 +22,11 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "dns_transaction.h"
 #include "numeric_ipv6.h"
 
 enum {
     OPEN_TIMEOUT_MS = 5000,
-    DNS_TIMEOUT_MS = 15000,
     MAX_TRACKED_FDS = 1024,
     MAX_DNS_WIRE_LEN = 2 + 16 * 22,
 };
@@ -871,6 +871,67 @@ struct resolved_addr {
     uint8_t addr[16];
 };
 
+static int dns_clock(void *context, uint64_t *ms)
+{
+    (void)context;
+    uint64_t time[2] = {0, 0};
+    long status = native_call(SYS_CLOCK_GET_TIME, 1, (uintptr_t)time, 0, 0, 0, 0);
+    if (status < 0)
+        return (int)status;
+    return dunit_dns_clock_parts(time[0], time[1], ms) ? 0 : -EIO;
+}
+
+static int dns_open(void *context, uint32_t grant)
+{
+    (void)context;
+    const struct dunit_socket_options options = { .version = DUNIT_SOCKET_VERSION_V2 };
+    return (int)native_call(SYS_NET_SOCKET_OPEN, grant, DUNIT_SOCKET_PROTO_DNS,
+                            (uintptr_t)&options, sizeof options, 0, 0);
+}
+
+static long dns_write(void *context, int fd, const void *buf, size_t length)
+{
+    (void)context;
+    return native_call(SYS_WRITE, fd, (uintptr_t)buf, length, 0, 0, 0);
+}
+
+static long dns_read(void *context, int fd, void *buf, size_t length)
+{
+    (void)context;
+    return native_call(SYS_READ, fd, (uintptr_t)buf, length, 0, 0, 0);
+}
+
+static int dns_poll(void *context, int fd, short events, int timeout, short *ready)
+{
+    (void)context;
+    struct pollfd interest = { .fd = fd, .events = events };
+    int result = poll(&interest, 1, timeout);
+    if (result < 0)
+        return -errno;
+    *ready = interest.revents;
+    return result;
+}
+
+static int dns_error(void *context, int fd, int32_t *error)
+{
+    (void)context;
+    long status = socket_op(fd, DUNIT_SOCKET_OP_ERROR, NULL, 0, error, sizeof *error);
+    if (status < 0)
+        return (int)status;
+    return status == sizeof *error ? 0 : -EIO;
+}
+
+static void dns_close(void *context, int fd)
+{
+    (void)context;
+    (void)close(fd);
+}
+
+static const struct dunit_dns_io dns_io = {
+    .clock_ms = dns_clock, .open = dns_open, .write = dns_write, .read = dns_read,
+    .poll = dns_poll, .error = dns_error, .close = dns_close,
+};
+
 static int resolve_dns_dual(const char *name, struct resolved_addr *out, size_t max_out, size_t *out_count)
 {
     size_t len = strlen(name);
@@ -879,93 +940,38 @@ static int resolve_dns_dual(const char *name, struct resolved_addr *out, size_t 
     uint32_t grant = __atomic_load_n(&selected_grant, __ATOMIC_ACQUIRE);
     if (!grant)
         return EAI_FAIL;
-    const struct dunit_socket_options options = { .version = DUNIT_SOCKET_VERSION_V2 };
-    long fd_res = native_call(SYS_NET_SOCKET_OPEN, grant, DUNIT_SOCKET_PROTO_DNS,
-                              (uintptr_t)&options, sizeof options, 0, 0);
-    if (fd_res < 0)
-        return fd_res == -EAGAIN ? EAI_AGAIN : EAI_FAIL;
-    int fd = (int)fd_res;
-    if (await_open(fd) != 0) {
-        int err = errno;
-        close(fd);
-        return err == ETIMEDOUT || err == EAGAIN ? EAI_AGAIN : EAI_FAIL;
-    }
-
-    uint64_t deadline = 0;
-    size_t written = 0;
-    while (written < len) {
-        long n = native_call(SYS_WRITE, fd, (uintptr_t)(name + written), len - written, 0, 0, 0);
-        if (n > 0) {
-            written += (size_t)n;
-            continue;
-        }
-        if (n == -EAGAIN) {
-            int waited = poll_wait(fd, POLLOUT, DNS_TIMEOUT_MS, &deadline);
-            if (waited > 0)
-                continue;
-            close(fd);
-            return waited == 0 ? EAI_AGAIN : EAI_FAIL;
-        }
-        close(fd);
-        return n == -EINVAL ? EAI_NONAME : EAI_FAIL;
-    }
 
     uint8_t buf[MAX_DNS_WIRE_LEN];
-    for (;;) {
-        long n = native_call(SYS_READ, fd, (uintptr_t)buf, sizeof buf, 0, 0, 0);
-        if (n == 4) {
-            close(fd);
-            out[0].family = AF_INET;
-            out[0].scope_id = 0;
-            memset(out[0].addr, 0, 16);
-            memcpy(out[0].addr, buf, 4);
-            *out_count = 1;
-            return 0;
-        }
-        if (n > 2) {
-            close(fd);
-            uint8_t cnt = buf[0];
-            size_t expected = 2 + (size_t)cnt * 22;
-            if (cnt == 0 || cnt > 16 || buf[1] != 0 || (size_t)n != expected)
-                return EAI_FAIL;
-            size_t total = (size_t)cnt < max_out ? (size_t)cnt : max_out;
-            for (size_t i = 0; i < total; i++) {
-                const uint8_t *rec = buf + 2 + i * 22;
-                out[i].family = rec[0] == DUNIT_SOCKET_FAMILY_IPV6 ? AF_INET6 : AF_INET;
-                uint32_t sc = 0;
-                memcpy(&sc, rec + 2, 4);
-                out[i].scope_id = sc;
-                memcpy(out[i].addr, rec + 6, 16);
-            }
-            *out_count = total;
-            return 0;
-        }
-        if (n >= 0) {
-            close(fd);
-            return EAI_FAIL;
-        }
-        if (n != -EAGAIN) {
-            close(fd);
-            if (n == -ENOENT || n == -EINVAL)
-                return EAI_NONAME;
-            return EAI_FAIL;
-        }
-        int waited = poll_wait(fd, POLLIN, DNS_TIMEOUT_MS, &deadline);
-        if (waited <= 0) {
-            close(fd);
-            return waited == 0 ? EAI_AGAIN : EAI_FAIL;
-        }
-        int32_t sock_err = 0;
-        long err_res = socket_op(fd, DUNIT_SOCKET_OP_ERROR, NULL, 0, &sock_err, sizeof sock_err);
-        if (err_res == sizeof sock_err && sock_err < 0) {
-            close(fd);
-            if (sock_err == -ENOENT || sock_err == -EINVAL)
-                return EAI_NONAME;
-            if (sock_err == -EAGAIN)
-                return EAI_AGAIN;
-            return EAI_FAIL;
-        }
+    size_t received;
+    int rc = dunit_dns_transaction(&dns_io, NULL, grant, name, len, buf, sizeof buf, &received);
+    if (rc)
+        return rc;
+    if (received == 4) {
+        out[0].family = AF_INET;
+        out[0].scope_id = 0;
+        memset(out[0].addr, 0, 16);
+        memcpy(out[0].addr, buf, 4);
+        *out_count = 1;
+        return 0;
     }
+    if (received <= 2)
+        return EAI_FAIL;
+
+    uint8_t cnt = buf[0];
+    size_t expected = 2 + (size_t)cnt * 22;
+    if (cnt == 0 || cnt > 16 || buf[1] != 0 || received != expected)
+        return EAI_FAIL;
+    size_t total = (size_t)cnt < max_out ? (size_t)cnt : max_out;
+    for (size_t i = 0; i < total; i++) {
+        const uint8_t *rec = buf + 2 + i * 22;
+        out[i].family = rec[0] == DUNIT_SOCKET_FAMILY_IPV6 ? AF_INET6 : AF_INET;
+        uint32_t sc = 0;
+        memcpy(&sc, rec + 2, 4);
+        out[i].scope_id = sc;
+        memcpy(out[i].addr, rec + 6, 16);
+    }
+    *out_count = total;
+    return 0;
 }
 
 static struct addrinfo *alloc_ai_node(const struct resolved_addr *addr, uint16_t port,

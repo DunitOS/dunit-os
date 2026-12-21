@@ -140,6 +140,8 @@ jobs:
           python3 tools/test_dunit_native_isa_host.py
           gcc -std=c11 -Wall -Wextra -Werror -Iruntime/dunit-posix-sockets tools/test_posix_ipv6_scope_host.c -o /tmp/dunit-posix-ipv6-scope-host
           /tmp/dunit-posix-ipv6-scope-host
+          gcc -std=c11 -Wall -Wextra -Werror -Iruntime/dunit-posix-sockets tools/test_posix_dns_transaction_host.c -o /tmp/dunit-posix-dns-transaction-host
+          /tmp/dunit-posix-dns-transaction-host
           python3 tools/test_c_ui_abi.py
           python3 tools/test_c_ui_archive.py
           python3 tools/test_c_ui_compat_host.py

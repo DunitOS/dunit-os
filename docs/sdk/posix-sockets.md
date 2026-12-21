@@ -55,6 +55,17 @@ The adapter does not implement `AI_V4MAPPED`, `AI_ALL`, or `AI_ADDRCONFIG`
 semantics, despite accepting those flags for existing callers. The numeric
 round-trip adds no reverse DNS support, interface discovery, or socket rights.
 
+An authorized forward hostname lookup uses one 15-second monotonic deadline
+from before opening the DNS descriptor through receipt of its response.
+Opening has a five-second cap **within** that interval. Readiness or partial
+progress does not reset either deadline. Expiry or a resolver timeout returns
+`EAI_AGAIN`; unknown names remain `EAI_NONAME`, and loss or denial of the
+service remains `EAI_FAIL`. The adapter does not start a second lookup or
+fall back to another resolver; netd's existing retries are unchanged.
+The deadline governs which results are accepted, not exact wall time spent
+in the scheduler or closing the descriptor. Numeric lookups still bypass
+the service entirely.
+
 The C fixture uses the existing E1000 wire peer and the stock netd service.
 It checks ungranted creation, process isolation, a mixed pipe/socket poll,
 UDP truncation, TCP nonblocking connect, partial I/O, EOF and bridge
