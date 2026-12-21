@@ -787,8 +787,9 @@ def run(args: argparse.Namespace) -> RunResult:
     net_browser = bool(getattr(args, "net_browser", False) or run_defaults.get("net_browser"))
     browser_private = getattr(args, "net_browser_private", None)
     worker_sha256 = getattr(args, "net_browser_private_worker_sha256", None)
-    if worker_sha256 is not None and not browser_private:
-        raise ValueError("--net-browser-private-worker-sha256 requires --net-browser-private")
+    viewer_identity = getattr(args, "net_browser_private_viewer_identity_sha256", None)
+    if (worker_sha256 is not None or viewer_identity is not None) and not browser_private:
+        raise ValueError("private fixture digests require --net-browser-private")
     peers = sum((net_test, net_live, net_dhcp, net_static, net_socket, net_dns, net_dns_posix, net_listen, net_listen_posix, net_reno, net_http, net_https, net_ipv6, net_acceptance, net_browser, bool(browser_private)))
     if peers > 1:
         raise ValueError("choose one network test peer")
@@ -842,9 +843,10 @@ def run(args: argparse.Namespace) -> RunResult:
         if not image.is_file():
             return RunResult(ok=False, reason=f"ISO not found: {image}",
                              booted=False, iso=str(image))
+    viewer_index, viewer_captures = None, ()
     if browser_private:
         from net_browser_private_transport import verify_iso
-        verify_iso(image, browser_private, worker_sha256)
+        viewer_index = verify_iso(image, browser_private, worker_sha256, viewer_identity)
     qmp_sock = workdir / "qemu-qmp.sock"
     serial_log = workdir / "qemu-serial.log"
     for stale in (qmp_sock, serial_log):
@@ -1076,6 +1078,12 @@ def run(args: argparse.Namespace) -> RunResult:
         # above remain scoped to their own launch.
         # The per-command budget applies only to command_actions above.
         if browser_private:
+            if viewer_index is not None:
+                from private_viewer_actions import run_scene
+                viewer_captures = run_scene(
+                    run_command_actions, qmp, serial, workdir=workdir, case=browser_private,
+                    index=viewer_index, proof=peer.observation, deadline=hard_deadline,
+                )
             run_command_actions(qmp, serial, [{"wait_marker": private_required[-1], "timeout": 60}],
                                 0, hard_deadline)
             if not peer.wait_complete(remaining()):
@@ -1151,6 +1159,14 @@ def run(args: argparse.Namespace) -> RunResult:
             if not result.network_test.get("ok", False):
                 result.ok = False
                 result.reason += "; network peer verification failed"
+        if viewer_index is not None and result.ok:
+            from private_viewer_actions import capture_receipt
+            try:
+                capture = capture_receipt(viewer_captures, serial.text)
+                (workdir / "private-viewer-captures.json").write_text(json.dumps(capture, indent=2) + "\n")
+            except (OSError, ValueError) as error:
+                result.ok = False
+                result.reason += f"; private Viewer captures: {error}"
         result.full_serial_len = len(serial.text)
         result.exit_code = proc.returncode
         # Persist the full serial log alongside the run for later inspection.
@@ -1321,10 +1337,12 @@ def main() -> int:
                         help="verify dual-NIC IPv6 SLAAC/RA/RDNSS/DAD, TLS 1.3, Happy Eyeballs and failover over E1000")
     parser.add_argument("--net-browser", action="store_true",
                         help="verify isolated browser network service, GUI response viewer and crash/restart over E1000")
-    parser.add_argument("--net-browser-private", choices=("fetch", "missing-trust", "close"),
+    parser.add_argument("--net-browser-private", choices=("fetch", "missing-trust", "close", "viewer-fetch", "viewer-close"),
                         help="verify the separately sealed one-session fixture over local E1000 only")
     parser.add_argument("--net-browser-private-worker-sha256",
                         help="exact unstripped fixture worker digest in the private ISO")
+    parser.add_argument("--net-browser-private-viewer-identity-sha256",
+                        help="exact three-binary identity digest for the real private Viewer cases")
     parser.add_argument("--qmp-transport", choices=("unix", "stdio"), default="unix",
                         help="QMP control channel; stdio uses local pipes without sockets")
     parser.add_argument("--block-stats-file", type=Path,

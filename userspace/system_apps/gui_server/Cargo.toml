@@ -9,6 +9,9 @@ name = "gui_server"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+private-viewer-fixture = ["libdunit/private-viewer-fixture"]
+
 [dependencies]
 dunit_component = { path = "../../../runtime/dunit-component" }
 dunit_render = { path = "../../../runtime/dunit-render" }

@@ -5,6 +5,8 @@
 extern crate alloc;
 
 mod session;
+#[cfg(feature = "private-viewer-fixture")]
+mod viewer;
 
 use alloc::{format, vec, vec::Vec};
 use dunit::{
@@ -90,7 +92,11 @@ fn pipe() -> Result<(Fd, Fd)> {
 }
 
 fn remaining(started: Instant) -> Result<u64> {
-    TIMEOUT
+    remaining_with(started, TIMEOUT)
+}
+
+fn remaining_with(started: Instant, budget: Duration) -> Result<u64> {
+    budget
         .checked_sub(started.elapsed()?)
         .filter(|rem| !rem.is_zero())
         .map(|rem| rem.as_nanos() as u64)
@@ -98,11 +104,15 @@ fn remaining(started: Instant) -> Result<u64> {
 }
 
 fn read_to_eof(fd: &Fd, limit: usize) -> Result<Vec<u8>> {
+    read_to_eof_with(fd, limit, TIMEOUT)
+}
+
+fn read_to_eof_with(fd: &Fd, limit: usize, budget: Duration) -> Result<Vec<u8>> {
     let started = Instant::now()?;
     let mut data = vec![0; limit + 1];
     let mut count = 0;
     loop {
-        let ns = remaining(started)?;
+        let ns = remaining_with(started, budget)?;
         let n = sys::read(fd.0 as usize, &mut data[count..]);
         if n == 0 {
             data.truncate(count);
@@ -170,38 +180,32 @@ fn no_net() -> Result<()> {
     ))
 }
 
+fn load_fixture_trust() -> Option<Vec<cert::Certificate>> {
+    let store = cert::load_store_blob(ROOTS).ok()?;
+    (!store.anchors().is_empty() && realtime_secs().is_ok()).then(|| store.anchors().to_vec())
+}
+
+fn fetch_fixture_body(grant: &NetGrant, roots: Vec<cert::Certificate>) -> core::result::Result<Vec<u8>, ()> {
+    let limits = Limits {
+        max_headers: 32,
+        max_header_bytes: 4096,
+        max_body_bytes: session::MAX_BODY,
+        max_decompressed_bytes: session::MAX_BODY,
+        max_redirects: 0,
+        max_idle_connections: 0,
+        ..Limits::default()
+    };
+    // Existing verified HTTPS API as a black box, with one sealed fixture
+    // destination and one call; no caller URL, redirect or replay.
+    let response = Client::with_roots(grant, roots, limits, Duration::from_secs(10))
+        .get(URL).map_err(|_| ())?;
+    (response.status == 200 && response.url.scheme == Scheme::Https && response.body == EXPECTED_BODY)
+        .then_some(response.body).ok_or(())
+}
+
 fn process_reply(request: &Fd, reply: &Fd, grant: &NetGrant, case: Case) -> Result<()> {
     let request = read_to_eof(request, 1)?;
-    let result = session::run(
-        &request,
-        || {
-            // The test bundle is absent on purpose in the missing-trust fixture.
-            let store = cert::load_store_blob(ROOTS).ok()?;
-            (!store.anchors().is_empty() && realtime_secs().is_ok())
-                .then(|| store.anchors().to_vec())
-        },
-        |roots| {
-            let limits = Limits {
-                max_headers: 32,
-                max_header_bytes: 4096,
-                max_body_bytes: session::MAX_BODY,
-                max_decompressed_bytes: session::MAX_BODY,
-                max_redirects: 0,
-                max_idle_connections: 0,
-                ..Limits::default()
-            };
-            // Existing verified HTTPS API as a black box, with one sealed fixture
-            // destination and one call; no caller URL, redirect or replay.
-            let response = Client::with_roots(grant, roots, limits, Duration::from_secs(10))
-                .get(URL)
-                .map_err(|_| ())?;
-            (response.status == 200
-                && response.url.scheme == Scheme::Https
-                && response.body == EXPECTED_BODY)
-                .then_some(response.body)
-                .ok_or(())
-        },
-    );
+    let result = session::run(&request, load_fixture_trust, |roots| fetch_fixture_body(grant, roots));
     match (case, result) {
         (Case::Close, session::Outcome::Closed) => Ok(()),
         (Case::NoTrust, session::Outcome::Unavailable) => send(reply, &[session::UNAVAILABLE]),
@@ -230,11 +234,12 @@ fn ensure_reaped(child: &mut Child) -> Result<()> {
 
 fn worker() -> Result<()> {
     let cfg = fs::read_bounded(CASE, 32)?;
-    let case = Case::parse(
-        core::str::from_utf8(&cfg)
-            .map_err(|_| Error(errno::EINVAL))?
-            .trim(),
-    )?;
+    let name = core::str::from_utf8(&cfg).map_err(|_| Error(errno::EINVAL))?.trim();
+    #[cfg(feature = "private-viewer-fixture")]
+    if matches!(name, "viewer-fetch" | "viewer-close") {
+        return viewer::run(name);
+    }
+    let case = Case::parse(name)?;
     if case != Case::Fetch {
         require(matches!(fs::metadata(ROOTS), Err(Error(errno::ENOENT))))?;
     }

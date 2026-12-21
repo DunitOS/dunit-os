@@ -5,11 +5,26 @@ from pathlib import Path
 
 from test_dwm_release_network import (
     CONFLICT_STAGE, DENIAL, DISCOVERY_STAGES, FOOTER, LEASE_STAGES, PRESENT, PROMPT,
-    launch_flags, manifest, verify_peer, verify_terminal,
+    launch_flags, manifest, verify_peer, verify_terminal, viewer_launcher_index,
 )
 
 
 class NetworkProof(unittest.TestCase):
+    def test_the_stock_browser_row_uses_the_bare_parser_default(self):
+        root = Path(__file__).resolve().parents[1]
+        default = (root / "assets/dwm/default.toml").read_bytes()
+        desktop_path = "/system/share/dwm/default.toml"
+        entries = {"/app/gui_browser": b"installed Viewer", desktop_path: default}
+        expected = viewer_launcher_index(entries)
+        table = b"[application.gui_browser]"
+        for spelling in (b"gui_browser", b"/app/gui_browser"):
+            entries[desktop_path] = default.replace(table, table + b'\nexec = "' + spelling + b'"')
+            self.assertEqual(viewer_launcher_index(entries), expected)
+        for override in (b'exec = "./gui_browser"', b'arguments = ["--other"]'):
+            entries[desktop_path] = default.replace(table, table + b"\n" + override)
+            with self.assertRaises(RuntimeError):
+                viewer_launcher_index(entries)
+
     def test_only_local_or_no_nic_and_no_overlay_or_shell_injection(self):
         for firmware in ("bios", "uefi"):
             for nic in ("e1000", "none"):

@@ -60,8 +60,34 @@ fn panic(_: &PanicInfo) -> ! {
 }
 
 mod bringup;
+#[cfg(feature = "private-viewer-fixture")]
+mod private_viewer;
+#[cfg(feature = "private-viewer-fixture")]
+mod private_viewer_catalog;
+#[cfg(not(feature = "private-viewer-fixture"))]
 #[no_mangle]
 pub extern "C" fn _start() -> ! { bringup::start() }
+#[cfg(feature = "private-viewer-fixture")]
+#[no_mangle]
+pub extern "C" fn _start(argc: usize, argv: libdunit::RawArgv, env: libdunit::RawEnvp) -> ! {
+    libdunit::init_runtime(argc, argv, env);
+    match private_viewer::Lease::from_launch() {
+        Ok(lease) => bringup::start(lease),
+        Err(_) => {
+            libdunit::println("[PRIVATE-VIEWER] FAIL compositor has no private launch lease");
+            libdunit::exit(1)
+        }
+    }
+}
+
+macro_rules! launch_from_direct_input {
+    ($lease:expr; $($arg:expr),+ $(,)?) => {{
+        #[cfg(not(feature = "private-viewer-fixture"))]
+        { try_launch($($arg),+) }
+        #[cfg(feature = "private-viewer-fixture")]
+        { try_launch_private($($arg),+, $lease) }
+    }};
+}
 
 mod desktop_probes;
 mod window_session;
@@ -108,6 +134,8 @@ use desktop_resources::*;
 #[derive(Default)]
 struct PointerSession {
     input: u32,
+    #[cfg(feature = "private-viewer-fixture")]
+    viewer_lease: Option<private_viewer::Lease>,
     state: libdunit::MouseState,
     modifiers: u8,
     left: bool,
@@ -629,7 +657,10 @@ fn run_desktop_session(
         }
 
         window_lifecycle::reap(server, clients, &mut wins, &mut z, &mut drag,
-            &mut pressed_win, &mut input_focus, &mut switcher, transfers, &apps);
+            &mut pressed_win, &mut input_focus, &mut switcher, transfers, &apps,
+            #[cfg(feature = "private-viewer-fixture")]
+            pointer.viewer_lease.as_mut(),
+        );
 
         window_lifecycle::Environment {
             apps: &apps, policy: &policy, layout: &ly, skin: &skin, insets: &ins,
@@ -899,7 +930,9 @@ fn run_desktop_session(
                                 libdunit::println(&alloc::format!("gui_server: restored pid={}",wins[wi].pid));
                             }
                             raise_window(&mut z,wi);
-                        } else {try_launch(server,clients,&apps,ri,current_ws,&mut next_id,ly.max_windows,&mut notifs,&notifications,animation_now);}
+                        } else {launch_from_direct_input!(pointer.viewer_lease.as_mut();
+                            server,clients,&apps,ri,current_ws,&mut next_id,ly.max_windows,&mut notifs,&notifications,animation_now);}
+
                     }
                 }
             }
@@ -1168,7 +1201,7 @@ fn run_desktop_session(
                         SC_ENTER => {
                             menu_open = false;
                             if let Some(ri) = menu_entries.get(menu_sel).copied() {
-                                try_launch(
+                                launch_from_direct_input!(pointer.viewer_lease.as_mut();
                                     server, clients, &apps, ri, current_ws, &mut next_id,
                                     ly.max_windows, &mut notifs, &notifications, animation_now,
                                 );

@@ -3,6 +3,9 @@ name = "gui_browser"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+private-viewer-fixture = ["libdunit/private-viewer-fixture"]
+
 [dependencies]
 dunit = { path = "../../../runtime/dunit", features = ["gui"] }
 dunit_browser_net = { path = "../../browser-net" }

@@ -54,6 +54,15 @@ impl Child {
             path, args, env, actions,
         ))
     }
+    #[cfg(feature = "private-viewer-fixture")]
+    #[doc(hidden)]
+    pub fn spawn_private_fixture(
+        path: &str,
+        args: &[&str],
+        actions: &[libdunit::process::SpawnAction],
+    ) -> Result<Self> {
+        Self::from_spawned(libdunit::process::spawn_with_fixture_env(path, args, &[], actions))
+    }
     pub(crate) fn from_spawned(result: isize) -> Result<Self> {
         let pid = checked(result)?;
         if pid == 0 {

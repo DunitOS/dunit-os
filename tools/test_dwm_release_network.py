@@ -76,7 +76,9 @@ def viewer_launcher_index(entries):
     app = desktop["application"][VIEWER_APP]
     launcher = desktop["launcher"]["entries"]
     shortcuts = desktop["shortcuts"]
-    if (app.get("arguments") or app.get("exec", "/app/gui_browser") != "/app/gui_browser"
+    # The DWM parser defaults an omitted exec to the bare application ID.
+    # The private launcher separately checks the ordinary resolver's actual result.
+    if (app.get("arguments") or app.get("exec", VIEWER_APP) not in (VIEWER_APP, f"/app/{VIEWER_APP}")
             or VIEWER_APP in desktop["startup"]["entries"] or launcher.count(VIEWER_APP) != 1
             or shortcuts.get("cmd_mod") != "super" or not shortcuts.get("launcher")
             or not shortcuts.get("win_close")):

@@ -21,7 +21,9 @@ from net_browser_transport import (
 from net_test_transport import EthernetPeer
 from prepare_net_browser_private_fixture import (
     CASE, CASES, DEVELOPMENT, EXEC, FIXTURE, IPV4 as STATIC_IPV4, MANIFEST, ROOT, ROOTS,
+    COMPOSITOR, ORDINARY_GUI_SERVICE, VIEWER, VIEWER_CASES, VIEWER_PROOF, validate_viewer_identity,
 )
+from test_dwm_release_network import viewer_launcher_index
 
 INIT = "[INIT] browser-private-fixture: "
 ARCHIVE = "/boot/root-archive.bin"
@@ -29,9 +31,32 @@ LIMINE_CONFIG = "/boot/limine/limine.conf"
 READY = "[INIT] start: PID 1 userspace service manager"
 
 
+def positive(case):
+    return case in ("fetch", "viewer-fetch")
+
+
 def markers(case: str) -> tuple[list[str], list[str]]:
     if case not in CASES:
         raise ValueError("unknown private browser fixture case")
+    if case in VIEWER_CASES:
+        return [
+            INIT + "network grant delivered",
+            "[PRIVATE-VIEWER] authorized launch pid=",
+            "[PRIVATE-VIEWER] authorized child reaped pid=",
+            f"[PRIVATE-VIEWER] worker case={case}",
+            "[GUI-BROWSER] surface presented OK state=private-session startup_request=0",
+            "[GUI-BROWSER] surface presented OK state=catalog-absent startup_request=0",
+            "[BROWSER-RENDERER] ambient sockets denied OK",
+            "[GUI-BROWSER] close OK",
+            *([ "[PRIVATE-VIEWER] verified HTTP 200 body committed" ] if positive(case) else []),
+            INIT + "exited cleanly (code 0)",
+        ], [
+            "[PANIC]", "[USER-FAULT]", "[PRIVATE-VIEWER] FAIL", "[BROWSER-PRIVATE-FIXTURE] FAIL",
+            "[GUI-BROWSER] FAIL", "[BROWSER-RENDERER] FAIL", "[BROWSER-NETD] ready",
+            "[GUI-BROWSER] HTTPS shared-buffer response rendered",
+            INIT + "faulted", INIT + "exited code=", INIT + "restart",
+            *( [] if positive(case) else [ "[PRIVATE-VIEWER] verified HTTP 200 body committed" ]),
+        ]
     return [
         INIT + "network grant delivered",
         "[BROWSER-PRIVATE-FIXTURE] ordinary child received no channel or grant",
@@ -47,6 +72,13 @@ def markers(case: str) -> tuple[list[str], list[str]]:
 def requires_sealed_iso(args, run: dict) -> None:
     if not re.fullmatch(r"[a-f0-9]{64}", args.net_browser_private_worker_sha256 or ""):
         raise ValueError("private browser fixture requires its exact sealed worker SHA-256")
+    identity = getattr(args, "net_browser_private_viewer_identity_sha256", None)
+    if getattr(args, "net_browser_private", None) in VIEWER_CASES:
+        if not re.fullmatch(r"[a-f0-9]{64}", identity or ""):
+            raise ValueError("private Viewer requires its exact three-binary fixture identity SHA-256")
+    elif identity is not None:
+        raise ValueError("the Viewer identity belongs only to a private Viewer case")
+
     # The generic harness folds a marker's scratch_disk_mib into scratch_disk
     # before preflight. Deny both paths, including a direct preflight caller.
     if args.scratch_disk or run.get("scratch_disk_mib"):
@@ -59,7 +91,8 @@ def requires_sealed_iso(args, run: dict) -> None:
         raise ValueError("private browser fixture requires a sealed BIOS ISO, explicit workdir, isolated E1000 and no injected actions")
 
 
-def verify_archive(entries: dict[str, bytes], case: str, worker_sha256: str) -> None:
+def verify_archive(entries: dict[str, bytes], case: str, worker_sha256: str,
+                   identity_sha256: str | None = None) -> int | None:
     def get(path: Path) -> bytes | None:
         return entries.get("/" + path.as_posix())
 
@@ -68,11 +101,23 @@ def verify_archive(entries: dict[str, bytes], case: str, worker_sha256: str) -> 
         CASE: (case + "\n").encode("ascii"),
         MANIFEST: (FIXTURE / "net-browser-private" / MANIFEST).read_bytes(),
         STATIC_IPV4: (DEVELOPMENT / "boot-services/netd-ipv4.conf").read_bytes(),
-        ROOTS: (DEVELOPMENT / "etc/ssl/roots.dcrt").read_bytes() if case == "fetch" else None,
+        ROOTS: (DEVELOPMENT / "etc/ssl/roots.dcrt").read_bytes() if positive(case) else None,
     }
     if json.loads(entries.get("/system/share/dunit-image.json", "{}")) != load_profile("dwm"):
         raise ValueError("private fixture ISO must use the exact DWM profile")
     boot_files = {"/" + path.as_posix() for path, data in expected.items() if data is not None}
+    if case in VIEWER_CASES:
+        validate_viewer_identity(entries, case)
+        blob = get(VIEWER_PROOF) or b""
+        if hashlib.sha256(blob).hexdigest() != identity_sha256:
+            raise ValueError("sealed Viewer fixture identity has unexpected SHA-256")
+        boot_files.add("/" + VIEWER_PROOF.as_posix())
+        if ORDINARY_GUI_SERVICE in entries or any(name.startswith("/system/services/") for name in entries):
+            raise ValueError("a second desktop supervisor must not coexist with the private Viewer")
+        if "/persist/config/dwm.toml" in entries:
+            raise ValueError("private Viewer requires the packaged desktop launch registry")
+    elif any(get(path) for path in (VIEWER_PROOF, COMPOSITOR, VIEWER)):
+        raise ValueError("private bridge image must not contain a fixture compositor or Viewer")
     if boot_files != {name for name in entries if name.startswith("/system/boot-services/")}:
         raise ValueError("private fixture ISO contains an unexpected boot catalog or file")
     worker = get(EXEC) or b""
@@ -88,6 +133,7 @@ def verify_archive(entries: dict[str, bytes], case: str, worker_sha256: str) -> 
     }
     if not prohibited.isdisjoint(entries):
         raise ValueError("private fixture ISO contains an unrelated developer broker or trust store")
+    return viewer_launcher_index(entries) if case in VIEWER_CASES else None
 
 
 def verify_boot_config(config: bytes, listing: str) -> None:
@@ -104,7 +150,8 @@ def verify_boot_config(config: bytes, listing: str) -> None:
         raise ValueError("private fixture boot must use the exact DWM config and root archive module")
 
 
-def verify_iso(image: Path, case: str, worker_sha256: str) -> None:
+def verify_iso(image: Path, case: str, worker_sha256: str,
+               identity_sha256: str | None = None) -> int | None:
     with TemporaryDirectory(prefix="dunit-private-iso-") as directory:
         archive = Path(directory) / "root-archive.bin"
         config = Path(directory) / "limine.conf"
@@ -115,7 +162,7 @@ def verify_iso(image: Path, case: str, worker_sha256: str) -> None:
                                  "-extract", ARCHIVE, str(archive)],
                        check=True, capture_output=True)
         verify_boot_config(config.read_bytes(), listing.stdout)
-        verify_archive(read_archive(archive.read_bytes()), case, worker_sha256)
+        return verify_archive(read_archive(archive.read_bytes()), case, worker_sha256, identity_sha256)
 
 
 class Observation:
@@ -123,19 +170,25 @@ class Observation:
         if case not in CASES:
             raise ValueError("unknown private browser fixture case")
         self.case = case
+        self.armed = case == "fetch"
         self.link = False
         self.dns = 0
         self.requests = 0
         self.replies = 0
 
+    def arm_viewer_fetch(self) -> None:
+        if self.case != "viewer-fetch" or self.armed or self.dns or self.requests or self.replies:
+            raise ValueError("private Viewer issued traffic before the one Fetch action")
+        self.armed = True
+
     def observe_dns(self, destination: bytes, port: int, question: bytes) -> None:
         self.dns += 1
-        if self.case != "fetch" or (destination, port, question) != (DNS_HOST, DNS_PORT, Q_HTTPS):
+        if not self.armed or (destination, port, question) != (DNS_HOST, DNS_PORT, Q_HTTPS):
             raise ValueError("unexpected private-session DNS query")
 
     def ordinary_response(self, method: str, path: str, host: str) -> bytes:
         self.requests += 1
-        if (self.case != "fetch" or self.requests != 1
+        if (not self.armed or self.requests != 1
                 or (method, path, host) != ("GET", "/viewer", "https.du.net.test")):
             raise ValueError("unexpected private-session HTTP request")
         return (b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n"
@@ -144,7 +197,7 @@ class Observation:
     def verify(self) -> dict:
         if not self.link:
             raise ValueError("private-session peer did not see the guest's static Ethernet probe")
-        if self.case == "fetch":
+        if positive(self.case):
             if self.dns == 0 or self.requests != 1 or self.replies != 1:
                 raise ValueError("expected private DNS and exactly one complete HTTPS exchange")
         elif self.dns or self.requests or self.replies:
@@ -173,7 +226,7 @@ class PrivateBrowserPeer(NetBrowserPeer):
         self._drained = Event()
         self._stages: set[str] = set()
         self._contexts: dict[int, ssl.SSLContext] = {}
-        if case == "fetch":
+        if positive(case):
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.minimum_version = ssl.TLSVersion.TLSv1_3
             context.maximum_version = ssl.TLSVersion.TLSv1_3
@@ -203,14 +256,14 @@ class PrivateBrowserPeer(NetBrowserPeer):
         frame = super()._receive(connection)
         if frame in STATIC_PROBES:
             self.observation.link = True
-            if self.observation.case != "fetch":
+            if not positive(self.observation.case):
                 self._seen.set()
         if frame[12:14] == IPV4:
             if frame[23] == 17:
                 dst, _, port, dns = parse_udp(frame)
                 self.observation.observe_dns(dst, port, dns[12:])
-            elif frame[23] == 6 and self.observation.case != "fetch":
-                raise ValueError("private-session control emitted TCP")
+            elif frame[23] == 6 and not self.observation.armed:
+                raise ValueError("private-session TCP before a permitted Fetch")
         return frame
 
     def _pop_http_request(self, buf):

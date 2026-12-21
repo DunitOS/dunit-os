@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Positive and negative private-image composition checks using the real packer."""
 import hashlib
+import json
 import struct
 import tempfile
 import tomllib
@@ -18,8 +19,40 @@ from net_browser_private_transport import (
 )
 from qemu_test import network_peer_arguments
 from prepare_net_browser_private_fixture import (
-    CASE, CASES, DEVELOPMENT, EXEC, IPV4, MANIFEST, ROOT, ROOTS, prepare,
+    BRIDGE_CASES, CASE, COMPOSITOR, DEVELOPMENT, EXEC, IPV4, MANIFEST, ORDINARY_GUI_SERVICE,
+    ROOT, ROOTS, VIEWER, VIEWER_CASES, VIEWER_PROOF, prepare,
 )
+from private_viewer_actions import PAINTED, URL, capture_receipt, run_scene, viewer_witness
+
+
+def synthetic_status(phase):
+    ink = {"before": 20, "response": 35, "ordinary": 49}[phase]
+    lines = [bytes.fromhex("121820") * 420 for _ in range(17)]
+    lines[5] = bytes.fromhex("62b5e5") * ink + lines[5][ink * 3:]
+    return b"".join(lines)
+
+
+def synthetic_capture(path, phase):
+    # Model actual client geometry, not a purported rendering of any text.
+    ppm = bytearray(bytes.fromhex("24263b") * (1920 * 1080))
+    x, y = (131, 99) if phase == "ordinary" else (91, 59)
+    if phase != "wallpaper":
+        def paint(x0, y0, w, h, tile):
+            for i in range(h):
+                pos = ((y + y0 + i) * 1920 + (x + x0)) * 3
+                ppm[pos:pos + w * 3] = tile[i * w * 3:(i + 1) * w * 3]
+        paint(0, 0, 680, 440, bytes.fromhex("121820") * (680 * 440))
+        for x0, y0, w, h in ((28, 28, 118, 15), (18, 132, 620, 26), (18, 300, 620, 4)):
+            paint(x0, y0, w, h, bytes.fromhex("1c2630") * (w * h))
+        if phase == "response":
+            paint(29, 29, 28, 3, bytes.fromhex("cdd6f4") * (28 * 3))
+            paint(19, 134, 42, 3, bytes.fromhex("cdd6f4") * (42 * 3))
+        paint(10, 72, 420, 17, synthetic_status(phase))
+    path.write_bytes(b"P6\n1920 1080\n255\n" + ppm)
+
+
+def synthetic_ordinary_status():
+    return patch("private_viewer_actions.ORDINARY_STATUS_SHA", hashlib.sha256(synthetic_status("ordinary")).hexdigest())
 
 
 class PrivateFixture(unittest.TestCase):
@@ -45,8 +78,8 @@ class PrivateFixture(unittest.TestCase):
             lua_dir=None, lua_config=None, lua_build_rsp=None, tcc_bin=None,
         )
 
-    def entries(self, profile, overlay=None):
-        return dict(collect(Namespace(**self.base, profile=profile, overlay_dir=overlay)))
+    def entries(self, profile, overlay=None, config=None):
+        return dict(collect(Namespace(**{**self.base, "config": config}, profile=profile, overlay_dir=overlay)))
 
     def test_only_explicit_overlay_adds_the_sealed_worker_and_never_grants_the_viewer(self):
         stock = {profile: self.entries(profile) for profile in PROFILES}
@@ -55,7 +88,7 @@ class PrivateFixture(unittest.TestCase):
         for entries in stock.values():
             self.assertTrue(required.isdisjoint(entries))
         self.assertNotIn(EXEC.name, (ROOT / "Makefile").read_text())
-        for case in CASES:
+        for case in BRIDGE_CASES:
             with self.subTest(case=case):
                 private = self.root / case
                 prepare(self.worker, case, private)
@@ -106,6 +139,47 @@ class PrivateFixture(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_boot_config(official.replace(b"/boot/root-archive.bin", b"/boot/alternate.bin"), listing)
 
+    def test_real_viewer_overlay_omits_only_the_competing_service_and_pins_three_elfs(self):
+        compositor, viewer = (self.root / name for name in ("compositor", "viewer"))
+        compositor.write_bytes(self.worker.read_bytes() + b"compositor")
+        viewer.write_bytes(self.worker.read_bytes() + b"viewer")
+        stock = self.entries("dwm")
+        self.assertIn(ORDINARY_GUI_SERVICE, stock)
+        config = str(ROOT / "limine_dwm.conf")
+        for case in VIEWER_CASES:
+            with self.subTest(case=case):
+                private = self.root / case
+                with self.assertRaises(ValueError):
+                    prepare(self.worker, case, private)
+                prepare(self.worker, case, private, compositor=compositor, viewer=viewer)
+                entries = self.entries("dwm", private, config=config)
+                added = {EXEC, CASE, MANIFEST, IPV4, COMPOSITOR, VIEWER, VIEWER_PROOF}
+                if case == "viewer-fetch":
+                    added.add(ROOTS)
+                self.assertEqual(set(entries) - set(stock), {"/" + name.as_posix() for name in added})
+                self.assertEqual(set(stock) - set(entries), {ORDINARY_GUI_SERVICE})
+                self.assertEqual({name: entries[name] for name in set(stock) & set(entries)},
+                                 {name: data for name, data in stock.items() if name != ORDINARY_GUI_SERVICE})
+                worker_hash = hashlib.sha256(self.worker.read_bytes()).hexdigest()
+                identity_hash = hashlib.sha256((private / VIEWER_PROOF).read_bytes()).hexdigest()
+                self.assertIsInstance(verify_archive(entries, case, worker_hash, identity_hash), int)
+                for bad in (
+                    {**entries, ORDINARY_GUI_SERVICE: stock[ORDINARY_GUI_SERVICE]},
+                    {**entries, "/" + VIEWER.as_posix(): compositor.read_bytes()},
+                ):
+                    with self.assertRaises(ValueError):
+                        verify_archive(bad, case, worker_hash, identity_hash)
+                with self.assertRaises(ValueError):
+                    verify_archive(entries, case, worker_hash, "0" * 64)
+                with self.assertRaises(ValueError):
+                    self.entries("minimal", private, config=config)
+                with self.assertRaises(ValueError):
+                    self.entries("dwm", private, config=str(ROOT / "limine_test_gui.conf"))
+                (private / VIEWER_PROOF).unlink()
+                with self.assertRaises(ValueError):
+                    self.entries("dwm", private, config=config)
+        self.assertIn(ORDINARY_GUI_SERVICE, self.entries("dwm"))
+
     def test_bad_elf_and_unknown_case_are_rejected_without_writing(self):
         output = self.root / "out"
         with self.assertRaises(ValueError):
@@ -131,6 +205,121 @@ class PrivateFixture(unittest.TestCase):
 
 
 class WireProof(unittest.TestCase):
+    def test_viewer_peer_cannot_send_before_the_fixed_user_activation(self):
+        proof = Observation("viewer-fetch")
+        proof.link = True
+        with self.assertRaisesRegex(ValueError, "unexpected private-session DNS"):
+            proof.observe_dns(DNS_HOST, DNS_PORT, Q_HTTPS)
+        with self.assertRaisesRegex(ValueError, "before the one Fetch"):
+            proof.arm_viewer_fetch()
+        positive = Observation("viewer-fetch")
+        positive.link = True
+        positive.arm_viewer_fetch()
+        positive.observe_dns(DNS_HOST, DNS_PORT, Q_HTTPS)
+        positive.ordinary_response("GET", "/viewer", "https.du.net.test")
+        positive.replies = 1
+        self.assertEqual(positive.verify()["http_replies"], 1)
+        with self.assertRaises(ValueError):
+            positive.arm_viewer_fetch()
+        control = Observation("viewer-close")
+        with self.assertRaises(ValueError):
+            control.arm_viewer_fetch()
+
+    def test_actual_scene_arms_after_typing_without_submit_and_has_an_ordinary_control(self):
+        for case in VIEWER_CASES:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as folder, synthetic_ordinary_status():
+                proof = Observation(case)
+                actions = []
+                typed_armed = []
+                def step(_qmp, _serial, sequence, _offset, _deadline):
+                    for action in sequence:
+                        if action.get("execute") == "screendump":
+                            self.assertEqual(actions[-1], {"delay_ms": 500})
+                            path = Path(action["arguments"]["filename"])
+                            synthetic_capture(path, path.stem.removeprefix("viewer-"))
+                        actions.append(action)
+                    typed_armed.extend(proof.armed for action in sequence if "type_text" in action)
+                captures = run_scene(step, None, None, workdir=Path(folder),
+                                     case=case, index=2, proof=proof, deadline=100)
+                typed = [action for action in actions if "type_text" in action]
+                if case == "viewer-fetch":
+                    self.assertEqual(typed, [{"type_text": URL, "submit": False, "key_interval_ms": 60}])
+                    self.assertEqual(typed_armed, [False])
+                    self.assertTrue(proof.armed)
+                    self.assertEqual(len(captures), 3)
+                else:
+                    self.assertEqual(typed, [])
+                    self.assertFalse(proof.armed)
+                    self.assertEqual(len(captures), 2)
+                self.assertEqual(captures[0].name, "viewer-before.ppm")
+                self.assertEqual(captures[-1].name, "viewer-ordinary.ppm")
+                self.assertEqual(sum(a.get("execute") == "screendump" for a in actions), len(captures))
+                self.assertNotIn("open-url", str(actions))
+
+    def test_stalled_frame_stops_before_fetch_or_closing_and_keeps_raw_receipt(self):
+        for bad_phase in ("before", "ordinary"):
+            with self.subTest(phase=bad_phase), tempfile.TemporaryDirectory() as folder, synthetic_ordinary_status():
+                path = Path(folder)
+                proof = Observation("viewer-fetch")
+                actions = []
+                def step(_qmp, _serial, sequence, _offset, _deadline):
+                    actions.extend(sequence)
+                    for action in sequence:
+                        if action.get("execute") == "screendump":
+                            dest = Path(action["arguments"]["filename"])
+                            phase = dest.stem.removeprefix("viewer-")
+                            if phase == bad_phase:
+                                synthetic_capture(dest, "wallpaper" if phase == "before" else "response")
+                                # Different full-frame hash alone formerly accepted a fresh toast.
+                                with dest.open("r+b") as capture:
+                                    capture.seek(-1, 2)
+                                    capture.write(b"!")
+                            else:
+                                synthetic_capture(dest, phase)
+                with self.assertRaisesRegex(ValueError, f"visibly painted {bad_phase}"):
+                    run_scene(step, None, None, workdir=path, case="viewer-fetch", index=2,
+                              proof=proof, deadline=100)
+                self.assertEqual(proof.armed, bad_phase != "before")
+                self.assertNotIn("close OK", str(actions))
+                self.assertEqual(sum(a.get("execute") == "screendump" for a in actions),
+                                 1 if bad_phase == "before" else 3)
+                receipt = json.loads((path / "private-viewer-capture-failure.json").read_text())
+                bad = path / f"viewer-{bad_phase}.ppm"
+                self.assertEqual(receipt["failed_phase"], bad_phase)
+                self.assertEqual(receipt["raw_screenshots_sha256"][bad.name], hashlib.sha256(bad.read_bytes()).hexdigest())
+
+    def test_capture_receipt_matches_launch_close_and_exact_reap_pid(self):
+        with tempfile.TemporaryDirectory() as folder, synthetic_ordinary_status():
+            files = [Path(folder) / name for name in ("viewer-before.ppm", "viewer-response.ppm", "viewer-ordinary.ppm")]
+            for phase, file in zip(("before", "response", "ordinary"), files):
+                synthetic_capture(file, phase)
+            serial = ("[PRIVATE-VIEWER] authorized launch pid=43\n"
+                      "[GUI-BROWSER] surface presented OK state=private-session startup_request=0\n"
+                      "[BROWSER-RENDERER] ambient sockets denied OK\n" + PAINTED + "\n"
+                      "[GUI-BROWSER] surface presented OK state=catalog-absent startup_request=0\n"
+                      "[BROWSER-RENDERER] ambient sockets denied OK\n"
+                      "[GUI-BROWSER] close OK\n[GUI-BROWSER] close OK\n"
+                      "[PRIVATE-VIEWER] authorized child reaped pid=43 code=0\n"
+                      "[PRIVATE-VIEWER] worker case=viewer-fetch pid=43 renderer and compositor reaped\n")
+            receipt = capture_receipt(files, serial)
+            self.assertTrue(receipt["exact_visible_text_review_required"])
+            self.assertEqual(set(receipt["visible_client_witnesses"]), {"before", "response", "ordinary"})
+            self.assertTrue(receipt["visible_client_witnesses"]["before"]["body_empty"])
+            self.assertFalse(receipt["visible_client_witnesses"]["response"]["body_empty"])
+            stale_before = Path(folder) / "old-private-blank.ppm"
+            synthetic_capture(stale_before, "before")
+            with self.assertRaisesRegex(ValueError, "visibly painted ordinary"):
+                viewer_witness(stale_before, "ordinary")
+            close = capture_receipt([files[0], files[-1]], serial.replace(PAINTED, ""))
+            self.assertEqual(set(close["visible_client_witnesses"]), {"before", "ordinary"})
+            with self.assertRaises(ValueError):
+                capture_receipt(files, serial.replace("reaped pid=43", "reaped pid=99"))
+            with self.assertRaises(ValueError):
+                capture_receipt(files, serial.replace(PAINTED, "transport only"))
+            files[-1].write_bytes(b"P6\n1920 1080\n255\npartial")
+            with self.assertRaises(ValueError):
+                capture_receipt(files, serial)
+
     def test_requires_link_plain_expected_get_and_a_completed_reply(self):
         proof = Observation("fetch")
         with self.assertRaisesRegex(ValueError, "static Ethernet"):
@@ -220,6 +409,13 @@ class WireProof(unittest.TestCase):
             interactive=False, initrd_overlay=None, qemu_arg=None, net_nic_model=None, cmd=None,
         )
         requires_sealed_iso(Namespace(**options), {})
+        with self.assertRaisesRegex(ValueError, "three-binary"):
+            requires_sealed_iso(Namespace(**options, net_browser_private="viewer-fetch"), {})
+        requires_sealed_iso(Namespace(**options, net_browser_private="viewer-fetch",
+                                      net_browser_private_viewer_identity_sha256="b" * 64), {})
+        with self.assertRaisesRegex(ValueError, "only to a private Viewer"):
+            requires_sealed_iso(Namespace(**options, net_browser_private="fetch",
+                                          net_browser_private_viewer_identity_sha256="b" * 64), {})
         for key, value in {
             "net_browser_private_worker_sha256": None, "iso": None, "workdir": None, "build": True,
             "disk": "disk", "build_disk": True, "variant": "dwm", "uefi": True,

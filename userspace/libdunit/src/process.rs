@@ -82,8 +82,41 @@ pub fn spawn_args_env_actions(
         Err(error) => return error,
     };
     let env = environment(extra);
+    spawn_actions_block(&resolved, argv, env.iter().map(String::as_str), actions)
+}
+
+/// Existing spawn transaction with an explicit replacement environment, for the
+/// sealed private Viewer fixture only. Inherited grant strings are not copied.
+#[cfg(feature = "private-viewer-fixture")]
+#[doc(hidden)]
+pub fn spawn_with_fixture_env(
+    path: &str,
+    argv: &[&str],
+    env: &[&str],
+    actions: &[SpawnAction],
+) -> isize {
+    use crate::private_viewer_fixture::{COMPOSITOR, VIEWER};
+    let allowed_launch = match (path, argv, env) {
+        (COMPOSITOR, [COMPOSITOR, "--private-viewer", a, b, c], []) => [a, b, c]
+            .iter().all(|fd| fd.parse::<u32>().is_ok_and(|fd| fd >= 3)),
+        (VIEWER, [VIEWER, "--private-viewer", a, b], ["DUNIT_APP_ID=gui_browser"]) => [a, b]
+            .iter().all(|fd| fd.parse::<u32>().is_ok_and(|fd| fd >= 3)),
+        _ => false,
+    };
+    if !allowed_launch {
+        return crate::EINVAL;
+    }
+    spawn_actions_block(path, argv, env.iter().copied(), actions)
+}
+
+fn spawn_actions_block<'a>(
+    resolved: &str,
+    argv: &[&'a str],
+    env: impl Iterator<Item = &'a str>,
+    actions: &[SpawnAction],
+) -> isize {
     let mut block = Vec::new();
-    for value in argv.iter().copied().chain(env.iter().map(String::as_str)) {
+    for value in argv.iter().copied().chain(env) {
         block.extend_from_slice(value.as_bytes());
         block.push(0);
     }

@@ -1,6 +1,8 @@
 //! Native capability, transport and initial composition proofs before desktop entry.
 use super::*;
-pub(super) fn start() -> ! {
+pub(super) fn start(
+    #[cfg(feature = "private-viewer-fixture")] lease: private_viewer::Lease,
+) -> ! {
     libdunit::println("gui_server: start");
 
     // 1) The M2 protocol reference server links and runs here (allocator from
@@ -193,7 +195,7 @@ pub(super) fn start() -> ! {
     //    framebuffer at separate slots. Neither client holds display/input.
     // serve_two_clients() emits "served two untrusted clients OK" itself (right
     // before it holds the composited frame on screen); only report failure here.
-    if !serve_two_clients(input as u32) {
+    if !serve_two_clients(input as u32, #[cfg(feature = "private-viewer-fixture")] lease) {
         libdunit::println("gui_server: FAIL serving clients");
     }
 

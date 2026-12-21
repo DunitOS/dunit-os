@@ -3,6 +3,9 @@ name = "net_browser_private_fixture"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+private-viewer-fixture = ["dunit/private-viewer-fixture"]
+
 [dependencies]
 dunit_socket_abi = { path = "../../../abi/socket" }
 dunit = { path = "../../../runtime/dunit" }

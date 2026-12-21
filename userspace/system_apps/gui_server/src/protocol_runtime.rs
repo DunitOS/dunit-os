@@ -673,6 +673,13 @@ pub(super) fn spawn_client_args(
     // The launcher's administrative capability must not leak into a desktop app.
     let identity=alloc::format!("DUNIT_APP_ID={}",entry.id.as_str());
     let pid=libdunit::process::spawn_args_env(exec,&argv,&[&identity]);
+    finish_spawn(server, id, conn, pid, slot_x, slot_y, app_idx)
+}
+
+fn finish_spawn(
+    server: &mut Server, id: u32, conn: gui_protocol_v1::server::ConnId, pid: isize,
+    slot_x: u32, slot_y: u32, app_idx: u8,
+) -> Option<ClientState> {
     if pid <= 0 {
         server.disconnect_peer(conn);
         return None;
@@ -707,6 +714,36 @@ pub(super) fn try_launch(
     notifications: &settings::Notifications,
     now_ms: u64,
 ) -> bool {
+    try_launch_with(server, clients, apps, ri, current_ws, next_id, max_windows,
+                    notifs, notifications, now_ms, spawn_client)
+}
+
+#[cfg(feature = "private-viewer-fixture")]
+pub(super) fn try_launch_private(
+    server: &mut Server, clients: &mut Vec<ClientState>, apps: &Applications, ri: usize,
+    current_ws: usize, next_id: &mut u32, max_windows: usize, notifs: &mut Vec<Toast>,
+    notifications: &settings::Notifications, now_ms: u64,
+    lease: Option<&mut private_viewer::Lease>,
+) -> bool {
+    try_launch_with(server, clients, apps, ri, current_ws, next_id, max_windows,
+                    notifs, notifications, now_ms,
+        |server, id, x, y, app_idx, entry, terminal| {
+            if let Some(lease) = lease.filter(|lease| lease.matches(entry)) {
+                let conn = server.connect()?;
+                let pid = lease.spawn();
+                finish_spawn(server, id, conn, pid, x, y, app_idx)
+            } else {
+                spawn_client(server, id, x, y, app_idx, entry, terminal)
+            }
+        })
+}
+
+fn try_launch_with(
+    server: &mut Server, clients: &mut Vec<ClientState>, apps: &Applications, ri: usize,
+    current_ws: usize, next_id: &mut u32, max_windows: usize, notifs: &mut Vec<Toast>,
+    notifications: &settings::Notifications, now_ms: u64,
+    spawn: impl FnOnce(&mut Server, u32, u32, u32, u8, &settings::AppEntry, Option<&str>) -> Option<ClientState>,
+) -> bool {
     if clients.len() >= max_windows {
         return false;
     }
@@ -714,7 +751,7 @@ pub(super) fn try_launch(
         return false;
     };
     let name = entry.name.as_str();
-    if let Some(mut c) = spawn_client(server, *next_id, 0, 0, ri as u8, entry, apps.terminal.as_deref()) {
+    if let Some(mut c) = spawn(server, *next_id, 0, 0, ri as u8, entry, apps.terminal.as_deref()) {
         c.ws = current_ws;
         clients.push(c);
         *next_id += 1;
@@ -733,7 +770,10 @@ pub(super) fn try_launch(
 /// startup set needs no gui_server edit. Returns true iff the isolation smoke saw
 /// two clients present at once (the baseline config autostarts three). The
 /// desktop prepares its resources before spawning and presenting these clients.
-pub(super) fn serve_two_clients(input: u32) -> bool {
+pub(super) fn serve_two_clients(
+    input: u32,
+    #[cfg(feature = "private-viewer-fixture")] lease: private_viewer::Lease,
+) -> bool {
     let cfg = settings::load_config();
     // The display mode as configured at boot, captured BEFORE any client is spawned
     // — so a settings client that rewrites `[display]` during bring-up cannot move
@@ -758,7 +798,12 @@ pub(super) fn serve_two_clients(input: u32) -> bool {
     // The first session captures the boot display baseline before pumping
     // startup clients; re-entries read the current authoritative configuration.
     let mut baseline = Some(boot_display);
-    let mut pointer = PointerSession { input, ..PointerSession::default() };
+    let mut pointer = PointerSession {
+        input,
+        #[cfg(feature = "private-viewer-fixture")]
+        viewer_lease: Some(lease),
+        ..PointerSession::default()
+    };
     while run_desktop_session(
         &mut server,
         &mut clients,

@@ -194,6 +194,9 @@ def collect(args: argparse.Namespace) -> list[tuple[str, bytes]]:
 
     overlay = getattr(args, "overlay_dir", None)
     if overlay is not None:
+        from prepare_net_browser_private_fixture import ORDINARY_GUI_SERVICE, ROOT, viewer_overlay_case
+        ordinary_service = entries.get(ORDINARY_GUI_SERVICE)
+        overlay_names = set()
         overlay = Path(overlay)
         if overlay.is_symlink() or not overlay.is_dir():
             raise RuntimeError(f"invalid initrd overlay directory: {overlay}")
@@ -204,7 +207,15 @@ def collect(args: argparse.Namespace) -> list[tuple[str, bytes]]:
                 continue
             if not source.is_file():
                 raise RuntimeError(f"non-regular initrd overlay entry: {source}")
-            add("/" + source.relative_to(overlay).as_posix(), source)
+            name = "/" + source.relative_to(overlay).as_posix()
+            add(name, source)
+            overlay_names.add(name)
+        if viewer_overlay_case({name: entries[name] for name in overlay_names}, profile["name"], args.config):
+            if ordinary_service != (ROOT / "services/gui-server.toml").read_bytes():
+                raise RuntimeError("private Viewer build must start with the one ordinary GUI service")
+            # This exact test overlay has one canonical worker boot entry; only
+            # that worker starts the sealed compositor, preventing a second.
+            del entries[ORDINARY_GUI_SERVICE]
     return sorted(entries.items())
 
 

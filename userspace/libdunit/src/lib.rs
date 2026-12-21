@@ -1641,3 +1641,7 @@ fn letter(lower: char, upper: bool) -> char {
         lower
     }
 }
+
+#[cfg(feature = "private-viewer-fixture")]
+#[doc(hidden)]
+pub mod private_viewer_fixture;

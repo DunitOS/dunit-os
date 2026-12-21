@@ -23,6 +23,7 @@ pub(super) fn reap(
     switcher: &mut Switcher,
     transfers: &mut transfer_runtime::Runtime,
     apps: &Applications,
+    #[cfg(feature = "private-viewer-fixture")] mut lease: Option<&mut private_viewer::Lease>,
 ) {
     // Reap exited clients and release their protocol resources before creating more windows.
     {
@@ -73,6 +74,10 @@ pub(super) fn reap(
                 pid,
                 clients.len(),
             ));
+            #[cfg(feature = "private-viewer-fixture")]
+            if let Some(lease) = lease.as_deref_mut() {
+                lease.reaped(pid, &st);
+            }
         }
     }
 }
