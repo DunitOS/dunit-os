@@ -24,9 +24,10 @@ QEMU loader tests are still needed to verify runtime behavior.
 
 The packaged on-device TinyCC compiler, the Live musl build, and the optional
 installed native-C producer explicitly build for generic x86-64 rather than
-inheriting the host compiler's CPU default. The project still uses the regular
-guest CPU configuration, not the host CPU's optional instructions. The
-on-device build reports the selected ISA and the actual compiler-runtime
+inheriting the host compiler's CPU default. The official Make userspace
+recipes use the same policy for freestanding C, musl applications and tests,
+the POSIX socket adapter, and dynamic loader fixtures. The on-device build
+reports the selected ISA and the actual compiler-runtime
 archive members linked into TinyCC; a selected archive is not necessarily
 linked. A change to this policy or compiler runtime invalidates the Live musl
 cache. This does not change host cross-TinyCC, HAL, project QEMU settings or the

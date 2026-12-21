@@ -2,6 +2,7 @@
 """Exercise the packaged C compiler policy without running target code."""
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -86,6 +87,37 @@ class NativeIsa(unittest.TestCase):
             archive.write_bytes(b"changed runtime")
             self.assertNotEqual(second, sysroot.fingerprint(source, native=True))
             self.assertEqual(plain, sysroot.fingerprint(source))
+
+    def test_official_make_uses_the_target_compiler_only_for_guest_c(self):
+        repo = sysroot.NATIVE_CC.parent.parent
+        target_cc = f'DUNIT_HOST_CC="{self.default_v3}" CC="{sysroot.NATIVE_CC}"'
+        dunit_cc = f'"{repo}/build/dunit-sysroot/bin/dunit-cc"'
+
+        def dry_run(goal, profile="full"):
+            return subprocess.check_output(
+                ["make", "--no-print-directory", "-n", goal, f"CC={self.default_v3}",
+                 f"IMAGE_PROFILE={profile}"],
+                cwd=repo, text=True, env=dict(self.env, MAKEFLAGS="", MFLAGS=""),
+            )
+
+        plan = dry_run("userspace")
+        commands = [" ".join(line.split()) for line in re.split(r"[;\n]", plan.replace("\\\n", " "))]
+        direct = [line for line in commands if f"{dunit_cc} -" in line and "--cc" not in line]
+        self.assertGreaterEqual(len(direct), 9)  # app, both test families, DSO and pressure
+        self.assertTrue(all(line.startswith(f"{target_cc} {dunit_cc} ") for line in direct), direct)
+        self.assertIn(f'{target_cc} "{sysroot.NATIVE_CC}" -ffreestanding', plan)
+        self.assertIn(f"{target_cc} python3 tools/ensure_posix_sockets.py", plan)
+        self.assertIn(f"{target_cc} python3 tools/libc_test.py build --cc {dunit_cc}", plan)
+        self.assertIn(f"CC={self.default_v3} python3 tools/ensure_musl_sysroot.py", plan)
+        self.assertIn(f"CC={self.default_v3} python3 tools/ensure_tcc.py", plan)
+
+        for name in ("musl_fileops", "musl_direxcl", "musl_native_fd", "musl_thread_stress"):
+            self.assertRegex(plan, rf"(?m)for prog in [^\n;]*\b{name}\b")
+        self.assertRegex(dry_run("musl-ldso-fixtures"), re.escape(f"{target_cc} {dunit_cc} -shared"))
+        minimal = dry_run("iso", "minimal")
+        self.assertNotIn(target_cc, minimal)
+        self.assertIn(f"{self.default_v3} -ffreestanding -fno-stack-protector", minimal)
+        self.assertIn(f"{self.default_v3} -O2 -o limine/limine limine/limine.c", minimal)
 
     def test_link_provenance_counts_only_archive_members_without_paths(self):
         link_map = self.root / "tcc.map"

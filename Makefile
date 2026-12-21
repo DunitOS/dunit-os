@@ -62,6 +62,10 @@ TCC_DIR = toolchains/dunit-tcc
 TCC_BIN = $(TCC_DIR)/tcc
 TCC_CTESTS = tcc_hello
 DUNIT_NATIVE_CC = $(abspath tools/dunit-native-cc)
+# Only Make-owned C programs/libraries that run in the guest use this prefix.
+# Do not export it to HAL, Limine, host cross-TCC or the public SDK driver.
+DUNIT_NATIVE_CC_ENV = DUNIT_HOST_CC="$(CC)" CC="$(DUNIT_NATIVE_CC)"
+DUNIT_MUSL_CC = $(DUNIT_NATIVE_CC_ENV) "$(abspath $(MUSL_SYSROOT))/bin/dunit-cc"
 
 USERSPACE_APPS = pointer_queue_test pointer_queue_denied pty_args_test pty_terminal_test \
 	elf_demo fs_test exit_test args_test cwd_test path_test image_demo bmp_viewer color_test \
@@ -192,24 +196,24 @@ list-userspace-apps:
 # Keep consumer objects before -ldunit_test_dep for linkers using --as-needed.
 define build_musl_ldso_fixtures
 echo "  [MUSL-DSO] libdunit_test_dep.so"; \
-CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -shared -O2 -Wall -Wextra -Werror \
+$(DUNIT_MUSL_CC) -shared -O2 -Wall -Wextra -Werror \
 	-Wl,-soname,libdunit_test_dep.so -Wl,-z,relro,-z,now \
 	-o $(USERSPACE_BUILD_DIR)/libdunit_test_dep.so \
 	$(USERSPACE_DIR)/ctests/dso_dep.c; \
 echo "  [MUSL-DSO] libdunit_test_plugin.so"; \
-CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -shared -O2 -Wall -Wextra -Werror \
+$(DUNIT_MUSL_CC) -shared -O2 -Wall -Wextra -Werror \
 	-Wl,-soname,libdunit_test_plugin.so -Wl,-z,relro,-z,now \
 	-L$(USERSPACE_BUILD_DIR) \
 	-o $(USERSPACE_BUILD_DIR)/libdunit_test_plugin.so \
 	$(USERSPACE_DIR)/ctests/dso_plugin.c -ldunit_test_dep; \
 echo "  [MUSL-DSO] musl_ldso"; \
-CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -dynamic -O2 -Wall -Wextra -Werror \
+$(DUNIT_MUSL_CC) -dynamic -O2 -Wall -Wextra -Werror \
 	-Wl,-z,relro,-z,now -Wl,--hash-style=gnu -Wl,-rpath,/system/lib \
 	-L$(USERSPACE_BUILD_DIR) \
 	-o $(USERSPACE_BUILD_DIR)/musl_ldso \
 	$(USERSPACE_DIR)/ctests/musl_ldso.c -ldunit_test_dep; \
 echo "  [MUSL-DSO] musl_ldso_nopie"; \
-CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -dynamic -no-pie -O2 -Wall -Wextra -Werror \
+$(DUNIT_MUSL_CC) -dynamic -no-pie -O2 -Wall -Wextra -Werror \
 	-Wl,-z,relro -L$(USERSPACE_BUILD_DIR) \
 	-o $(USERSPACE_BUILD_DIR)/musl_ldso_nopie \
 	$(USERSPACE_DIR)/ctests/musl_ldso_nopie.c -ldunit_test_dep; \
@@ -232,7 +236,7 @@ userspace:
 	done
 ifneq ($(WITH_TOOLCHAIN),false)
 	@echo "[USERSPACE] building c_hello (freestanding C, Dunit ABI v0 conformance)"
-	$(CC) -ffreestanding -nostdlib -nostartfiles -static -no-pie -fno-pic -m64 \
+	$(DUNIT_NATIVE_CC_ENV) "$(DUNIT_NATIVE_CC)" -ffreestanding -nostdlib -nostartfiles -static -no-pie -fno-pic -m64 \
 		-fno-stack-protector -fno-asynchronous-unwind-tables -fcf-protection=none \
 		-I abi/include -O2 \
 		-o $(USERSPACE_BUILD_DIR)/c_hello \
@@ -247,31 +251,31 @@ ifneq ($(WITH_TOOLCHAIN),false)
 	fi
 	@if [ -f $(MUSL_DIR)/tools/dunit/build-libc.sh ]; then set -e; \
 		CC=$(CC) python3 tools/ensure_musl_sysroot.py; \
-		CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -Os -ffunction-sections -fdata-sections \
+		$(DUNIT_MUSL_CC) -Os -ffunction-sections -fdata-sections \
 			-Wl,--gc-sections -I third_party/audio-decoding \
 			-o $(USERSPACE_BUILD_DIR)/play $(USERSPACE_DIR)/system_apps/play/main.c; \
 		python3 tools/ensure_c_ui.py --sysroot $(abspath $(MUSL_SYSROOT)); \
-		CC=$(CC) python3 tools/ensure_posix_sockets.py --sysroot $(abspath $(MUSL_SYSROOT)); \
+		$(DUNIT_NATIVE_CC_ENV) python3 tools/ensure_posix_sockets.py --sysroot $(abspath $(MUSL_SYSROOT)); \
 		for prog in $(MUSL_CTESTS); do \
 			echo "  [MUSL] $$prog"; \
-			CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -O2 \
+			$(DUNIT_MUSL_CC) -O2 \
 				-o $(USERSPACE_BUILD_DIR)/$$prog \
 				$(USERSPACE_DIR)/ctests/$$prog.c; \
 		done; \
 		for prog in $(MUSL_SOCKET_CTESTS); do \
 			echo "  [MUSL-SOCKETS] $$prog"; \
-			CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -O2 -Wall -Wextra -Werror \
+			$(DUNIT_MUSL_CC) -O2 -Wall -Wextra -Werror \
 				-o $(USERSPACE_BUILD_DIR)/$$prog $(USERSPACE_DIR)/ctests/$$prog.c \
 				-ldunit_posix_sockets; \
 		done; \
 		$(build_musl_ldso_fixtures) \
 		echo "  [MUSL-DSO] libdunit_disk_pressure.so"; \
-		CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -shared -O2 -Wall -Wextra -Werror \
+		$(DUNIT_MUSL_CC) -shared -O2 -Wall -Wextra -Werror \
 			-Wl,-soname,libdunit_disk_pressure.so -Wl,-z,relro,-z,now \
 			-o $(USERSPACE_BUILD_DIR)/libdunit_disk_pressure.so \
 			$(USERSPACE_DIR)/ctests/dso_disk_pressure.c; \
 		echo "  [MUSL-DSO] musl_disk_pressure_worker"; \
-		CC=$(CC) $(abspath $(MUSL_SYSROOT))/bin/dunit-cc -dynamic -O2 -Wall -Wextra -Werror \
+		$(DUNIT_MUSL_CC) -dynamic -O2 -Wall -Wextra -Werror \
 			-Wl,-z,relro,-z,now -Wl,--hash-style=gnu \
 			-o $(USERSPACE_BUILD_DIR)/musl_disk_pressure_worker \
 			$(USERSPACE_DIR)/ctests/musl_disk_pressure_worker.c; \
@@ -313,12 +317,12 @@ ifneq ($(WITH_TOOLCHAIN),false)
 		rm -f $(abspath $(BUILD_DIR))/dunit-tcc; \
 		echo "[USERSPACE] building on-device Dunit tcc -> /system/bin/tcc"; \
 		DUNIT_HOST_CC="$(CC)" "$(DUNIT_NATIVE_CC)" --report-dunit-isa; \
-		DUNIT_HOST_CC="$(CC)" CC="$(DUNIT_NATIVE_CC)" DUNIT_TCC_LINK_MAP="$(abspath $(BUILD_DIR))/dunit-tcc.map" \
+		$(DUNIT_NATIVE_CC_ENV) DUNIT_TCC_LINK_MAP="$(abspath $(BUILD_DIR))/dunit-tcc.map" \
 			$(TCC_DIR)/tools/dunit/build-tcc-dunit.sh $(abspath $(MUSL_SYSROOT)) $(abspath $(BUILD_DIR))/dunit-tcc; \
 		"$(DUNIT_NATIVE_CC)" --report-dunit-link-map "$(abspath $(BUILD_DIR))/dunit-tcc.map"; \
 		$(abspath $(MUSL_SYSROOT))/bin/x86_64-dunit-strip $(abspath $(BUILD_DIR))/dunit-tcc 2>/dev/null || strip $(abspath $(BUILD_DIR))/dunit-tcc 2>/dev/null || true; \
 	else echo "[USERSPACE] on-device tcc skipped (tcc fork/config/sysroot missing)"; fi
-	python3 tools/libc_test.py build --cc $(abspath $(MUSL_SYSROOT))/bin/dunit-cc --out-dir $(USERSPACE_BUILD_DIR)
+	$(DUNIT_NATIVE_CC_ENV) python3 tools/libc_test.py build --cc "$(abspath $(MUSL_SYSROOT))/bin/dunit-cc" --out-dir $(USERSPACE_BUILD_DIR)
 	python3 tools/dunit_sdk.py --sysroot $(MUSL_SYSROOT) --output $(MUSL_SYSROOT)/share/dunit-sdk/cross
 	@static_elfs=""; dyn_elfs=""; \
 	for f in $(USERSPACE_BUILD_DIR)/*; do \

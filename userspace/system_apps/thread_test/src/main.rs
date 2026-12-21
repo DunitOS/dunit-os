@@ -6,6 +6,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 const STACK_BYTES: usize = 64 * 1024;
 const SPIN: u64 = 40_000_000;
+const JOIN_TIMEOUT_NS: u64 = 5_000_000_000;
 
 #[repr(align(16))]
 struct Stack([u8; STACK_BYTES]);
@@ -71,18 +72,40 @@ extern "C" fn detached_worker(_: usize) -> ! {
     fail("detached exit returned");
 }
 
-fn join(tid: u32, expected: i32) {
+fn fail_join(tid: u32, phase: &str, reason: &str) -> ! {
+    libdunit::print("thread_test: FAIL join ");
+    libdunit::print(reason);
+    libdunit::print(" phase=");
+    libdunit::print(phase);
+    libdunit::print(" tid=");
+    libdunit::print_usize(tid as usize);
+    libdunit::println("");
+    libdunit::exit(1)
+}
+
+fn join_monotonic_ns(tid: u32, phase: &str) -> u64 {
+    let mut time = [0u64; 2];
+    let rc = libdunit::syscall2(libdunit::SYSCALL_CLOCK_GET_TIME, 1, time.as_mut_ptr() as usize);
+    if rc != 0 || time[1] >= 1_000_000_000 { fail_join(tid, phase, "clock"); }
+    time[0].checked_mul(1_000_000_000).and_then(|seconds| seconds.checked_add(time[1]))
+        .unwrap_or_else(|| fail_join(tid, phase, "clock overflow"))
+}
+
+fn join(tid: u32, expected: i32, phase: &str) {
+    let deadline = join_monotonic_ns(tid, phase).checked_add(JOIN_TIMEOUT_NS)
+        .unwrap_or_else(|| fail_join(tid, phase, "deadline overflow"));
     let mut status = libdunit::WaitStatus::empty();
-    for _ in 0..128 {
+    loop {
         let result = libdunit::thread_join(tid, &mut status);
         if result == tid as isize {
-            if !status.exited() || status.code != expected { fail("status"); }
+            if !status.exited() || status.code != expected { fail_join(tid, phase, "status"); }
             return;
         }
-        if result != libdunit::EAGAIN { fail("join"); }
-        let _ = libdunit::yield_now();
+        if result != libdunit::EAGAIN { fail_join(tid, phase, "unexpected result"); }
+        // A count of yields is not a time bound when a sibling owns another CPU.
+        if join_monotonic_ns(tid, phase) >= deadline { fail_join(tid, phase, "timeout"); }
+        if libdunit::syscall1(libdunit::SYSCALL_SLEEP, 1) != 0 { fail_join(tid, phase, "sleep"); }
     }
-    fail("timeout");
 }
 
 #[no_mangle]
@@ -98,8 +121,8 @@ pub extern "C" fn _start() -> ! {
     if a <= 0 || b <= 0 || a == b || a == pid as isize || b == pid as isize {
         fail("create");
     }
-    join(a as u32, 0x5a);
-    join(b as u32, 0xa5);
+    join(a as u32, 0x5a, "xmm-a");
+    join(b as u32, 0xa5, "xmm-b");
     if SHARED.load(Ordering::SeqCst) != 2 { fail("shared address space"); }
     if libdunit::thread_join(pid, &mut libdunit::WaitStatus::empty()) != libdunit::ECHILD {
         fail("join main thread");
@@ -129,12 +152,12 @@ pub extern "C" fn _start() -> ! {
     for _ in 0..24 {
         let tid = libdunit::thread_create(quick_worker, top_a, 7);
         if tid <= 0 { fail("repeated create"); }
-        join(tid as u32, 7);
+        join(tid as u32, 7, "repeat");
     }
     if QUICK_COUNT.load(Ordering::SeqCst) != 24 { fail("repeated lifecycle"); }
     let legacy_negative = libdunit::thread_create(quick_worker, top_a, (-7i32) as usize);
     if legacy_negative <= 0 { fail("negative exit create"); }
-    join(legacy_negative as u32, -7);
+    join(legacy_negative as u32, -7, "legacy-negative");
     if libdunit::syscall1(libdunit::SYSCALL_THREAD_EXIT, 1usize << 32) != libdunit::EINVAL {
         fail("auto-reap main");
     }
