@@ -1,0 +1,63 @@
+#!/bin/sh
+# Host compiler wrapper only for packaged Dunit musl and on-device TinyCC.
+# The guest supports the x86-64 baseline, not the build host's optional ISA.
+set -eu
+
+compiler=${DUNIT_HOST_CC:-cc}
+arch=-march=x86-64
+tune=-mtune=generic
+
+if [ "${1:-}" = "--report-dunit-isa" ]; then
+    report() {
+        label=$1
+        shift
+        settings=$(LC_ALL=C "$compiler" "$@" -Q --help=target 2>/dev/null | awk '
+            $1 == "-march=" || $1 == "-mtune=" || $1 == "-mbmi" || $1 == "-mbmi2" {
+                printf "%s%s%s", count++ ? " " : "", $1, $2
+            }')
+        printf '[DUNIT-ISA] %s: %s\n' "$label" "${settings:-unavailable}"
+    }
+    report "compiler default"
+    report "packaged target" "$arch" "$tune"
+    runtime=$("$compiler" "$arch" "$tune" -print-libgcc-file-name 2>/dev/null) || runtime=
+    if [ -f "$runtime" ] && sha=$(sha256sum "$runtime" 2>/dev/null); then
+        printf '[DUNIT-ISA] selected compiler library SHA-256: %s\n' "${sha%% *}"
+    fi
+    exit 0
+fi
+
+if [ "${1:-}" = "--report-dunit-link-map" ]; then
+    if [ ! -r "${2:-}" ]; then
+        printf '%s\n' '[DUNIT-ISA] TCC link map unavailable'
+        exit 0
+    fi
+    # Print only members pulled from compiler runtime archives. A LOAD line
+    # means the linker considered an archive, not that any object was used.
+    awk '
+        match($0, /(libgcc(_eh)?|libclang_rt\.builtins[A-Za-z0-9._+-]*)\.a\([A-Za-z0-9._+-]+\)/) {
+            member = substr($0, RSTART, RLENGTH)
+            if (!seen[member]++ && ++count <= 16)
+                printf "[DUNIT-ISA] TCC linked compiler member: %s\n", member
+        }
+        END { printf "[DUNIT-ISA] TCC linked compiler members: %d\n", count }
+    ' "$2"
+    exit 0
+fi
+
+# Explicit ISA feature flags such as -mbmi can survive a later -march. Refuse
+# positive machine overrides in this producer; ordinary optimization/debug
+# flags and disabling optional features remain available.
+static_link=no
+for arg do
+    case "$arg" in
+        -m64|-march=x86-64|-mtune=generic|-mno-*) ;;
+        -m*) printf '%s\n' 'dunit-native-cc: machine option overrides packaged x86-64 baseline' >&2; exit 2 ;;
+        -static) static_link=yes ;;
+    esac
+done
+# Only the on-device TCC builder asks for this passive map, not compile or
+# libgcc query calls (the pinned wrapper adds -static to the final link).
+if [ "$static_link" = yes ] && [ -n "${DUNIT_TCC_LINK_MAP:-}" ]; then
+    set -- "$@" "-Wl,-Map=$DUNIT_TCC_LINK_MAP"
+fi
+exec "$compiler" "$@" "$arch" "$tune"

@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 from check_userspace_elf import check, InvalidElf
-from ensure_musl_sysroot import install_headers
+from ensure_musl_sysroot import install_headers, native_cc_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSL_PATH = Path("toolchains/dunit-musl")
@@ -217,12 +217,13 @@ def build(root=ROOT):
             # The pinned fork's producer cleans this directory before building.
             # Force it into our scratch area; neither an ambient override nor
             # the default development build directory should be touched.
-            musl_env = dict(env, DUNIT_MUSL_BUILDDIR=str(staged / "musl-build"))
+            target_env = native_cc_environment(env)
+            musl_env = dict(target_env, DUNIT_MUSL_BUILDDIR=str(staged / "musl-build"))
             subprocess.run([str(producer), str(sysroot)], cwd=root, env=musl_env, check=True)
             install_headers(root, sysroot)
             compiler = verify_sysroot(sysroot)
             for command in build_commands(root, compiler, output):
-                subprocess.run(command, cwd=root, env=env, check=True)
+                subprocess.run(command, cwd=root, env=target_env, check=True)
             for name in ("libc.so", INTERPRETER):
                 (output / name).write_bytes(read_payload(sysroot_file(sysroot, f"lib/{name}")))
             records = verify_artifacts(output, env)

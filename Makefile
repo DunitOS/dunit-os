@@ -61,6 +61,7 @@ MUSL_DSO_TESTS = musl_ldso musl_ldso_nopie musl_disk_pressure_worker
 TCC_DIR = toolchains/dunit-tcc
 TCC_BIN = $(TCC_DIR)/tcc
 TCC_CTESTS = tcc_hello
+DUNIT_NATIVE_CC = $(abspath tools/dunit-native-cc)
 
 USERSPACE_APPS = pointer_queue_test pointer_queue_denied pty_args_test pty_terminal_test \
 	elf_demo fs_test exit_test args_test cwd_test path_test image_demo bmp_viewer color_test \
@@ -311,7 +312,10 @@ ifneq ($(WITH_TOOLCHAIN),false)
 	@if [ -f $(TCC_DIR)/tools/dunit/build-tcc-dunit.sh ] && [ -f $(TCC_DIR)/config.h ] && [ -f $(abspath $(MUSL_LIBC)) ]; then set -e; \
 		rm -f $(abspath $(BUILD_DIR))/dunit-tcc; \
 		echo "[USERSPACE] building on-device Dunit tcc -> /system/bin/tcc"; \
-		$(TCC_DIR)/tools/dunit/build-tcc-dunit.sh $(abspath $(MUSL_SYSROOT)) $(abspath $(BUILD_DIR))/dunit-tcc; \
+		DUNIT_HOST_CC="$(CC)" "$(DUNIT_NATIVE_CC)" --report-dunit-isa; \
+		DUNIT_HOST_CC="$(CC)" CC="$(DUNIT_NATIVE_CC)" DUNIT_TCC_LINK_MAP="$(abspath $(BUILD_DIR))/dunit-tcc.map" \
+			$(TCC_DIR)/tools/dunit/build-tcc-dunit.sh $(abspath $(MUSL_SYSROOT)) $(abspath $(BUILD_DIR))/dunit-tcc; \
+		"$(DUNIT_NATIVE_CC)" --report-dunit-link-map "$(abspath $(BUILD_DIR))/dunit-tcc.map"; \
 		$(abspath $(MUSL_SYSROOT))/bin/x86_64-dunit-strip $(abspath $(BUILD_DIR))/dunit-tcc 2>/dev/null || strip $(abspath $(BUILD_DIR))/dunit-tcc 2>/dev/null || true; \
 	else echo "[USERSPACE] on-device tcc skipped (tcc fork/config/sysroot missing)"; fi
 	python3 tools/libc_test.py build --cc $(abspath $(MUSL_SYSROOT))/bin/dunit-cc --out-dir $(USERSPACE_BUILD_DIR)

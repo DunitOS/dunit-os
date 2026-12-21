@@ -20,6 +20,29 @@ and that their ELF types, interpreter and search paths match the Live fixtures.
 GCC's default `--as-needed` is supported without disabling it. The separate
 QEMU loader tests are still needed to verify runtime behavior.
 
+## Guest C compiler baseline
+
+The packaged on-device TinyCC compiler, the Live musl build, and the optional
+installed native-C producer explicitly build for generic x86-64 rather than
+inheriting the host compiler's CPU default. The project still uses the regular
+guest CPU configuration, not the host CPU's optional instructions. The
+on-device build reports the selected ISA and the actual compiler-runtime
+archive members linked into TinyCC; a selected archive is not necessarily
+linked. A change to this policy or compiler runtime invalidates the Live musl
+cache. This does not change host cross-TinyCC, HAL, project QEMU settings or the
+user-facing compiler's options for independently built applications.
+
+The ordinary Native C SDK gate continues to boot the Full test image, compile
+with the real packaged `/system/bin/tcc`, then execute the result and verify
+the file and process checks. The host regression exercises a representative
+compiler with a newer default without executing generated target code:
+
+```sh
+python3 tools/test_dunit_native_isa_host.py
+python3 tools/qemu_test.py --build --markers-file tools/c_sdk_core_markers.json \
+  --post-boot-delay 3 --settle 3 --cmd-timeout 90 --timeout 300 --boot-timeout 180
+```
+
 ## Application manifests
 
 Approved by the project owner on 26 October 2026 (M7.2 and roadmap §31).

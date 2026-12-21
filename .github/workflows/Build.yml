@@ -134,6 +134,7 @@ jobs:
           python3 tools/test_image_profiles.py
           python3 tools/test_c_sdk_headers.py
           python3 tools/test_native_c_sdk_failure_host.py
+          python3 tools/test_dunit_native_isa_host.py
           gcc -std=c11 -Wall -Wextra -Werror -Iruntime/dunit-posix-sockets tools/test_posix_ipv6_scope_host.c -o /tmp/dunit-posix-ipv6-scope-host
           /tmp/dunit-posix-ipv6-scope-host
           python3 tools/test_c_ui_abi.py
