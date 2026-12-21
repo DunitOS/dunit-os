@@ -5,6 +5,8 @@
 
 extern crate alloc;
 
+mod dhcp_dns_handoff;
+
 use alloc::{string::String, vec::Vec};
 use core::str::FromStr;
 use dunit::{
@@ -109,6 +111,9 @@ fn poll_status_ready(grant: &NetGrant, started: Instant) -> Result<String> {
 fn main() -> Result<()> {
     let started = Instant::now()?;
     let grant = receive_grant(started)?;
+    if dhcp_dns_handoff::enabled()? {
+        return dhcp_dns_handoff::run(&grant);
+    }
 
     // Wait for netd to finish config load/rollback, network configuration, and bridge startup.
     let status = poll_status_ready(&grant, started)?;

@@ -118,6 +118,13 @@ impl DualResolver {
         self.tcp = None;
     }
 
+    /// Drop both positive and negative entries and any undelivered lookup;
+    /// retain the clock and normal transaction ID progression.
+    pub fn invalidate_network_context(&mut self) {
+        self.abort();
+        self.cache.clear();
+    }
+
     pub fn start(
         &mut self,
         name: &[u8],
@@ -494,5 +501,66 @@ impl DualResolver {
             negative,
             expires: now.saturating_add(u64::from(ttl) * 1000),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SERVER: IpAddr = IpAddr::V4([192, 0, 2, 53]);
+    const NEW_SERVER: IpAddr = IpAddr::V4([192, 0, 2, 54]);
+    const ANSWER: IpAddr = IpAddr::V4([192, 0, 2, 70]);
+
+    fn sent(resolver: &mut DualResolver, now: u64) -> (IpAddr, Vec<u8>) {
+        match resolver.poll(now).unwrap() {
+            DualPoll::SendUdp { server, payload } => (server, payload),
+            _ => panic!("expected an ordinary DNS question"),
+        }
+    }
+
+    #[test]
+    fn dns_context_invalidation_clears_positive_negative_and_active_state() {
+        let mut resolver = DualResolver::new();
+        let name = b"handoff.test";
+        let miss = b"missing.test";
+
+        assert_eq!(resolver.start(name, &[SERVER], false, true, 0), Ok(None));
+        let (_, query) = sent(&mut resolver, 0);
+        let response = Question::parse(&query)
+            .unwrap()
+            .multi_response(180, &[AddressData::V4([192, 0, 2, 70])])
+            .unwrap();
+        resolver.receive_udp(SERVER, &response, 1).unwrap();
+        assert_eq!(resolver.poll(1), Ok(DualPoll::Resolved(alloc::vec![ANSWER])));
+        assert_eq!(resolver.start(name, &[SERVER], false, true, 2), Ok(Some(alloc::vec![ANSWER])));
+
+        assert_eq!(resolver.start(miss, &[SERVER], false, true, 3), Ok(None));
+        let (_, mut negative) = sent(&mut resolver, 3);
+        negative[2..4].copy_from_slice(&0x8183u16.to_be_bytes());
+        negative[8..10].copy_from_slice(&1u16.to_be_bytes());
+        // Ordinary NXDOMAIN with zone test, SOA TTL 30 seconds, MINIMUM 2.
+        negative.extend_from_slice(&[0xc0, 20, 0, 6, 0, 1, 0, 0, 0, 30, 0, 24]);
+        negative.extend_from_slice(&[0xc0, 20, 0xc0, 20]);
+        negative.extend_from_slice(&[0; 19]);
+        negative.push(2);
+        resolver.receive_udp(SERVER, &negative, 4).unwrap();
+        assert_eq!(resolver.poll(4), Err(Error::NameNotFound));
+        assert_eq!(resolver.start(miss, &[SERVER], false, true, 5), Err(Error::NameNotFound));
+
+        assert_eq!(resolver.start(b"pending.test", &[SERVER], false, true, 6), Ok(None));
+        let (old, _) = sent(&mut resolver, 6);
+        assert_eq!(old, SERVER);
+
+        let cursor = (resolver.last_ms, resolver.next_id);
+        resolver.invalidate_network_context();
+        assert_eq!((resolver.last_ms, resolver.next_id), cursor);
+        assert!(!resolver.is_active());
+        assert_eq!(resolver.poll(7), Err(Error::NotBound));
+        assert_eq!(resolver.start(name, &[NEW_SERVER], false, true, 8), Ok(None));
+        assert_eq!(sent(&mut resolver, 8).0, NEW_SERVER);
+        resolver.abort();
+        assert_eq!(resolver.start(miss, &[NEW_SERVER], false, true, 9), Ok(None));
+        assert_eq!(sent(&mut resolver, 9).0, NEW_SERVER);
     }
 }

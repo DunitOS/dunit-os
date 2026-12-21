@@ -773,6 +773,7 @@ def run(args: argparse.Namespace) -> RunResult:
     net_test = bool(getattr(args, "net_test", False) or run_defaults.get("net_test"))
     net_live = bool(getattr(args, "net_live", False) or run_defaults.get("net_live"))
     net_dhcp = bool(getattr(args, "net_dhcp", False) or run_defaults.get("net_dhcp"))
+    net_dhcp_dns = run_defaults.get("net_dhcp_dns_handoff") is True
     net_static = bool(getattr(args, "net_static", False) or run_defaults.get("net_static"))
     net_socket = bool(getattr(args, "net_socket", False) or run_defaults.get("net_socket"))
     net_dns = bool(getattr(args, "net_dns", False) or run_defaults.get("net_dns"))
@@ -790,7 +791,7 @@ def run(args: argparse.Namespace) -> RunResult:
     viewer_identity = getattr(args, "net_browser_private_viewer_identity_sha256", None)
     if (worker_sha256 is not None or viewer_identity is not None) and not browser_private:
         raise ValueError("private fixture digests require --net-browser-private")
-    peers = sum((net_test, net_live, net_dhcp, net_static, net_socket, net_dns, net_dns_posix, net_listen, net_listen_posix, net_reno, net_http, net_https, net_ipv6, net_acceptance, net_browser, bool(browser_private)))
+    peers = sum((net_test, net_live, net_dhcp, net_dhcp_dns, net_static, net_socket, net_dns, net_dns_posix, net_listen, net_listen_posix, net_reno, net_http, net_https, net_ipv6, net_acceptance, net_browser, bool(browser_private)))
     if peers > 1:
         raise ValueError("choose one network test peer")
     if peers and (args.interactive or args.variant or args.disk or args.build_disk):
@@ -802,6 +803,17 @@ def run(args: argparse.Namespace) -> RunResult:
     if net_test and nic_model != "e1000":
         raise ValueError("--net-test requires the 82540EM (e1000) NIC")
     extra_args = list(args.qemu_arg or [])
+    if net_dhcp_dns:
+        from net_dhcp_dns_handoff import BOOT
+        fixed_overlay = REPO_ROOT / "tests/fixtures/net-dhcp-dns-handoff"
+        overlay = args.initrd_overlay or (REPO_ROOT / str(run_defaults.get("initrd_overlay", "")))
+        if (not args.workdir or nic_model != "e1000" or extra_args or args.scratch_disk
+                or not (args.build or args.iso)):
+            raise ValueError("DHCP/DNS handoff requires an explicit workdir, one isolated E1000 and --build or --iso")
+        if args.image_profile != "full" or (args.build and
+                (args.config != "limine_test_gui.conf" or overlay.resolve() != fixed_overlay.resolve())):
+            raise ValueError("DHCP/DNS handoff requires the canonical GUI config and Full developer overlay")
+        args.ready_marker = BOOT
     if peers and (
         any(arg.startswith("-") and arg.partition("=")[0].lstrip("-") in ("nic", "netdev", "net")
             for arg in extra_args)
@@ -925,6 +937,9 @@ def run(args: argparse.Namespace) -> RunResult:
             elif net_static:
                 from net_static_transport import NetStaticPeer
                 peer = NetStaticPeer(workdir)
+            elif net_dhcp_dns:
+                from net_dhcp_dns_handoff import DhcpDnsPeer
+                peer = DhcpDnsPeer(workdir, serial_log)
             elif net_dhcp:
                 from net_dhcp_transport import NetDhcpPeer, NetDhcpPersistencePeer
                 phase = run_defaults.get("dhcp_persistence")
@@ -1094,7 +1109,7 @@ def run(args: argparse.Namespace) -> RunResult:
             if not peer.wait_complete(remaining()):
                 raise RuntimeError("network peer did not complete the wire exchange")
         else:
-            if (net_dhcp or net_static or net_socket or net_dns or net_dns_posix or net_listen or net_listen_posix or net_reno or net_http or net_https or net_acceptance or net_browser) and not peer.wait_complete(remaining()):
+            if (net_dhcp or net_dhcp_dns or net_static or net_socket or net_dns or net_dns_posix or net_listen or net_listen_posix or net_reno or net_http or net_https or net_acceptance or net_browser) and not peer.wait_complete(remaining()):
                 raise RuntimeError("network peer did not complete the wire exchange")
             run_command_actions(qmp, serial, run_defaults.get("actions", []),
                                 0, hard_deadline)
@@ -1155,6 +1170,9 @@ def run(args: argparse.Namespace) -> RunResult:
                 if proc.poll() is None or not peer.wait_drained(2.0):
                     result.ok = False
                     result.reason += "; private peer did not drain within the shutdown budget"
+            if net_dhcp_dns and (proc.poll() != 0 or not peer.wait_drained(2.0)):
+                result.ok = False
+                result.reason += "; DHCP/DNS handoff lacks clean emulator exit and remote EOF"
             result.network_test = peer.stop()
             if not result.network_test.get("ok", False):
                 result.ok = False
@@ -1167,6 +1185,13 @@ def run(args: argparse.Namespace) -> RunResult:
             except (OSError, ValueError) as error:
                 result.ok = False
                 result.reason += f"; private Viewer captures: {error}"
+        if net_dhcp_dns and result.ok:
+            from net_dhcp_dns_handoff import verify_serial
+            try:
+                result.network_test["guest_pid"] = verify_serial(serial.text)
+            except ValueError as error:
+                result.ok = False
+                result.reason += f"; {error}"
         result.full_serial_len = len(serial.text)
         result.exit_code = proc.returncode
         # Persist the full serial log alongside the run for later inspection.

@@ -8,7 +8,7 @@ use dunit_net_core::{
     },
     ipv6::PROTO_UDP,
     ipv6_peer::Egress6,
-    router::MultiRouter,
+    router::{DnsContext, MultiRouter},
     tcp::{
         self,
         table::{DualOutbound, StreamId, Table},
@@ -19,7 +19,7 @@ use dunit_net_core::{
 };
 use dunit_socket_abi::{encode_dns_records, DnsRecord, FAMILY_IPV6, MAX_DNS_RECORDS};
 
-use crate::nic::Nic;
+use crate::{dns_handoff::DnsHandoff, nic::Nic};
 
 const DNS_PORT: u16 = 53;
 const POLL_STEP_MS: u64 = 50;
@@ -35,6 +35,7 @@ struct TcpFallback {
 
 pub(crate) struct DualDnsRuntime {
     resolver: DualResolver,
+    context: DnsContext,
     port: u16,
     active_token: Option<u64>,
     tcp: Option<TcpFallback>,
@@ -48,6 +49,7 @@ impl DualDnsRuntime {
         resolver.seed_id(((seed >> 16) ^ seed) as u16);
         Ok(Self {
             resolver,
+            context: DnsContext::default(),
             port,
             active_token: None,
             tcp: None,
@@ -69,6 +71,21 @@ impl DualDnsRuntime {
 
     pub(crate) fn is_busy_for(&self, token: u64) -> bool {
         self.active_token.is_some_and(|t| t != token)
+    }
+
+    /// Move to the newly applied view before returning any DNS results.
+    pub(crate) fn sync_context(
+        &mut self,
+        router: &MultiRouter,
+        tcp: &mut Table,
+        wire: &mut VecDeque<DualOutbound>,
+    ) -> Option<DnsHandoff> {
+        let handoff = DnsHandoff::observe(&mut self.context, router.dns_context(), self.active_token)?;
+        self.active_token = None;
+        self.retire_tcp(tcp, wire);
+        self.resolver.invalidate_network_context();
+        self.next_poll = None;
+        Some(handoff)
     }
 
     pub(crate) fn cancel(

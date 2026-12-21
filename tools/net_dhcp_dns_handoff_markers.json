@@ -1,0 +1,24 @@
+{
+  "description": "Developer-only DHCP/DNS handoff with one isolated E1000 and the existing scoped acceptance grant.",
+  "run": {
+    "config": "limine_test_gui.conf",
+    "initrd_overlay": "tests/fixtures/net-dhcp-dns-handoff",
+    "net_dhcp_dns_handoff": true,
+    "actions": [
+      {"wait_marker": "[INIT] net-acceptance-test: exited cleanly (code 0)", "timeout": 12}
+    ]
+  },
+  "required": [
+    "[INIT] netd: network grant delivered",
+    "[INIT] net-acceptance-test: network grant delivered"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[INIT] netd: restart",
+    "[INIT] netd: faulted",
+    "[NETD-FIXTURE]",
+    "[NET-DHCP-DNS] FAIL",
+    "[NET-ACCEPTANCE] config rollback",
+    {"marker": "[USER-FAULT]", "after": "[INIT] start: PID 1 userspace service manager"}
+  ]
+}

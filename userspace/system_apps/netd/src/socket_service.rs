@@ -199,8 +199,9 @@ impl SocketService {
     }
 
     pub fn sync_nics(&mut self, nics: &[Box<Nic>]) -> Result<()> {
+        let mut changed = false;
         for nic in nics {
-            self.router.set_interface(nic.view());
+            changed |= self.router.set_interface(nic.view());
         }
         let v4_usable = self.router.has_usable_v4();
         if v4_usable {
@@ -209,6 +210,11 @@ impl SocketService {
         } else if self.v4_ever_bound || !nics.iter().any(|n| n.can_ever_v4()) {
             self.v4_revoked = true;
         }
+        let dns_handoff = if changed {
+            self.dns.sync_context(&self.router, &mut self.tcp, &mut self.wire)
+        } else {
+            None
+        };
         for slot in self.sockets.iter_mut() {
             let Some(socket) = slot.as_mut() else {
                 continue;
@@ -234,16 +240,18 @@ impl SocketService {
                     .any(|n| n.link && n.view().owns_ip(IpAddr::V6(socket.local.addr))),
                 _ => false,
             };
-            if local_lost {
+            let dns_error = dns_handoff
+                .filter(|handoff| socket.open.protocol == PROTO_DNS
+                    && handoff.affects(socket.open.token, socket.rx.is_some()))
+                .map(|handoff| handoff.error(self.v4_revoked));
+            if let Some(error) = dns_error.or(local_lost.then_some(errno::EPIPE)) {
+                if dns_error.is_some() {
+                    socket.rx = None;
+                }
                 if let Some(req) = socket.request.take() {
-                    self.bridge.complete(
-                        socket.open,
-                        req.kind,
-                        errno::EPIPE,
-                        Endpoint6::NONE,
-                    )?;
+                    self.bridge.complete(socket.open, req.kind, error, Endpoint6::NONE)?;
                 } else {
-                    fail(&mut self.bridge, socket, errno::EPIPE)?;
+                    fail(&mut self.bridge, socket, error)?;
                 }
                 retire(
                     socket,

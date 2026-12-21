@@ -6,6 +6,7 @@ extern crate alloc;
 mod address_probe;
 mod config;
 mod dhcp_runtime;
+mod dns_handoff;
 mod dns_runtime;
 mod interface;
 mod lease_hint;

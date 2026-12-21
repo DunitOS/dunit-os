@@ -138,7 +138,8 @@ def parse_request(frame: bytes, kind: int, address: bytes, destination: bytes) -
 
 
 def reply(kind: int, xid: int, address: bytes, *, unicast: bool = False,
-          include_routes: bool = True, server: bytes = SERVER, relay: bytes = ZERO) -> bytes:
+          include_routes: bool = True, server: bytes = SERVER, relay: bytes = ZERO,
+          dns: bytes = DNS) -> bytes:
     body = bytearray(240)
     body[:4] = bytes([2, 1, 6, int(relay != ZERO)])
     struct.pack_into("!I", body, 4, xid)
@@ -148,7 +149,7 @@ def reply(kind: int, xid: int, address: bytes, *, unicast: bool = False,
     body[236:240] = COOKIE
     body += option(53, bytes([kind])) + option(54, server)
     if kind != NAK:
-        body += option(1, MASK) + option(6, DNS)
+        body += option(1, MASK) + option(6, dns)
         if include_routes:
             routes = CLASSLESS_ROUTE if address == SECOND else CLASSLESS_ROUTE + ON_LINK_ROUTE
             body += option(121, routes) + option(3, SERVER)
@@ -201,13 +202,13 @@ class NetDhcpPeer(EthernetPeer):
         return request
 
     def _select(self, connection: socket.socket, discover: Request, address: bytes,
-                *, server: bytes = SERVER, relay: bytes = ZERO) -> None:
-        self._send(connection, reply(OFFER, discover.xid, address, server=server, relay=relay))
+                *, server: bytes = SERVER, relay: bytes = ZERO, dns: bytes = DNS) -> None:
+        self._send(connection, reply(OFFER, discover.xid, address, server=server, relay=relay, dns=dns))
         request = parse_request(self._receive(connection), REQUEST, ZERO, BROADCAST)
         if (request.xid != discover.xid or request.options.get(50) != address or
                 request.options.get(54) != server):
             raise ValueError("client did not select the matching DHCP offer")
-        self._send(connection, reply(ACK, request.xid, address, server=server, relay=relay))
+        self._send(connection, reply(ACK, request.xid, address, server=server, relay=relay, dns=dns))
 
     def _expect_acd(self, connection: socket.socket, address: bytes, sender: bytes) -> None:
         expected = (BROADCAST_MAC + GUEST_MAC + ARP + ARP_HEADER + b"\0\x01" +

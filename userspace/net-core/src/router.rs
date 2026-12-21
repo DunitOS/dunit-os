@@ -72,6 +72,28 @@ pub struct DnsChoice {
     pub server: IpAddr,
 }
 
+/// Resolution policy at a service boundary, excluding DHCP lease timers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DnsContext {
+    servers: Vec<(DnsChoice, Option<RouteChoice>)>,
+    ipv4: Vec<DnsIpv4Context>,
+    want_v4: bool,
+    want_v6: bool,
+}
+
+impl DnsContext {
+    pub fn has_servers(&self) -> bool {
+        !self.servers.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DnsIpv4Context {
+    iface_id: usize,
+    address: Option<(Ip, Ip)>,
+    routes: Vec<Route4>,
+}
+
 pub struct MultiRouter {
     ifaces: Vec<InterfaceView>,
 }
@@ -91,11 +113,50 @@ impl MultiRouter {
         &self.ifaces
     }
 
-    pub fn set_interface(&mut self, view: InterfaceView) {
+    /// Returns true only when the applied interface view actually changed.
+    pub fn set_interface(&mut self, view: InterfaceView) -> bool {
         if let Some(slot) = self.ifaces.iter_mut().find(|i| i.id == view.id) {
+            if *slot == view {
+                return false;
+            }
             *slot = view;
         } else if self.ifaces.len() < MAX_IFACES {
             self.ifaces.push(view);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    pub fn dns_context(&self) -> DnsContext {
+        let servers: Vec<_> = self
+            .dns_servers()
+            .into_iter()
+            .map(|dns| (dns, self.select(dns.server, 0).ok()))
+            .collect();
+        // Keep the applied IPv4 prefix/routes of DNS participants, not
+        // unrelated NICs. Selection may egress a different NIC from the one
+        // that supplied the server, so both sides are relevant.
+        let mut ipv4: Vec<_> = self
+            .ifaces
+            .iter()
+            .filter(|iface| {
+                servers.iter().any(|(dns, route)| {
+                    dns.iface_id == iface.id || route.is_some_and(|route| route.iface_id == iface.id)
+                })
+            })
+            .map(|iface| DnsIpv4Context {
+                iface_id: iface.id,
+                address: iface.ipv4,
+                routes: iface.ipv4_routes.clone(),
+            })
+            .collect();
+        ipv4.sort_by_key(|view| view.iface_id);
+        DnsContext {
+            servers,
+            ipv4,
+            want_v4: self.has_usable_v4(),
+            want_v6: self.has_routable_v6(),
         }
     }
 
@@ -330,5 +391,71 @@ fn update_best(
     };
     if better {
         *best = Some((prefix_len, metric, id, candidate));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MASK: Ip = [255, 255, 255, 0];
+    const A: Ip = [192, 0, 2, 53];
+    const B: Ip = [192, 0, 2, 54];
+    const REMOTE: Ip = [203, 0, 113, 53];
+
+    fn nic(id: usize, ip: Ip) -> InterfaceView {
+        let mut view = InterfaceView::empty(id, 10 + id as u32);
+        view.ipv4 = Some((ip, MASK));
+        view
+    }
+
+    #[test]
+    fn dns_context_ignores_unchanged_renewal_and_unrelated_nic() {
+        let mut router = MultiRouter::new();
+        let mut active = nic(0, [192, 0, 2, 2]);
+        active.ipv4_dns.push(A);
+        let mut spare = nic(1, [198, 51, 100, 2]);
+        assert!(router.set_interface(active.clone()));
+        assert!(router.set_interface(spare.clone()));
+        let context = router.dns_context();
+        assert!(context.has_servers());
+        assert!(!router.set_interface(active));
+        spare.ipv4 = Some(([198, 51, 100, 3], MASK));
+        assert!(router.set_interface(spare));
+        assert_eq!(router.dns_context(), context);
+    }
+
+    #[test]
+    fn dns_context_tracks_order_actual_egress_and_participant_prefix() {
+        let mut router = MultiRouter::new();
+        let mut source = nic(0, [192, 0, 2, 2]);
+        source.ipv4_dns.extend([A, B]);
+        router.set_interface(source.clone());
+        let before = router.dns_context();
+        source.ipv4_dns.reverse();
+        router.set_interface(source.clone());
+        assert_ne!(router.dns_context(), before);
+        source.ipv4_dns = alloc::vec![REMOTE];
+        router.set_interface(source.clone());
+
+        let mut egress = nic(1, [198, 51, 100, 2]);
+        egress.ipv4_routes.push(Route4 {
+            network: [203, 0, 113, 0],
+            mask: MASK,
+            gateway: Some([198, 51, 100, 1]),
+        });
+        let no_route = router.dns_context();
+        router.set_interface(egress.clone());
+        assert_eq!(router.select(IpAddr::V4(REMOTE), 0).unwrap().iface_id, 1);
+        let route = router.dns_context();
+        assert_ne!(route, no_route);
+
+        egress.ipv4_routes[0].gateway = Some([198, 51, 100, 3]);
+        router.set_interface(egress);
+        let gateway_changed = router.dns_context();
+        assert_ne!(gateway_changed, route);
+        source.ipv4 = Some(([192, 0, 2, 2], [255, 255, 255, 128]));
+        router.set_interface(source);
+        assert_ne!(router.dns_context(), gateway_changed);
     }
 }
