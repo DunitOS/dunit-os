@@ -114,18 +114,21 @@ impl Scanout {
         }
     }
 
-    pub fn move_cursor(&mut self, x: i32, y: i32, visible: bool) {
+    /// True only when the hardware cursor submission was accepted.
+    pub fn move_cursor(&mut self, x: i32, y: i32, visible: bool) -> bool {
         if !self.hw_cursor_active {
-            return;
+            return false;
         }
         let state = (x, y, visible);
         if self.last_cursor == Some(state) {
-            return;
+            return false;
         }
         if libdunit::display_move_cursor(x, y, visible) == 0 {
             self.last_cursor = Some(state);
+            true
         } else {
             self.hw_cursor_active = false;
+            false
         }
     }
 
@@ -221,6 +224,19 @@ impl Scanout {
                 slice.iter().map(|rect| u64::from(rect[2]) * u64::from(rect[3])).sum()
             };
             performance.present(start, pixels, result == 0);
+            if result == 0 {
+                use crate::scanout_diagnostics::Backing;
+                // Same criterion as the existing dirty-transfer policy; never
+                // expose a client PID, protocol token or compositor handle.
+                let backing = if damage::can_apply(self.direct_active, self.direct_last, key) {
+                    Backing::Same
+                } else if self.direct_active && self.direct_last.is_some() {
+                    Backing::Replaced
+                } else {
+                    Backing::Initial
+                };
+                performance.scanout_present(rects, bw as u32, bh as u32, backing);
+            }
         }
         if result == 0 {
             self.direct_active = true;

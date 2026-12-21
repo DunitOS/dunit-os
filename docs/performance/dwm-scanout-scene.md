@@ -36,9 +36,50 @@ VirtIO and forbids that marker in Bochs.
 
 Use `--characterize` to collect the same parity/interaction evidence when direct
 promotion cannot be reached. A characterization pass is not P3 acceptance.
-Existing diagnostics log the first promotion but do not expose per-phase GPU
+Without the optional work diagnostics below, only the first promotion is logged.
+The original scene alone does not expose per-phase GPU
 transfers, guest copies, or a zero-compositor-repaint counter. This fixture
 does not derive any of those from pixel parity or from the client's no-redraw
 witness. Overlay pixels are checked; a second promotion or exact demotion
-transition is unmeasured. Keep these gates open until separately observed.
+transition is unmeasured in that mode. Keep these gates open until separately observed.
 No numerical performance, physical display, or 3D claims follow from the scene.
+
+## Optional compositor-work evidence
+
+Use `--scanout-diagnostics` to opt in on this fixture only. It imports the
+normally disabled `[diagnostics] scanout_scene = true` setting and reports
+bounded `[SCANOUT-WORK]` aggregates. Existing tests and images do not turn it
+on. Host-only checks: `python3 tools/test_scanout_scene_work_host.py`.
+
+The cursor-only window starts after the first observed direct scanout and
+ends **before** work for the overlay-opening frame. The stricter oracle requires
+the existing client-delivery witness inside this window, at least one successful
+cursor update, and zero compositor paints and present attempts there. It also
+checks an actual demotion and re-promotion and validates one accepted scroll
+update against the observed backing relation. Each accepted direct present
+reports only `initial`, `replaced`, or `same`, not object identities. The normal
+SDK's `Window` draws into unpublished storage and waits for the old buffer's
+release. This fixture retires its 800×600 backing on entry to fullscreen, so its
+first scroll can select a new backing even though it requests a 160×100 dirty
+rectangle. A measured replacement must request a full 1920×1080 transfer; a
+measured retained backing must request exactly the 160×100 patch. A verified
+replacement qualifies this ordinary SDK scene, but the report keeps
+`same_backing_partial` explicitly open. A full transfer on a retained backing
+does not satisfy that check.
+
+The untouched eight-frame pixel comparison remains mandatory. On Bochs the
+same pixel oracle runs, with an additional unmasked check that the same
+software-cursor sprite moved between both anchors.
+
+The area is the compositor's logical rectangle accepted by the guest display
+call. It is not a measurement of host DMA bytes, copies, scanout time, or
+physical display performance. `--characterize --scanout-diagnostics` retains
+valid evidence on unmet fast-path gates and marks them open. Missing overlay
+paint/publication evidence, impossible scanout transitions, or hardware/direct
+activity in Bochs still fails in either mode. `--verify-only --scanout-diagnostics` checks saved logs
+without invoking a guest. Normal unswitched mode still verifies older receipts.
+
+Earlier diagnostic receipts do not record backing relations. They remain
+usable with the original pixel oracle but cannot be used to infer which
+transfer branch ran. This fixture does not write an in-flight/direct front
+buffer or try to force a retained backing.

@@ -33,3 +33,17 @@ fn malformed_or_duplicate_diagnostics_reject_the_whole_candidate() {
     }
     assert!(validate("[diagnostics]\nperformance=true\n[diagnostics]\nperformance=false").is_err());
 }
+
+#[test]
+fn scanout_scene_is_a_separate_default_off_opt_in() {
+    assert!(!Config::defaults().diagnostics.scanout_scene);
+    let base = "[application.test]\nname=\"Test\"\nexec=\"/app/test\"\n[workspaces]\ncount=1\n";
+    assert!(!validate_document(&format!("{base}[diagnostics]\nperformance=true\n"))
+        .unwrap().diagnostics.scanout_scene);
+    let enabled = validate_document(&format!("{base}[diagnostics]\nscanout_scene=true\n"))
+        .unwrap().diagnostics;
+    assert!(enabled.scanout_scene);
+    assert!(!enabled.performance);
+    assert!(!enabled.damage_trace);
+    assert!(validate_document(&format!("{base}[diagnostics]\nscanout_scene=maybe\n")).is_err());
+}

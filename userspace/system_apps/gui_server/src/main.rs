@@ -24,6 +24,7 @@ mod pointer_runtime;
 mod frame_pacing;
 mod frame_runtime;
 mod performance;
+mod scanout_diagnostics;
 mod client_buffers;
 mod damage_plan;
 mod damage_runtime;
@@ -433,7 +434,10 @@ fn run_desktop_session(
     // Keep idle-service notifications until this frame applies the current policy.
     let mut notify_requests: Vec<alloc::string::String> = Vec::new();
     let mut shell_clicks: Vec<(u32,bool)> = Vec::new();
-    let mut performance = performance::Profiler::new(cfg.diagnostics.performance);
+    let mut performance = performance::Profiler::new(
+        cfg.diagnostics.performance || cfg.diagnostics.scanout_scene,
+    );
+    performance.configure_scanout(cfg.diagnostics.scanout_scene);
     let mut damage_trace = cfg.diagnostics.damage_trace;
     let mut presentation_pacing = frame_pacing::PresentationPacing::new();
     let mut pending_presentation = None;
@@ -516,7 +520,8 @@ fn run_desktop_session(
                     performance.flush();
                     return true;
                 }
-                performance.configure(ncfg.diagnostics.performance);
+                performance.configure(ncfg.diagnostics.performance || ncfg.diagnostics.scanout_scene);
+                performance.configure_scanout(ncfg.diagnostics.scanout_scene);
                 damage_trace = ncfg.diagnostics.damage_trace;
                 render=ncfg.render;
                 lua_engine.cancel();
@@ -1464,7 +1469,7 @@ fn run_desktop_session(
         // Relative devices capture the host pointer on click in QEMU GTK/SDL,
         // hiding the host cursor without compositing cursorq onto the scanout.
         let sw_cursor = cursor_wanted && (!scanout.hw_cursor_active() || pointer.relative);
-        scanout.move_cursor(mx, my, cursor_wanted && !sw_cursor);
+        let cursor_updated = scanout.move_cursor(mx, my, cursor_wanted && !sw_cursor);
         let overlay_open = menu_open || menu_was_open || qs_open || switcher.active || !notifs.is_empty() || transfers.active().is_some();
         let perf_compose = performance.begin_compose();
         let direct = scanout.try_direct_scanout(
@@ -1568,6 +1573,8 @@ fn run_desktop_session(
             comp
         };
         performance.finish_compose(perf_compose);
+        performance.scanout_frame(overlay_open, cursor_updated, direct,
+            !matches!(composition, damage_runtime::Composition::Idle));
         for c in clients.iter_mut(){c.dirty=None;c.buffers.copied=0;}
         let perf_done = performance.stamp();
         complete_desktop_frames(server,clients);

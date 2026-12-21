@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from test_dwm_scanout_scene import (
     FRAMES, HEIGHT, PATCH, PATCH_RGB, PROMOTED, SOURCE, WIDTH, expected, marker_contract,
-    mask_pointer, ppm, verify_dual, verify_frames,
+    mask_pointer, ppm, software_cursor_moved, verify_dual, verify_frames,
 )
 
 
@@ -89,6 +89,21 @@ class SceneContract(unittest.TestCase):
                 (root / "virtio/qemu.json").write_text(json.dumps({"image": {"sha256": "b" * 64}}))
                 with self.assertRaisesRegex(ValueError, "same fixture ISO"):
                     verify_dual(root)
+
+    def test_unmasked_bochs_cursor_oracle_requires_both_old_and_new_positions(self):
+        initial, after = bytearray(bytes.fromhex("244466") * (WIDTH * HEIGHT)), bytearray()
+        after.extend(initial)
+        old = (260 * WIDTH + 300) * 3
+        new = (300 * WIDTH + 430) * 3
+        initial[old:old + 3] = bytes.fromhex("ff0000")
+        after[new:new + 3] = bytes.fromhex("ff0000")
+        self.assertTrue(software_cursor_moved(initial, after))
+        self.assertFalse(software_cursor_moved(initial, initial))
+        after[new:new + 3] = bytes.fromhex("00ff00")
+        self.assertFalse(software_cursor_moved(initial, after))
+        after[new:new + 3] = bytes.fromhex("ff0000")
+        after[old:old + 3] = bytes.fromhex("ff0000")
+        self.assertFalse(software_cursor_moved(initial, after))
 
     def test_ppm_is_binary_and_cursor_mask_is_predeclared(self):
         with tempfile.TemporaryDirectory() as folder:

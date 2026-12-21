@@ -5,10 +5,11 @@ use alloc::{format, string::String};
 pub struct Diagnostics {
     pub performance: bool,
     pub damage_trace: bool,
+    pub scanout_scene: bool,
 }
 impl Diagnostics {
     pub(crate) fn field(key: &str, value: &str) -> Result<bool, &'static str> {
-        if !matches!(key, "performance" | "damage_trace") {
+        if !matches!(key, "performance" | "damage_trace" | "scanout_scene") {
             return Err("unknown diagnostics field");
         }
         crate::parse_bool(value).ok_or("expected a boolean")
@@ -36,6 +37,7 @@ impl Diagnostics {
                 match key {
                     "performance" => result.performance = enabled,
                     "damage_trace" => result.damage_trace = enabled,
+                    "scanout_scene" => result.scanout_scene = enabled,
                     _ => unreachable!(),
                 }
             }

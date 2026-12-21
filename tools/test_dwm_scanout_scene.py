@@ -16,6 +16,7 @@ from check_userspace_elf import check
 from dunit_cli import ROOT, TEST_ATTRIBUTES, build, create, project
 from dunit_manifest import installed_manifest
 from qemu_test import build_iso
+from scanout_scene_work import evidence as work_evidence, platform as work_platform
 
 APP = "sdk_scanout_scene_fixture"
 SOURCE = ROOT / "tools/fixtures/sdk_scanout_scene"
@@ -146,10 +147,11 @@ def verify_frames(frames):
          "client remained visible after close")
 
 
-def verify_dual(logs, characterize=False):
+def verify_dual(logs, characterize=False, scanout_diagnostics=False):
     captures = {}
     backends = {}
     image_hashes = set()
+    platforms = set()
     for lane in VIDEO:
         folder = logs / lane
         captures[lane] = {name: mask_pointer(ppm(folder / f"{name}.ppm")) for name in FRAMES}
@@ -169,10 +171,27 @@ def verify_dual(logs, characterize=False):
         if lane == "virtio" and not characterize:
             need(promoted, "direct promotion not witnessed; keep P3 G2 open")
         backends[lane] = {"promoted": promoted}
+        if scanout_diagnostics:
+            platforms.add(work_platform(metadata, serial, lane))
+            backends[lane]["scanout_work"] = work_evidence(
+                serial, lane, PATCH, (WIDTH, HEIGHT), characterize,
+            )
+            if lane == "bochs":
+                bochs_cursor = software_cursor_moved(
+                    ppm(folder / "fullscreen.ppm"), ppm(folder / "pointer.ppm"),
+                )
+                need(characterize or bochs_cursor, "Bochs software cursor relocation not visible")
+                work = backends[lane]["scanout_work"]
+                work["visible_software_cursor_relocation"] = bochs_cursor
+                if not bochs_cursor:
+                    work["qualification"] = "open"
+                    work["open"].append("Bochs software cursor relocation not visible")
     need(len(image_hashes) == 1, "the two backends did not boot the same fixture ISO")
+    need(not scanout_diagnostics or len(platforms) == 1,
+         "scanout work backends did not use the same firmware, accelerator and QEMU version")
     for name in FRAMES:
         need(captures["bochs"][name] == captures["virtio"][name], f"{name}: backend pixel parity failed")
-    return {
+    result = {
         "backends": backends,
         "image_sha256": next(iter(image_hashes)),
         "frame_sha256_excluding_cursor": {
@@ -183,9 +202,34 @@ def verify_dual(logs, characterize=False):
         "guest_copy_bytes": "not measured",
         "host_transfer_bytes": "not measured",
     }
+    if scanout_diagnostics:
+        virtio_work = backends["virtio"]["scanout_work"]
+        result["same_backing_partial"] = virtio_work["same_backing_partial"]
+        cursor = virtio_work.get("cursor_only")
+        if cursor is not None:
+            result["compositor_pointer_only_repaints"] = cursor["paints"]
+        result["scanout_work_qualified"] = not characterize and all(
+            backend["scanout_work"]["qualification"] == "passed" for backend in backends.values()
+        )
+    return result
 
 
-def prepare(logs):
+def software_cursor_moved(initial, after):
+    # The strict masked comparison is unchanged. Check the original Bochs
+    # captures as a second oracle: cursor pixels leave the initial square and
+    # appear in the final square. Both squares lie inside the first quadrant.
+    def crop(pixels, anchor):
+        x, y = anchor
+        return b"".join(pixels[(row * WIDTH + x - 5) * 3:(row * WIDTH + x + 64) * 3]
+                        for row in range(y - 5, y + 64))
+    original, final = CURSOR_ANCHORS
+    plain = PALETTE[0] * (69 * 69)
+    sprite = crop(initial, original)
+    return (sprite != plain and crop(after, original) == plain
+            and crop(initial, final) == plain and crop(after, final) == sprite)
+
+
+def prepare(logs, scanout_diagnostics=False):
     overlay = logs / "overlay"
     project_dir = logs / APP
     create(argparse.Namespace(path=project_dir, id=APP, name="DWM scanout scene", kind="gui"))
@@ -193,10 +237,13 @@ def prepare(logs):
     manifest, package, app = project(project_dir)
     artifact = build(manifest, package, app)
     check(artifact.read_bytes())
+    config = SOURCE.with_suffix(".toml").read_bytes()
+    if scanout_diagnostics:
+        config += b"\n[diagnostics]\nscanout_scene = true\n"
     destinations = {
         overlay / "app" / app.binary: artifact.read_bytes(),
         overlay / "system/share/dunit/apps" / app.id / "dunit.toml": installed_manifest(app).encode(),
-        overlay / "sdk-scanout-scene.toml": SOURCE.with_suffix(".toml").read_bytes(),
+        overlay / "sdk-scanout-scene.toml": config,
     }
     for path, data in destinations.items():
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -232,6 +279,8 @@ def run_trial(folder, iso, lane, accel, characterize):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--accel", choices=("kvm", "tcg"), default="tcg")
+    parser.add_argument("--scanout-diagnostics", action="store_true",
+                        help="check actual compositor work and distinguish rotated-full from retained-partial transfers")
     parser.add_argument("--characterize", action="store_true", help="allow missing direct promotion; do not claim qualification")
     parser.add_argument("--prepare-only", action="store_true", help="build the private SDK app and overlay; no ISO or VM")
     parser.add_argument("--iso", type=Path, help="reuse the single prepared fixture ISO")
@@ -239,7 +288,7 @@ def main():
     parser.add_argument("--workdir", type=Path, default=ROOT / "build/dwm-scanout-scene")
     args = parser.parse_args()
     if args.verify_only:
-        print(json.dumps(verify_dual(args.verify_only, args.characterize), indent=2))
+        print(json.dumps(verify_dual(args.verify_only, args.characterize, args.scanout_diagnostics), indent=2))
         return
     workdir = args.workdir.resolve()
     need(not workdir.is_relative_to("/dev"), "workdir must not refer to a host device directory")
@@ -251,7 +300,7 @@ def main():
     if args.iso:
         iso = args.iso.resolve()
     else:
-        overlay = prepare(logs)
+        overlay = prepare(logs, args.scanout_diagnostics)
         if args.prepare_only:
             return
         generated = build_iso("limine_sdk_terminal.conf", overlay=overlay, profile="dwm")
@@ -259,7 +308,7 @@ def main():
         shutil.copyfile(generated, iso)
     for lane in VIDEO:
         run_trial(logs / lane, iso, lane, args.accel, args.characterize)
-    report = verify_dual(logs, args.characterize)
+    report = verify_dual(logs, args.characterize, args.scanout_diagnostics)
     report["mode"] = "characterization" if args.characterize else "pixel/observed-promotion qualification"
     (logs / "scene.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 

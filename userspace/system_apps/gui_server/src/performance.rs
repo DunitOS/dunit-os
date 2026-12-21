@@ -102,6 +102,7 @@ pub struct Profiler {
     enabled: bool,
     sequence: u64,
     sample: Sample,
+    scanout: Option<alloc::boxed::Box<crate::scanout_diagnostics::Trace>>,
     input_work_ns: u64,
     work_stage_start: [u64; WORK_STAGES.len()],
     input_work_stages: [u64; WORK_STAGES.len()],
@@ -112,6 +113,7 @@ impl Profiler {
             enabled,
             sequence: 0,
             sample: Sample::default(),
+            scanout: None,
             input_work_ns: 0,
             work_stage_start: [0; WORK_STAGES.len()],
             input_work_stages: [0; WORK_STAGES.len()],
@@ -288,9 +290,30 @@ impl Profiler {
             let end = self.stamp();
             self.record(Stage::Present, start, end);
             self.presentation(pixels);
+            if let Some(trace) = &mut self.scanout {
+                trace.present(succeeded);
+            }
             if succeeded {
                 self.sample.cadence.current = end;
             }
+        }
+    }
+    pub fn configure_scanout(&mut self, enabled: bool) {
+        if enabled != self.scanout.is_some() {
+            self.scanout = enabled.then(|| alloc::boxed::Box::new(crate::scanout_diagnostics::Trace::default()));
+        }
+    }
+    pub fn scanout_present(&mut self, damage: Option<[u32; 4]>, width: u32, height: u32,
+                           backing: crate::scanout_diagnostics::Backing) {
+        if let Some(trace) = &mut self.scanout {
+            trace.direct_present(damage, width, height, backing);
+        }
+    }
+    pub fn scanout_frame(&mut self, overlay: bool, cursor: bool, direct: bool, painted: bool) {
+        if let Some(trace) = &mut self.scanout {
+            trace.frame(overlay, cursor, direct, painted, |e| {
+                libdunit::println(&alloc::format!("[SCANOUT-WORK] {e}"));
+            });
         }
     }
     /// Snapshots are global IPC backlog, sampled at frame boundaries, not an
@@ -361,6 +384,7 @@ mod tests {
     #[test]
     fn disabled_collection_has_no_activity_or_ready_report() {
         let mut p = Profiler::new(false);
+        assert!(p.scanout.is_none());
         p.pointer(2, true);
         p.presentation(80);
         p.key();
