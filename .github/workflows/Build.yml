@@ -133,13 +133,22 @@ jobs:
           python3 tools/test_performance_reference.py
           python3 tools/test_image_profiles.py
           python3 tools/test_c_sdk_headers.py
+          python3 tools/test_native_c_sdk_failure_host.py
           python3 tools/test_c_ui_abi.py
           python3 tools/test_c_ui_archive.py
           python3 tools/test_c_ui_compat_host.py
           python3 tools/test_dunit_cli.py
 
       - name: Native C SDK header, files and processes
-        run: python3 tools/qemu_test.py --build --markers-file tools/c_sdk_core_markers.json --post-boot-delay 3 --settle 3 --cmd-timeout 90 --timeout 300 --boot-timeout 180
+        id: native_c_sdk_core
+        run: |
+          set -o pipefail
+          mkdir -p build/native-c-sdk-ci
+          python3 tools/qemu_test.py --build --markers-file tools/c_sdk_core_markers.json --post-boot-delay 3 --settle 3 --cmd-timeout 90 --timeout 300 --boot-timeout 180 --workdir build/native-c-sdk-ci 2>&1 | tee build/native-c-sdk-ci/harness.log
+
+      - name: Report Native C SDK failure provenance
+        if: ${{ failure() && steps.native_c_sdk_core.outcome == 'failure' }}
+        run: python3 tools/report_native_c_sdk_failure.py
 
       - name: Build and verify the static musl exec fixture with the release pin
         run: python3 tools/test_musl_execve.py --prepare-only
