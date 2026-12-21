@@ -1,5 +1,5 @@
-#![no_std]
-#![no_main]
+#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(test), no_main)]
 
 //! Icon-grid browser with capability-bound file operations and previews.
 //! SDK owns window resources, cached text, menus and filename dialogs.
@@ -668,7 +668,19 @@ fn canvas_resources() -> dunit::Result<(Font, Icons)> {
     let icons = Icons::load(theme.as_str());
     Ok((font, icons))
 }
-#[dunit::main]
+fn can_prefetch(pending_repaint: bool, batch: usize, mode: &Mode, controls: &Mode) -> bool {
+    if !pending_repaint || batch >= 64 {
+        return false;
+    }
+    match mode {
+        Mode::Text { rename: desired, .. } => {
+            matches!(controls, Mode::Text { rename: active, .. } if active == desired)
+        }
+        _ => true,
+    }
+}
+
+#[cfg_attr(not(test), dunit::main)]
 fn main() -> dunit::Result<()> {
     let (font, icons) = canvas_resources()?;
     let (mut window, mut files) = open_browser()?;
@@ -992,7 +1004,9 @@ fn main() -> dunit::Result<()> {
         }
         dirty |= checked(transfers.service(&mut window, &mut files), "copy service");
         pending_repaint |= dirty;
-        if pending_repaint && batch < 64 {
+        // Even a zero-timeout read dispatches input to the current view.
+        // Sync a newly opened filename editor before taking its first key.
+        if can_prefetch(pending_repaint, batch, &mode, &window.component().mode) {
             if let Some(event) = checked(
                 window.next_event(dunit::time::Duration::from_millis(0)),
                 "queued window event",
@@ -1009,4 +1023,80 @@ fn main() -> dunit::Result<()> {
         batch = 0;
     }
     window.close()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dunit::text_clipboard::Command;
+    use dunit::ui::{Application, Key, PopupCommand};
+
+    #[test]
+    fn queued_rename_select_all_is_visible_to_copy() {
+        let enabled = [true; 8];
+        let mut app = Application::new(Controls {
+            mode: Mode::Browse,
+            enabled,
+            pending: None,
+        })
+        .unwrap();
+        assert!(app.open_context_menu("browser", None));
+        app.popup_command(PopupCommand::Home).unwrap();
+        for _ in 0..3 {
+            app.popup_command(PopupCommand::Down).unwrap();
+        }
+        assert!(app.key(Key::plain(' ')).unwrap());
+        assert!(matches!(
+            app.component().pending.as_ref(),
+            Some(Message::Action(Action::Rename))
+        ));
+        let mode = Mode::Text {
+            rename: true,
+            text: String::from("matrix-fixture"),
+        };
+        app.update(Message::Consumed).unwrap();
+
+        // Ctrl+A is already queued. With the old prefetch condition it reaches
+        // Browse; the following Sync focuses the editor but cannot replay A.
+        let prefetch = can_prefetch(true, 0, &mode, &app.component().mode);
+        if !prefetch {
+            app.update(Message::Sync(mode.clone(), enabled)).unwrap();
+        }
+        let select_all = Key::from_native(0x1e, 1, dunit::window::KEYMOD_CTRL).unwrap();
+        app.key(select_all).unwrap();
+        if prefetch {
+            app.update(Message::Sync(mode, enabled)).unwrap();
+        }
+
+        // At Ctrl+C, assert the real SDK input context, not a clipboard read.
+        assert_eq!(Command::from_scancode(0x2e), Some(Command::Copy));
+        let input = app.input_context().expect("filename input focused");
+        assert_eq!(input.key, "name");
+        assert!(!input.editor().selection().is_empty());
+    }
+
+    #[test]
+    fn prefetch_only_stops_for_an_unsynced_filename_editor() {
+        let rename = Mode::Text {
+            rename: true,
+            text: String::from("fixture"),
+        };
+        let edited = Mode::Text {
+            rename: true,
+            text: String::from("edited"),
+        };
+        let new_folder = Mode::Text {
+            rename: false,
+            text: String::new(),
+        };
+        assert!(!can_prefetch(true, 0, &rename, &Mode::Browse));
+        assert!(!can_prefetch(true, 0, &new_folder, &Mode::Browse));
+        assert!(!can_prefetch(true, 0, &new_folder, &rename));
+        assert!(can_prefetch(true, 63, &rename, &edited));
+        assert!(can_prefetch(true, 0, &new_folder, &new_folder));
+        assert!(can_prefetch(true, 0, &Mode::Confirm, &Mode::Browse));
+        assert!(can_prefetch(true, 0, &Mode::Browse, &rename));
+        assert!(!can_prefetch(false, 0, &rename, &rename));
+        assert!(!can_prefetch(true, 64, &rename, &rename));
+    }
 }
