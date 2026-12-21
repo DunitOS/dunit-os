@@ -50,6 +50,25 @@ pub enum PointerSample<T> {
     Queued(T),
     Stationary,
 }
+/// Do not invent a hover at old surface coordinates while a negotiated client
+/// can already have applied CONFIGURE. Keep the last delivered point unchanged
+/// when deferring; the next matching backing yields normal motion/dedup. No
+/// sample is retained or replayed. Real records, focus entry and legacy input
+/// retain their existing handling even if a client keeps its old size.
+pub fn forward_pointer_move(
+    last: (i32, i32),
+    point: (i32, i32),
+    stationary_same_target: bool,
+    desired_size: Option<(i32, i32)>,
+    committed_size: (i32, i32),
+    negotiated_lifecycle: impl FnOnce() -> bool,
+) -> bool {
+    point != last
+        && !(stationary_same_target
+            && desired_size.is_some_and(|size| size != committed_size)
+            && negotiated_lifecycle())
+}
+
 pub struct InputBatch {
     consumed: usize,
     finished: bool,
@@ -129,6 +148,57 @@ mod tests {
         assert_eq!(next_idle, earliest);
         assert_eq!(pacing.commit_wake_after(33_000_000, 16, true), None);
     }
+    #[test]
+    fn stationary_resize_defers_old_coordinates_and_reports_committed_point_once() {
+        let old_size = (640, 400);
+        let new_size = (1916, 1022);
+        let mut last = (200, 111);
+        let mut sent = Vec::new();
+        for (point, desired, committed) in [
+            ((166, 71), Some(new_size), old_size),
+            ((166, 71), Some(new_size), old_size),
+            // Lifecycle normally clears desired_size on matching backing.
+            ((498, 183), None, new_size),
+            ((498, 183), None, new_size),
+        ] {
+            if forward_pointer_move(last, point, true, desired, committed, || true) {
+                sent.push(point);
+                last = point;
+            }
+        }
+        assert_eq!(sent, [(498, 183)]);
+    }
+
+    #[test]
+    fn cancelling_to_the_committed_size_does_not_suspend_stationary_motion() {
+        let backing = (640, 400);
+        let last = (200, 111);
+        let next = (201, 111);
+        // Cancellation may still have a configure token to supersede, but
+        // equal dimensions are not an unsafe coordinate transition.
+        assert!(forward_pointer_move(last, next, true, Some(backing), backing, || {
+            panic!("a size match does not require checking negotiation")
+        }));
+        assert!(!forward_pointer_move(next, next, true, None, backing, || true));
+        assert!(!forward_pointer_move(last, next, true, Some((800, 400)), backing, || true));
+    }
+
+    #[test]
+    fn real_records_focus_entry_and_legacy_hover_keep_the_original_motion_rule() {
+        let backing = (640, 400);
+        let desired = Some((1916, 1022));
+        let last = (200, 111);
+        let next = (165, 71);
+        // A client may keep its old size: actual motion and new-target entry
+        // remain live, and have the same dedup rule as before.
+        assert!(forward_pointer_move(last, next, false, desired, backing, || {
+            panic!("only a same-target stationary pass checks negotiation")
+        }));
+        assert!(!forward_pointer_move(next, next, false, desired, backing, || true));
+        assert!(forward_pointer_move(last, next, true, desired, backing, || false));
+        assert!(!forward_pointer_move(next, next, true, desired, backing, || false));
+    }
+
     #[test]
     fn batch_preserves_each_edge_wheel_direction_and_loss_record() {
         let expected = [

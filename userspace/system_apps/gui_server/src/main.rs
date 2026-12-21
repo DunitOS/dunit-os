@@ -754,7 +754,9 @@ fn run_desktop_session(
         let (mx,my,wx,wy,menu_view,menu_org,menu_ly,qs_applet,qs_edge)=loop {
         let mut m = pointer.state;
         m.wheel = 0;
-        match pointer_sample.take().expect("input batch always starts with a record or stationary pass") {
+        let sample = pointer_sample.take().expect("input batch always starts with a record or stationary pass");
+        let stationary = matches!(&sample, frame_pacing::PointerSample::Stationary);
+        match sample {
             frame_pacing::PointerSample::Queued(sample) => {
                 pointer.modifiers = sample.modifiers as u8;
                 pointer.relative = sample.relative;
@@ -1010,7 +1012,8 @@ fn run_desktop_session(
         // transfer takes it over, including a first movement outside its window.
         let cur=if left&&!transfers.dragging(){pressed_win.filter(|wi|wins[*wi].alive).or(cur)}else{cur};
         let cur=pointer_modes.owner().and_then(|pid|wins.iter().position(|w|w.pid==pid&&w.alive)).or(cur);
-        if cur != input_focus {
+        let same_target = cur == input_focus;
+        if !same_target {
             if let Some(old) = input_focus {
                 if wins[old].alive {
                     send_pointer(clients, wins[old].pid, IN_LEAVE, 0, 0, 0, pointer.modifiers);
@@ -1025,12 +1028,18 @@ fn run_desktop_session(
             if let Some(index)=opener{transfers.pointer_opener(index,&apps.apps[index].open_formats,transfers.action(pointer.modifiers),animation_now);}
             else{transfers.pointer(hit,transfers.action(pointer.modifiers),animation_now);}
         }
-        if let Some(wi) = cur.filter(|_|!transfers.dragging()) {
-            let (lx,ly)=effects.input_geometry(&wins[wi],animation_now).content_position(wx,wy);
-            if !pointer_modes.hidden() && (lx != last_lx || ly != last_ly) {
-                send_pointer(clients, wins[wi].pid, IN_MOVE, lx, ly, 0, pointer.modifiers);
-                last_lx = lx;
-                last_ly = ly;
+        if let Some(wi) = cur.filter(|_| !transfers.dragging()) {
+            let win = &wins[wi];
+            let point = effects.input_geometry(win, animation_now).content_position(wx, wy);
+            if !pointer_modes.hidden() && frame_pacing::forward_pointer_move(
+                (last_lx, last_ly), point, stationary && same_target,
+                win.desired_size, (win.surface_w, win.surface_h),
+                || clients.iter().find(|c| c.pid == win.pid).is_some_and(|c| {
+                    c.features & gui_protocol_v1::wire::FEATURE_INPUT_LIFECYCLE != 0
+                }),
+            ) {
+                send_pointer(clients, win.pid, IN_MOVE, point.0, point.1, 0, pointer.modifiers);
+                (last_lx, last_ly) = point;
             }
         }
 
