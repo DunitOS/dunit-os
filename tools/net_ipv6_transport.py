@@ -37,6 +37,7 @@ DEAD0_V6 = IPv6Address("2001:db8:1::dead").packed
 MAC_GUEST1 = bytes.fromhex("525400123457")
 MAC_HOST1 = bytes.fromhex("02aabbccdd02")
 LL_HOST1 = IPv6Address("fe80::aa:bbff:fecc:dd02").packed
+LL_GUEST1 = IPv6Address("fe80::5054:ff:fe12:3457").packed
 PFX1 = IPv6Address("2001:db8:2::").packed
 GUA_GUEST1 = IPv6Address("2001:db8:2::5054:ff:fe12:3457").packed
 DNS1_V6 = IPv6Address("2001:db8:2::53").packed
@@ -286,6 +287,7 @@ class NetIpv6Peer:
             "happy_eyeballs_v4",
             "posix6_tcp",
             "posix6_udp",
+            "posix6_scoped_udp",
             "nic1_dhcp",
             "nic1_ra",
             "nic1_v6_failover",
@@ -599,6 +601,14 @@ class NetIpv6Peer:
                     elif kind == 133:
                         side.send_frame(conn, build_ra(LL_HOST1, MAC_HOST1, PFX1, DNS1_V6))
                         self._mark("nic1_ra")
+                elif (nh == 17 and frame[:6] == MAC_HOST1 and src6 == LL_GUEST1
+                      and dst6 == LL_HOST1 and len(payload) >= 8):
+                    sport, dport, udp_length = struct.unpack_from("!HHH", payload, 0)
+                    if (sport and dport == 7001 and udp_length == len(payload)
+                            and payload[8:] == b"posix6-zone2-ping"):
+                        side.send_frame(conn, host_udp_v6(MAC_HOST1, MAC_GUEST1, LL_HOST1, LL_GUEST1,
+                                                         7001, sport, b"posix6-zone2-pong"))
+                        self._mark("posix6_scoped_udp")
                 elif nh == 17 and dst6 == DNS1_V6:
                     sport, dport = struct.unpack_from("!HH", payload, 0)
                     if dport == 53:

@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -64,8 +65,67 @@ static uint32_t receive_grant(void)
     }
 }
 
+/* The numeric library round-trip is independent of the selected socket grant. */
+static struct addrinfo *numeric_scoped_address(void)
+{
+    static const char literal[] = "fe80::aa:bbff:fecc:dd02%2";
+    check(dunit_socket_use_grant(0) == 0, "clear grant for numeric scope");
+    struct addrinfo hints = {
+        .ai_family = AF_INET6,
+        .ai_socktype = SOCK_DGRAM,
+        .ai_flags = AI_NUMERICHOST | AI_NUMERICSERV,
+    };
+    struct addrinfo *addr = NULL;
+    check(getaddrinfo(literal, "7001", &hints, &addr) == 0 && addr && !addr->ai_next &&
+          addr->ai_family == AF_INET6 && addr->ai_addrlen == sizeof(struct sockaddr_in6) &&
+          addr->ai_socktype == SOCK_DGRAM && addr->ai_protocol == IPPROTO_UDP,
+          "numeric scoped getaddrinfo");
+    const struct sockaddr_in6 *endpoint = (const struct sockaddr_in6 *)addr->ai_addr;
+    check(endpoint->sin6_scope_id == 2 && ntohs(endpoint->sin6_port) == 7001, "scope and numeric port");
+
+    char host[INET6_ADDRSTRLEN + 11], service[6];
+    check(getnameinfo(addr->ai_addr, addr->ai_addrlen, host, sizeof host, service, sizeof service,
+                      NI_NUMERICHOST | NI_NUMERICSERV | NI_NUMERICSCOPE) == 0 &&
+          strcmp(host, literal) == 0 && strcmp(service, "7001") == 0,
+          "numeric musl getnameinfo round-trip");
+
+    struct addrinfo *bad = NULL;
+    hints.ai_flags = AI_NUMERICSERV; /* Even without AI_NUMERICHOST, do not consult DNS. */
+    check(getaddrinfo("fe80::aa:bbff:fecc:dd02%nic1", "7001", &hints, &bad) == EAI_NONAME && !bad,
+          "no interface-name or DNS fallback");
+    hints.ai_family = AF_INET;
+    check(getaddrinfo(literal, "7001", &hints, &bad) == EAI_NONAME && !bad, "scoped literal is IPv6 only");
+    return addr;
+}
+
+static void scoped_udp_echo(struct addrinfo *addr)
+{
+    int fd = socket(addr->ai_family, addr->ai_socktype, addr->ai_protocol);
+    check(fd >= 0, "create scoped IPv6 socket");
+    const struct timeval timeout = { .tv_sec = 10 };
+    check(setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout) == 0 &&
+          setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout) == 0, "scope echo timeouts");
+
+    static const char ping[] = "posix6-zone2-ping", pong[] = "posix6-zone2-pong";
+    check(sendto(fd, ping, sizeof ping - 1, 0, addr->ai_addr, addr->ai_addrlen) == sizeof ping - 1,
+          "send to link-local scope 2");
+    struct sockaddr_in6 src = {0};
+    socklen_t slen = sizeof src;
+    char data[32];
+    ssize_t got = recvfrom(fd, data, sizeof data, 0, (struct sockaddr *)&src, &slen);
+    const struct sockaddr_in6 *endpoint = (const struct sockaddr_in6 *)addr->ai_addr;
+    check(got == sizeof pong - 1 && memcmp(data, pong, sizeof pong - 1) == 0 &&
+          slen == sizeof src && src.sin6_family == AF_INET6 && src.sin6_port == endpoint->sin6_port &&
+          memcmp(&src.sin6_addr, &endpoint->sin6_addr, sizeof src.sin6_addr) == 0,
+          "link-local echo from the scoped peer");
+    check(close(fd) == 0, "close scoped UDP");
+    freeaddrinfo(addr);
+    puts("[NET-IPV6-POSIX] numeric scope 2 round-trip and UDP echo passed");
+}
+
 int main(void)
 {
+    struct addrinfo *scoped = numeric_scoped_address();
     uint32_t grant = receive_grant();
     check(dunit_socket_use_grant(grant) == 0, "use_grant");
 
@@ -120,6 +180,7 @@ int main(void)
     close(udp_fd);
 
     printf("[NET-IPV6-POSIX] AF_INET6 getaddrinfo, TCP and UDP passed\n");
+    scoped_udp_echo(scoped);
     printf("[NET-IPV6-POSIX] complete\n");
     fflush(stdout);
     return 0;

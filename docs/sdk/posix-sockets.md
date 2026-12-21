@@ -1,4 +1,4 @@
-# Opt-in POSIX IPv4 sockets for Dunit musl
+# Opt-in POSIX IPv4 and IPv6 sockets for Dunit musl
 
 Link a static musl program with `-ldunit_posix_sockets` and include
 `<dunit/posix-sockets.h>`. The prepared Dunit sysroot includes the archive
@@ -10,8 +10,8 @@ A client selects a process-local `NET_CONNECT` grant using
 issue grants for UDP, TCP, or both. The application keeps the selected grant
 open. Passing zero clears the selection for future sockets.
 
-The adapter supports `AF_INET` with blocking and nonblocking (`SOCK_NONBLOCK`)
-modes plus optional `SOCK_CLOEXEC`. Socket creation waits up to five seconds for
+The adapter supports `AF_INET` and `AF_INET6` with blocking and nonblocking
+(`SOCK_NONBLOCK`) modes plus optional `SOCK_CLOEXEC`. Socket creation waits up to five seconds for
 acknowledgment from netd, so the first `connect` can submit the connection
 request. On a nonblocking socket, `connect` returning `EINPROGRESS` completes
 through ordinary `poll(POLLOUT)` and `getsockopt(SOL_SOCKET, SO_ERROR)`. On a
@@ -36,15 +36,30 @@ descriptor for its lifetime.
 The adapter requires valid mapped C buffers for structures and
 datagrams it packs locally. Native operations retain their separately
 verified copyout retry contract. `getaddrinfo`, `freeaddrinfo` and
-`gai_strerror` resolve numeric IPv4 literals and `AF_INET`/`AF_UNSPEC`
-hostnames using the selected `NET_CONNECT` grant (respecting `AI_NUMERICHOST`
-and returning standard `EAI_*` errors on failure or revocation). `bind`, `listen`,
-`accept` and `accept4` support authorized `AF_INET` TCP listeners and bound UDP
-sockets (denying ungranted listener scopes with `EPERM` and ports `< 1024`
-without low-port scope with `EACCES`). IPv6 and additional socket options
-remain open.
+`gai_strerror` support bare numeric literals without a grant and hostname
+queries through the existing scoped dual-stack resolver, with standard `EAI_*`
+errors on failure or revocation. `bind`, `listen`, `accept` and `accept4` have
+authorized IPv4 TCP-listener and bound-UDP coverage (denying ungranted listener
+scopes with `EPERM` and ports `< 1024` without low-port scope with `EACCES`).
+
+For IPv6 link-local unicast, a literal such as `fe80::1%2` accepts a nonzero
+decimal native interface index of at most 10 digits and stores it in
+`sin6_scope_id`. Bare literals still use the default scope. Named interfaces,
+zero, overflow, and zone suffixes on other addresses return `EAI_NONAME`
+without DNS fallback. Parsing an index does not prove that the interface exists;
+the ordinary granted socket still selects the route. To print the exact numeric
+endpoint, use the existing musl `getnameinfo` with
+`NI_NUMERICHOST | NI_NUMERICSERV | NI_NUMERICSCOPE`.
+
+The adapter does not implement `AI_V4MAPPED`, `AI_ALL`, or `AI_ADDRCONFIG`
+semantics, despite accepting those flags for existing callers. The numeric
+round-trip adds no reverse DNS support, interface discovery, or socket rights.
 
 The C fixture uses the existing E1000 wire peer and the stock netd service.
 It checks ungranted creation, process isolation, a mixed pipe/socket poll,
 UDP truncation, TCP nonblocking connect, partial I/O, EOF and bridge
 withdrawal. See [native verification](../verification/posix-sockets-2026-11-19.json).
+The [dual-NIC developer fixture](../../tools/net_ipv6_markers.json) also requires
+numeric scope round-trip and link-local UDP echo on the specified second NIC,
+alongside the existing IPv6 DNS and ordinary TCP/UDP checks. This is not a
+stock-profile grant or Internet test.

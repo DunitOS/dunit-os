@@ -42,6 +42,7 @@
     "[NET-IPV6] IPv6 UDP + TCP listener accept passed",
     "[NET-IPV6] RFC 8305 Happy Eyeballs fallback passed",
     "[NET-IPV6-POSIX] AF_INET6 getaddrinfo, TCP and UDP passed",
+    "[NET-IPV6-POSIX] numeric scope 2 round-trip and UDP echo passed",
     "[NET-IPV6-POSIX] complete",
     "[NETD] nic0 link down",
     "[NET-IPV6] multi-NIC link failover passed",

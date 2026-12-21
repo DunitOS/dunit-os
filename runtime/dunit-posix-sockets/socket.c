@@ -22,6 +22,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "numeric_ipv6.h"
+
 enum {
     OPEN_TIMEOUT_MS = 5000,
     DNS_TIMEOUT_MS = 15000,
@@ -1072,6 +1074,8 @@ int getaddrinfo(const char *node, const char *service, const struct addrinfo *hi
     } else {
         struct in_addr addr4;
         struct in6_addr addr6;
+        uint32_t scope_id = 0;
+        int ipv6_literal = dunit_posix_ipv6_literal(node, &addr6, &scope_id);
         if (family != AF_INET6 && inet_pton(AF_INET, node, &addr4) == 1) {
             addrs[0].family = AF_INET;
             addrs[0].scope_id = 0;
@@ -1080,14 +1084,14 @@ int getaddrinfo(const char *node, const char *service, const struct addrinfo *hi
             addr_count = 1;
             if (flags & AI_CANONNAME)
                 canon = node;
-        } else if (family != AF_INET && inet_pton(AF_INET6, node, &addr6) == 1) {
+        } else if (family != AF_INET && ipv6_literal == 1) {
             addrs[0].family = AF_INET6;
-            addrs[0].scope_id = 0;
+            addrs[0].scope_id = scope_id;
             memcpy(addrs[0].addr, &addr6.s6_addr, 16);
             addr_count = 1;
             if (flags & AI_CANONNAME)
                 canon = node;
-        } else if (flags & AI_NUMERICHOST) {
+        } else if (ipv6_literal < 0 || scope_id != 0 || (flags & AI_NUMERICHOST)) {
             return EAI_NONAME;
         } else {
             struct resolved_addr raw[16];
