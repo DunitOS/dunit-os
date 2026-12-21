@@ -26,17 +26,31 @@ mod clock {
     }
 }
 mod hal {
-    pub unsafe fn syscall_capture_user_context(context:*mut u64,_:u64) {*context+=1;}
-    pub unsafe fn syscall_restart_user_context(context:*mut u64) {*context+=10;}
+    pub unsafe fn syscall_capture_user_context(context:*mut crate::process::CpuContext,_:u64) {
+        (*context).0 += 1;
+    }
+    pub unsafe fn syscall_restart_user_context(context:*mut crate::process::CpuContext) {
+        (*context).0 = 0x1000;
+    }
 }
 mod process {
     use std::sync::{Arc,atomic::{AtomicUsize,Ordering}};
     use crate::sync::SpinLock;
     #[derive(Clone,Copy,Debug,PartialEq,Eq)] pub struct ProcessId(pub u64);
     #[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum ProcessState {Running,Ready,Blocked}
-    #[derive(Debug,PartialEq,Eq)] pub enum ProcessError {NoCurrentProcess,NoSuchProcess,ProcessNotPrepared,NotRunnable,InvalidUserContext,Interrupted}
+    #[derive(Debug,PartialEq,Eq)] pub enum ProcessError {NoCurrentProcess,NoSuchProcess,ProcessNotPrepared,NotRunnable,InvalidUserContext,Interrupted,Busy}
     #[derive(Default)] struct ReadyPreference {woken:bool}
-    pub struct Process {state:ProcessState,is_kernel:bool,context:u64,signal_state:signal::State,ready_preference:ReadyPreference}
+    pub struct CpuContext(pub u64);
+    impl CpuContext { fn new()->Self { Self(0) } }
+    #[path=@WAIT_CALL@] mod wait_call;
+    type NativeWaitInvocation = wait_call::WaitInvocation<Box<u64>>;
+    mod wait_context {
+        pub(super) fn restart_site(context:&super::CpuContext) -> Option<super::wait_call::RestartSite> {
+            Some(super::wait_call::RestartSite::new(context.0, 0x8000, [0; 6]))
+        }
+    }
+    pub struct Process {state:ProcessState,is_kernel:bool,context:CpuContext,signal_state:signal::State,
+        ready_preference:ReadyPreference,wait_set:wait_call::WaitCallSlot<Box<u64>>}
     pub struct ProcessRecord {
         pid:ProcessId,owner:Option<ProcessId>,state:ProcessState,wait_generation:Option<u64>,
         process:Option<registry::Task>,execution:Execution,
@@ -81,7 +95,8 @@ mod process {
             pid:ProcessId(1),owner:None,state:ProcessState::Running,wait_generation:None,
             execution:Execution(None),
             process:Some(Arc::new(SpinLock::new(Process {
-                state:ProcessState::Running,is_kernel:false,context:0,signal_state:signal::State::default(),ready_preference:Default::default(),
+                state:ProcessState::Running,is_kernel:false,context:CpuContext::new(),signal_state:signal::State::default(),
+                ready_preference:Default::default(),wait_set:wait_call::WaitCallSlot::new(),
             }))),
         });
         // A producer wins after the false predicate and before registration.
@@ -115,6 +130,34 @@ mod process {
                 _=>parking::wait_set_block_current(u64::MAX,checkpoint,None,false),
             }.unwrap();assert_eq!(state(),ProcessState::Ready);
         }
+        // The native call holds the same snapshot at both publication paths:
+        // a real park+wake and a winning producer before the next registration.
+        running();
+        let wanted = u64::MAX - 3;
+        let parked = NativeWaitInvocation::new(Box::new(wanted));
+        parking::call_wait_set_block_current(wanted, wait_checkpoint(), None, false, parked).unwrap();
+        assert_eq!(state(), ProcessState::Blocked);
+        notify();
+        assert_eq!(state(), ProcessState::Ready);
+        let (resume, parked) = with_task_record(ProcessId(1), |p, _| {
+            assert!(p.signal_state.interrupted_wait.is_none());
+            let site = wait_context::restart_site(&p.context).unwrap();
+            let resume = p.wait_set.for_context(site).unwrap();
+            Ok((resume, p.wait_set.take_matching(resume.id(), site).unwrap()))
+        }).unwrap();
+        assert_eq!(**parked.payload(), wanted);
+        running();
+        let checkpoint = wait_checkpoint();
+        notify();
+        parking::call_wait_set_block_current(wanted, checkpoint, None, false, parked).unwrap();
+        assert_eq!(state(), ProcessState::Ready);
+        let parked = with_task_record(ProcessId(1), |p, _| {
+            let site = wait_context::restart_site(&p.context).unwrap();
+            assert_eq!(p.wait_set.for_context(site), Some(resume));
+            Ok(p.wait_set.take_matching(resume.id(), site).unwrap())
+        }).unwrap();
+        assert_eq!(**parked.payload(), wanted);
+        drop(parked);
         // The 100 Hz PIT is offset by 5 ms from the HPET time grid. Wake a
         // 16 ms wait at the first PIT sample after its exact deadline.
         for (poll, start_ns) in [(false, 5_000_000), (true, 25_000_000)] {

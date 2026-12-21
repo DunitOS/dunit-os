@@ -71,21 +71,22 @@ pub(super) fn wait(
     capacity: usize,
     timeout: u64,
     flags: u64,
+    resume: Option<crate::process::WaitInvocationId>,
 ) -> i64 {
-    // Restart retains absolute deadlines and fd identities after a winning wake.
-    // Taking the saved state is task-scoped; copying/parsing a new snapshot and
-    // allocating output storage need no syscall-wide interrupt exclusion.
-    let saved = match crate::process::with_current_thread_mut(|thread| thread.wait_set.take()) {
+    // Only the scheduler-armed invocation keeps its original deadline and
+    // FD identities. Validate/copy new requests and allocate outside scopes.
+    let saved = match crate::process::take_current_wait(resume) {
         Some(value) => value,
         None => return EINVAL,
     };
-    let pending = match saved {
-        Some(pending) => pending,
+    let call = match saved {
+        Some(call) => call,
         None => match begin(input, count, output, capacity, timeout, flags) {
-            Ok(pending) => alloc::boxed::Box::new(pending),
+            Ok(pending) => crate::process::NativeWaitInvocation::new(alloc::boxed::Box::new(pending)),
             Err(error) => return error,
         },
     };
+    let pending = call.payload();
     if !pending.interests.is_empty() {
         if let Err(error) =
             validate_user_mapping(pending.output, pending.interests.len() * 24, true)
@@ -161,17 +162,9 @@ pub(super) fn wait(
             Err(error) => error,
         };
     }
-    crate::process::with_current_thread_mut(|thread| thread.wait_set = Some(pending)).unwrap();
-    match crate::process::wait_set_block_current(wake_deadline, checkpoint, ipc_owner, indirect) {
+    match crate::process::call_wait_set_block_current(wake_deadline, checkpoint, ipc_owner, indirect, call) {
         Ok(()) => USER_CONTEXT_RETURN_MAGIC,
-        Err(error) => {
-            // Retire the heap snapshot after the task scope has ended, including
-            // failed registration. No allocator/destructor runs under that lock.
-            let retired =
-                crate::process::with_current_thread_mut(|thread| thread.wait_set.take()).unwrap();
-            drop(retired);
-            process_error_to_errno(error)
-        }
+        Err(error) => process_error_to_errno(error),
     }
 }
 

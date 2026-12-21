@@ -10,10 +10,18 @@ from dunit_cli import ROOT
 
 
 class Parking(unittest.TestCase):
+    def test_native_wait_ownership(self):
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / 'wait-call'
+            subprocess.run([os.environ.get('RUSTC', 'rustc'), '--edition=2021', '--test',
+                            str(ROOT / 'tools/test_wait_call_host.rs'), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=30)
+
     def test_remote_gap_stale_callback_and_deadlines(self):
         source=(ROOT/'tools/test_parking_host.rs.in').read_text()
         for name,path in [('SYNC','kernel/src/sync.rs'),('REGISTRY','kernel/src/process/registry.rs'),
-                          ('WAIT','kernel/src/process/wait_queue.rs'),('PARKING','kernel/src/process/parking.rs')]:
+                          ('WAIT','kernel/src/process/wait_queue.rs'),('PARKING','kernel/src/process/parking.rs'),
+                          ('WAIT_CALL','kernel/src/process/wait_call.rs')]:
             source=source.replace('@'+name+'@',json.dumps(str(ROOT/path)))
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'parking.rs';path.write_text(source)

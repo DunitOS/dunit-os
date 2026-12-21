@@ -526,6 +526,14 @@ pub extern "C" fn syscall_handler(
         crate::hal::assert_kernel_direction_flag();
         irq_probe::report_completed();
     }
+    let wait_resume = crate::process::take_armed_wait();
+    if syscall_num != Syscall::WaitSetWait as u64 {
+        // A different entry cannot claim an old wait, even if it later
+        // reaches the same user instruction. Only retire this dispatch's ID.
+        if let Some(id) = wait_resume {
+            crate::process::abandon_current_wait(id);
+        }
+    }
     let syscall = match Syscall::from_u64(syscall_num) {
         Some(s) => s,
         None => {
@@ -728,7 +736,7 @@ pub extern "C" fn syscall_handler(
         Syscall::FileCapOp => file_cap::operation(arg0,arg1,arg2,arg3,arg4,arg5),
         Syscall::IpcSendHandle => attached_ipc::send(arg0,arg1,arg2,arg3,arg4,arg5),
         Syscall::IpcReceiveHandle => attached_ipc::receive(arg0,arg1,arg2,arg3),
-        Syscall::WaitSetWait => wait_set::wait(arg0, arg1 as usize, arg2, arg3 as usize, arg4, arg5),
+        Syscall::WaitSetWait => wait_set::wait(arg0, arg1 as usize, arg2, arg3 as usize, arg4, arg5, wait_resume),
         Syscall::Poll => native_fd::poll(arg0 as *mut u8, arg1 as usize, arg2),
         Syscall::Ioctl => terminal_ioctl::ioctl(arg0 as u32, arg1 as u32, arg2 as *mut u8, arg3 as usize),
         Syscall::TerminalDiag => sys_terminal_diag(

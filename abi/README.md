@@ -255,8 +255,12 @@ with a PTY table identifier.
 
 WaitSetWait=89 observes own-inbox IPC, fd readiness, monotonic timers and child
 termination in a bounded blocking call. It is non-consuming and level-triggered,
-with call-scoped registration. `abi/wait-set` defines records and
-`libdunit::wait_set::wait` supplies the safe binding. See
+with call-scoped registration. A resumed invocation keeps its original deadline
+and descriptor identities. A caught asynchronous signal interrupting a pending
+wait ends that invocation with EINTR, without transferring its snapshot to a
+later wait. Synchronous hardware faults retain the ordinary fault-frame policy
+and do not carry the abandoned wait snapshot into the handler. `abi/wait-set`
+defines records and `libdunit::wait_set::wait` supplies the safe binding. See
 [SDK foundation](../docs/sdk/native-api.md#wait-set) for limits and semantics.
 
 ## Queued pointer input (M7, approved 31 October 2026)

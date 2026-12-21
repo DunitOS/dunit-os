@@ -509,7 +509,6 @@ fn adjust_context_for_interrupt(
     ctx: &mut CpuContext,
     kind: BlockedWaitKind,
     restarts_pipe: bool,
-    wait_set: &mut Option<alloc::boxed::Box<crate::syscall::wait_set::Pending>>,
     signal_state: &mut ThreadSignalState,
 ) {
     let ein = (-crate::syscall::EINTR.abs()) as u64;
@@ -518,9 +517,6 @@ fn adjust_context_for_interrupt(
             ctx.rax = ein;
         }
         BlockedWaitKind::Poll | BlockedWaitKind::WaitSet | BlockedWaitKind::SigSuspend => {
-            if matches!(kind, BlockedWaitKind::WaitSet) {
-                let _ = wait_set.take();
-            }
             if matches!(kind, BlockedWaitKind::SigSuspend) {
                 if let Some(saved) = signal_state.saved_suspend_mask.take() {
                     signal_state.mask = saved;
@@ -594,6 +590,8 @@ fn prepare_delivery_locked(
     process: &mut Process,
     context: &mut CpuContext,
     fpu_bytes: &[u8; 512],
+    wait_resume: Option<wait_context::WaitResume>,
+    retired_wait: &mut Option<NativeWaitInvocation>,
 ) -> Result<Option<PreparedDelivery>, i32> {
     let (sig, action, payload) = {
         let mut shared = process.shared_signals.lock();
@@ -629,16 +627,15 @@ fn prepare_delivery_locked(
     }
 
     let restarts_pipe = action.flags & SA_RESTART != 0;
-    if let Some(kind) = process.signal_state.interrupted_wait.take() {
-        let mut wait_set = process.wait_set.take();
-        adjust_context_for_interrupt(
-            context,
-            kind,
-            restarts_pipe,
-            &mut wait_set,
-            &mut process.signal_state,
-        );
-        process.wait_set = wait_set;
+    // The dispatcher can name the sleeping native invocation even when an
+    // ordinary producer already woke it and cleared interrupted_wait.
+    let native_wait = wait_resume.and_then(|resume| {
+        wait_context::interrupt_async_wait(&mut process.wait_set, resume, context)
+    });
+    if let Some(wait) = native_wait {
+        *retired_wait = Some(wait);
+    } else if let Some(kind) = process.signal_state.interrupted_wait.take() {
+        adjust_context_for_interrupt(context, kind, restarts_pipe, &mut process.signal_state);
     }
 
     let saved_mask = process
@@ -724,16 +721,22 @@ pub(super) fn deliver_before_run(
     entity: ProcessId,
     frame_ctx: &mut CpuContext,
     fpu: &FpuState,
+    wait_resume: Option<wait_context::WaitResume>,
 ) -> PreRunSignal {
     let fpu_bytes = unsafe { *fpu.0.get() };
     let prepared = {
+        let mut retired_wait = None;
         let res = with_task_record(entity, |process, _| {
             let mut ctx = *frame_ctx;
-            match prepare_delivery_locked(process, &mut ctx, &fpu_bytes) {
+            match prepare_delivery_locked(process, &mut ctx, &fpu_bytes, wait_resume, &mut retired_wait) {
                 Ok(val) => Ok(Ok(val)),
                 Err(fatal_sig) => Ok(Err(fatal_sig)),
             }
         });
+        // Both normal delivery and frame preparation failures may detach a
+        // snapshot. Retire it without task/registry locks before exposing it
+        // to the signal handler, including when output copy fails.
+        drop(retired_wait);
         match res {
             Ok(Ok(Some(prep))) => prep,
             Ok(Ok(None)) => {
@@ -775,6 +778,8 @@ pub(super) fn deliver_before_run(
 }
 
 /// Handle a synchronous user hardware exception via installed signal handler, if any.
+/// Preserve the original hardware-fault frame. After HAL handback, dispatch
+/// retires an abandoned native wait before it can enter this handler.
 /// Returns true if delivered into `process.context` and escaped via preemption yield.
 pub fn try_deliver_fault(
     frame: &crate::interrupts::InterruptFrame,

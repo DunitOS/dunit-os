@@ -41,11 +41,16 @@ pub use execution_smoke::run_execution_ownership_smoke;
 pub use transitions::{mark_process_prepared_as_ready, mark_process_ready,
     save_current_user_context_for_yield,
     timer_preempt_save_and_schedule};
-pub(crate) use parking::{block_current, pipe_block_current, poll_block_current, sigsuspend_block_current, wait_set_block_current};
+pub(crate) use parking::{block_current, pipe_block_current, poll_block_current, sigsuspend_block_current, wait_set_block_current, call_wait_set_block_current};
 use parking::wake_entry;
 pub mod signal;
 mod terminal_stdin;
 mod wait_queue;
+mod wait_call;
+mod wait_context;
+pub(crate) use wait_context::{
+    abandon_current_wait, take_armed_wait, take_current_wait, NativeWaitInvocation, WaitInvocationId,
+};
 mod futex;
 mod user_word;
 pub use futex::{futex_wait, futex_wake, run_clear_child_tid_on_exit, set_current_clear_child_tid, FutexWaitOutcome};
@@ -337,7 +342,7 @@ pub struct Process {
     handle_table: crate::handle::HandleTable,
     /// Счётчик доставленных, но ещё не считанных сигналов (право SIGNAL).
     pending_signals: u64,
-    pub(crate) wait_set: Option<Box<crate::syscall::wait_set::Pending>>,
+    wait_set: wait_context::NativeWaitSlot,
     /// Explicit opt-in to atomic IPC handle delivery; legacy inboxes cannot drain it.
     pub(crate) ipc_handles_enabled: bool,
     pub(crate) signal_state: signal::ThreadSignalState,
@@ -415,7 +420,7 @@ impl Process {
             tls_allocation: None,
             handle_table: crate::handle::HandleTable::new(),
             pending_signals: 0,
-            wait_set: None,
+            wait_set: wait_context::NativeWaitSlot::new(),
             ipc_handles_enabled: false,
             signal_state: signal::ThreadSignalState::new(),
             shared_signals: Arc::new(SpinLock::new(signal::ProcessSignals::new())),
@@ -469,7 +474,7 @@ impl Process {
             tls_allocation: None,
             handle_table: crate::handle::HandleTable::new(),
             pending_signals: 0,
-            wait_set: None,
+            wait_set: wait_context::NativeWaitSlot::new(),
             ipc_handles_enabled: false,
             signal_state: signal::ThreadSignalState::new(),
             shared_signals: Arc::new(SpinLock::new(signal::ProcessSignals::new())),

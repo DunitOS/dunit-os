@@ -56,8 +56,18 @@ mod process {
     use super::*;
     #[derive(Clone,Copy)]pub struct ProcessId(pub u64);
     #[derive(Clone,Copy)]pub enum ProcessState {Running,Dead,Reaped}
-    pub struct Process {pub pid:ProcessId,pub state:ProcessState,pub ipc_handles_enabled:bool,pub wait_set:Option<Box<syscall::wait_set::Pending>>}
-    thread_local! {static PROCESS:std::cell::RefCell<Process>=const{std::cell::RefCell::new(Process{pid:ProcessId(1),state:ProcessState::Running,ipc_handles_enabled:true,wait_set:None})};}
+    #[path=@WAIT_CALL@] mod wait_call;
+    pub(crate) use wait_call::WaitInvocationId;
+    pub(crate) type NativeWaitInvocation = wait_call::WaitInvocation<Box<syscall::wait_set::Pending>>;
+    pub struct Process {pub pid:ProcessId,pub state:ProcessState,pub ipc_handles_enabled:bool,wait_set:wait_call::WaitCallSlot<Box<syscall::wait_set::Pending>>}
+    thread_local! {static PROCESS:std::cell::RefCell<Process>=const{std::cell::RefCell::new(Process{pid:ProcessId(1),state:ProcessState::Running,ipc_handles_enabled:true,wait_set:wait_call::WaitCallSlot::new()})};}
+    fn current_site()->wait_call::RestartSite {wait_call::RestartSite::new(0x1000,0x8000,[0;6])}
+    pub fn resume_wait()->Option<WaitInvocationId> {
+        with_current_process(|p|p.wait_set.for_context(current_site()).map(|r|r.id())).flatten()
+    }
+    pub fn take_current_wait(id:Option<WaitInvocationId>)->Option<Option<NativeWaitInvocation>> {
+        with_current_thread_mut(|p|id.and_then(|id|p.wait_set.take_matching(id,current_site())))
+    }
     pub fn with_current_process<R>(f:impl FnOnce(&Process)->R)->Option<R> {PROCESS.with(|p|Some(f(&p.borrow())))}
     pub fn with_current_process_mut<R>(f:impl FnOnce(&mut Process)->R)->Option<R> {
         TASK.with(|v|v.set(v.get()+1));
@@ -119,10 +129,16 @@ mod process {
         if BLOCK_FAIL.load(Ordering::SeqCst) {Err(-5)} else {Ok(())}
     }
     pub fn poll_block_current(_:u64,c:u64)->Result<(),i64> {block(c)}
-    pub fn wait_set_block_current(_:u64,c:u64,inbox:Option<ProcessId>,indirect:bool)->Result<(),i64> {
+    pub fn call_wait_set_block_current(_:u64,c:u64,inbox:Option<ProcessId>,indirect:bool,call:NativeWaitInvocation)->Result<(),i64> {
         BLOCKED_INBOX.store(inbox.map_or(0,|pid|pid.0),Ordering::SeqCst);
         BLOCKED_INDIRECT.store(indirect,Ordering::SeqCst);
-        block(c)
+        block(c)?;
+        let mut call=Some(call);
+        assert!(with_current_thread_mut(|p|p.wait_set.park(current_site(),&mut call)).unwrap());
+        Ok(())
+    }
+    pub fn has_saved_wait()->bool {
+        with_current_process(|t|t.wait_set.is_some()).unwrap()
     }
     pub fn wake_ipc_waiters(_:ProcessId) {assert_eq!(irq(),0);WAKES.fetch_add(1,Ordering::SeqCst);}
 }
@@ -218,13 +234,13 @@ mod syscall {
             b[..4].copy_from_slice(&DESCRIPTOR.to_le_bytes());b[4..8].copy_from_slice(&READ.to_le_bytes());b[16..24].copy_from_slice(&(i as u64).to_le_bytes());
         }
         let mut output=vec![0u8;64*24];READY.store(false,Ordering::SeqCst);NOTIFY.store(true,Ordering::SeqCst);
-        assert_eq!(wait_set::wait(interests.as_ptr() as u64,64,output.as_mut_ptr() as u64,64,INFINITE,0),USER_CONTEXT_RETURN_MAGIC);
+        assert_eq!(wait_set::wait(interests.as_ptr() as u64,64,output.as_mut_ptr() as u64,64,INFINITE,0,None),USER_CONTEXT_RETURN_MAGIC);
         assert!(RETRY.load(Ordering::SeqCst));
         // A restarted wait must retain its snapshot even when the original
         // userspace request changes to invalid bytes.
         interests.fill(255);READY.store(true,Ordering::SeqCst);
         FD_LOOKUPS.store(0,Ordering::SeqCst);
-        assert_eq!(wait_set::wait(0,0,0,0,0,0),64);
+        assert_eq!(wait_set::wait(interests.as_ptr() as u64,64,output.as_mut_ptr() as u64,64,INFINITE,0,process::resume_wait()),64);
         assert_eq!(FD_LOOKUPS.load(Ordering::SeqCst),64);
         for (i,b) in output.chunks_exact(24).enumerate() {assert_eq!(u64::from_le_bytes(b[..8].try_into().unwrap()),i as u64);}
         interests.fill(0);for b in interests.chunks_exact_mut(32) {b[..4].copy_from_slice(&DESCRIPTOR.to_le_bytes());b[4..8].copy_from_slice(&READ.to_le_bytes());}
@@ -232,24 +248,24 @@ mod syscall {
         // Replacement before a resumed snapshot must report hangup/error,
         // regardless of readiness on the new descriptor.
         READY.store(false,Ordering::SeqCst);
-        assert_eq!(wait_set::wait(interests.as_ptr() as u64,64,output.as_mut_ptr() as u64,64,INFINITE,0),USER_CONTEXT_RETURN_MAGIC);
+        assert_eq!(wait_set::wait(interests.as_ptr() as u64,64,output.as_mut_ptr() as u64,64,INFINITE,0,None),USER_CONTEXT_RETURN_MAGIC);
         FD_ID.store(2,Ordering::SeqCst);
-        assert_eq!(wait_set::wait(0,0,0,0,0,0),64);
+        assert_eq!(wait_set::wait(interests.as_ptr() as u64,64,output.as_mut_ptr() as u64,64,INFINITE,0,process::resume_wait()),64);
         for b in output.chunks_exact(24) {assert_eq!(u32::from_le_bytes(b[8..12].try_into().unwrap()),HANGUP|ERROR);}
         FD_ID.store(1,Ordering::SeqCst);READY.store(true,Ordering::SeqCst);
         let old_output=output.clone();OUTPUT_FAULT.store(true,Ordering::SeqCst);
-        assert_eq!(wait_set::wait(interests.as_ptr() as u64,64,output.as_mut_ptr() as u64,64,0,0),EFAULT);
+        assert_eq!(wait_set::wait(interests.as_ptr() as u64,64,output.as_mut_ptr() as u64,64,0,0,None),EFAULT);
         assert_eq!(output,old_output);OUTPUT_FAULT.store(false,Ordering::SeqCst);
         READY.store(false,Ordering::SeqCst);BLOCK_FAIL.store(true,Ordering::SeqCst);
-        assert_eq!(wait_set::wait(interests.as_ptr() as u64,64,output.as_mut_ptr() as u64,64,INFINITE,0),-5);
+        assert_eq!(wait_set::wait(interests.as_ptr() as u64,64,output.as_mut_ptr() as u64,64,INFINITE,0,None),-5);
         assert_eq!(BLOCKED_INBOX.load(Ordering::SeqCst),0);
         assert!(!BLOCKED_INDIRECT.load(Ordering::SeqCst));
         interests[..4].copy_from_slice(&IPC.to_le_bytes());
         WAIT_SET_FD.store(true,Ordering::SeqCst);
-        assert_eq!(wait_set::wait(interests.as_ptr() as u64,2,output.as_mut_ptr() as u64,2,INFINITE,0),-5);
+        assert_eq!(wait_set::wait(interests.as_ptr() as u64,2,output.as_mut_ptr() as u64,2,INFINITE,0,None),-5);
         assert_eq!(BLOCKED_INBOX.load(Ordering::SeqCst),1);
         assert!(BLOCKED_INDIRECT.load(Ordering::SeqCst));
-        assert!(process::with_current_thread_mut(|t|t.wait_set.is_none()).unwrap());BLOCK_FAIL.store(false,Ordering::SeqCst);
+        assert!(!process::has_saved_wait());BLOCK_FAIL.store(false,Ordering::SeqCst);
         let input=[0u8;256];
         assert_eq!(attached_ipc::send(2,1,1,input.as_ptr() as u64,256,0),256);assert_eq!(WAKES.load(Ordering::SeqCst),1);
         SEND_FAIL.store(true,Ordering::SeqCst);assert_eq!(attached_ipc::send(2,1,1,input.as_ptr() as u64,256,0),-11);

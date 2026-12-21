@@ -98,6 +98,7 @@ impl Drop for DispatchScope {
 
 pub(super) struct DispatchFrame {
     context: CpuContext,
+    wait_resume: Option<wait_context::WaitResume>,
     lease: Option<execution::Lease>,
     fs_base: u64,
     stack: Arc<KernelStack>,
@@ -118,6 +119,8 @@ impl DispatchFrame {
             .ok_or(ProcessError::NoKernelStack)?;
         Ok(Self {
             context: process.context,
+            wait_resume: wait_context::restart_site(&process.context)
+                .and_then(|site| process.wait_set.for_context(site)),
             lease: None,
             fs_base: process.fs_base,
             stack,
@@ -139,20 +142,28 @@ impl DispatchFrame {
         self.lease.as_mut().ok_or(ProcessError::NotRunnable)?.start()?;
         scope.enter(&self.address_space);
         let running_pid = self.lease.as_ref().expect("dispatch lease").pid();
-        match signal::deliver_before_run(running_pid, &mut self.context, &self.fpu) {
-            signal::PreRunSignal::Continue | signal::PreRunSignal::Delivered => {}
+        let wait_resume = match signal::deliver_before_run(
+            running_pid, &mut self.context, &self.fpu, self.wait_resume,
+        ) {
+            signal::PreRunSignal::Continue => self.wait_resume.filter(|resume| {
+                wait_context::restart_site(&self.context).is_some_and(|site| resume.matches(site))
+            }),
+            signal::PreRunSignal::Delivered => None,
             signal::PreRunSignal::Terminate(sig) => {
                 signal::arm_signal_termination(running_pid, sig);
                 self.lease.as_mut().expect("dispatch lease").returned();
                 crate::cpu::reschedule::returned();
                 return Ok(());
             }
-        }
+        };
         crate::hal::syscall_set_kernel_stack_top(self.stack.top() as u64);
         crate::hal::set_user_fpu_state(self.fpu.0.get().cast::<u8>());
         crate::hal::set_fs_base(self.fs_base);
         #[cfg(feature = "boot-smoke-tests")]
         let sample = scheduler_profile::RunSample::start(self.lease.as_ref().unwrap().sample);
+        if let Some(resume) = wait_resume {
+            wait_context::arm(resume);
+        }
         crate::hal::run_user_context(&self.context as *const CpuContext);
         #[cfg(feature = "boot-smoke-tests")]
         if let Some(sample) = sample {
@@ -161,6 +172,9 @@ impl DispatchFrame {
         crate::hal::set_fs_base(0);
         crate::hal::set_user_fpu_state(core::ptr::null_mut());
         Process::reset_syscall_stack_policy();
+        if wait_resume.is_some() {
+            wait_context::finish_dispatch(running_pid);
+        }
         self.lease.as_mut().expect("dispatch lease").returned();
         crate::cpu::reschedule::returned();
         // Scope retains the active root after this frame is released. It

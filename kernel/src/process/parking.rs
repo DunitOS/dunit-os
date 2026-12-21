@@ -5,8 +5,9 @@ fn capture_block(
     key: WaitKey,
     deadline_ns: Option<u64>,
     restart: bool,
-    wait_kind: signal::BlockedWaitKind,
+    wait_kind: Option<signal::BlockedWaitKind>,
     checkpoint: Option<WaitCheckpoint>,
+    mut call: Option<NativeWaitInvocation>,
 ) -> Result<(), ProcessError> {
     let entity = current_entity_id().ok_or(ProcessError::NoCurrentProcess)?;
     with_task_record(entity, |process, record| {
@@ -17,24 +18,36 @@ fn capture_block(
             return Err(ProcessError::InvalidUserContext);
         }
         if signal::has_deliverable_locked(process) {
-            if matches!(wait_kind, signal::BlockedWaitKind::PipeIo)
+            if matches!(wait_kind, Some(signal::BlockedWaitKind::PipeIo))
                 && signal::deliverable_restarts_pipe_locked(process)
             {
                 unsafe {
                     crate::hal::syscall_restart_user_context(&mut process.context);
                 }
-                process.signal_state.interrupted_wait = Some(wait_kind);
+                process.signal_state.interrupted_wait = wait_kind;
                 record.state = ProcessState::Ready;
                 process.state = ProcessState::Ready;
                 return Ok(());
             }
             return Err(ProcessError::Interrupted);
         }
-        unsafe {
-            if restart {
-                crate::hal::syscall_restart_user_context(&mut process.context);
-            } else {
-                crate::hal::syscall_capture_user_context(&mut process.context, 0);
+        if call.is_some() {
+            let mut context = CpuContext::new();
+            unsafe { crate::hal::syscall_restart_user_context(&mut context); }
+            let site = wait_context::restart_site(&context).ok_or(ProcessError::InvalidUserContext)?;
+            if !process.wait_set.park(site, &mut call) {
+                return Err(ProcessError::Busy);
+            }
+            // The owned call and its continuation are published together,
+            // even if the checkpoint wins and no queue record is needed.
+            process.context = context;
+        } else {
+            unsafe {
+                if restart {
+                    crate::hal::syscall_restart_user_context(&mut process.context);
+                } else {
+                    crate::hal::syscall_capture_user_context(&mut process.context, 0);
+                }
             }
         }
         let mut queue = WAIT_QUEUE.lock();
@@ -49,7 +62,7 @@ fn capture_block(
             process.signal_state.interrupted_wait = None;
             ProcessState::Ready
         } else {
-            process.signal_state.interrupted_wait = Some(wait_kind);
+            process.signal_state.interrupted_wait = wait_kind;
             ProcessState::Blocked
         };
         process.state = record.state;
@@ -88,8 +101,9 @@ pub(crate) fn block_current(
         ipc.map(WaitKey::Ipc).unwrap_or(WaitKey::Timer),
         deadline_ns,
         false,
-        kind,
+        Some(kind),
         checkpoint,
+        None,
     )
 }
 pub(crate) fn pipe_block_current(id: u64, checkpoint: WaitCheckpoint) -> Result<(), ProcessError> {
@@ -97,8 +111,9 @@ pub(crate) fn pipe_block_current(id: u64, checkpoint: WaitCheckpoint) -> Result<
         WaitKey::Pipe(id),
         None,
         true,
-        signal::BlockedWaitKind::PipeIo,
+        Some(signal::BlockedWaitKind::PipeIo),
         Some(checkpoint),
+        None,
     )
 }
 pub(crate) fn poll_block_current(
@@ -120,13 +135,28 @@ pub(crate) fn wait_set_block_current(
         checkpoint,
     )
 }
+pub(crate) fn call_wait_set_block_current(
+    deadline_ns: u64,
+    checkpoint: WaitCheckpoint,
+    ipc_owner: Option<ProcessId>,
+    indirect: bool,
+    call: NativeWaitInvocation,
+) -> Result<(), ProcessError> {
+    let deadline_ns = (deadline_ns != u64::MAX).then_some(deadline_ns);
+    // Keep ownership out of the generic interrupted_wait marker. Normal
+    // producer wakeups may clear that marker without ending this invocation.
+    capture_block(WaitKey::WaitSet { inbox: ipc_owner, indirect }, deadline_ns, true,
+        None, Some(checkpoint), Some(call))
+}
+
 pub(crate) fn sigsuspend_block_current(checkpoint: WaitCheckpoint) -> Result<(), ProcessError> {
     capture_block(
         WaitKey::Poll,
         None,
         true,
-        signal::BlockedWaitKind::SigSuspend,
+        Some(signal::BlockedWaitKind::SigSuspend),
         Some(checkpoint),
+        None,
     )
 }
 fn readiness_block(
@@ -136,7 +166,7 @@ fn readiness_block(
     checkpoint: WaitCheckpoint,
 ) -> Result<(), ProcessError> {
     let deadline_ns = (deadline_ns != u64::MAX).then_some(deadline_ns);
-    capture_block(key, deadline_ns, true, wait_kind, Some(checkpoint))
+    capture_block(key, deadline_ns, true, Some(wait_kind), Some(checkpoint), None)
 }
 fn wake_entry_inner(entry: WaitEntry, generation: u64, clear_interrupt: bool) {
     let ready = with_task_record(entry.entity, |process, record| {
