@@ -1,0 +1,5 @@
+name = "browser-private-fixture"
+exec = "/system/libexec/net_browser_private_fixture"
+net_connect = 2
+restart = "never"
+critical = false

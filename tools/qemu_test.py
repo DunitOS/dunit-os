@@ -728,6 +728,8 @@ def query_block_stats(qmp: Qmp) -> list[dict]:
 
 
 def run(args: argparse.Namespace) -> RunResult:
+    if getattr(args, "net_browser_private", None) and not args.workdir:
+        raise ValueError("private browser fixture requires an explicit --workdir")
     workdir = Path(args.workdir) if args.workdir else REPO_ROOT / "build"
     workdir.mkdir(parents=True, exist_ok=True)
 
@@ -783,7 +785,11 @@ def run(args: argparse.Namespace) -> RunResult:
     net_ipv6 = bool(getattr(args, "net_ipv6", False) or run_defaults.get("net_ipv6"))
     net_acceptance = bool(getattr(args, "net_acceptance", False) or run_defaults.get("net_acceptance"))
     net_browser = bool(getattr(args, "net_browser", False) or run_defaults.get("net_browser"))
-    peers = sum((net_test, net_live, net_dhcp, net_static, net_socket, net_dns, net_dns_posix, net_listen, net_listen_posix, net_reno, net_http, net_https, net_ipv6, net_acceptance, net_browser))
+    browser_private = getattr(args, "net_browser_private", None)
+    worker_sha256 = getattr(args, "net_browser_private_worker_sha256", None)
+    if worker_sha256 is not None and not browser_private:
+        raise ValueError("--net-browser-private-worker-sha256 requires --net-browser-private")
+    peers = sum((net_test, net_live, net_dhcp, net_static, net_socket, net_dns, net_dns_posix, net_listen, net_listen_posix, net_reno, net_http, net_https, net_ipv6, net_acceptance, net_browser, bool(browser_private)))
     if peers > 1:
         raise ValueError("choose one network test peer")
     if peers and (args.interactive or args.variant or args.disk or args.build_disk):
@@ -804,6 +810,13 @@ def run(args: argparse.Namespace) -> RunResult:
         raise ValueError("network peer owns its reference NIC and backend")
     if args.ready_marker == DEFAULT_READY_MARKER and run_defaults.get("ready_marker"):
         args.ready_marker = str(run_defaults["ready_marker"])
+    if browser_private:
+        from net_browser_private_transport import READY, markers, requires_sealed_iso
+        requires_sealed_iso(args, run_defaults)
+        private_required, private_forbidden = markers(browser_private)
+        required.extend(private_required)
+        forbidden.extend(private_forbidden)
+        args.ready_marker = READY
     if args.initrd_overlay is None and run_defaults.get("initrd_overlay"):
         args.initrd_overlay = REPO_ROOT / str(run_defaults["initrd_overlay"])
 
@@ -829,6 +842,9 @@ def run(args: argparse.Namespace) -> RunResult:
         if not image.is_file():
             return RunResult(ok=False, reason=f"ISO not found: {image}",
                              booted=False, iso=str(image))
+    if browser_private:
+        from net_browser_private_transport import verify_iso
+        verify_iso(image, browser_private, worker_sha256)
     qmp_sock = workdir / "qemu-qmp.sock"
     serial_log = workdir / "qemu-serial.log"
     for stale in (qmp_sock, serial_log):
@@ -883,6 +899,9 @@ def run(args: argparse.Namespace) -> RunResult:
             elif net_browser:
                 from net_browser_transport import NetBrowserPeer
                 peer = NetBrowserPeer(workdir)
+            elif browser_private:
+                from net_browser_private_transport import PrivateBrowserPeer
+                peer = PrivateBrowserPeer(workdir, browser_private)
             elif net_https:
                 from net_https_transport import NetHttpsPeer
                 peer = NetHttpsPeer(workdir)
@@ -1056,7 +1075,12 @@ def run(args: argparse.Namespace) -> RunResult:
         # Boot-scene waits can refer to this VM's startup output. Command waits
         # above remain scoped to their own launch.
         # The per-command budget applies only to command_actions above.
-        if net_ipv6:
+        if browser_private:
+            run_command_actions(qmp, serial, [{"wait_marker": private_required[-1], "timeout": 60}],
+                                0, hard_deadline)
+            if not peer.wait_complete(remaining()):
+                raise RuntimeError("private browser peer did not verify its expected wire exchange")
+        elif net_ipv6:
             run_command_actions(qmp, serial, run_defaults.get("actions", []),
                                 0, hard_deadline)
             if not peer.wait_complete(remaining()):
@@ -1117,6 +1141,12 @@ def run(args: argparse.Namespace) -> RunResult:
         serial.pump()
         qmp.close()
         if peer is not None:
+            if browser_private:
+                # The peer still owns an open reader: consume queued frames to
+                # remote EOF before its local stop() builds the final receipt.
+                if proc.poll() is None or not peer.wait_drained(2.0):
+                    result.ok = False
+                    result.reason += "; private peer did not drain within the shutdown budget"
             result.network_test = peer.stop()
             if not result.network_test.get("ok", False):
                 result.ok = False
@@ -1291,6 +1321,10 @@ def main() -> int:
                         help="verify dual-NIC IPv6 SLAAC/RA/RDNSS/DAD, TLS 1.3, Happy Eyeballs and failover over E1000")
     parser.add_argument("--net-browser", action="store_true",
                         help="verify isolated browser network service, GUI response viewer and crash/restart over E1000")
+    parser.add_argument("--net-browser-private", choices=("fetch", "missing-trust", "close"),
+                        help="verify the separately sealed one-session fixture over local E1000 only")
+    parser.add_argument("--net-browser-private-worker-sha256",
+                        help="exact unstripped fixture worker digest in the private ISO")
     parser.add_argument("--qmp-transport", choices=("unix", "stdio"), default="unix",
                         help="QMP control channel; stdio uses local pipes without sockets")
     parser.add_argument("--block-stats-file", type=Path,

@@ -1,0 +1,9 @@
+[package]
+name = "net_browser_private_fixture"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+dunit_socket_abi = { path = "../../../abi/socket" }
+dunit = { path = "../../../runtime/dunit" }
+libdunit = { path = "../../libdunit" }
