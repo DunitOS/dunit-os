@@ -1,0 +1,29 @@
+{
+  "description": "Run both real native C++20 profile outputs from a relocated SDK. Stage the verified static and PIE artifacts as app/cpp20_sdk_static and app/cpp20_sdk_pie in an overlay for the full developer image.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": ["exec /app/cpp20_sdk_static static", "exec /app/cpp20_sdk_pie pie"],
+    "command_actions": {
+      "exec /app/cpp20_sdk_static static": [
+        {"wait_marker": "[EXEC] /app/cpp20_sdk_static returned code=0"},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+      ],
+      "exec /app/cpp20_sdk_pie pie": [
+        {"wait_marker": "[EXEC] /app/cpp20_sdk_pie returned code=0"},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[CPP20-SDK] static mixed C/C++ archive passed (65)",
+    "[EXEC] /app/cpp20_sdk_static returned code=0",
+    "[CPP20-SDK] pie mixed C/C++ archive passed (65)",
+    "[EXEC] /app/cpp20_sdk_pie returned code=0"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[CPP20-SDK] FAIL",
+    {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}
+  ]
+}

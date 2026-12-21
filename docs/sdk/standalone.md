@@ -111,6 +111,91 @@ The platform roadmap tracks libc++, exceptions and RTTI.
 [Guest fixture](../../userspace/ctests/cpp20_bootstrap.cpp) ·
 [C++ roadmap](../../DUNIT_OS_PLATFORM_ROADMAP.md#p02-c20--c23-cross-toolchain-x86_64-dunit)
 
+### Opt-in split C++20 builds
+
+On Linux x86_64, use the official [LLVM 23.1.5 release](https://github.com/llvm/llvm-project/releases/tag/llvmorg-23.1.5)
+archive; it is not bundled or fetched by the SDK. Verify the archive using
+its release verification instructions and pass the extracted `bin` directory
+containing both pinned tools as `--llvm-bin`. The opt-in profile checks the
+exact reported version token, not archive authenticity.
+
+Generate one profile per desired link mode in a writable directory **outside**
+the installed SDK. Do not write into a sealed SDK, even if it is writable:
+its manifest verifies the exact file set. A writable sibling directory works
+when the SDK and profile can move together. This does not rewrite CMake, Meson,
+Autoconf or the default C profile:
+
+```sh
+CXX_PROFILE_DIR="$(dirname -- "$SDK")/cxx-profiles"
+for mode in static pie; do
+  python3 "$SDK/tools/dunit_sdk.py" --sysroot "$SDK/sysroot" \
+    --output "$CXX_PROFILE_DIR" --cxx-bootstrap "$mode"
+done
+```
+
+Move the containing directory to preserve the profile's relative sysroot
+path, or regenerate if you move the SDK and profiles independently. The consumer
+checks selected sysroot crt, libc and header identities, not the provenance of
+the entire SDK. Regenerate after a sysroot change. PIE also requires the matching
+native musl loader. The C++ consumer takes one source for `-c`, or explicit
+objects and ordinary archives with `--link-only`. Build each object for the same
+selected mode: the profile cannot infer build flags from arbitrary object files.
+This is not a general compiler flag passthrough. Only the application's explicit
+inputs and the selected SDK's crt/libc are linked:
+
+```sh
+cxx() {
+  python3 "$SDK/tools/sdk/dunit_cxx.py" \
+    --profile "$CXX_PROFILE_DIR/cxx-bootstrap-static.json" \
+    --llvm-bin "$LLVM_BIN" --trace "$@"
+}
+cxx -c main.cpp -o main.o
+cxx --link-only main.o libproject.a -o app
+```
+
+The split link step checks Dunit's program-header table rules before replacing
+its output. LLD 23.1.5 can report an oversized `PT_PHDR` after dropping an
+empty writable segment when linking a PIE with no mutable data outside RELRO.
+Dunit rejects that ELF. The driver reports it without modifying an existing
+output; this bootstrap does not currently support every minimal PIE layout.
+Neither the kernel loader nor the legacy one-shot invocation is changed.
+
+The checked-in [external Make project](../../tests/fixtures/cpp20-sdk-project)
+uses these entry points for the static and PIE executables. It checks that C++
+can observe C's initialized writable state, zero-initialized state and writes
+through the mixed-language archive. To qualify a real SDK, generate both
+profiles, move the SDK and profile directory together to a
+new prefix, and copy the fixture into a clean project directory outside the
+SDK and source checkout. Set `SDK` and `CXX_PROFILE_DIR` to the relocated paths:
+
+```sh
+for mode in static pie; do
+  make MODE="$mode" SDK="$SDK" CXX_PROFILE_DIR="$CXX_PROFILE_DIR" LLVM_BIN="$LLVM_BIN"
+done
+```
+
+If you regenerate a profile or change the LLVM installation, use a fresh
+project build or run the same `make ... clean` for that mode in a separate
+invocation before rebuilding. Inspect the compiler/link traces for only the
+relocated SDK and project inputs. Run `tools/check_userspace_elf.py` on
+`build/static/cpp20_sdk` and with `--allow-dynamic` on `build/pie/cpp20_sdk`.
+Check the PIE with `readelf -lWd`: it must have RELRO, exactly the Dunit musl
+interpreter above, only `libc.so` in `DT_NEEDED`, and no `RPATH` or `RUNPATH`.
+Copy the two ELFs to `app/cpp20_sdk_static` and `app/cpp20_sdk_pie` under a
+separate overlay. On a developer checkout, run:
+
+```sh
+python3 tools/qemu_test.py --build --image-profile full --accel tcg \
+  --markers-file tools/cpp20_sdk_profile_markers.json --initrd-overlay "$OVERLAY"
+```
+
+Keep the existing native C loader lane alongside this fixture.
+
+`python3 tools/test_cpp20_sdk_profile_host.py` runs the real CLI and Make entry
+points with fake compiler outputs; it does not qualify native ELF executables.
+CMake/Meson C++ detection and configuration, standard-library headers/runtimes,
+exceptions, RTTI, and C++ shared-library/unwind support remain separate work.
+
 ## Native execution
 
 ```sh

@@ -85,8 +85,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sysroot", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--cxx-bootstrap", choices=("static", "pie"),
+                        help="generate only a separate opt-in C++20 bootstrap profile")
     args = parser.parse_args()
     try:
+        if args.cxx_bootstrap:
+            from runpy import run_path
+            driver = Path(__file__).resolve().with_name("sdk") / "dunit_cxx.py"
+            emit_profile = run_path(str(driver))["emit_profile"]
+            path = emit_profile(args.sysroot, args.output, args.cxx_bootstrap)
+            print(f"[SDK] generated {path.name}")
+            return
         metadata = generate(args.sysroot, args.output)
     except (OSError, ValueError) as error:
         parser.error(str(error))
