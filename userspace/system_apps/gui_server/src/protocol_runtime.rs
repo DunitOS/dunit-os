@@ -672,7 +672,13 @@ pub(super) fn spawn_client_args(
     // GUI applications use the same unprivileged argv path as CLI/TUI clients.
     // The launcher's administrative capability must not leak into a desktop app.
     let identity=alloc::format!("DUNIT_APP_ID={}",entry.id.as_str());
-    let pid=libdunit::process::spawn_args_env(exec,&argv,&[&identity]);
+    let pid = if crate::compact_desktop::active() {
+        libdunit::process::spawn_args_env(exec, &argv, &[
+            &identity, settings::compact_desktop::CLIENT_ENV, settings::compact_desktop::CLIENT_PATH,
+        ])
+    } else {
+        libdunit::process::spawn_args_env(exec,&argv,&[&identity])
+    };
     finish_spawn(server, id, conn, pid, slot_x, slot_y, app_idx)
 }
 
@@ -774,7 +780,9 @@ pub(super) fn serve_two_clients(
     input: u32,
     #[cfg(feature = "private-viewer-fixture")] lease: private_viewer::Lease,
 ) -> bool {
-    let cfg = settings::load_config();
+    let cfg = if crate::compact_desktop::active() {
+        crate::compact_desktop::config()
+    } else { settings::load_config() };
     // The display mode as configured at boot, captured BEFORE any client is spawned
     // — so a settings client that rewrites `[display]` during bring-up cannot move
     // this baseline. Threaded into the first `run_desktop_session` so a bring-up

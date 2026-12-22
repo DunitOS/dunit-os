@@ -69,6 +69,8 @@ mod dunitfs_recovery_device;
 mod dunitfs_publication_host;
 #[path = "../kernel/src/storage/installed_session_contract.rs"]
 mod installed_session_contract;
+#[path = "../kernel/src/storage/installed_seat_policy.rs"]
+mod installed_seat_policy;
 mod installed_session_host;
 #[path = "../kernel/src/elf/parser.rs"]
 mod elf_parser;

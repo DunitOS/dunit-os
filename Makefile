@@ -79,6 +79,10 @@ USERSPACE_APPS := $(shell python3 tools/image_profile.py $(IMAGE_PROFILE) --fiel
 ifeq ($(IMAGE_PROFILE):$(INSTALLED_SYSTEM_V1),minimal:1)
 # Build disk-backed init without adding it to the Minimal Live archive.
 USERSPACE_APPS += init
+ifeq ($(INSTALLED_DWM_V1),1)
+# Build only the compact local applications, never embed them in Minimal Live.
+USERSPACE_APPS += gui_server gui_terminal gui_calc
+endif
 endif
 MUSL_CTESTS :=
 MUSL_SOCKET_CTESTS :=

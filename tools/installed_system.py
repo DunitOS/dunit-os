@@ -249,3 +249,48 @@ def load_installed_system(root: Path, system_limit: int, *, native_c_v1: bool = 
         system_files.update(addon)
         executables |= addon_execs
     return InstalledSystem(directories, system_files, executables, data_dirs, rescue_archive)
+
+
+# One closed, opt-in payload, layered on the exact Minimal installed layout.
+# App source/target identities and assets are explicit. The four stock theme
+# archives, extra programs/services and all boot-authority manifests stay out.
+_DWM_PROGRAMS = {
+    "/system/bin/gui_server": "build/userspace/gui_server",
+    "/apps/gui_terminal/bin/gui_terminal": "build/userspace/gui_terminal",
+    "/apps/gui_calc/bin/gui_calc": "build/userspace/gui_calc",
+}
+_DWM_PACKAGE = "images/minimal/installed-dwm-v1"
+_DWM_DATA = {
+    "/system/share/dunit-dwm.v1": f"{_DWM_PACKAGE}/dunit-dwm.v1",
+    "/system/share/dwm/compact.toml": f"{_DWM_PACKAGE}/compact.toml",
+    **{f"/system/share/{name}": f"assets/{name}" for name in (
+        "fonts/DejaVuSans.ttf", "fonts/DejaVuSansMono.ttf", "fonts/DejaVu-LICENSE.txt",
+        "dwm/sdk/base.dss", "dwm/sdk/shell.dss", "dwm/sdk/dark.dss",
+        "dwm/cursor.txt", "dwm/palettes/default.toml", "wallpapers/wallpaper.bmp",
+        "images/logo.rgba", "icons/breeze/gui_calc.rgba", "icons/breeze/gui_terminal.rgba",
+        "icons/breeze/LICENSE", "icons/breeze/NOTICE.md",
+    )},
+}
+
+
+def load_compact_dwm(root: Path, system_limit: int) -> InstalledSystem:
+    """Reject missing, overlapping, invalid or oversized inputs before staging."""
+    root = root.resolve()
+    base = load_installed_system(root, system_limit)
+    files = dict(base.system_files)
+    remaining = system_limit - sum(map(len, files.values()))
+    if set(_DWM_PROGRAMS) & set(_DWM_DATA) or files.keys() & (_DWM_PROGRAMS.keys() | _DWM_DATA.keys()):
+        raise RuntimeError("compact Installed DWM paths overlap")
+    for path, source in _DWM_PROGRAMS.items():
+        data = _read_program(root, source, min(8 * 1024 * 1024, remaining))
+        files[path] = data
+        remaining -= len(data)
+    for path, source in _DWM_DATA.items():
+        data = _read_bounded(root, source, min(8 * 1024 * 1024, remaining))
+        files[path] = data
+        remaining -= len(data)
+    if files["/system/share/dunit-dwm.v1"] != b"DUNIT-DWM-V1\n":
+        raise RuntimeError("invalid compact Installed DWM layout marker")
+    return InstalledSystem(base.system_directories, files,
+                           base.executables | frozenset(_DWM_PROGRAMS),
+                           base.data_directories, base.rescue_archive)

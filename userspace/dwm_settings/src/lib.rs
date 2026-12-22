@@ -17,6 +17,7 @@ extern crate alloc;
 
 mod preserve;
 mod catalog;
+pub mod compact_desktop;
 mod applications;
 pub use applications::{AppEntry, AppKind, Applications, MAX_APPS, MAX_WS};
 pub(crate) use applications::{parse_apps, parse_apps_seeded};

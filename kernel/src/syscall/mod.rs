@@ -511,6 +511,27 @@ pub use user_memory::user_copy_is_range_checked_only;
 pub(crate) use user_memory::{copy_string_from_user_len,copy_buffer_from_user,copy_buffer_to_user};
 use user_memory::validate_user_pages;
 
+fn installed_seat_allows(syscall: Syscall) -> bool {
+    use crate::storage::installed_session::{self, SeatUse};
+    if crate::hal::installed_root_mode() != crate::hal::InstalledRootMode::DwmV1 {
+        return false;
+    }
+    let pid = crate::process::with_current_process(|process| process.pid.0);
+    if !installed_session::seat_allows(pid, SeatUse::Acquire) {
+        return false;
+    }
+    match syscall {
+        Syscall::HandleDisplayAcquire | Syscall::HandleInputAcquire => true,
+        Syscall::GetFramebuffer | Syscall::FbPresent =>
+            installed_session::seat_allows(pid, SeatUse::OwnedBy(crate::handle::display_owner())),
+        // Pointer dispatch additionally checks the actual input master handle
+        // and generation before touching user memory or the queue.
+        Syscall::GetKeyEvent | Syscall::ReadPointerEvent =>
+            pid.and_then(crate::input::read_token).is_some(),
+        _ => false,
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn syscall_handler(
     syscall_num: u64,
@@ -541,9 +562,8 @@ pub extern "C" fn syscall_handler(
             return ENOSYS;
         }
     };
-    // The opt-in terminal keeps the physical seat with the kernel. Deny
-    // legacy global keyboard/snapshot calls as well as master acquisition;
-    // foreground stdin and the default (including GUI) ABI are unchanged.
+    // Non-Live modes deny the legacy physical seat by default. Only the
+    // prepared compact DWM process can take the narrowly selected paths.
     if matches!(syscall,
         Syscall::HandleDisplayAcquire | Syscall::GetFramebuffer | Syscall::DrawPixel
         | Syscall::DrawRect | Syscall::FbPresent | Syscall::SetVideoMode
@@ -551,6 +571,7 @@ pub extern "C" fn syscall_handler(
         | Syscall::HandleInputAcquire | Syscall::GetKey | Syscall::GetChar | Syscall::GetKeyEvent
         | Syscall::GetMousePos | Syscall::GetMouseState | Syscall::ReadPointerEvent)
         && crate::hal::installed_root_mode() != crate::hal::InstalledRootMode::Default
+        && !installed_seat_allows(syscall)
     {
         return EPERM;
     }
@@ -1532,7 +1553,8 @@ fn sys_fsck(out: *mut UserFsckReport) -> i64 {
     }
     let target = match crate::hal::installed_root_mode() {
         crate::hal::InstalledRootMode::Default => crate::fs::dunitfs::locate_dunit_partition(),
-        crate::hal::InstalledRootMode::Installed | crate::hal::InstalledRootMode::SessionV1 => {
+        crate::hal::InstalledRootMode::Installed | crate::hal::InstalledRootMode::SessionV1
+        | crate::hal::InstalledRootMode::DwmV1 => {
             crate::fs::dunitfs::installed_data_partition()
         },
         crate::hal::InstalledRootMode::Recovery => None,

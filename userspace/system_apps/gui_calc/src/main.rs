@@ -72,7 +72,8 @@ fn native(error: dunit::transfer::Error) -> dunit::Error {
 }
 #[dunit::main]
 fn main() -> dunit::Result<()> {
-    let cfg = dwm_settings::CalcCfg::load("gui_calc");
+    let compact = dwm_settings::compact_desktop::client_selected();
+    let cfg = if compact { dwm_settings::CalcCfg::baseline() } else { dwm_settings::CalcCfg::load("gui_calc") };
     let format = if cfg.bg_alpha < 255 {
         PixelFormat::Argb8888
     } else {
@@ -92,12 +93,14 @@ fn main() -> dunit::Result<()> {
     )?;
     let overlay = alloc::format!("Column#calculator {{ padding: 10; gap: 8; background: #00000000; }} Column#display {{ background: #{:06X}; padding: 8; height: 76; }} Text {{ color: #{:06X}; }} Text#expression {{ color: #{:06X}; font-size: 12; }} Text#value {{ font-size: 24; }} Grid#keys {{ padding: 0; background: #00000000; grid-columns: 4; gap: 6; height: fill; }} Button {{ background: #{:06X}; color: #{:06X}; height: fill; min-height: 36; }} Button.function {{ background: #{:06X}; }} Button.operator {{ background: #{:06X}; }} Button.equals {{ background: #{:06X}; }}", cfg.display_bg & 0xffffff, cfg.text & 0xffffff, cfg.muted & 0xffffff, cfg.btn & 0xffffff, cfg.text & 0xffffff, cfg.btn_fn & 0xffffff, cfg.btn_op & 0xffffff, cfg.btn_eq & 0xffffff);
     let (theme, _) = dunit::ui::load_theme(&overlay)?;
-    let desktop = dwm_settings::load();
-    let font = dunit::canvas::Font::load(&[
-        cfg.font.as_str(),
-        desktop.desktop.font.as_str(),
-        "/assets/fonts/DejaVuSans.ttf",
-    ])?;
+    let font = if compact {
+        dunit::canvas::Font::load(&[dwm_settings::compact_desktop::FONT])?
+    } else {
+        let desktop = dwm_settings::load();
+        dunit::canvas::Font::load(&[
+            cfg.font.as_str(), desktop.desktop.font.as_str(), "/assets/fonts/DejaVuSans.ttf",
+        ])?
+    };
     let mut ui = ComponentWindow::open_format(
         260,
         360,
@@ -159,7 +162,8 @@ fn main() -> dunit::Result<()> {
                     input.x,
                     input.y,
                     ui.component().display(),
-                    dwm_settings::load().transfers.drag_threshold_px,
+                    if compact { dwm_settings::Settings::defaults().transfers.drag_threshold_px }
+                    else { dwm_settings::load().transfers.drag_threshold_px },
                 ));
             }
         } else if input.kind == IN_MOVE {

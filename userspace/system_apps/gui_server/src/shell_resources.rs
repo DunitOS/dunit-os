@@ -11,7 +11,11 @@ impl Shell {
         let shared = crate::shell_theme::prepare(desktop)?;
         let palette = crate::shell_theme::palette(&shared.tokens)?;
         let visuals = dunit_style::shell::Visuals::from_tokens(&shared.tokens).map_err(|e| alloc::format!("{:?}",e))?;
-        let cursor_path = dunit_style::shell::cursor_source(&shared.tokens).map_err(|e|alloc::format!("{:?}",e))?;
+        let cursor_path = if crate::compact_desktop::active() {
+            String::from(settings::compact_desktop::CURSOR)
+        } else {
+            dunit_style::shell::cursor_source(&shared.tokens).map_err(|e|alloc::format!("{:?}",e))?
+        };
         let cursor_bytes = libdunit::read_binary(&cursor_path, 32*1024).ok_or_else(||alloc::format!("{}: cannot read cursor", cursor_path))?;
         let cursor_source = core::str::from_utf8(&cursor_bytes).map_err(|_|String::from("cursor must be UTF-8"))?;
         let cursor = crate::cursor::Cursor::parse(cursor_source).map_err(String::from)?;

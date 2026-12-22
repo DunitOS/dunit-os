@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse
 from image_profile import load_profile
-from installed_system import InstalledSystem, load_installed_system
+from installed_system import InstalledSystem, load_compact_dwm, load_installed_system
 import os
 from pathlib import Path
 import re
@@ -332,7 +332,8 @@ def load_installed_module_manifest(root: Path) -> set[str]:
 
 
 def copy_boot_files(root: Path, fat_image: str, config: Path, profile: str = "full",
-                    disk_root: bool = False, *, rescue_archive: Path | None = None) -> None:
+                    disk_root: bool = False, *, rescue_archive: Path | None = None,
+                    compact_dwm: bool = False) -> None:
     env = os.environ.copy()
     env["MTOOLS_SKIP_CHECK"] = "1"
     for directory in ("EFI", "EFI/BOOT", "boot", "boot/limine"):
@@ -372,7 +373,12 @@ def copy_boot_files(root: Path, fat_image: str, config: Path, profile: str = "fu
             raise RuntimeError("expected the stock Minimal boot timeout")
         config_text = header
         installed_mode = "session-v1" if rescue_archive is not None else "installed"
-        for label, mode in (("Installed", installed_mode), ("Archive Recovery", "recovery")):
+        entries = (("Installed", installed_mode), ("Archive Recovery", "recovery"))
+        if compact_dwm:
+            if rescue_archive is None:
+                raise RuntimeError("compact Installed DWM requires the independent rescue")
+            entries = (("Installed DWM (compact)", "dwm-v1"), *entries)
+        for label, mode in entries:
             config_text += f"/Dunit Minimal - {label}\n"
             config_text += entry.replace("cmdline: mode=terminal\n",
                                          f"cmdline: mode=terminal dunit.root={mode}\n") + "\n"
@@ -620,7 +626,11 @@ def validate_installed_ranges(target: Path, ranges: dict[int, tuple[int, int]],
 def build_full_disk(target: Path, root: Path, config: Path, profile: str,
                     archive: Path, disk_root: bool, *, data_fs_version: int = DUNITFS_VERSION,
                     session: InstalledSystem | None = None,
-                    system_fs_version: int = DUNITFS_VERSION) -> None:
+                    system_fs_version: int = DUNITFS_VERSION,
+                    compact_dwm: bool = False) -> None:
+    if compact_dwm and (system_fs_version != DUNITFS_VERSION or data_fs_version != DUNITFS_VERSION
+                        or session is None or not disk_root or profile != "minimal"):
+        raise RuntimeError("compact Installed DWM requires the installed Minimal v2/v2 layout")
     if system_fs_version != DUNITFS_VERSION and (
             system_fs_version != DUNITFS_V3_VERSION or session is None or not disk_root
             or profile != "minimal" or target.is_symlink() or not target.is_file()
@@ -635,7 +645,8 @@ def build_full_disk(target: Path, root: Path, config: Path, profile: str,
         set_partition_type_guid(target, 3, DUNIT_DATA_TYPE_GUID)
     fat_image = format_esp(target, *ranges[1])
     if session is not None:
-        copy_boot_files(root, fat_image, config, profile, disk_root, rescue_archive=archive)
+        copy_boot_files(root, fat_image, config, profile, disk_root, rescue_archive=archive,
+                        compact_dwm=compact_dwm)
         format_dunitfs(target, *ranges[2], session.system_files, version=system_fs_version,
                        directories=session.system_directories, executables=session.executables)
         format_dunitfs(target, *ranges[3], version=data_fs_version,
@@ -661,6 +672,8 @@ def parse_args() -> argparse.Namespace:
                         help="opt-in installed Minimal System + Data, regular image only")
     parser.add_argument("--installed-system-v1", action="store_true",
                         help="opt in to a disk-backed Minimal session on a new --disk-root image")
+    parser.add_argument("--installed-dwm-v1", action="store_true",
+                        help="include compact local DWM and add its boot choice to a new installed Minimal image")
     parser.add_argument("--installed-native-c-v1", action="store_true",
                         help="add pinned dynamic C fixtures to a new installed Minimal System image")
     parser.add_argument("--system-fs-version", type=int, choices=(DUNITFS_V3_VERSION,),
@@ -695,6 +708,12 @@ def main() -> int:
         raise RuntimeError("--system-fs-version 3 requires --profile minimal --disk-root --installed-system-v1")
     if args.data_fs_version == DUNITFS_V3_VERSION and not args.disk_root:
         raise RuntimeError("--data-fs-version 3 requires --disk-root")
+    if args.installed_dwm_v1 and not (
+            args.disk_root and args.installed_system_v1 and args.profile == "minimal"
+            and not args.installed_native_c_v1 and args.system_fs_version == DUNITFS_VERSION
+            and args.data_fs_version == DUNITFS_VERSION):
+        raise RuntimeError("--installed-dwm-v1 requires fresh stock installed Minimal with default "
+                           "System v2 and Data v2 and no native-C add-on")
     if args.installed_system_v1 and not args.disk_root:
         raise RuntimeError("--installed-system-v1 requires --disk-root")
     block_device = is_block_device(target)
@@ -730,14 +749,17 @@ def main() -> int:
                          f"LIMINE_CONFIG={config}"]
         if args.installed_system_v1:
             build_command.append("INSTALLED_SYSTEM_V1=1")
+        if args.installed_dwm_v1:
+            build_command.append("INSTALLED_DWM_V1=1")
         subprocess.run(build_command, cwd=root, check=True)
     validate_payload(root, config)
     session = None
     if args.installed_system_v1:
         system_sectors = (SYSTEM_END_MIB - ESP_END_MIB) * MIB // SECTOR_SIZE
         geom = _dunitfs_geometry(system_sectors, args.system_fs_version)
-        session = load_installed_system(root, (system_sectors - geom["data_start"]) * SECTOR_SIZE,
-                                        native_c_v1=args.installed_native_c_v1)
+        limit = (system_sectors - geom["data_start"]) * SECTOR_SIZE
+        session = (load_compact_dwm(root, limit) if args.installed_dwm_v1 else
+                   load_installed_system(root, limit, native_c_v1=args.installed_native_c_v1))
         _dunitfs_payload_blocks(geom, system_nodes(session.system_files, session.system_directories))
     else:
         archive = build_initrd(root, config, args.profile, args.initrd_overlay)
@@ -760,7 +782,8 @@ def main() -> int:
             prepare_target(staged, args.image_size_mib, False)
             build_full_disk(staged, root, config, args.profile, archive, True,
                             data_fs_version=args.data_fs_version, session=session,
-                            system_fs_version=args.system_fs_version)
+                            system_fs_version=args.system_fs_version,
+                            compact_dwm=args.installed_dwm_v1)
             # Flush final boot-loader writes before publishing the staged file.
             with staged.open("rb") as complete:
                 os.fsync(complete.fileno())

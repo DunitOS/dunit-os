@@ -219,6 +219,8 @@ void boot_main(void) {
                                               "bsp_pit_irq=off");
         if (cmdline_has_token(kernel_file->cmdline, "dunit.root=recovery")) {
             installed_root_mode = 2;
+        } else if (cmdline_has_token(kernel_file->cmdline, "dunit.root=dwm-v1")) {
+            installed_root_mode = 4;
         } else if (cmdline_has_token(kernel_file->cmdline, "dunit.root=session-v1")) {
             installed_root_mode = 3;
         } else if (cmdline_has_token(kernel_file->cmdline, "dunit.root=installed")) {

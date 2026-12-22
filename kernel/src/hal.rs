@@ -51,6 +51,13 @@ pub(crate) enum InstalledRootMode {
     Installed,
     Recovery,
     SessionV1,
+    DwmV1,
+}
+
+impl InstalledRootMode {
+    pub(crate) fn uses_pinned_system(self) -> bool {
+        matches!(self, Self::SessionV1 | Self::DwmV1)
+    }
 }
 
 pub(crate) fn installed_root_mode() -> InstalledRootMode {
@@ -58,6 +65,7 @@ pub(crate) fn installed_root_mode() -> InstalledRootMode {
         1 => InstalledRootMode::Installed,
         2 => InstalledRootMode::Recovery,
         3 => InstalledRootMode::SessionV1,
+        4 => InstalledRootMode::DwmV1,
         _ => InstalledRootMode::Default,
     }
 }

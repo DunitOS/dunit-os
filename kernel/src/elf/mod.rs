@@ -72,7 +72,7 @@ fn valid_interpreter_path(path: &str) -> bool {
 }
 
 fn interpreter_path_allowed(path: &str) -> bool {
-    if crate::hal::installed_root_mode() == crate::hal::InstalledRootMode::SessionV1 {
+    if crate::hal::installed_root_mode().uses_pinned_system() {
         installed_interpreter_path(path)
     } else {
         valid_interpreter_path(path)
@@ -80,7 +80,7 @@ fn interpreter_path_allowed(path: &str) -> bool {
 }
 
 fn read_vfs_interpreter(path: &str) -> Result<Vec<u8>, ElfError> {
-    if crate::hal::installed_root_mode() == crate::hal::InstalledRootMode::SessionV1 {
+    if crate::hal::installed_root_mode().uses_pinned_system() {
         return read_installed_interpreter(path, crate::fs::vfs::pin_installed_system);
     }
     if !valid_interpreter_path(path) {

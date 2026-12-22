@@ -9,7 +9,11 @@ pub(super) const MAX_INIT_MAPPED_BYTES: usize = 32 * 1024 * 1024;
 const MARKER_PATH: &str = "/system/share/dunit-layout.v1";
 const MARKER: &[u8] = b"DUNIT-LAYOUT-V1\n";
 
-pub(super) fn verified_init_bytes(fs: &mut impl FileSystem) -> Result<Vec<u8>, &'static str> {
+pub(super) const DWM_PATH: &str = "/system/bin/gui_server";
+const DWM_MARKER_PATH: &str = "/system/share/dunit-dwm.v1";
+const DWM_MARKER: &[u8] = b"DUNIT-DWM-V1\n";
+
+fn verify_layout(fs: &mut impl FileSystem) -> Result<(), &'static str> {
     for directory in [
         "/dev", "/devices", "/persist", "/run", "/tmp", "/users", "/var", "/apps",
         "/system", "/system/bin", "/system/lib", "/system/services", "/system/share",
@@ -23,6 +27,11 @@ pub(super) fn verified_init_bytes(fs: &mut impl FileSystem) -> Result<Vec<u8>, &
     if marker != MARKER {
         return Err("system-layout");
     }
+    Ok(())
+}
+
+pub(super) fn verified_init_bytes(fs: &mut impl FileSystem) -> Result<Vec<u8>, &'static str> {
+    verify_layout(fs)?;
     read_regular_bounded(fs, INIT_PATH, MAX_INIT_FILE_BYTES)
         .map_err(|error| match error {
             VfsError::NotFound | VfsError::IsADirectory | VfsError::FileTooBig
@@ -30,6 +39,16 @@ pub(super) fn verified_init_bytes(fs: &mut impl FileSystem) -> Result<Vec<u8>, &
             VfsError::OutOfMemory => "session-init-memory",
             _ => "session-init-read",
         })
+}
+
+pub(super) fn verified_dwm_bytes(fs: &mut impl FileSystem) -> Result<Vec<u8>, &'static str> {
+    verify_layout(fs)?;
+    let marker = read_regular_bounded(fs, DWM_MARKER_PATH, DWM_MARKER.len())
+        .map_err(|_| "session-dwm-layout")?;
+    if marker != DWM_MARKER {
+        return Err("session-dwm-layout");
+    }
+    read_regular_bounded(fs, DWM_PATH, MAX_INIT_FILE_BYTES).map_err(|_| "session-dwm-file")
 }
 
 fn read_regular_bounded(fs: &mut impl FileSystem, path: &str, max: usize) -> Result<Vec<u8>, VfsError> {

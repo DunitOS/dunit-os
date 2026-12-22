@@ -40,9 +40,14 @@ struct Source {
 impl Source {
     #[inline(never)]
     fn read() -> Result<Self> {
-        let document = dwm_settings::load_document().map_err(|_| Error(libdunit::EIO))?;
-        let config = dwm_settings::validate_installed_document(&document)
-            .map_err(|_| Error(libdunit::EINVAL))?;
+        let (config, base, shell) = if dwm_settings::compact_desktop::client_selected() {
+            (dwm_settings::compact_desktop::load().map_err(|_| Error(libdunit::EINVAL))?,
+                dwm_settings::compact_desktop::BASE, dwm_settings::compact_desktop::SHELL)
+        } else {
+            let document = dwm_settings::load_document().map_err(|_| Error(libdunit::EIO))?;
+            (dwm_settings::validate_installed_document(&document).map_err(|_| Error(libdunit::EINVAL))?,
+                dwm_settings::appearance::SDK_BASE, dwm_settings::appearance::SHELL_TOKENS)
+        };
         if !config.valid {
             return Err(Error(libdunit::EINVAL));
         }
@@ -50,8 +55,8 @@ impl Source {
         Ok(Self {
             font: desktop.font.as_str().into(),
             profile: dwm_settings::appearance::profile(&text(desktop.sdk_theme.as_str())?, &config),
-            base: text(dwm_settings::appearance::SDK_BASE)?,
-            defaults: text(dwm_settings::appearance::SHELL_TOKENS)?,
+            base: text(base)?,
+            defaults: text(shell)?,
             animations: config.settings.effects.anim,
         })
     }

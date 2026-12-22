@@ -31,6 +31,9 @@ const POLL_MS: u64 = 40;
 /// into the ELF. Prefers the per-terminal `[terminal] font` when set; otherwise
 /// the shared `[desktop] font`. Both are live config knobs.
 fn load_font(tcfg: &dwm_settings::TerminalCfg) -> dunit::Result<Font> {
+    if dwm_settings::compact_desktop::client_selected() {
+        return Font::load(&[dwm_settings::compact_desktop::MONO_FONT]);
+    }
     let cfg = dwm_settings::load();
     let path = if tcfg.font.as_str().is_empty() {
         cfg.desktop.font.as_str()
@@ -218,7 +221,7 @@ fn main() -> dunit::Result<()> {
     let arguments: Vec<&str> = owned_arguments.iter().map(|s| s.as_str()).collect();
     let interactive = arguments.len() == 1;
     let command = if interactive {
-        alloc::vec!["dsh"]
+        alloc::vec![if dwm_settings::compact_desktop::client_selected() { "/system/bin/dsh" } else { "dsh" }]
     } else if arguments.len() >= 3 && arguments[1] == "--execute" && !arguments[2].is_empty() {
         arguments[2..].to_vec()
     } else {
@@ -229,7 +232,9 @@ fn main() -> dunit::Result<()> {
     // yields the built-in baseline. The resolved values drive the prompt (via the
     // shell's env), the font, the background (with alpha), and the text palette;
     // they also go to serial so a TOML edit is observable headless.
-    let tcfg = dwm_settings::TerminalCfg::load("gui_terminal");
+    let tcfg = if dwm_settings::compact_desktop::client_selected() {
+        dwm_settings::TerminalCfg::baseline()
+    } else { dwm_settings::TerminalCfg::load("gui_terminal") };
     log(&alloc::format!(
         "gui_terminal: cfg from_file={} theme={} prompt={} fg={:#010X} bg={:#010X} bg_alpha={} font={}",
         tcfg.from_file as u32,

@@ -60,16 +60,24 @@ pub(crate) fn init_persistent_storage(
         InstalledRootMode::Installed => report_installed_root(
             candidate.map_err(|error| error.reason()).and_then(crate::fs::dunitfs::activate_installed),
         ),
-        InstalledRootMode::SessionV1 => {
+        InstalledRootMode::SessionV1 | InstalledRootMode::DwmV1 => {
+            use crate::storage::installed_session::{self, Launch};
+            let launch = if mode == InstalledRootMode::DwmV1 { Launch::Dwm } else { Launch::Terminal };
             let activated = if session_console_available {
                 candidate.map_err(|error| error.reason())
-                    .and_then(crate::storage::installed_session::activate)
+                    .and_then(|selected| installed_session::activate(selected, launch))
+            } else if launch == Launch::Dwm {
+                Err("session-dwm-framebuffer-unavailable")
             } else {
                 Err("session-terminal-unavailable")
             };
             match activated {
                 Ok(session) => {
-                    crate::serial_write("[DUNIT-ROOT] session-v1 system=read-only data=/persist tmp=volatile\r\n");
+                    crate::serial_write(if launch == Launch::Dwm {
+                        "[DUNIT-ROOT] dwm-v1 system=read-only data=/persist tmp=volatile\r\n"
+                    } else {
+                        "[DUNIT-ROOT] session-v1 system=read-only data=/persist tmp=volatile\r\n"
+                    });
                     return Some(session);
                 }
                 Err(reason) => report_installed_root(Err(reason)),

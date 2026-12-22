@@ -60,13 +60,25 @@ fn panic(_: &PanicInfo) -> ! {
 }
 
 mod bringup;
+mod compact_desktop;
 #[cfg(feature = "private-viewer-fixture")]
 mod private_viewer;
 #[cfg(feature = "private-viewer-fixture")]
 mod private_viewer_catalog;
 #[cfg(not(feature = "private-viewer-fixture"))]
 #[no_mangle]
-pub extern "C" fn _start() -> ! { bringup::start() }
+pub extern "C" fn _start(argc: usize, argv: libdunit::RawArgv, env: libdunit::RawEnvp) -> ! {
+    // Only the compact branch initializes the runtime argv/env. Preserve the
+    // normal Live compositor's empty inherited process environment.
+    if argc == 2 && !argv.is_null() {
+        let arg = unsafe { *argv.add(1) };
+        if !arg.is_null() && unsafe { core::ffi::CStr::from_ptr(arg.cast()) }.to_bytes() == b"--installed-dwm-v1" {
+            libdunit::init_runtime(argc, argv, env);
+            compact_desktop::start();
+        }
+    }
+    bringup::start()
+}
 #[cfg(feature = "private-viewer-fixture")]
 #[no_mangle]
 pub extern "C" fn _start(argc: usize, argv: libdunit::RawArgv, env: libdunit::RawEnvp) -> ! {
@@ -159,7 +171,8 @@ fn run_desktop_session(
     argb_blit_logged: &mut bool,
 ) -> bool {
     // Apply the configured display mode before sizing framebuffer resources.
-    let cfg = settings::load_config();
+    let compact = compact_desktop::active();
+    let cfg = if compact { compact_desktop::config() } else { settings::load_config() };
     transfers.configure(cfg.settings.transfers);
     // Invalid boot configuration falls back as a whole.
     let mut cfg = if cfg.valid {
@@ -170,7 +183,7 @@ fn run_desktop_session(
     };
 
     // Compare pending bring-up reloads against the mode captured before clients ran.
-    let applied_display = match first_baseline {
+    let applied_display = if compact { cfg.settings.display } else { match first_baseline {
         Some(boot) => {
             apply_display_mode(&boot);
             boot
@@ -179,7 +192,7 @@ fn run_desktop_session(
             apply_display_mode(&cfg.settings.display);
             cfg.settings.display
         }
-    };
+    } };
 
     let mut fb = libdunit::FbInfo {
         addr: 0,
@@ -197,6 +210,10 @@ fn run_desktop_session(
     let mut shell = match shell_runtime::Shell::prepare(&cfg, bw, bh) {
         Ok(shell) => shell,
         Err(error)=>{
+            if compact {
+                libdunit::println(&alloc::format!("[INSTALLED-DWM] packaged shell failed: {}", error));
+                return false;
+            }
             libdunit::println(&alloc::format!("gui_server: boot shell rejected {}; recovering packaged desktop",error));
             cfg=settings::load_document_from("/assets/dwm/default.toml").and_then(|text|settings::validate_document(&text)).unwrap_or_else(|_|settings::Config::defaults());
             match shell_runtime::Shell::prepare(&cfg,bw,bh){Ok(shell)=>shell,Err(error)=>{libdunit::println(&alloc::format!("gui_server: packaged shell unavailable {}",error));return false;}}
@@ -206,7 +223,8 @@ fn run_desktop_session(
     let mut policy = cfg.policy;
     let mut apps: Applications = cfg.apps;
     if cfg.settings.from_file {
-        libdunit::println(&alloc::format!("gui_server: settings loaded from {}",settings::active_config_path()));
+        let path = if compact { settings::compact_desktop::DOCUMENT } else { settings::active_config_path() };
+        libdunit::println(&alloc::format!("gui_server: settings loaded from {}",path));
     } else {
         libdunit::println("gui_server: settings default (no config file)");
     }
@@ -249,7 +267,7 @@ fn run_desktop_session(
     let mut ins = shell.insets;
 
     // Load only enabled widget files; resolve the set again on reload.
-    let mut desk_widgets = resolve_desk_widgets(cfg.settings.widgets.corner);
+    let mut desk_widgets = if compact { Vec::new() } else { resolve_desk_widgets(cfg.settings.widgets.corner) };
     {
         let has = |k: WidgetKind| desk_widgets.iter().any(|w| w.kind == k);
         libdunit::println(&alloc::format!(
@@ -260,7 +278,7 @@ fn run_desktop_session(
         ));
     }
 
-    let mut scanout = gpu_scanout::Scanout::new(bw, bh, theme.desktop);
+    let mut scanout = gpu_scanout::Scanout::new(bw, bh, theme.desktop, compact);
     let mut back: Vec<u32> = Vec::new();
     if scanout.shared_back_handle().is_none() {
         back.resize(bw * bh, theme.desktop);
@@ -279,7 +297,7 @@ fn run_desktop_session(
     let mut app_icons: Vec<Option<dunit_image::Image>> = Vec::with_capacity(apps.apps.len());
     let mut icon_count = 0usize;
     {
-        let mut icon_theme = load_icon_theme(cfg.settings.desktop.icon_theme.as_str());
+        let mut icon_theme = if compact { None } else { load_icon_theme(cfg.settings.desktop.icon_theme.as_str()) };
         for entry in apps.apps.iter() {
             let icon = resolve_app_icon(entry.icon.as_str(), &mut icon_theme, (ly.dock_w + skin.icon_raster_padding).max(skin.icon_raster_min) as u32);
             if icon.is_some() {
@@ -306,7 +324,16 @@ fn run_desktop_session(
 
     // Cache TrueType shell glyphs before exposing the committed scene.
     // Configured and packaged fonts are loaded through the VFS.
-    let mut font = load_font_path(cfg.settings.desktop.font.as_str());
+    let mut font = if compact {
+        libdunit::read_binary(cfg.settings.desktop.font.as_str(), 4 * 1024 * 1024)
+            .and_then(|bytes| Font::parse(bytes).ok())
+    } else {
+        load_font_path(cfg.settings.desktop.font.as_str())
+    };
+    if compact && (font.is_none() || wallpaper.is_none() || logo.is_none() || icon_count != apps.apps.len()) {
+        libdunit::println("[INSTALLED-DWM] incomplete packaged resources");
+        return false;
+    }
     if let Err(error)=shell.prepare_text(font.as_ref(),&apps,&ly){libdunit::println(&alloc::format!("gui_server: shell font cache rejected {}",error));return false;}
     if font.is_some() {
         libdunit::println("gui_server: shell font loaded (TTF)");
@@ -490,7 +517,11 @@ fn run_desktop_session(
 
         // Validate the entire reload candidate before replacing live state.
         let mut ready_reload=None;
-        if reload_requested {
+        if compact {
+            // Editable Data profiles and reload requests do not alter this
+            // deliberately closed installed proof.
+            reload_requested = false;
+        } else if reload_requested {
             reload_requested=false;
             let candidate=settings::load_config();
             reload_candidate=None;

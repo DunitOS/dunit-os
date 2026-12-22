@@ -241,6 +241,13 @@ opt-in Installed Minimal session instead boots with a read-only DunitFS System.
   without changing boot or privileges. The current 32 MiB System cannot fit
   even the measured stock files, regardless of record-table version.
   [Read-only preflight](docs/verification/installed-dwm-preflight.md)
+- [x] Qualify opt-in Compact Installed DWM on a fresh Minimal v2/v2 image
+  in BIOS/AHCI QEMU TCG. Boot Terminal and Calculator from read-only System
+  and exercise real keyboard and pointer input. Deny both seat acquires to
+  an ordinary same-path child, verify missing layout enters rescue, and
+  retire the seat on post-acquisition configuration failure without switching
+  the published root. Live and ordinary Installed choices are unchanged.
+  [Compact scope and exact software checks](docs/verification/installed-dwm-compact.md)
 - [ ] Close [M5 installed root](DUNIT_OS_TECHNICAL_ROADMAP.md#m5--installed-root-provisioning-and-recoverable-storage).
   Produce a disk image where `/system/{bin,lib,share,services}` and `/apps/<id>`
   come from DunitFS. Qualify full boot into init and userspace without the ISO or

@@ -11,10 +11,15 @@ fn read(path: &str) -> Result<String, String> {
 pub fn prepare(config: &settings::Config) -> Result<dunit_component::Theme, String> {
     let profile =
         settings::appearance::profile(&read(config.settings.desktop.sdk_theme.as_str())?, config);
+    let (shell, base) = if crate::compact_desktop::active() {
+        (settings::compact_desktop::SHELL, settings::compact_desktop::BASE)
+    } else {
+        (settings::appearance::SHELL_TOKENS, settings::appearance::SDK_BASE)
+    };
     dunit_component::Theme::parse_shell(
         &profile,
-        &read(settings::appearance::SHELL_TOKENS)?,
-        &read(settings::appearance::SDK_BASE)?,
+        &read(shell)?,
+        &read(base)?,
         "",
     )
     .map_err(|e| alloc::format!("invalid shared theme: {:?}", e))

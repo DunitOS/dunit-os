@@ -1,4 +1,4 @@
-//! Prepare an unprivileged static session from the verified System volume
+//! Prepare a bounded static session from the verified System volume
 //! before publishing either disk-backed namespace.
 use alloc::string::String;
 
@@ -9,16 +9,33 @@ use crate::process::{self, ProcessExit, ProcessId, ProcessOutputSink};
 use super::boot_disk::SystemPartition;
 #[path = "installed_session_contract.rs"]
 mod contract;
-use contract::{verified_init_bytes, INIT_PATH, MAX_INIT_MAPPED_BYTES};
+use contract::{verified_dwm_bytes, verified_init_bytes, DWM_PATH, INIT_PATH, MAX_INIT_MAPPED_BYTES};
+#[path = "installed_seat_policy.rs"]
+mod seat_policy;
+use seat_policy::{BoundSeat, SeatSlot};
+pub(crate) use seat_policy::SeatUse;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Launch { Terminal, Dwm }
+
+static DWM_SEAT: SeatSlot = SeatSlot::new();
+
+pub(crate) fn seat_allows(pid: Option<u64>, use_kind: SeatUse) -> bool {
+    DWM_SEAT.allows(pid, use_kind)
+}
 
 const INIT_MODE: &str = "--installed-system-v1";
+const DWM_MODE: &str = "--installed-dwm-v1";
 
 pub(crate) struct InstalledSession {
     pid: ProcessId,
+    launch: Launch,
+    seat: Option<BoundSeat<'static>>,
 }
 
 impl Drop for InstalledSession {
     fn drop(&mut self) {
+        drop(self.seat.take());
         let _ = process::autoreap_process(self.pid, "installed-session-retired");
     }
 }
@@ -26,32 +43,63 @@ impl Drop for InstalledSession {
 impl InstalledSession {
     pub(crate) fn run(self, input: &mut impl ExecInput) -> Result<ProcessExit, ExecRunError> {
         let mut line = crate::FmtBuf::new();
-        line.push_str("[INSTALLED-SESSION] init path=");
-        line.push_str(INIT_PATH);
+        line.push_str(match self.launch {
+            Launch::Terminal => "[INSTALLED-SESSION] init path=",
+            Launch::Dwm => "[INSTALLED-SESSION] dwm path=",
+        });
+        line.push_str(match self.launch { Launch::Terminal => INIT_PATH, Launch::Dwm => DWM_PATH });
         line.push_str(" pid=");
         line.push_u64(self.pid.0);
         line.push_str("\r\n");
         crate::serial_write(line.as_str());
-        command::run_prepared_foreground(self.pid, ProcessOutputSink::Terminal, input)
+        match self.launch {
+            Launch::Terminal => command::run_prepared_foreground(self.pid, ProcessOutputSink::Terminal, input),
+            Launch::Dwm => {
+                let pid = self.pid;
+                // Never drain terminal input or paint over the compositor.
+                let result = command::run_prepared_foreground(
+                    pid, ProcessOutputSink::SerialOnly, &mut command::NoExecInput);
+                drop(self);
+                let retired = !seat_allows(Some(pid.0), SeatUse::Acquire)
+                    && crate::handle::display_owner() == 0
+                    && crate::input::read_token(pid.0).is_none();
+                crate::serial_write(if retired {
+                    "[INSTALLED-DWM] compositor seat retired\r\n"
+                } else {
+                    "[INSTALLED-DWM] FAIL compositor seat still held\r\n"
+                });
+                result
+            }
+        }
     }
 }
 
-pub(crate) fn activate(selected: SystemPartition) -> Result<InstalledSession, &'static str> {
+pub(crate) fn activate(selected: SystemPartition, launch: Launch) -> Result<InstalledSession, &'static str> {
     let mut volumes = InstalledVolumes::load(selected, InstalledProfile::SessionV1)?;
-    let image = verified_init_bytes(&mut volumes.system)?;
+    let (path, name, mode, elf_error, create_error, image) = match launch {
+        Launch::Terminal => (INIT_PATH, "init", INIT_MODE, "session-init-elf", "session-init-process",
+                             verified_init_bytes(&mut volumes.system)?),
+        Launch::Dwm => (DWM_PATH, "gui_server", DWM_MODE, "session-dwm-elf", "session-dwm-process",
+                        verified_dwm_bytes(&mut volumes.system)?),
+    };
     let checked = crate::elf::StaticProcessImage::validate(&image, MAX_INIT_MAPPED_BYTES)
-        .map_err(|_| "session-init-elf")?;
+        .map_err(|_| elf_error)?;
     let mut argv = alloc::vec::Vec::new();
     argv.try_reserve_exact(2).map_err(|_| "session-init-memory")?;
-    argv.push(owned("init")?);
-    argv.push(owned(INIT_MODE)?);
-    let pid = process::create_user_process_record(owned(INIT_PATH)?, true, false)
-        .map_err(|_| "session-init-process")?;
-    let session = InstalledSession { pid };
-    // Empty environment and only new-process stdio. In particular there is
-    // no archive supervisor call, bootstrap NetRoot, IO or display grant.
-    checked.prepare(pid, &argv).map_err(|_| "session-init-elf")?;
+    argv.push(owned(name)?);
+    argv.push(owned(mode)?);
+    let pid = process::create_user_process_record(owned(path)?, true, false)
+        .map_err(|_| create_error)?;
+    let mut session = InstalledSession { pid, launch, seat: None };
+    // Empty environment and new-process stdio. This is not the archive
+    // supervisor: no bootstrap NetRoot, IO, administrative or disk grant.
+    checked.prepare(pid, &argv).map_err(|_| elf_error)?;
     drop(image);
+    if launch == Launch::Dwm {
+        // This is the only bind site; the identity comes from a suspended
+        // process prepared from the selected, sealed System backend above.
+        session.seat = Some(DWM_SEAT.bind(pid.0).ok_or("session-dwm-seat")?);
+    }
     // If any earlier step (or the atomic VFS planning) fails, the guard
     // reaps the prepared, never-runnable process; archive stays selected.
     volumes.publish_session()?;

@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 import install_disk
-from installed_system import MANIFEST, load_installed_system
+from installed_system import MANIFEST, _DWM_DATA, _DWM_PROGRAMS, load_compact_dwm, load_installed_system
 from check_image_profile import read_archive
 
 
@@ -138,6 +138,69 @@ class InstalledSystemImageTest(unittest.TestCase):
         self.assertEqual(list(self.root.glob(".dunit-root-*")), [])
         if self.staged is not None:
             self.assertFalse(self.staged.exists())
+
+    def stage_compact_sources(self):
+        for source in _DWM_PROGRAMS.values():
+            self.write(source, static_elf(Path(source).name))
+        for source in _DWM_DATA.values():
+            self.write(source, (ROOT / source).read_bytes())
+
+    def test_compact_opt_in_keeps_exact_rescue_and_v2_geometry(self):
+        self.stage_compact_sources()
+        base = load_installed_system(self.root, 32 * 1024 * 1024)
+        with self.cli():
+            self.assertEqual(install_disk.main(), 0)
+        baseline_config = self.copy["::/boot/limine/limine.conf"].decode()
+        self.output = self.root / "compact.img"
+        with self.cli(["--installed-dwm-v1"]):
+            self.assertEqual(install_disk.main(), 0)
+        version, system = read_partition(self.output, 2)
+        self.assertEqual(version, b"DUNITFS2")
+        self.assertEqual(read_partition(self.output, 3),
+                         (b"DUNITFS2", {"/users": (0o755, None), "/var": (0o755, None)}))
+        self.assertEqual(self.copy["::/boot/initrd.img"], base.rescue_archive)
+        config = self.copy["::/boot/limine/limine.conf"].decode()
+        self.assertEqual(config[config.index("/Dunit Minimal - Installed\n"):],
+                         baseline_config[baseline_config.index("/Dunit Minimal - Installed\n"):])
+        self.assertEqual([line.strip() for line in config.splitlines() if line.strip().startswith("cmdline:")], [
+            "cmdline: mode=terminal dunit.root=dwm-v1",
+            "cmdline: mode=terminal dunit.root=session-v1",
+            "cmdline: mode=terminal dunit.root=recovery",
+        ])
+        self.assertEqual({name for name, (_, data) in system.items() if data is not None},
+                         set(base.system_files) | _DWM_PROGRAMS.keys() | _DWM_DATA.keys())
+        self.assertFalse({"/app", "/assets", "/system/boot-services", "/system/libexec"} & system.keys())
+        for path, source in _DWM_PROGRAMS.items():
+            self.assertEqual(system[path], (0o755, static_elf(Path(source).name)))
+        for path, source in _DWM_DATA.items():
+            self.assertEqual(system[path], (0o644, (ROOT / source).read_bytes()))
+        self.assertLessEqual(len(system), 64)
+        self.assert_clean_stage()
+
+    def test_compact_rejects_mixed_modes_and_unbound_or_missing_payload(self):
+        for options, session in (
+            (["--installed-dwm-v1"], False),
+            (["--installed-dwm-v1", "--system-fs-version", "3"], True),
+            (["--installed-dwm-v1", "--data-fs-version", "3"], True),
+            (["--installed-dwm-v1", "--installed-native-c-v1"], True),
+        ):
+            with self.subTest(options=options, session=session), self.cli(options, session=session), self.assertRaisesRegex(
+                    RuntimeError, "compact|--installed-dwm-v1"):
+                install_disk.main()
+        self.stage_compact_sources()
+        self.write(_DWM_DATA["/system/share/dunit-dwm.v1"], b"replacement marker")
+        with self.cli(["--installed-dwm-v1"]), self.assertRaisesRegex(RuntimeError, "layout marker"):
+            install_disk.main()
+        self.assertFalse(self.output.exists())
+        self.assertIsNone(self.staged)
+        self.stage_compact_sources()
+        (self.root / _DWM_PROGRAMS["/system/bin/gui_server"]).unlink()
+        with self.cli(["--installed-dwm-v1"]), self.assertRaisesRegex(RuntimeError, "gui_server"):
+            install_disk.main()
+        self.assertFalse(self.output.exists())
+        with self.assertRaisesRegex(RuntimeError, "size bound"):
+            load_compact_dwm(self.root, 1)
+        self.assert_clean_stage()
 
     def test_explicit_build_separates_system_data_and_rescue(self):
         for version in (2, 3):

@@ -4,7 +4,7 @@ use crate::drivers::block::{self, BlockDeviceInfo, BlockError};
 use crate::dunitfs::{InstalledProfile, InstalledVolumes};
 use crate::dunitfs_v3_host::{crc32, header, node, SECTOR, SECTORS};
 use crate::gpt::Partition;
-use crate::installed_session_contract::{verified_init_bytes, MAX_INIT_FILE_BYTES};
+use crate::installed_session_contract::{verified_dwm_bytes, verified_init_bytes, MAX_INIT_FILE_BYTES};
 use crate::memfs::MemFs;
 use crate::vfs::{FileSystem, FileType, OpenFlags, VfsError};
 use std::sync::Mutex;
@@ -221,4 +221,22 @@ fn exact_marker_and_bounded_regular_init_are_required_without_archive_fallback()
     good.add_file(INIT, b"disk".to_vec());
     assert_eq!(verified_init_bytes(&mut good).unwrap(), b"disk");
     assert_eq!(good.stats().open_handles, 0);
+}
+
+
+#[test]
+fn compact_boot_loads_only_the_bounded_system_compositor_after_both_markers() {
+    let mut system = MemFs::without_base_dirs();
+    for path in DIRS { system.mkdir(path).unwrap(); }
+    system.add_file(MARKER_PATH, MARKER.to_vec());
+    system.add_file(INIT, b"terminal init".to_vec());
+    system.mkdir("/app").unwrap();
+    system.add_file("/app/gui_server", b"archive decoy".to_vec());
+    assert_eq!(verified_dwm_bytes(&mut system).err(), Some("session-dwm-layout"));
+    system.add_file("/system/share/dunit-dwm.v1", b"DUNIT-DWM-V1\n".to_vec());
+    assert_eq!(verified_dwm_bytes(&mut system).err(), Some("session-dwm-file"));
+    system.add_file("/system/bin/gui_server", b"sealed System compositor".to_vec());
+    assert_eq!(verified_dwm_bytes(&mut system).unwrap(), b"sealed System compositor");
+    assert_eq!(verified_init_bytes(&mut system).unwrap(), b"terminal init");
+    assert_eq!(system.stats().open_handles, 0);
 }

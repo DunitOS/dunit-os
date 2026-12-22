@@ -1,0 +1,35 @@
+# Compact fresh-image proof only. Live DWM retains its own configuration.
+[desktop]
+wallpaper = "/system/share/wallpapers/wallpaper.bmp"
+font = "/system/share/fonts/DejaVuSans.ttf"
+sdk_theme = "/system/share/dwm/sdk/dark.dss"
+logo = "/system/share/images/logo.rgba"
+palette = "/system/share/dwm/palettes/default.toml"
+themes = "/system/share/dwm/sdk"
+
+[application.gui_terminal]
+name = "Terminal"
+label = "TERM"
+exec = "/apps/gui_terminal/bin/gui_terminal"
+icon = "/system/share/icons/breeze/gui_terminal.rgba"
+
+[application.gui_calc]
+name = "Calculator"
+label = "CALC"
+exec = "/apps/gui_calc/bin/gui_calc"
+icon = "/system/share/icons/breeze/gui_calc.rgba"
+
+[launcher]
+terminal = "/apps/gui_terminal/bin/gui_terminal"
+
+[startup]
+entries = ["gui_terminal", "gui_calc"]
+
+[scripts]
+enabled = false
+
+[widgets]
+enabled = false
+
+[session]
+restore = false

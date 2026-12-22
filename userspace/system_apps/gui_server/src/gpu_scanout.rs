@@ -31,12 +31,12 @@ pub(super) struct Scanout {
 }
 
 impl Scanout {
-    pub fn new(bw: usize, bh: usize, fill: u32) -> Self {
+    pub fn new(bw: usize, bh: usize, fill: u32, software_only: bool) -> Self {
         let pixels = bw.saturating_mul(bh);
         let bytes = pixels.saturating_mul(4);
         let mut shared_back = None;
         let mut hw_present_active = false;
-        if bytes > 0 {
+        if !software_only && bytes > 0 {
             let h = libdunit::handle_create_shared(bytes);
             if h > 0 {
                 let handle = h as u32;
@@ -68,7 +68,7 @@ impl Scanout {
         Self {
             shared_back,
             hw_present_active,
-            hw_cursor_probed: false,
+            hw_cursor_probed: software_only,
             hw_cursor_active: false,
             cursor_colors: [0, 0],
             last_cursor: None,
