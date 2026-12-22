@@ -1,0 +1,77 @@
+{
+  "description": "Build through installed SDK CMake and Meson cross files; exercise the static and shared C++20 runtime in the same full image.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": [
+      "exec /app/cpp20_runtime_cmake_static 37 0.125",
+      "exec /app/cpp20_runtime_cmake_dynamic 37 0.125",
+      "exec /app/cpp20_runtime_meson_static 37 0.125",
+      "exec /app/cpp20_runtime_meson_dynamic 37 0.125"
+    ],
+    "command_actions": {
+      "exec /app/cpp20_runtime_cmake_static 37 0.125": [
+        {
+          "wait_marker": "[CXX-RUNTIME-PROJECT] cmake static mixed C/C++ STL, throw and cleanup passed"
+        },
+        {
+          "wait_marker": "[EXEC] /app/cpp20_runtime_cmake_static returned code=0"
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean"
+        }
+      ],
+      "exec /app/cpp20_runtime_cmake_dynamic 37 0.125": [
+        {
+          "wait_marker": "[CXX-RUNTIME-PROJECT] cmake dynamic mixed C/C++ STL, throw and cleanup passed"
+        },
+        {
+          "wait_marker": "[EXEC] /app/cpp20_runtime_cmake_dynamic returned code=0"
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean"
+        }
+      ],
+      "exec /app/cpp20_runtime_meson_static 37 0.125": [
+        {
+          "wait_marker": "[CXX-RUNTIME-PROJECT] meson static mixed C/C++ STL, throw and cleanup passed"
+        },
+        {
+          "wait_marker": "[EXEC] /app/cpp20_runtime_meson_static returned code=0"
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean"
+        }
+      ],
+      "exec /app/cpp20_runtime_meson_dynamic 37 0.125": [
+        {
+          "wait_marker": "[CXX-RUNTIME-PROJECT] meson dynamic mixed C/C++ STL, throw and cleanup passed"
+        },
+        {
+          "wait_marker": "[EXEC] /app/cpp20_runtime_meson_dynamic returned code=0"
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean"
+        }
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[PROCESS-RUN] VFS handles clean",
+    "[CXX-RUNTIME-PROJECT] cmake static mixed C/C++ STL, throw and cleanup passed",
+    "[EXEC] /app/cpp20_runtime_cmake_static returned code=0",
+    "[CXX-RUNTIME-PROJECT] cmake dynamic mixed C/C++ STL, throw and cleanup passed",
+    "[EXEC] /app/cpp20_runtime_cmake_dynamic returned code=0",
+    "[CXX-RUNTIME-PROJECT] meson static mixed C/C++ STL, throw and cleanup passed",
+    "[EXEC] /app/cpp20_runtime_meson_static returned code=0",
+    "[CXX-RUNTIME-PROJECT] meson dynamic mixed C/C++ STL, throw and cleanup passed",
+    "[EXEC] /app/cpp20_runtime_meson_dynamic returned code=0"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    {
+      "marker": "[USER-FAULT]",
+      "after": "[TERM-007] Starting main loop"
+    }
+  ]
+}

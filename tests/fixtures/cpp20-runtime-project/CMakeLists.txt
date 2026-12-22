@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.19)
+project(dunit_cpp20_runtime LANGUAGES C CXX)
+
+if(DUNIT_RUNTIME_MODE STREQUAL "static")
+  add_library(dunit_runtime_cmake_bridge STATIC bridge.cpp)
+elseif(DUNIT_RUNTIME_MODE STREQUAL "dynamic")
+  add_library(dunit_runtime_cmake_bridge SHARED bridge.cpp)
+  set_target_properties(dunit_runtime_cmake_bridge PROPERTIES SOVERSION 1)
+else()
+  message(FATAL_ERROR "use a generated Dunit C++20 runtime cross file")
+endif()
+
+add_executable(cpp20_runtime_project main.cpp arguments.c)
+target_compile_definitions(cpp20_runtime_project PRIVATE RUNTIME_PROJECT_MODE="cmake ${DUNIT_RUNTIME_MODE}")
+target_link_libraries(cpp20_runtime_project PRIVATE dunit_runtime_cmake_bridge)

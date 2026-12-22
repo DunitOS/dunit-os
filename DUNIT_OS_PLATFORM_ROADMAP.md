@@ -71,6 +71,12 @@ and [contributor boundaries](.github/contributors/CLAUDE.md).
   The mixed C/C++ archive fixture passes the native static and PIE ELF gates
   and runs both variants in QEMU TCG.
   [SDK guide](docs/sdk/standalone.md) · [Fixture](tests/fixtures/cpp20-sdk-project)
+- [x] Generate opt-in CMake and Meson cross files in the installed SDK for
+  the pinned static and shared C++20 runtime packages. Audit header and link
+  inputs. Both backends ran native static and PIE/DSO builds in QEMU TCG
+  with real STL operations, compiler-rt quotient/remainder, exceptions and
+  unwind cleanup.
+  [Installed SDK project](docs/sdk/cxx-runtime-project.md)
 - [ ] Integrate the pinned LLVM tools with the generated SDK cross files for
   `x86_64-dunit` C++ with the complete runtime. Audit include and link search
   paths in both static and dynamic builds.
@@ -124,6 +130,14 @@ and [contributor boundaries](.github/contributors/CLAUDE.md).
   monotonic reads, a monotonic sleep interval, Gregorian leap-day arithmetic
   and negative Unix time in QEMU TCG. This does not qualify time zones or tzdb.
   [Chrono smoke](docs/sdk/libcxx-chrono-smoke.md)
+- [x] Verify the pinned core runtime staging: four static LLVM runtime
+  archives as installed SDK link inputs, and `libc++.so.1`, `libc++abi.so.1`
+  and `libunwind.so.1` under `/system/lib` in the tested full image overlay.
+  Verify the native musl interpreter path and the ELF dependency closure.
+  The separate shared unwind and ABI fixtures qualify DWARF across a
+  PIE/DSO boundary.
+  [Core staging](docs/sdk/cxx-runtime-project.md) ·
+  [Cross-DSO unwind](docs/sdk/libunwind-shared-bootstrap.md)
 - [ ] Port `compiler-rt` builtins, `libunwind`, `libc++abi` and `libc++` over
   Dunit musl. Verify DWARF unwinding across executable/DSO boundaries and stage
   the required static and shared libraries with declared loader paths.
@@ -132,8 +146,9 @@ and [contributor boundaries](.github/contributors/CLAUDE.md).
   and destructors, `std::thread`, TLS, mutex/condition variable, atomic wait,
   `std::filesystem`, `std::chrono` and `dlopen`. Verify output and exit status,
   W^X/RELRO and resource reclamation. Run the static variant and existing C
-  loader regression alongside it. Add individual C++23 features as workloads
-  require them.
+  loader regression alongside it. Nontrivial TLS destruction and that
+  combined C loader regression are still outstanding. Add individual C++23
+  features as workloads require them.
 
 ### P0.3 Missing POSIX Runtime Foundations
 
@@ -153,6 +168,12 @@ and [contributor boundaries](.github/contributors/CLAUDE.md).
   payload equality, EOF and child cleanup. Both bootstrap link modes passed
   in QEMU TCG. Full P0.2 runtime integration remains open.
   [POSIX-chain smoke](docs/sdk/posix-chain-smoke.md)
+- [x] Run the integrated native POSIX transaction with the installed static
+  C++20 SDK profile and a native PIE using the qualified shared LLVM runtime.
+  Check the opaque `getrandom` token, kernel-attributed descriptor and signal
+  delivery, CLOEXEC, EOF, libc++ numeric parsing/sorting and child exit. Both
+  modes passed QEMU TCG with clean VFS handles.
+  [Runtime POSIX smoke](docs/sdk/cxx-runtime-posix.md)
 - [ ] Exercise `getrandom`, signals and cross-process descriptor passing in the
   P0.2 runtime integration fixture. Track broader POSIX coverage, including
   process-image `exec`/`fork`, cancellation and socket adaptation, in

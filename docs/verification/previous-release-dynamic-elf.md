@@ -43,6 +43,24 @@ It contained 494 files, including 26 ELF files. None of those ELF files had
 `PT_INTERP`; the archive also contained neither the native loader nor `libc.so`.
 The command therefore exited 1. Build #375 is a static retention baseline only.
 
+## Published Minimal build #375
+
+The same release's `dunit_minimal.iso` was checked on 22 December 2026
+against its published asset digest:
+
+```bash
+python3 tools/check_release_dynamic_elf.py dunit_minimal.iso \
+  --archive /boot/initrd.img --require-native \
+  --sha256 70b3fe15d06609a3c7f05a14fb0e91867612a1015bc1b571d73a982ea091a2d0
+```
+
+The archive SHA-256 was
+`06dcf63158507314fc2ceacd42fae58f9cc8b6a546080f467af30da54c81ac44`.
+Of its six files, four were ELF. None used `PT_INTERP`, and the archive
+contained neither the loader nor `libc.so`. The command exited 1.
+The public release list showed no newer published release on that date.
+Neither published #375 ISO is eligible for native dynamic retention.
+
 ## Runtime acceptance remains open
 
 Once a release has a native candidate, take bytes from its pinned asset and
