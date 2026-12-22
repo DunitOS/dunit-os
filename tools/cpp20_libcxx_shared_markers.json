@@ -1,0 +1,20 @@
+{
+  "description": "Load native shared libc++, libc++abi and libunwind, then move C++ containers and charconv data across a PIE/DSO boundary.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": ["exec /app/cpp20_libcxx_shared 37 0.125"],
+    "command_actions": {
+      "exec /app/cpp20_libcxx_shared 37 0.125": [
+        {"wait_marker": "[EXEC] /app/cpp20_libcxx_shared returned code=0"},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[LIBCXX-DSO] shared vector, strings, sorting and charconv passed",
+    "[EXEC] /app/cpp20_libcxx_shared returned code=0",
+    "[PROCESS-RUN] VFS handles clean"
+  ],
+  "forbidden": ["[PANIC]", {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}]
+}

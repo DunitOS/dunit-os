@@ -1,0 +1,24 @@
+{
+  "description": "Check C++ construction, local RTTI, LLVM unwinding, repeated dlopen/dlclose residency, and process-exit destruction on two native Dunit musl processes.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": ["exec /app/cpp20_dso_lifecycle"],
+    "command_actions": {
+      "exec /app/cpp20_dso_lifecycle": [
+        {"wait_marker": "[EXEC] /app/cpp20_dso_lifecycle returned code=0"},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[CPP20-DSO-LIFECYCLE] two loads per child: RTTI and unwind passed",
+    "[CPP20-DSO-LIFECYCLE] two exit traces exactly CrxrxD",
+    "[EXEC] /app/cpp20_dso_lifecycle returned code=0"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[CPP20-DSO-LIFECYCLE] FAIL",
+    {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}
+  ]
+}

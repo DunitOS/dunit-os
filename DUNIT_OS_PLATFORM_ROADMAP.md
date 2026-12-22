@@ -96,6 +96,16 @@ and [contributor boundaries](.github/contributors/CLAUDE.md).
   unwinder. In QEMU TCG, exercise a PIE throwing through a DSO, RTTI,
   cleanup and rethrow with an exact ELF dependency closure.
   [Shared C++ ABI](docs/sdk/libcxxabi-shared.md)
+- [x] Build pinned shared `libc++.so.1` against the native shared C++ ABI
+  and unwinder. A native PIE and user DSO share heap-backed vector/string
+  values, sorting and floating-point `charconv` in QEMU TCG with the
+  declared dependency closure and native interpreter.
+  [Shared standard-library smoke](docs/sdk/libcxx-shared.md)
+- [x] Verify two native `dlopen`/`dlsym`/`dlclose` cycles in each of two
+  child processes, plugin RTTI and unwinding, and constructor/destructor
+  order at process exit in QEMU TCG. Closing a handle does not unload the
+  DSO in this musl build.
+  [DSO lifecycle smoke](docs/sdk/cxx-dso-lifecycle.md)
 - [x] Qualify a static standard-library synchronization fixture in QEMU TCG:
   two `std::thread` workers, condition variable signal/timeout, atomic
   wait/notify and isolated primitive TLS. Nontrivial TLS destructors remain
