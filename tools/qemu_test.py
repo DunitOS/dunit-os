@@ -803,6 +803,18 @@ def run(args: argparse.Namespace) -> RunResult:
     if net_test and nic_model != "e1000":
         raise ValueError("--net-test requires the 82540EM (e1000) NIC")
     extra_args = list(args.qemu_arg or [])
+    witness_required = getattr(args, "require_kvm_witness", False)
+    if witness_required and (
+        sys.platform != "linux" or args.accel != "kvm" or args.interactive
+        or not args.iso or str(Path(args.iso).resolve()) != args.iso
+        or not args.pin_vcpus or not args.performance_record
+        or extra_args not in ([], ["-nic", "none"])
+        or peers or args.uefi or args.scratch_disk or host_reset or expected_shutdown
+    ):
+        raise ValueError("KVM witness requires a pinned, automated Linux KVM run of an explicit "
+                         "absolute ISO with no extra QEMU arguments except -nic none")
+    if witness_required and os.path.lexists(args.performance_record):
+        raise ValueError("KVM witness requires a fresh performance record")
     if net_dhcp_dns:
         from net_dhcp_dns_handoff import BOOT
         fixed_overlay = REPO_ROOT / "tests/fixtures/net-dhcp-dns-handoff"
@@ -967,6 +979,10 @@ def run(args: argparse.Namespace) -> RunResult:
     metadata_path = getattr(args, "performance_record", None)
     result = RunResult(ok=False, reason="", booted=False, iso=str(image))
     try:
+        if witness_required:
+            from kvm_witness import executable_identity
+
+            witness_executable = executable_identity(qemu_cmd[0])
         if metadata_path:
             from performance_metadata import collect
 
@@ -1059,6 +1075,15 @@ def run(args: argparse.Namespace) -> RunResult:
         # The terminal drains its i8042 buffer right before the loop starts, so
         # give it a beat before typing or the first keystrokes get discarded.
         time.sleep(args.post_boot_delay)
+        if witness_required:
+            from kvm_witness import observe_live_kvm
+
+            try:
+                metadata["host"]["kvm_witness"] = observe_live_kvm(
+                    proc, qemu_cmd, witness_executable, vcpus, args.pin_vcpus,
+                )
+            except (OSError, ValueError) as error:
+                raise RuntimeError(f"required live KVM witness unavailable: {error}") from error
         if idle_seconds := getattr(args, "idle_vcpu_seconds", None):
             from performance_metadata import idle_vcpu_sample
 
@@ -1376,6 +1401,10 @@ def main() -> int:
         "--performance-record",
         type=Path,
         help="write opt-in reproducibility and wall-time JSON",
+    )
+    parser.add_argument(
+        "--require-kvm-witness", action="store_true",
+        help="require a live Linux KVM descriptor and vCPU-affinity snapshot in --performance-record",
     )
     parser.add_argument("--mem", default="512M", help="guest RAM (default 512M)")
     parser.add_argument(

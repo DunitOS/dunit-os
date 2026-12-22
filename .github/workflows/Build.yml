@@ -137,6 +137,7 @@ jobs:
           python3 tools/test_dwm_cadence_host.py
           python3 tools/test_deadline_archive.py
           python3 tools/test_smp_scaling_summary_host.py
+          python3 tools/test_kvm_witness_host.py
           python3 tools/test_dunitfs_bench_host.py
           python3 tools/test_dwm_drag_pixels_host.py
           python3 tools/test_dwm_scanout_scene_host.py

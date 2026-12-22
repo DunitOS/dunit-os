@@ -284,12 +284,17 @@ def main():
     parser.add_argument("--cpus", type=int, nargs="+", choices=TOPOLOGIES)
     parser.add_argument("--host-cpus", type=int, nargs="+", required=True)
     parser.add_argument("--boots", type=int, default=1)
+    parser.add_argument("--require-kvm-witness", action="store_true",
+                        help="fail a boot without live Linux KVM descriptor and vCPU-affinity evidence")
     args = parser.parse_args()
     topologies = args.cpus or (TOPOLOGIES if args.mode == "dispatch" else (4,))
     if len(set(topologies)) != len(topologies) or not 1 <= args.boots <= 20:
         parser.error("use distinct topologies and 1–20 cold boots per size")
     if args.mode != "dispatch" and tuple(topologies) != (4,):
         parser.error("parked and production checks use four hardware vCPUs")
+    if args.require_kvm_witness and (sys.platform != "linux" or args.accel != "kvm"
+                                     or args.iso is None or args.clock != "hpet"):
+        parser.error("--require-kvm-witness requires Linux, --accel kvm, an explicit --iso and HPET")
     if args.clock == "pit" and args.mode != "production":
         parser.error("PIT fallback is a production control")
     if (len(args.host_cpus) < max(topologies) or len(set(args.host_cpus)) != len(args.host_cpus)
@@ -318,6 +323,8 @@ def main():
                 "--post-boot-delay", "2", "--boot-timeout", "150", "--cmd-timeout", "120",
                 "--timeout", "360",
             ]
+            if args.require_kvm_witness:
+                command.append("--require-kvm-witness")
             if args.clock == "pit":
                 command += ["--qemu-arg=-machine", "--qemu-arg=hpet=off"]
             print(f"[SMP-SCALING] {args.mode} {args.accel} {n} vCPUs, boot {boot + 1}", flush=True)
@@ -326,6 +333,13 @@ def main():
             if iso is None:
                 iso = ROOT / "build/microkernel.iso"
             metadata = load_scaling_json(metadata_path.read_text())
+            if args.require_kvm_witness:
+                from kvm_witness import SCHEMA_VERSION
+
+                witness = metadata["host"].get("kvm_witness")
+                version = witness.get("schema_version") if isinstance(witness, dict) else None
+                if type(version) is not int or version != SCHEMA_VERSION:
+                    raise ValueError("missing required live KVM witness in boot metadata")
             sha = metadata["image"]["sha256"]
             if image_hash is None:
                 image_hash = sha

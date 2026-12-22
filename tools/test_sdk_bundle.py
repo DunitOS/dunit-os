@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import tarfile
 import tempfile
 import tomllib
@@ -22,6 +23,16 @@ spec.loader.exec_module(bundle)
 
 
 class Bundle(unittest.TestCase):
+    # Model the supported wrapper's static invocation without a real toolchain
+    # or requiring the musl submodule in this host-only test.
+    C_WRAPPER = """#!/bin/sh
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+libgcc=$("$CC" -print-libgcc-file-name)
+exec "$CC" --sysroot="$root" -L"$root/lib" -static -nostdlib -nostartfiles \\
+    "$root/lib/crt1.o" "$root/lib/crti.o" "$@" "$root/lib/libc.a" "$libgcc" "$root/lib/crtn.o"
+"""
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name)
@@ -53,6 +64,86 @@ class Bundle(unittest.TestCase):
         (destination / 'tools/demo').write_bytes(b'changed')
         with self.assertRaisesRegex(ValueError, 'integrity'):
             bundle.verify(destination)
+
+    def test_create_omits_only_producer_local_musl_helpers(self):
+        repository = self.root / 'repository'
+        sysroot = self.root / 'producer sysroot'
+        rust_source = self.root / 'rust-source'
+        cargo_home = self.root / 'cargo'
+
+        def place(root, name, data, mode=0o644):
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(data)
+            path.chmod(mode)
+            return path
+
+        for name in ('dunit', 'dunit-c'):
+            place(repository, f'runtime/{name}/Cargo.toml',
+                  f'[package]\nname = "{name}"\nversion = "0.1.0"\n')
+        for name in ('userspace/x86_64-unknown-none.json', 'tools/cargo-dunit',
+                     'tools/dunit_cli.py', 'tools/dunit_manifest.py', 'tools/dunit_sdk.py',
+                     'tools/sdk/bundle.py', 'tools/sdk/dunit_cxx.py', 'tools/sdk/dunit_cxx_runtime.py',
+                     'tools/sdk/dunit_cxx_runtime_project.py', 'tools/sdk/dunit_cxx_runtime_shared.py',
+                     'toolchains/dunit-musl/COPYRIGHT'):
+            place(repository, name, 'synthetic input\n')
+        place(rust_source, 'Cargo.lock', 'version = 4\npackage = []\n')
+        wrapper = place(sysroot, 'bin/dunit-cc', self.C_WRAPPER, 0o755)
+        (sysroot / 'bin/x86_64-dunit-cc').symlink_to(wrapper.name)
+        required = ('include/dunit/ui.h', 'lib/libc.a', 'lib/libdunit_ui.a',
+                    'lib/crt1.o', 'lib/crti.o', 'lib/crtn.o')
+        for name in required:
+            place(sysroot, name, f'{name} bytes\n')
+        helpers = {
+            'bin/musl-gcc': place(sysroot, 'bin/musl-gcc', f'#!/bin/sh\n# {sysroot}\nexit 86\n', 0o755),
+            'lib/musl-gcc.specs': place(sysroot, 'lib/musl-gcc.specs', f'*cc1:\n-isystem {sysroot}/include\n'),
+        }
+        before = {name: (p.read_bytes(), p.stat().st_mode) for name, p in helpers.items()}
+        near = [place(sysroot, f'share/examples/{name}', f'unrelated example: {name}\n')
+                for name in ('musl-gcc', 'musl-gcc.specs')]
+        cross = place(sysroot, 'share/dunit-sdk/cross/config.site', f'CC="{sysroot}/bin/dunit-cc"\n')
+        archive = bundle.create(self.root / 'synthetic-sdk.tar.gz', sysroot, cargo_home,
+                                rust_source, repository)
+        excluded = {f'sysroot/{name}' for name in (*helpers, str(cross.relative_to(sysroot)))}
+        with tarfile.open(archive, 'r:gz') as tar:
+            with tar.extractfile(bundle.MANIFEST) as manifest:
+                entries = json.load(manifest)['files']
+            self.assertFalse(excluded.intersection(tar.getnames()))
+            self.assertFalse(excluded.intersection(entries))
+            for other in near:
+                with tar.extractfile(f'sysroot/{other.relative_to(sysroot)}') as payload:
+                    self.assertEqual(payload.read(), other.read_bytes())
+        self.assertEqual({name: (p.read_bytes(), p.stat().st_mode) for name, p in helpers.items()}, before)
+        self.assertIn(str(sysroot), cross.read_text())
+        original = bundle.install(archive, self.root / 'initial install')
+        installed = original.rename(self.root / 'relocated install')
+        moved = installed / 'sysroot'
+        self.assertEqual(bundle.verify(installed), len(entries))
+        compiler = place(self.root, 'mock cc', '#!/bin/sh\n'
+                         'if [ "$1" = -print-libgcc-file-name ]; then echo fixture-libgcc.a; exit; fi\n'
+                         'printf "%s\\n" "$@"\n', 0o755)
+        args = subprocess.check_output([moved / 'bin/x86_64-dunit-cc', 'app.c', '-ldunit_ui'],
+                                       text=True, env={**os.environ, 'CC': str(compiler)}).splitlines()
+        self.assertIn(f'--sysroot={moved}', args)
+        self.assertIn(f'-L{moved / "lib"}', args)
+        self.assertIn('-ldunit_ui', args)
+        self.assertNotIn(str(sysroot), '\n'.join(args))
+        self.assertEqual((moved / 'bin/x86_64-dunit-cc').read_bytes(), wrapper.read_bytes())
+        for name in required:
+            self.assertEqual((moved / name).read_bytes(), (sysroot / name).read_bytes())
+        for name in ('lib/crt1.o', 'lib/crti.o', 'lib/crtn.o', 'lib/libc.a'):
+            self.assertIn(str(moved / name), args)
+
+    def test_legacy_manifest_can_still_describe_producer_helpers(self):
+        members = [self.file('sysroot/bin/musl-gcc', b'legacy wrapper', 0o755),
+                   self.file('sysroot/lib/musl-gcc.specs', b'legacy specs')]
+        files = {info.name: {'sha256': hashlib.sha256(data).hexdigest(),
+                             'size': info.size, 'mode': info.mode} for info, data in members}
+        members.append(self.file(bundle.MANIFEST, json.dumps({'schema_version': 1, 'files': files}).encode()))
+        destination = bundle.install(self.archive(members), self.root / 'legacy install')
+        self.assertEqual(bundle.verify(destination), len(files))
+        self.assertEqual((destination / 'sysroot/bin/musl-gcc').read_bytes(), b'legacy wrapper')
+        self.assertEqual((destination / 'sysroot/lib/musl-gcc.specs').read_bytes(), b'legacy specs')
 
     def test_install_never_overwrites(self):
         destination = self.root / 'installed'

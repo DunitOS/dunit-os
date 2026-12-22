@@ -198,6 +198,36 @@ per-boot values, median, range and median absolute deviation. One boot
 does not estimate between-boot variation. These are diagnostics alongside
 the existing KVM speedup gates, not new thresholds or TCG scaling claims.
 
+### Optional live KVM witness
+
+For a separately authorized Linux x86-64 KVM run with a frozen HPET image,
+add `--require-kvm-witness` to `tools/smp_scaling_bench.py` and provide an
+explicit `--iso`, `--accel kvm` and the existing host CPU placement. Use
+a fresh output directory. The lower-level harness supports the same flag
+with `--pin-vcpus`, `--performance-record` and an absolute canonical ISO
+path. It does not accept topology or accelerator overrides in this mode;
+the only allowed extra QEMU arguments are the pair `-nic none`.
+
+The harness reads the live QEMU child it launched, after terminal readiness
+and vCPU placement but before the measured idle interval and workload.
+It records the child's identity, one matching `/dev/kvm` character-device
+fd, one VM fd and an exact set of indexed vCPU fds in
+`metadata.json` under `host.kvm_witness` (schema version 1). The vCPU
+fd IDs must be `0` through `N-1` for the canonical `-smp N` launch.
+KVM statistics fds are not vCPU fds. For the same child, QMP-provided
+native thread IDs must belong to its task group, and each actual
+affinity readback must equal its requested singleton. The leader's
+affinity is recorded separately.
+
+This is a point-in-time witness for the virtual accelerator configuration,
+not a trace of `KVM_RUN`, a physical-core claim, or a timing qualification.
+The ISO remains a caller-frozen input with the ordinary metadata SHA-256;
+matching the exact launch arguments does not independently attest a CD-ROM
+backing descriptor. A permission restriction, an unrecognized fd layout,
+or a process race fails a required witness; there is no fallback to a global process search,
+the declared accelerator, or launcher access to `/dev/kvm`. The usual
+KVM and TCG runs without this flag keep their existing behavior.
+
 The integrated `cpu-dispatch` reference replays each boot's full serial log and
 metadata using the same marker and trial contracts as the live benchmark. It
 recomputes the CPU summary and rejects differences from retained `results.json`

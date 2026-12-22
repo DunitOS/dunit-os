@@ -89,6 +89,11 @@ python3 /opt/dunit-sdk/tools/dunit_sdk.py \
 CMake/Meson/config.site files contain the selected installed sysroot path and must
 be regenerated after a move. Producer-specific cross files are excluded from the
 bundle; the portable static profile remains available.
+New bundles also omit the producer-local `sysroot/bin/musl-gcc` and
+`sysroot/lib/musl-gcc.specs`: these upstream build helpers contain absolute
+producer paths and are not installed SDK entry points. Use
+`sysroot/bin/x86_64-dunit-cc` instead. This does not change the prepared sysroot
+or how existing SDK archives are installed and verified.
 
 ### C++20 bootstrap
 

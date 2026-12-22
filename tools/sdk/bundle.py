@@ -165,6 +165,10 @@ def create(output, sysroot, cargo_home, rust_source, repository=ROOT):
         cross = staging / 'sysroot/share/dunit-sdk/cross'
         for name in ('toolchain.cmake', 'meson.cross', 'config.site', 'sdk.json'):
             (cross / name).unlink(missing_ok=True)
+        # Upstream musl's build-time wrapper and specs also embed producer paths.
+        # The supported SDK compiler is the separate, relative x86_64-dunit-cc.
+        for name in ('bin/musl-gcc', 'lib/musl-gcc.specs'):
+            (staging / 'sysroot' / name).unlink(missing_ok=True)
         licenses = staging / 'licenses'
         licenses.mkdir()
         shutil.copyfile(repository / 'toolchains/dunit-musl/COPYRIGHT', licenses / 'musl-COPYRIGHT')
