@@ -10,6 +10,10 @@ from unittest import mock
 import build_installed_native_c as native
 
 
+RELEASE_PIN = "7492af8fcdc070c546769403091930f7b55add76"
+PREVIOUS_PIN = "da0463d673b32860c2b7020f343c6e26d4d250a7"
+
+
 class ProducerTests(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory(prefix="installed-native-c-host-")
@@ -17,14 +21,31 @@ class ProducerTests(unittest.TestCase):
         self.root = Path(scratch.name).resolve()
         self.env = native.build_environment()
 
+    def test_accepts_the_exact_current_release_gitlink(self):
+        producer = self.root / native.MUSL_PATH / "tools/dunit/build-libc.sh"
+        producer.parent.mkdir(parents=True)
+        producer.write_text("#!/bin/sh\nexit 99\n")
+        producer.chmod(0o755)
+        source = str(self.root / native.MUSL_PATH)
+        gitlink = f"160000 commit {RELEASE_PIN}\t{native.MUSL_PATH}"
+        with mock.patch.object(native, "git", side_effect=[gitlink, native.MUSL_URL, source, RELEASE_PIN, ""]):
+            self.assertEqual(native.verify_submodule(self.root, self.env), producer)
+
     def test_refuses_wrong_gitlink_before_considering_any_compiler(self):
-        with mock.patch.object(native, "git", return_value="160000 commit other\ttoolchains/dunit-musl"):
-            with self.assertRaisesRegex(RuntimeError, native.MUSL_COMMIT):
-                native.verify_submodule(self.root, self.env)
+        for revision in (PREVIOUS_PIN, "f" * 40):
+            with self.subTest(revision=revision), mock.patch.object(
+                native, "git", return_value=f"160000 commit {revision}\t{native.MUSL_PATH}"
+            ) as git:
+                with self.assertRaisesRegex(RuntimeError, RELEASE_PIN):
+                    native.verify_submodule(self.root, self.env)
+                git.assert_called_once_with(self.root, "ls-tree", "HEAD", "--", str(native.MUSL_PATH), env=self.env)
 
     def test_absent_and_modified_submodule_are_not_permitted(self):
         producer = self.root / native.MUSL_PATH / "tools/dunit/build-libc.sh"
-        gitlink = f"160000 commit {native.MUSL_COMMIT}\t{native.MUSL_PATH}"
+        gitlink = f"160000 commit {RELEASE_PIN}\t{native.MUSL_PATH}"
+        with mock.patch.object(native, "git", side_effect=[gitlink, "https://example.invalid/musl.git"]):
+            with self.assertRaisesRegex(RuntimeError, "unexpected Dunit musl fork URL"):
+                native.verify_submodule(self.root, self.env)
         with mock.patch.object(native, "git", side_effect=[gitlink, native.MUSL_URL]):
             with self.assertRaisesRegex(RuntimeError, "no fetch was attempted"):
                 native.verify_submodule(self.root, self.env)
@@ -32,8 +53,10 @@ class ProducerTests(unittest.TestCase):
         producer.write_text("#!/bin/sh\nexit 99\n")
         producer.chmod(0o755)
         source = str(self.root / native.MUSL_PATH)
-        for revision, status, message in [("other", "", "gitlink"), (native.MUSL_COMMIT, " M file", "clean")]:
-            with mock.patch.object(native, "git", side_effect=[gitlink, native.MUSL_URL, source, revision, status]):
+        for revision, status, message in [(PREVIOUS_PIN, "", "gitlink"), (RELEASE_PIN, " M file", "clean")]:
+            with self.subTest(revision=revision, status=status), mock.patch.object(
+                native, "git", side_effect=[gitlink, native.MUSL_URL, source, revision, status]
+            ):
                 with self.assertRaisesRegex(RuntimeError, message):
                     native.verify_submodule(self.root, self.env)
 

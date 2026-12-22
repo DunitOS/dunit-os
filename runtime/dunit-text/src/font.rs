@@ -155,6 +155,11 @@ impl Font {
         })
     }
 
+    /// The original face bytes, for consumers that need exact face identity.
+    pub fn source_bytes(&self) -> &[u8] {
+        self.data.as_slice()
+    }
+
     /// Font design units per em (the coordinate space of glyph outlines).
     pub fn units_per_em(&self) -> u16 {
         self.units_per_em

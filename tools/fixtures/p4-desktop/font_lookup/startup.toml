@@ -1,0 +1,41 @@
+[meta]
+schema_version = 2
+[application.p4_font_lookup_source]
+name = "P4 staged font directory source"
+exec = "/app/p4_font_lookup_source"
+[application.p4_font_lookup_probe]
+name = "P4 capability font lookup probe"
+exec = "/app/p4_font_lookup_probe"
+[startup]
+entries = ["p4_font_lookup_source", "p4_font_lookup_probe"]
+self_test = false
+[session]
+restore = false
+[widgets]
+enabled = false
+[notifications]
+enabled = false
+[effects]
+anim = false
+[panels.header]
+edge = "top"
+size = 28
+children = ["caption"]
+[components.caption]
+kind = "title"
+[rules.source]
+app = "p4_font_lookup_source"
+x = 100
+y = 100
+width = 430
+height = 175
+floating = true
+[rules.probe]
+app = "p4_font_lookup_probe"
+x = 550
+y = 100
+width = 430
+height = 175
+floating = true
+[transfers]
+trace = true

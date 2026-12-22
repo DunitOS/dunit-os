@@ -31,6 +31,7 @@ extern crate alloc;
 mod cache;
 pub use cache::{GlyphCache, DEFAULT_GLYPH_CACHE_BYTES, DEFAULT_GLYPH_CACHE_ENTRIES};
 pub mod font;
+pub mod lookup;
 pub mod outline;
 pub mod parse;
 pub mod raster;

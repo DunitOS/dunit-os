@@ -19,7 +19,8 @@ from ensure_musl_sysroot import install_headers, native_cc_environment
 ROOT = Path(__file__).resolve().parents[1]
 MUSL_PATH = Path("toolchains/dunit-musl")
 MUSL_URL = "https://github.com/DunitOS/dunit-musl.git"
-MUSL_COMMIT = "da0463d673b32860c2b7020f343c6e26d4d250a7"
+# Keep this release lock in sync with the reviewed toolchains/dunit-musl gitlink.
+MUSL_COMMIT = "7492af8fcdc070c546769403091930f7b55add76"
 INTERPRETER = "ld-musl-x86_64.so.1"
 SYSTEM_LIB = "/system/lib"
 DEP = "libdunit_test_dep.so"

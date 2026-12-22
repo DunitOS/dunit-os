@@ -6,6 +6,44 @@ use core::{cell::RefCell, ops::Deref};
 pub use dunit_component::Color;
 pub use dunit_render::{CatalogLine, CatalogLines, FontCatalog, Surface, MAX_FONT_CATALOG_FACES};
 use dunit_text::{GlyphBitmap, GlyphCache, GlyphId};
+pub use dunit_text::lookup::{FontLookup, LookupError, LookupFace};
+
+/// Discover fonts through one caller-held directory capability. No ambient
+/// lookup or subdirectory traversal; reads use anchored child capabilities.
+pub fn discover_fonts(root: &crate::transfer::File) -> Result<FontLookup> {
+    use crate::transfer::FileKind;
+    use dunit_text::lookup::{FontReadError, LookupEntry, MAX_LOOKUP_ENTRIES};
+
+    if root.kind != FileKind::Directory {
+        return Err(Error(libdunit::ENOTDIR));
+    }
+    let entries = root.entries().map_err(|e| Error(e.0))?;
+    if entries.len() > MAX_LOOKUP_ENTRIES {
+        return Err(Error(libdunit::E2BIG));
+    }
+    let mut portable = Vec::with_capacity(entries.len());
+    for entry in &entries {
+        let name = entry.name.get(..entry.name_len).ok_or(Error(libdunit::EINVAL))?;
+        let name = core::str::from_utf8(name).map_err(|_| Error(libdunit::EINVAL))?;
+        portable.push(LookupEntry { name, is_file: entry.file_type == libdunit::FILE_TYPE_FILE });
+    }
+    FontLookup::discover(&portable, |name, limit| {
+        let child = root.child(name).map_err(|_| FontReadError::Unavailable)?;
+        child.read_all(limit).map_err(|error| {
+            if error.0 == libdunit::EFBIG {
+                FontReadError::TooLarge
+            } else {
+                FontReadError::Unavailable
+            }
+        })
+    })
+    .map_err(|error| Error(match error {
+        LookupError::EntryLimit | LookupError::CandidateLimit | LookupError::QueryLimit => libdunit::E2BIG,
+        LookupError::ByteLimit => libdunit::EFBIG,
+        LookupError::NoFaces => libdunit::ENOENT,
+        LookupError::InvalidLeaf | LookupError::DuplicateLeaf | LookupError::InvalidQuery => libdunit::EINVAL,
+    }))
+}
 
 /// Load an ordered catalog from explicit, caller-configured native paths.
 /// Like [`Font::load`], each read is bounded and unreadable/malformed files are

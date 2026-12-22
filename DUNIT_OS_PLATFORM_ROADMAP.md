@@ -356,6 +356,10 @@ GPU qualification belongs to the [bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMA
   bidi row ordering, caret affinities, disjoint selection, whole ligature
   boundaries, whole-paragraph font fallback and bounded rejection.
   [Native verification](docs/verification/p4-wrapped-text-shaping.md)
+- [x] Qualify opt-in font lookup in one explicit read-only directory
+  capability in a QEMU TCG DWM scene: deterministic face/alias selection,
+  exact cmap coverage and a monochrome glyph, denial without READ authority,
+  and transfer cleanup. [Native verification](docs/verification/p4-font-lookup-capability.md)
 - [ ] **Text shaping and font discovery.** Define the SDK font catalog and a
   portable lookup adapter. Run fixed Arabic or Indic, bidirectional and emoji
   samples through shaping, font fallback, wrapping and selection. Verify
