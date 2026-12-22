@@ -8,8 +8,9 @@ import unittest
 from unittest.mock import patch
 
 from test_dwm_scanout_scene import (
-    FRAMES, HEIGHT, PATCH, PATCH_RGB, PROMOTED, SOURCE, WIDTH, expected, marker_contract,
-    mask_pointer, ppm, software_cursor_moved, verify_dual, verify_frames,
+    APP_EXIT, APP_PRESENT, FRAMES, HEIGHT, MARK, PATCH, PATCH_RGB, PROMOTED, SOURCE,
+    WIDTH, WITNESSES, expected, marker_contract, mask_pointer, ppm, software_cursor_moved,
+    verify_client_lifecycle, verify_dual, verify_frames, verify_run_receipt,
 )
 
 
@@ -23,6 +24,20 @@ def images():
         "overlay": bytes(overlay), "dismissed": baseline, "scrolled": expected(scrolled=True),
         "restored": windowed, "closed": bytes([0x42]) * len(baseline),
     }
+
+
+def lifecycle_serial():
+    witnesses = [f"[STDOUT] {MARK} {marker}" for marker in WITNESSES]
+    return "\n".join([
+        witnesses[0], f"[STDOUT] {APP_PRESENT}", *witnesses[1:],
+        "[PROCESS-RUN] exited pid=5 code=0", "[WAIT] pid=5 kind=0 code=0",
+        f"[STDOUT] {APP_EXIT}", "[STDOUT] gui_server: reaped client pid=5 clients=0 (spawn slot freed)",
+    ])
+
+
+def recorded_run(digest="a" * 64, size=1):
+    return {"image": {"sha256": digest, "profile": "dwm", "bytes": size},
+            "result": {"ok": True, "missing": [], "forbidden": []}}
 
 
 class SceneContract(unittest.TestCase):
@@ -39,6 +54,9 @@ class SceneContract(unittest.TestCase):
         events = [event for step in a[i + 1:j] for event in step.get("arguments", {}).get("events", [])]
         self.assertGreaterEqual(len(events), 24)
         self.assertEqual({event["type"] for event in events}, {"abs"})
+        exit_wait = a.index({"wait_marker": APP_EXIT, "timeout": 60})
+        closed_frame = next(i for i, step in enumerate(a) if "closed.ppm" in str(step))
+        self.assertLess(exit_wait, closed_frame)
 
     def test_private_scene_disables_animated_widgets_without_relaxing_pixels(self):
         document = tomllib.loads(SOURCE.with_suffix(".toml").read_text())
@@ -104,6 +122,61 @@ class SceneContract(unittest.TestCase):
         after[new:new + 3] = bytes.fromhex("ff0000")
         after[old:old + 3] = bytes.fromhex("ff0000")
         self.assertFalse(software_cursor_moved(initial, after))
+
+    def test_scene_lifecycle_binds_app_exit_wait_and_zero_client_reap(self):
+        serial = lifecycle_serial()
+        self.assertEqual(verify_client_lifecycle(serial), {
+            "status": "passed", "exit_code": 0, "clients_remaining": 0,
+        })
+        for before, after in (
+                (APP_PRESENT, APP_PRESENT + "_decoy"),
+                (APP_EXIT, APP_EXIT.replace("code=0", "code=4")),
+                (APP_EXIT, APP_EXIT + "\n[STDOUT] " + APP_EXIT),
+                ("[WAIT] pid=5", "[WAIT] pid=9"),
+                ("[WAIT] pid=5", "[STDOUT] [WAIT] pid=5"),
+                ("[PROCESS-RUN] exited pid=5", "[PROCESS-RUN] exited pid=9"),
+                ("reaped client pid=5", "reaped client pid=8"),
+                ("clients=0", "clients=1"),
+                (WITNESSES[-2], WITNESSES[-1]),
+                (WITNESSES[-1], WITNESSES[-2])):
+            with self.subTest(before=before, after=after), self.assertRaises(ValueError):
+                verify_client_lifecycle(serial.replace(before, after))
+
+    def test_diagnostic_replay_rejects_bad_receipts_even_in_characterization(self):
+        self.assertEqual(verify_run_receipt(recorded_run(size=1024)), 1024)
+        for result in (None, {}, {"ok": 1, "missing": [], "forbidden": []},
+                       {"ok": True, "missing": ["expected"], "forbidden": []},
+                       {"ok": True, "missing": [], "forbidden": ["fault"]}):
+            with self.subTest(result=result), self.assertRaisesRegex(ValueError, "marker verdict"):
+                verify_run_receipt({**recorded_run(), "result": result})
+
+        data = images()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for backend in ("bochs", "virtio"):
+                lane = root / backend
+                lane.mkdir()
+                contract = marker_contract(lane, backend, False)
+                boundaries = [line for line in contract["required"] if not line.startswith(MARK)
+                              and "reaped client" not in line]
+                (lane / "qemu-serial.full.log").write_text("\n".join(boundaries + [lifecycle_serial()]))
+                (lane / "qemu.json").write_text(json.dumps(recorded_run(size=1 if backend == "bochs" else 2)))
+            work = {"qualification": "passed", "open": [], "same_backing_partial": {"observed": False}}
+            with (patch("test_dwm_scanout_scene.ppm", side_effect=lambda path: data[path.stem]),
+                  patch("test_dwm_scanout_scene.work_platform", return_value=("tcg", "UEFI")),
+                  patch("test_dwm_scanout_scene.work_evidence", return_value=work),
+                  patch("test_dwm_scanout_scene.software_cursor_moved", return_value=True)):
+                with self.assertRaisesRegex(ValueError, "ISO sizes do not match"):
+                    verify_dual(root, characterize=True, scanout_diagnostics=True)
+                (root / "virtio/qemu.json").write_text(json.dumps(recorded_run()))
+                report = verify_dual(root, characterize=True, scanout_diagnostics=True)
+                self.assertEqual(report["backends"]["virtio"]["client_lifecycle"]["clients_remaining"], 0)
+                self.assertIn("not measured", report["last_dma_reader"]["status"])
+                self.assertFalse(report["scanout_work_qualified"])
+                malformed = root / "virtio/qemu-serial.full.log"
+                malformed.write_text(malformed.read_text().replace(APP_EXIT, APP_EXIT.replace("code=0", "code=1")))
+                with self.assertRaisesRegex(ValueError, "clean fixture exit"):
+                    verify_dual(root, characterize=True, scanout_diagnostics=True)
 
     def test_ppm_is_binary_and_cursor_mask_is_predeclared(self):
         with tempfile.TemporaryDirectory() as folder:

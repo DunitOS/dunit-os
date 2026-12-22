@@ -263,6 +263,9 @@ P2 closes when the installed-root matrix and disk-backed workload both pass.
   software path on Bochs. Verify zero compositor repaint on pure cursor motion
   while `cursorq` is active. Record guest copies, host transfers and completion
   times separately. Retain the low-level scanout and last-DMA-reader checks.
+  The [diagnostic replay](docs/performance/dwm-scanout-scene.md#optional-compositor-work-evidence)
+  checks ordered client exit and reap on the captured emulator scene. It does
+  not supply last-reader retirement or copy accounting.
 
 P3 2D acceptance closes with the compositor matrix. Physical framebuffer and
 GPU qualification belongs to the [bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMAP.md).

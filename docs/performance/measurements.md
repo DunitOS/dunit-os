@@ -290,8 +290,10 @@ Nearest rank over 600 samples per mode gives the pooled tails below.
 The median p95 difference within pairs was +0.37 ms, with differences from
 −4.22 to +3.32 ms. The spread leaves the overhead on p95 inconclusive.
 The exact maximum compositor work time was 14.956 ms with diagnostics on.
-Both profiles met the 33 ms p95 and 50 ms p99 gates. Diagnostics retained
-the work and publication-gap histograms and queue high-water and loss
+Both profiles fell below the 33 ms p95 and 50 ms p99 reference ceilings
+in this one-client characterization. It does not qualify the two-client
+numerical budget. Diagnostics retained the work and publication-gap
+histograms and queue high-water and loss
 counters over the reported windows. The work maximum includes the
 compositor's elapsed frame stages. Physical scanout timing remains open.
 [Paired samples and gate results](../../build/performance/finish/reference-desktop/reference.json)

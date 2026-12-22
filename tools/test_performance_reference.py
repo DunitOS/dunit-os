@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import performance_reference as reference
+from scheduler_gui_profile import PEER_DONE, PEER_FRAMES, PEER_READY
 
 
 class PerformanceReference(unittest.TestCase):
@@ -125,8 +126,38 @@ class PerformanceReference(unittest.TestCase):
         topology[3] = topology[0]
         self.assertEqual(reference.gates(scene, self.args, topology, None)["status"], "unavailable")
 
+    @staticmethod
+    def loaded_serial(with_peer):
+        lines = [PEER_READY, "[OP5-GUI-PEER] published=001"] if with_peer else []
+        peer_points = {6 + 4 * index: frames
+                       for index, frames in enumerate(range(8, PEER_FRAMES + 1, 8))}
+        for key in range(1, reference.EVENTS + 1):
+            lines.append(f"[OP5-GUI] published={key:03}")
+            if with_peer and key in peer_points:
+                lines.append(f"[OP5-GUI-PEER] published={peer_points[key]:03}")
+        if with_peer:
+            lines.append(PEER_DONE)
+        return "\n".join(lines) + "\n"
+
+    def record_loaded(self, scene, name, profile, samples, *, peer=True, work_ns=8_000_000):
+        scene.boot(name, 4, group=profile)
+        folder = scene.folder / name
+        folder.mkdir(parents=True)
+        serial = self.loaded_serial(peer)
+        row = {
+            "profiled": profile == "on", "samples": len(samples), "samples_ns": samples,
+            "p95_ms": -1,  # Deliberately stale; the reference must use raw samples.
+            "compositor_max_work_ns": work_ns if profile == "on" else None,
+        }
+        if peer:
+            row["peer"] = reference.peer_publications(serial, reference.primary_publications(serial))
+        (folder / "qemu-serial.full.log").write_text(serial)
+        (folder / "latency.json").write_text(json.dumps(row))
+        return folder
+
     def test_loaded_latency_uses_pooled_events_and_preserves_paired_deltas(self):
         scene = self.scene("desktop-loaded")
+        self.args.desktop_clients = 2
         n = reference.EVENTS - reference.WARMUP
         for name, profile, samples in (
             ("boot-01-off", "off", [1_000_000] * n),
@@ -134,21 +165,87 @@ class PerformanceReference(unittest.TestCase):
             ("boot-02-on", "on", [2_000_000] * (n - 3) + [51_000_000] * 3),
             ("boot-02-off", "off", [3_000_000] * n),
         ):
-            scene.boot(name, 4, group=profile)
-            folder = scene.folder / name
-            folder.mkdir(parents=True)
-            (folder / "latency.json").write_text(json.dumps({
-                "profiled": profile == "on", "samples": n, "samples_ns": samples,
-                "p95_ms": samples[0] / 1e6, "compositor_max_work_ns": 16_900_000 if profile == "on" else None,
-            }))
-        metrics = reference.scene_metrics(scene)
+            self.record_loaded(scene, name, profile, samples, work_ns=16_900_000)
+        metrics = reference.scene_metrics(scene, desktop_clients=2)
         self.assertEqual(metrics["profiles"]["on"]["samples"], n * 2)
         self.assertEqual(metrics["profiles"]["on"]["p99_ms"], 51)
         self.assertEqual(metrics["profile_on_minus_off_p95_ms"]["per_pair"], [1, -1])
+        self.assertEqual(metrics["verified_peer_boots"], 4)
         gates = reference.gates(scene, self.args, {}, metrics)
         self.assertEqual(gates["status"], "fail")
         self.assertEqual([check["metric"] for check in gates["checks"] if not check["ok"]],
                          ["p99_ms", "compositor_max_work_ms"])
+
+    def test_fast_single_client_cannot_pass_two_client_budget(self):
+        scene = self.scene("desktop-loaded")
+        n = reference.EVENTS - reference.WARMUP
+        for mode in ("off", "on"):
+            self.record_loaded(scene, f"boot-{mode}", mode, [1_000_000] * n, peer=False)
+        metrics = reference.scene_metrics(scene, desktop_clients=1)
+        self.assertEqual(metrics["profiles"]["on"]["p95_ms"], 1)
+        self.assertEqual(metrics["verified_peer_boots"], 0)
+        self.assertEqual(reference.gates(scene, self.args, {}, metrics)["status"], "unavailable")
+        self.args.desktop_clients = 2
+        self.assertEqual(reference.gates(scene, self.args, {}, metrics)["status"], "unavailable")
+        with self.assertRaisesRegex(ValueError, "peer frame progress"):
+            reference.scene_metrics(scene, desktop_clients=2)
+
+    def test_two_witnessed_clients_can_pass_the_existing_limits(self):
+        scene = self.scene("desktop-loaded")
+        self.args.desktop_clients = 2
+        n = reference.EVENTS - reference.WARMUP
+        for mode in ("off", "on"):
+            self.record_loaded(scene, f"boot-{mode}", mode, [25_000_000] * n)
+        metrics = reference.scene_metrics(scene, desktop_clients=2)
+        gate = reference.gates(scene, self.args, {}, metrics)
+        self.assertEqual(gate["status"], "pass")
+        self.assertEqual({check["metric"]: check["maximum"] for check in gate["checks"]},
+                         reference.LATENCY_TARGETS)
+
+    def test_saved_peer_evidence_must_match_raw_concurrent_progress(self):
+        scene = self.scene("desktop-loaded")
+        n = reference.EVENTS - reference.WARMUP
+        self.record_loaded(scene, "boot-off", "off", [1_000_000] * n)
+        folder = self.record_loaded(scene, "boot-on", "on", [1_000_000] * n)
+        row_path = folder / "latency.json"
+        row = json.loads(row_path.read_text())
+        row["peer"]["checkpoints"].pop()
+        row_path.write_text(json.dumps(row))
+        with self.assertRaisesRegex(ValueError, "stored peer progress"):
+            reference.scene_metrics(scene, desktop_clients=2)
+        (folder / "qemu-serial.full.log").write_text(self.loaded_serial(False))
+        with self.assertRaisesRegex(ValueError, "peer frame progress"):
+            reference.scene_metrics(scene, desktop_clients=2)
+
+    def test_all_peer_frames_before_measured_inputs_do_not_prove_concurrency(self):
+        scene = self.scene("desktop-loaded")
+        n = reference.EVENTS - reference.WARMUP
+        self.record_loaded(scene, "boot-off", "off", [1_000_000] * n)
+        folder = self.record_loaded(scene, "boot-on", "on", [1_000_000] * n)
+        serial = [
+            PEER_READY,
+            "[OP5-GUI-PEER] published=001",
+            *(f"[OP5-GUI-PEER] published={k:03}" for k in range(8, PEER_FRAMES + 1, 8)),
+            self.loaded_serial(False),
+            PEER_DONE,
+        ]
+        (folder / "qemu-serial.full.log").write_text("\n".join(serial) + "\n")
+        with self.assertRaisesRegex(ValueError, "throughout the measured inputs"):
+            reference.scene_metrics(scene, desktop_clients=2)
+
+    def test_profiled_compositor_work_cannot_be_zero_or_absent(self):
+        scene = self.scene("desktop-loaded")
+        n = reference.EVENTS - reference.WARMUP
+        self.record_loaded(scene, "boot-off", "off", [1_000_000] * n)
+        folder = self.record_loaded(scene, "boot-on", "on", [1_000_000] * n, work_ns=0)
+        row_path = folder / "latency.json"
+        with self.assertRaisesRegex(ValueError, "profiled compositor work"):
+            reference.scene_metrics(scene, desktop_clients=2)
+        row = json.loads(row_path.read_text())
+        row["compositor_max_work_ns"] = None
+        row_path.write_text(json.dumps(row))
+        with self.assertRaisesRegex(ValueError, "profiled compositor work"):
+            reference.scene_metrics(scene, desktop_clients=2)
 
     def test_dwm_p95_gate_checks_each_boot_and_bounds_overflow_bucket(self):
         scene = self.scene("dwm-1440")

@@ -16,6 +16,7 @@ from deadline_bench import APIC_MODES
 from test_dwm_window_actions import ROOT, actions
 
 BINS = 65
+NS_PER_MS = 1_000_000
 WINDOW_FRAMES = 128
 RESOLUTIONS = {"1920x1080": (1920, 1080), "2560x1440": (2560, 1440)}
 PIXEL_REGION = (90, 180, 750, 500)
@@ -98,11 +99,28 @@ def summarize_windows(windows):
     return result
 
 
+def histogram_matches_max(bins, maximum):
+    """Match the guest's ceil-millisecond buckets with saturating overflow."""
+    if (len(bins) != BINS or type(maximum) is not int or not 0 <= maximum < 1 << 64
+            or any(type(count) is not int or count < 0 for count in bins)):
+        return False
+    last = max((index for index, count in enumerate(bins) if count), default=None)
+    if last is None:
+        return maximum == 0
+    expected = min((maximum + NS_PER_MS - 1) // NS_PER_MS, BINS - 1)
+    return last == expected
+
+
 def read_windows(serial):
     def fields(marker):
         records = {}
         for line in re.findall(rf"\[{marker}\] ([^\r\n]+)\r?\n", serial):
-            row = dict(item.split("=", 1) for item in line.split())
+            row = {}
+            for item in line.split():
+                name, separator, value = item.partition("=")
+                if not separator or not name or not value or name in row:
+                    raise ValueError(f"{marker}: invalid or duplicate field {name!r}")
+                row[name] = value
             sequence = int(row.pop("seq"))
             if sequence != len(records):
                 raise ValueError(f"{marker}: invalid report sequence {sequence}")
@@ -122,8 +140,10 @@ def read_windows(serial):
         work = [int(item) for item in row.pop("work_bins").split(",")]
         gaps = [int(item) for item in row.pop("gap_bins").split(",")]
         w = {name: int(value) for name, value in row.items()}
-        if (len(work) != BINS or len(gaps) != BINS or min(work + gaps) < 0
-                or w["frames"] != s["frames"] or w["frames"] not in range(1, WINDOW_FRAMES + 1)
+        if not (histogram_matches_max(work, w["work_max_ns"])
+                and histogram_matches_max(gaps, w["gap_max_ns"])):
+            raise ValueError(f"cadence window {seq}: histogram does not match its exact maximum")
+        if (w["frames"] != s["frames"] or w["frames"] not in range(1, WINDOW_FRAMES + 1)
                 or sum(work) != w["frames"] or not 0 <= w["presented"] <= w["frames"]
                 or sum(gaps) > max(0, w["presented"] - 1)
                 or not 0 <= w["work_late"] <= sum(work)

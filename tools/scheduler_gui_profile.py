@@ -106,6 +106,13 @@ def contract(cpus, profiled=True, clients=1):
     return suite
 
 
+def primary_publications(serial):
+    publications = list(re.finditer(r"\[OP5-GUI\] published=(\d+)\b", serial))
+    if [int(publication[1]) for publication in publications] != list(range(1, EVENTS + 1)):
+        raise ValueError("missing, extra or out-of-order publications")
+    return publications
+
+
 def peer_publications(serial, publications):
     acks = list(re.finditer(r"\[OP5-GUI-PEER\] published=(\d+)\b", serial))
     expected = [1, *range(8, PEER_FRAMES + 1, 8)]
@@ -113,8 +120,9 @@ def peer_publications(serial, publications):
         raise ValueError("missing, extra or out-of-order peer frame progress")
     start, end = publications[WARMUP - 1].start(), publications[-1].start()
     done = [match.start() for match in re.finditer(re.escape(PEER_DONE) + r"\b", serial)]
-    if (acks[0].start() >= start or len(done) != 1
-            or done[0] <= max(end, acks[-1].start())):
+    ready = [match.start() for match in re.finditer(re.escape(PEER_READY) + r"\b", serial)]
+    if (len(ready) != 1 or ready[0] >= acks[0].start() or acks[0].start() >= start
+            or len(done) != 1 or done[0] <= max(end, acks[-1].start())):
         raise ValueError("peer frame acknowledgements did not span the measured inputs")
     primary_offsets = [publication.start() for publication in publications]
     checkpoints = [
@@ -135,9 +143,7 @@ def summarize(folder, profiled=True, clients=1):
     events = [json.loads(line) for line in re.findall(r"^\[INPUT-TIMING\] (.+)", timing, re.M)]
     if [event["phase"] for event in events] != [f"key-{i:03}" for i in range(1, EVENTS + 1)]:
         raise ValueError("missing, extra or out-of-order timing markers")
-    publications = list(re.finditer(r"\[OP5-GUI\] published=(\d+)", serial))
-    if [int(publication[1]) for publication in publications] != list(range(1, EVENTS + 1)):
-        raise ValueError("missing, extra or out-of-order publications")
+    publications = primary_publications(serial)
     windows = read_windows(serial)
     compositor = [window["server"] for window in windows]
     if profiled and not compositor:

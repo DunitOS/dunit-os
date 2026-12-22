@@ -19,7 +19,7 @@ from dunit_cli import ROOT
 from ipc_contention_bench import CASES
 from performance_baseline import boot_spread
 from performance_metadata import digest, read
-from scheduler_gui_profile import EVENTS, WARMUP
+from scheduler_gui_profile import EVENTS, PEER_READY, WARMUP, peer_publications, primary_publications
 from smp_scaling_bench import TOPOLOGIES
 
 
@@ -300,7 +300,7 @@ def raster_metrics(scene):
     return {"checksum": checksums.pop(), "frames_per_trial": 16, "warmup_trials": 1, "timings": results}
 
 
-def scene_metrics(scene):
+def scene_metrics(scene, *, desktop_clients=1):
     if scene.name.startswith("dwm-"):
         drag = [load_json(boot.path / "result.json")["drag"] for boot in scene.boots]
         stats = {metric: boot_spread([row[metric] for row in drag])
@@ -318,14 +318,33 @@ def scene_metrics(scene):
         return raster_metrics(scene)
     if scene.name != "desktop-loaded":
         return None
+    if desktop_clients not in (1, 2):
+        raise ValueError("loaded desktop requires one or two planned publishing clients")
     profiles = {"off": [], "on": []}
+    verified_peer_boots = 0
     for boot in scene.boots:
         row = load_json(boot.path / "latency.json")
         samples = row["samples_ns"]
-        if (row["profiled"] != (boot.group == "on") or len(samples) != EVENTS - WARMUP
+        profiled = boot.group == "on"
+        if (row["profiled"] is not profiled or len(samples) != EVENTS - WARMUP
                 or row["samples"] != len(samples) or any(type(ns) is not int or ns <= 0 for ns in samples)):
             raise ValueError(f"{boot.path}: missing or invalid scheduler latency samples")
+        work = row["compositor_max_work_ns"]
+        if (profiled and (type(work) is not int or work <= 0)) or (not profiled and work is not None):
+            raise ValueError(f"{boot.path}: missing or unexpected profiled compositor work")
+        serial = (boot.path / "qemu-serial.full.log").read_text()
+        publications = primary_publications(serial)
+        if desktop_clients == 2:
+            expected_peer = peer_publications(serial, publications)
+            if row.get("peer") != expected_peer:
+                raise ValueError(f"{boot.path}: stored peer progress does not match guest acknowledgements")
+            verified_peer_boots += 1
+        elif row.get("peer") is not None or PEER_READY in serial:
+            raise ValueError(f"{boot.path}: unexpected second publishing client")
+        row["p95_ms"] = sorted(samples)[(95 * len(samples) + 99) // 100 - 1] / 1e6
         profiles[boot.group].append(row)
+    if not profiles["off"] or len(profiles["off"]) != len(profiles["on"]):
+        raise ValueError("missing or unpaired loaded desktop boots")
     summaries = {}
     for profile, rows in profiles.items():
         samples = sorted(ns for row in rows for ns in row["samples_ns"])
@@ -342,6 +361,7 @@ def scene_metrics(scene):
     summaries["on"]["compositor_max_work_ms"] = work["max"]
     deltas = [on["p95_ms"] - off["p95_ms"] for off, on in zip(profiles["off"], profiles["on"], strict=True)]
     return {"profiles": summaries, "tail_percentile_method": "nearest rank over events from fresh boots",
+            "publishing_clients": desktop_clients, "verified_peer_boots": verified_peer_boots,
             "work_ms_between_profiled_boots": work,
             "profile_on_minus_off_p95_ms": {"per_pair": deltas, "median": median(deltas)}}
 
@@ -360,13 +380,21 @@ def gates(scene, args, topology, metrics):
                 raise ValueError(f"invalid fixed-work speedup at {n} vCPUs")
             checks.append({"vcpus": n, "minimum_speedup": target, "speedup": speedup,
                            "ok": speedup >= target})
-    elif scene.name == "desktop-loaded" and args.vcpus == 4:
-        for profile, summary in metrics["profiles"].items():
+    elif scene.name == "desktop-loaded":
+        if args.accel != "kvm" or args.vcpus != 4:
+            return {"status": "unavailable", "reason": "requires the four-vCPU KVM reference"}
+        if (args.desktop_clients != 2 or metrics["publishing_clients"] != 2
+                or not scene.boots or metrics["verified_peer_boots"] != len(scene.boots)):
+            return {"status": "unavailable", "reason": "requires two verified publishing clients in every boot"}
+        for profile in ("off", "on"):
             for metric, target in LATENCY_TARGETS.items():
-                if metric in summary:
-                    value = summary[metric]
-                    checks.append({"profile": profile, "metric": metric, "maximum": target,
-                                   "value": value, "ok": value <= target})
+                if profile == "off" and metric == "compositor_max_work_ms":
+                    continue
+                value = metrics["profiles"][profile][metric]
+                if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                    raise ValueError(f"invalid loaded desktop {profile} {metric}")
+                checks.append({"profile": profile, "metric": metric, "maximum": target,
+                               "value": value, "ok": value <= target})
     elif scene.name.startswith("dwm-"):
         limits = {"late_work_percent": args.max_late_work_percent,
                   "long_gap_percent": args.max_long_gap_percent,
@@ -421,7 +449,7 @@ def verify_scene(scene, args, topology, identity, pinned):
     groups = {}
     for boot in boots:
         groups.setdefault(boot["group"], []).append(boot["launch_to_ready_wall_ms"])
-    metrics = scene_metrics(scene)
+    metrics = scene_metrics(scene, desktop_clients=args.desktop_clients)
     return {
         "image": {"source_path": str(image), "path": str(retained.relative_to(args.output)),
                   **observed},
@@ -542,7 +570,7 @@ def main(argv=None):
     parser.add_argument("--pin-vcpus", type=parse_cpus, help="ordered desktop vCPU pins; defaults to the first --vcpus host IDs")
     parser.add_argument("--vcpus", type=int, choices=(2, 4, 8), default=4)
     parser.add_argument("--desktop-clients", type=int, choices=(1, 2), default=1,
-                        help="number of publishing clients in the loaded desktop scene")
+                        help="number of publishing clients; the loaded desktop budget requires two")
     parser.add_argument("--topologies", type=int, nargs="+", choices=TOPOLOGIES, default=TOPOLOGIES)
     parser.add_argument("--boots", type=int, choices=range(1, 21), default=5, metavar="1-20")
     parser.add_argument("--scene", action="append", help="select a scene by name; repeat to select several")

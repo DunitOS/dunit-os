@@ -33,6 +33,9 @@ WITNESSES = (
     "scroll patch presented", "restored 800x600", "close OK",
 )
 CURSOR_ANCHORS = ((300, 260), (430, 300))
+APP_PRESENT = f"[GUI-PRESENT] app={APP}"
+APP_EXIT = f"[GUI-EXIT] app={APP} kind=0 code=0"
+REAP = re.compile(r"gui_server: reaped client pid=([1-9][0-9]{0,9}) clients=([0-9]+) \(spawn slot freed\)")
 
 
 def need(condition, message):
@@ -80,7 +83,8 @@ def actions(folder, require_promotion):
               {"type": "btn", "data": {"button": "wheel-up", "down": False}},
           ]), wait(f"{MARK} scroll patch presented"), *capture("scrolled"),
           key("f5"), wait(f"{MARK} restored 800x600"), *capture("restored"),
-          key("f7"), wait(f"{MARK} close OK"), wait("gui_server: reaped client pid="), *capture("closed")]
+          key("f7"), wait(f"{MARK} close OK"), wait(APP_EXIT),
+          wait("gui_server: reaped client pid="), *capture("closed")]
     return a
 
 
@@ -147,10 +151,55 @@ def verify_frames(frames):
          "client remained visible after close")
 
 
+def verify_client_lifecycle(serial):
+    """Check this scene's one client, not the low-level GPU backing lease."""
+    lines = serial.splitlines()
+    stdout = [line.removeprefix("[STDOUT] ") for line in lines]
+    witnessed = [i for i, line in enumerate(stdout) if line.startswith(MARK + " ")]
+    need([stdout[i] for i in witnessed] == [f"{MARK} {marker}" for marker in WITNESSES],
+         "missing, duplicated or out-of-order scene client witnesses")
+    close = witnessed[-1]
+    presented = [i for i, line in enumerate(stdout) if line == APP_PRESENT]
+    need(len(presented) == 1 and presented[0] < witnessed[1],
+         "missing unique initial fixture publication before fullscreen")
+    exits = [i for i, line in enumerate(stdout) if line.startswith(f"[GUI-EXIT] app={APP} ")]
+    need(len(exits) == 1 and close < exits[0] and stdout[exits[0]] == APP_EXIT,
+         "missing unique clean fixture exit after close")
+
+    reaps = [(i, REAP.fullmatch(line)) for i, line in enumerate(stdout)
+             if line.startswith("gui_server: reaped client pid=")]
+    need(len(reaps) == 1 and reaps[0][1] and exits[0] < reaps[0][0],
+         "missing unique client reap after fixture exit")
+    _, record = reaps[0]
+    pid, clients = record.groups()
+    need(int(pid) < 1 << 32, "invalid reaped scene client PID")
+    need(clients == "0", "fixture reap left live clients in the scene")
+    # Kernel exit/wait messages are not allowed to be substituted by stdout.
+    died = [i for i, line in enumerate(lines) if line == f"[PROCESS-RUN] exited pid={pid} code=0"]
+    waited = [i for i, line in enumerate(lines) if line == f"[WAIT] pid={pid} kind=0 code=0"]
+    need(len(died) == len(waited) == 1 and close < died[0] < waited[0] < exits[0],
+         "fixture wait and reap did not match one clean process exit")
+    return {"status": "passed", "exit_code": 0, "clients_remaining": 0}
+
+
+def verify_run_receipt(metadata):
+    result = metadata.get("result")
+    need(isinstance(result, dict) and result.get("ok") is True
+         and result.get("missing") == [] and result.get("forbidden") == [],
+         "missing successful QEMU marker verdict")
+    image = metadata.get("image")
+    need(isinstance(image, dict), "missing recorded DWM scene image")
+    size = image.get("bytes")
+    need(image.get("profile") == "dwm" and type(size) is int and size > 0,
+         "unexpected DWM scene image profile or size")
+    return size
+
+
 def verify_dual(logs, characterize=False, scanout_diagnostics=False):
     captures = {}
     backends = {}
     image_hashes = set()
+    image_sizes = set()
     platforms = set()
     for lane in VIDEO:
         folder = logs / lane
@@ -172,6 +221,8 @@ def verify_dual(logs, characterize=False, scanout_diagnostics=False):
             need(promoted, "direct promotion not witnessed; keep P3 G2 open")
         backends[lane] = {"promoted": promoted}
         if scanout_diagnostics:
+            image_sizes.add(verify_run_receipt(metadata))
+            backends[lane]["client_lifecycle"] = verify_client_lifecycle(serial)
             platforms.add(work_platform(metadata, serial, lane))
             backends[lane]["scanout_work"] = work_evidence(
                 serial, lane, PATCH, (WIDTH, HEIGHT), characterize,
@@ -187,6 +238,7 @@ def verify_dual(logs, characterize=False, scanout_diagnostics=False):
                     work["qualification"] = "open"
                     work["open"].append("Bochs software cursor relocation not visible")
     need(len(image_hashes) == 1, "the two backends did not boot the same fixture ISO")
+    need(not scanout_diagnostics or len(image_sizes) == 1, "scanout fixture ISO sizes do not match")
     need(not scanout_diagnostics or len(platforms) == 1,
          "scanout work backends did not use the same firmware, accelerator and QEMU version")
     for name in FRAMES:
@@ -205,6 +257,10 @@ def verify_dual(logs, characterize=False, scanout_diagnostics=False):
     if scanout_diagnostics:
         virtio_work = backends["virtio"]["scanout_work"]
         result["same_backing_partial"] = virtio_work["same_backing_partial"]
+        result["last_dma_reader"] = {
+            "status": "not measured by this scene",
+            "verification_suite": "tools/gpu_scanout_markers.json",
+        }
         cursor = virtio_work.get("cursor_only")
         if cursor is not None:
             result["compositor_pointer_only_repaints"] = cursor["paints"]

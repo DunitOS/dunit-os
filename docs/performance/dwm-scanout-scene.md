@@ -79,6 +79,14 @@ paint/publication evidence, impossible scanout transitions, or hardware/direct
 activity in Bochs still fails in either mode. `--verify-only --scanout-diagnostics` checks saved logs
 without invoking a guest. Normal unswitched mode still verifies older receipts.
 
+The diagnostic replay also requires the stored marker budgets to have passed
+and the two recorded DWM image sizes to agree. Each lane needs ordered fixture
+witnesses, the named app's clean exit, one matching kernel exit/wait and
+compositor reap, and zero remaining clients. The closed-state screenshot
+still has to pass the pixel oracle. This verifies the scene client's cleanup,
+not retirement of the last DMA reader. That remains a separate low-level
+check in [the GPU scanout suite](../../tools/gpu_scanout_markers.json).
+
 Earlier diagnostic receipts do not record backing relations. They remain
 usable with the original pixel oracle but cannot be used to infer which
 transfer branch ran. This fixture does not write an in-flight/direct front
