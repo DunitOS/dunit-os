@@ -31,9 +31,9 @@ class SharedObjectsTests(unittest.TestCase):
             f"-fPIC -nostdinc -march=x86-64 -isystem {self.sysroot}/include -o {output} -c {source}"
         )}
 
-    def audit(self, records):
+    def audit(self, records, *, filesystem=False):
         self.manifest.write_text(json.dumps(records))
-        return module.shared_objects(self.manifest, self.build, self.sysroot)
+        return module.shared_objects(self.manifest, self.build, self.sysroot, filesystem=filesystem)
 
 
     def test_shared_library_needed_entry_does_not_replace_actual_imports(self):
@@ -65,6 +65,33 @@ class SharedObjectsTests(unittest.TestCase):
         for records in (self.records[:-1], [*self.records, self.records[0]]):
             with self.assertRaisesRegex(ValueError, "inventory is incomplete or ambiguous"):
                 self.audit(records)
+
+
+    def test_only_opt_in_mode_accepts_the_exact_filesystem_pic_sources(self):
+        records = [self.record(f"filesystem/{Path(source).stem}")
+                   for source in sorted(module.OPTIONAL_FILESYSTEM_SOURCES)]
+        self.assertEqual(len(self.audit(self.records + records, filesystem=True)),
+                         len(self.records) + len(records))
+        with self.assertRaisesRegex(ValueError, "filesystem object inventory"):
+            self.audit(self.records + records)
+        with self.assertRaisesRegex(ValueError, "filesystem object inventory"):
+            self.audit(self.records + records[:-1], filesystem=True)
+        wrong = self.record(Path(records[0]["file"]).stem)
+        with self.assertRaisesRegex(ValueError, "upstream PIC object"):
+            self.audit(self.records + [wrong, *records[1:]], filesystem=True)
+
+    def test_filesystem_symbols_must_be_real_exports_and_strong_cpp_imports(self):
+        def listing(prefix):
+            return "".join(prefix + module.FILESYSTEM_NAMESPACE + name + "path const&)\n"
+                           for name in module.FILESYSTEM_FUNCTIONS)
+        module.require_filesystem_symbols(listing("0000000a T "), defined=True)
+        module.require_filesystem_symbols(listing("         U "), defined=False)
+        for malformed in (listing(" w "), listing(" T "), " U rename\n",
+                          listing(" U ").replace(module.FILESYSTEM_FUNCTIONS[0], "other(")):
+            with self.subTest(malformed=malformed), self.assertRaisesRegex(ValueError, "strong native"):
+                module.require_filesystem_symbols(malformed, defined=False)
+        with self.assertRaisesRegex(ValueError, "strong native"):
+            module.require_filesystem_symbols(listing("0000000a W "), defined=True)
 
 
 if __name__ == "__main__":

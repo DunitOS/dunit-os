@@ -1,0 +1,37 @@
+cmake_minimum_required(VERSION 3.19)
+project(dunit_cpp20_runtime_workload LANGUAGES C CXX)
+
+option(DUNIT_WORKLOAD_FILESYSTEM "Require an explicit filesystem-enabled libc++ profile" OFF)
+option(DUNIT_WORKLOAD_HOST_CONTROL "Use the host C++ library only for test contract checks" OFF)
+if(DUNIT_WORKLOAD_HOST_CONTROL AND CMAKE_CROSSCOMPILING)
+  message(FATAL_ERROR "host control is not a native Dunit profile")
+endif()
+
+if(DUNIT_RUNTIME_MODE STREQUAL "static")
+  add_library(dunit_runtime_workload_bridge STATIC bridge.cpp native_clock.c)
+elseif(DUNIT_RUNTIME_MODE STREQUAL "dynamic")
+  add_library(dunit_runtime_workload_bridge SHARED bridge.cpp native_clock.c)
+  set_target_properties(dunit_runtime_workload_bridge PROPERTIES SOVERSION 1)
+else()
+  message(FATAL_ERROR "use a generated Dunit C++20 runtime cross file or an explicit host control")
+endif()
+
+set(mode "${DUNIT_RUNTIME_MODE}")
+if(DUNIT_WORKLOAD_FILESYSTEM)
+  string(APPEND mode "-filesystem")
+endif()
+add_executable(cpp20_runtime_workload main.cpp)
+target_link_libraries(cpp20_runtime_workload PRIVATE dunit_runtime_workload_bridge)
+foreach(t IN ITEMS dunit_runtime_workload_bridge cpp20_runtime_workload)
+  set_target_properties(${t} PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF
+    CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+  target_compile_definitions(${t} PRIVATE _POSIX_C_SOURCE=200809L DUNIT_WORKLOAD_MODE="${mode}"
+    DUNIT_WORKLOAD_FILESYSTEM=$<BOOL:${DUNIT_WORKLOAD_FILESYSTEM}>
+    DUNIT_WORKLOAD_HOST_CONTROL=$<BOOL:${DUNIT_WORKLOAD_HOST_CONTROL}>)
+  target_compile_options(${t} PRIVATE -Wall -Wextra -Werror)
+endforeach()
+if(DUNIT_WORKLOAD_HOST_CONTROL)
+  find_package(Threads REQUIRED)
+  target_link_libraries(dunit_runtime_workload_bridge PRIVATE Threads::Threads)
+  target_link_libraries(cpp20_runtime_workload PRIVATE Threads::Threads)
+endif()

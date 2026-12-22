@@ -21,6 +21,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             gcc \
+            g++ \
+            cmake \
+            ninja-build \
             nasm \
             lld \
             xorriso \
@@ -156,6 +159,8 @@ jobs:
           python3 tools/test_cpp20_sdk_profile_host.py
           python3 tools/test_cpp20_runtime_static_host.py
           python3 tools/test_cpp20_runtime_project_host.py
+          python3 tools/test_cpp20_cxx_runtime_workload_host.py
+          python3 tools/test_cpp20_workload_stdout_host.py
           python3 tools/test_runtime_posix_host.py
           python3 tools/test_cpp20_compiler_rt_host.py
           python3 tools/test_libunwind_bootstrap_host.py

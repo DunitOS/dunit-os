@@ -1,0 +1,39 @@
+{
+  "description": "Separate pending native PIE/DSO workload on the opt-in shared filesystem libc++ package, with actual records, cleanup and native clock witnesses.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": [
+      "exec /app/cpp20_runtime_workload_dynamic_filesystem"
+    ],
+    "command_actions": {
+      "exec /app/cpp20_runtime_workload_dynamic_filesystem": [
+        {
+          "wait_marker": "[CPP20-RUNTIME-WORKLOAD] dynamic-filesystem threads CV atomic and chrono passed"
+        },
+        {
+          "wait_marker": "[CPP20-RUNTIME-WORKLOAD] dynamic-filesystem filesystem records and cleanup passed"
+        },
+        {
+          "wait_marker": "[EXEC] /app/cpp20_runtime_workload_dynamic_filesystem returned code=0"
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean"
+        }
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[CPP20-RUNTIME-WORKLOAD] dynamic-filesystem threads CV atomic and chrono passed",
+    "[CPP20-RUNTIME-WORKLOAD] dynamic-filesystem filesystem records and cleanup passed",
+    "[EXEC] /app/cpp20_runtime_workload_dynamic_filesystem returned code=0"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[CPP20-RUNTIME-WORKLOAD] FAIL",
+    {
+      "marker": "[USER-FAULT]",
+      "after": "[TERM-007] Starting main loop"
+    }
+  ]
+}

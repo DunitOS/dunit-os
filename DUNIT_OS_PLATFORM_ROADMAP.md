@@ -143,6 +143,14 @@ and [contributor boundaries](.github/contributors/CLAUDE.md).
   PIE/DSO boundary.
   [Core staging](docs/sdk/cxx-runtime-project.md) ·
   [Cross-DSO unwind](docs/sdk/libunwind-shared-bootstrap.md)
+- [x] Run a mixed C/C++20 installed-SDK CMake workload on the current musl
+  family: static `std::filesystem` with workers, condition variables, atomic
+  wait/notify and `std::chrono`; native PIE and a versioned DSO exercise the
+  same synchronization and clocks with shared filesystem disabled. Run the
+  unchanged stock C loader regression in its own boot on the same Full SDK
+  Terminal image. Both QEMU TCG boots passed with exact linked dependencies,
+  attributed exit codes and clean VFS handles.
+  [Current-pin mixed workload](docs/verification/cxx-runtime-workload.md)
 - [ ] Port `compiler-rt` builtins, `libunwind`, `libc++abi` and `libc++` over
   Dunit musl. Verify DWARF unwinding across executable/DSO boundaries and stage
   the required static and shared libraries with declared loader paths.
@@ -151,8 +159,9 @@ and [contributor boundaries](.github/contributors/CLAUDE.md).
   and destructors, `std::thread`, TLS, mutex/condition variable, atomic wait,
   `std::filesystem`, `std::chrono` and `dlopen`. Verify output and exit status,
   W^X/RELRO and resource reclamation. Run the static variant and existing C
-  loader regression alongside it. The isolated TLS qualification does not
-  close this combined SDK workload and C loader regression. Add individual
+  loader regression alongside it. The isolated TLS qualification and the
+  current-pin worker/clock and loader slice above do not close this broader
+  combined SDK workload. Add individual
   C++23 features as workloads require them.
 
 ### P0.3 Missing POSIX Runtime Foundations

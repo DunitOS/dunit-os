@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import re
 from pathlib import Path
 import shlex
 import shutil
@@ -22,15 +23,22 @@ FIXTURE = ROOT / "tests/fixtures/cpp20-libcxx-shared"
 LIBCXX_SONAME = "libc++.so.1"
 BRIDGE_SONAME = "libdunit_libcxx_bridge.so.1"
 APP = "cpp20_libcxx_shared"
+OPTIONAL_FILESYSTEM_SOURCES = {"directory_entry.cpp", "directory_iterator.cpp", "operations.cpp"}
+FILESYSTEM_FUNCTIONS = (
+    "__create_directory(", "__file_size(", "__rename(", "__remove(",
+    "directory_iterator::directory_iterator(",
+)
+FILESYSTEM_NAMESPACE = "std::__1::__fs::filesystem::"
 
 
-def shared_objects(manifest, build, sysroot):
+def shared_objects(manifest, build, sysroot, *, filesystem=False):
     commands = json.loads(manifest.read_text())
     required = {f"--target={sdk.TARGET}", f"--sysroot={sysroot}", "--no-default-config",
                 "-fPIC", "-nostdinc", "-march=x86-64"}
     object_root = build / "libcxx/src/CMakeFiles/cxx_shared.dir"
     objects = []
     sources = set()
+    filesystem_sources = []
     for entry in commands:
         output = Path(entry.get("output", ""))
         if "cxx_shared.dir" not in output.parts:
@@ -43,13 +51,33 @@ def shared_objects(manifest, build, sysroot):
                 or not required <= set(args) or not include):
             raise ValueError(f"libc++ shared compile is not an isolated native PIC object: {output}")
         objects.append(path)
-        sources.add(Path(entry["file"]).name)
+        source = Path(entry["file"])
+        sources.add(source.name)
+        if source.name in OPTIONAL_FILESYSTEM_SOURCES:
+            if source.parent.name != "filesystem" or path.parent.name != "filesystem":
+                raise ValueError(f"libc++ filesystem source is not an upstream PIC object: {source}")
+            filesystem_sources.append(source.name)
     if len(set(objects)) != len(objects) or not {"string.cpp", "charconv.cpp", "vector.cpp", "algorithm.cpp"} <= sources:
         raise ValueError("upstream libc++ shared object inventory is incomplete or ambiguous")
+    expected_fs = OPTIONAL_FILESYSTEM_SOURCES if filesystem else set()
+    if set(filesystem_sources) != expected_fs or len(filesystem_sources) != len(expected_fs):
+        raise ValueError("the shared libc++ filesystem object inventory does not match the requested mode")
     return objects
 
 
-def compile_shared_objects(tree, build, sysroot, resource, tools, env, jobs):
+def require_filesystem_symbols(output, *, defined):
+    # llvm-nm's defined text symbols have a hexadecimal address; ordinary
+    # dynamic imports have a strong U, not a weak reference or a POSIX stub.
+    kind = r"[0-9A-Fa-f]+[ \t]+T" if defined else "U"
+    pattern = rf"^[ \t]*{kind}[ \t]+(.+)$"
+    symbols = re.findall(pattern, output, re.MULTILINE)
+    for name in FILESYSTEM_FUNCTIONS:
+        if not any(symbol.startswith(FILESYSTEM_NAMESPACE + name) for symbol in symbols):
+            action = "export" if defined else "import"
+            raise ValueError(f"expected a strong native ELF filesystem {action}: {name}")
+
+
+def compile_shared_objects(tree, build, sysroot, resource, tools, env, jobs, *, filesystem=False):
     # Configure the actual upstream shared target: the static bootstrap
     # archive is not PIC. Compile its object outputs with Ninja, then link
     # those exact objects against the already qualified native DSO inputs.
@@ -88,7 +116,7 @@ def compile_shared_objects(tree, build, sysroot, resource, tools, env, jobs):
         "LIBCXXABI_HAS_PTHREAD_API": "ON",
         "LIBCXX_ENABLE_LOCALIZATION": "OFF",
         "LIBCXX_ENABLE_WIDE_CHARACTERS": "OFF",
-        "LIBCXX_ENABLE_FILESYSTEM": "OFF",
+        "LIBCXX_ENABLE_FILESYSTEM": "ON" if filesystem else "OFF",
         "LIBCXX_ENABLE_TIME_ZONE_DATABASE": "OFF",
         "LIBCXX_ENABLE_RANDOM_DEVICE": "OFF",
         "LIBCXX_INSTALL_MODULES": "OFF",
@@ -106,13 +134,15 @@ def compile_shared_objects(tree, build, sysroot, resource, tools, env, jobs):
                        f"{runtime}_INCLUDE_TESTS": "OFF"})
     subprocess.run(["cmake", "-S", tree / "runtimes", "-B", build, "-G", "Ninja",
                     *(f"-D{key}={value}" for key, value in config.items())], env=env, check=True)
-    objects = shared_objects(build / "compile_commands.json", build, sysroot)
+    objects = shared_objects(build / "compile_commands.json", build, sysroot, filesystem=filesystem)
     subprocess.run(["ninja", "-C", build, "-j", str(jobs), *(p.relative_to(build) for p in objects)],
                    env=env, check=True)
     headers = build / "include/c++/v1"
     config_site = set((headers / "__config_site").read_text().splitlines())
     if not {"#define _LIBCPP_ABI_VERSION 1", "#define _LIBCPP_HAS_MUSL_LIBC 1"} <= config_site:
         raise ValueError("generated libc++ headers do not describe the native musl ABI v1 profile")
+    if f"#define _LIBCPP_HAS_FILESYSTEM {int(filesystem)}" not in config_site:
+        raise ValueError("generated shared libc++ headers do not match the selected filesystem mode")
     return objects, headers
 
 
@@ -210,7 +240,9 @@ def build(args):
         scratch = Path(build_temp).resolve()
         require_probe_paths(scratch)
         tree = extract_source(args.source_archive, scratch)
-        objects, headers = compile_shared_objects(tree, scratch / "build", sysroot, resource, tools, env, args.jobs)
+        objects, headers = compile_shared_objects(
+            tree, scratch / "build", sysroot, resource, tools, env, args.jobs, filesystem=args.filesystem,
+        )
         result = Path(out_temp) / "result"
         system = result / "overlay/system/lib"
         system.mkdir(parents=True)
@@ -219,6 +251,13 @@ def build(args):
         trace = link_dso(lld, sysroot, library, LIBCXX_SONAME, [*objects, abi, unwind, builtins, LIBC], env)
         metadata = verify_image(library, LIBCXX_SONAME, [ABI_SONAME, UNWIND_SONAME, LIBC], env)
         (result / "lib-link.log").write_text(trace + metadata)
+        if args.filesystem:
+            symbols = subprocess.check_output(
+                [tools["llvm-nm"], "--dynamic", "--defined-only", "--extern-only", "--demangle", library],
+                env=env, text=True,
+            )
+            require_filesystem_symbols(symbols, defined=True)
+            (result / "filesystem-exports.log").write_text(symbols)
         for runtime in (library, abi, unwind):
             shutil.copyfile(runtime, system / runtime.name)
         bridge, image = smoke(result, scratch, sysroot, resource, headers, tools["llvm-nm"], clang, lld,
@@ -230,6 +269,8 @@ def build(args):
                    "unwind_sha256": sdk.digest(unwind), "cxxabi_sha256": sdk.digest(abi),
                    "libcxx_sha256": sdk.digest(library), "bridge_sha256": sdk.digest(bridge),
                    "smoke_sha256": sdk.digest(image), "pic_objects": len(objects), "soname": LIBCXX_SONAME}
+        if args.filesystem:
+            receipt.update(filesystem=True, profile="shared libc++ for Dunit musl filesystem bootstrap")
         (result / "build.json").write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n")
         result.rename(output)
     print(f"[LIBCXX-DSO] {LIBCXX_SONAME}: sha256={receipt['libcxx_sha256']}")
@@ -248,6 +289,8 @@ def main():
     parser.add_argument("--builtins-package", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True, help="new directory outside input packages")
     parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--filesystem", action="store_true",
+                        help="build a separate opt-in shared libc++ filesystem package")
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
