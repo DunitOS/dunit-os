@@ -191,7 +191,8 @@ remain the durable measurement record.
 
 ```sh
 python3 tools/performance_reference.py --output build/performance/reference-kvm \
-  --host-cpus 0,1,2,3,4,5,6,7
+  --host-cpus 0,1,2,3,4,5,6,7 --scene cpu-dispatch --scene desktop-loaded \
+  --desktop-clients 2 --vcpus 4 --boots 5
 python3 tools/performance_reference.py --output build/performance/reference-tcg \
   --accel tcg --host-cpus 0,1,2,3,4,5,6,7 --scene cpu-dispatch --boots 1
 ```
@@ -213,9 +214,18 @@ the 1080p loaded input checks on four vCPUs. The loaded desktop boots in
 alternating pairs with one identical ISO and two configuration files. It
 retains the host input-to-FrameDone samples with profiling enabled and disabled,
 as well as exact compositor work maxima and cadence histograms when enabled.
-For a calibrated DWM drag, pass `--max-late-work-percent` and
-`--max-long-gap-percent` with the applicable resolution. The drag compares
-guest publications with the configured 16 ms period.
+Run the calibrated drag scenes separately: 1080p requires
+`--max-late-work-percent` and `--max-long-gap-percent`; 1440p requires
+`--max-work-p95-ms` and `--max-long-gap-percent`. The drag compares guest
+publications with the configured 16 ms period.
+
+`pass` (exit 0) covers only the selected scenes and their applicable gates,
+not the entire OP9 matrix. A failed workload or numeric limit is `fail`
+(exit 1). A valid characterization with unavailable KVM budgets is
+`incomplete` (exit 2); the manifest keeps the metrics, raw artifacts and
+per-scene reason. This includes `--desktop-clients 1` for the loaded scene
+and omitting either resolution-specific drag limit. TCG correctness runs
+with no numeric budget remain valid for their selected scope.
 [Loaded input fixture](../../tools/scheduler_gui_profile.py)
 
 ## DWM cadence on KVM

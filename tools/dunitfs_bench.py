@@ -146,12 +146,18 @@ def readahead_samples(serial):
     if len(records) != TRIALS * 2 or serial.count("[DUNITFS-READAHEAD] mode=") != len(records):
         raise ValueError("expected 12 complete read-ahead timing records")
     modes = {"serial": [], "interleaved": []}
-    for mode, *values in records:
+    for index, (mode, *values) in enumerate(records):
         trial, size, calls, elapsed = map(int, values)
-        trials = modes[mode]
-        if trial != len(trials) or size != 512 * 1024 or calls != 1024 or not elapsed:
+        expected_trial, within_trial = divmod(index, 2)
+        # Match the order of run_readahead in the guest fixture, not just totals.
+        expected_mode = ("serial", "interleaved")[(expected_trial + within_trial) % 2]
+        if (trial, mode) != (expected_trial, expected_mode):
+            raise ValueError(
+                f"read-ahead order: expected {expected_mode} trial {expected_trial}, got {mode} trial {trial}"
+            )
+        if size != 512 * 1024 or calls != 1024 or not elapsed:
             raise ValueError(f"{mode}: unexpected read-ahead record {values}")
-        trials.append({"trial": trial, "bytes": size, "calls": calls, "ns": elapsed})
+        modes[mode].append({"trial": trial, "bytes": size, "calls": calls, "ns": elapsed})
     if any(len(trials) != TRIALS for trials in modes.values()):
         raise ValueError("expected six trials for each read order")
     return {mode: {"trials": trials, "median_ns": median(trial["ns"] for trial in trials[1:])}

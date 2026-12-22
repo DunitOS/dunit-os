@@ -403,6 +403,14 @@ def gates(scene, args, topology, metrics):
             if target is not None:
                 value = metrics[metric]["max"]
                 checks.append({"metric": metric, "maximum": target, "value": value, "ok": value <= target})
+        required = {
+            "dwm-1080": {"late_work_percent": "--max-late-work-percent", "long_gap_percent": "--max-long-gap-percent"},
+            "dwm-1440": {"work_p95_upper_ms": "--max-work-p95-ms", "long_gap_percent": "--max-long-gap-percent"},
+        }.get(scene.name, {})
+        missing = [option for metric, option in required.items() if limits[metric] is None]
+        if args.accel == "kvm" and missing and all(check["ok"] for check in checks):
+            return {"status": "unavailable", "reason": "missing calibrated KVM drag limits: " + ", ".join(missing),
+                    "checks": checks}
     if checks:
         return {"status": "pass" if all(check["ok"] for check in checks) else "fail", "checks": checks}
     return None
@@ -541,8 +549,12 @@ def run(plan, inputs, args, topology):
             manifest["reference"] = identity
             row.update(evidence, status="pass")
             gate = evidence["numeric_gates"]
-            if gate is not None and gate["status"] == "fail":
-                raise ValueError("numeric budget exceeded")
+            if gate is not None:
+                if gate["status"] == "fail":
+                    raise ValueError("numeric budget exceeded")
+                if gate["status"] == "unavailable":
+                    row["status"] = "incomplete"
+                    print(f"  numerical budget unavailable: {gate['reason']}", file=sys.stderr, flush=True)
         except (OSError, ValueError, KeyError, TypeError) as error:
             row.update(status="fail", error=str(error))
             print(f"  {error}", file=sys.stderr, flush=True)
@@ -555,11 +567,12 @@ def run(plan, inputs, args, topology):
             row["artifacts"] = [artifact(path, args.output) for path in sorted(row_dir.rglob("*"))
                                 if path.is_file() and not path.is_symlink()]
             write_manifest(manifest_path, manifest)
-    failed = any(row["status"] != "pass" for row in manifest["scenes"])
-    manifest.update(status="fail" if failed else "pass", finished_utc=timestamp())
+    statuses = {row["status"] for row in manifest["scenes"]}
+    status = "fail" if "fail" in statuses else "incomplete" if "incomplete" in statuses else "pass"
+    manifest.update(status=status, finished_utc=timestamp())
     write_manifest(manifest_path, manifest)
-    print(f"[PERFORMANCE-REFERENCE] {manifest['status']}: {manifest_path}", flush=True)
-    return int(failed)
+    print(f"[PERFORMANCE-REFERENCE] {status}: {manifest_path}", flush=True)
+    return {"pass": 0, "fail": 1, "incomplete": 2}[status]
 
 
 def main(argv=None):

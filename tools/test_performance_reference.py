@@ -282,6 +282,96 @@ class PerformanceReference(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "pixel checksum changed"):
             reference.raster_metrics(scene)
 
+    def run_selected_loaded(self, *, clients, elapsed_ns, fail_last=False):
+        source = self.output / "source.iso"
+        source.write_bytes(b"pinned input")
+        image = self.output / "images/input.iso"
+        scene = self.scene("desktop-loaded", image, "dwm")
+        scene.call("example-loaded-wrapper.py")
+        self.args.desktop_clients = clients
+        plan = [scene]
+        if fail_last:
+            failing = self.scene("failing-wrapper", image, "dwm")
+            failing.call("example-failing-wrapper.py")
+            plan.append(failing)
+
+        def simulate_wrapper(argv, **kwargs):
+            if str(argv[-1]).endswith("example-failing-wrapper.py"):
+                return CompletedProcess(argv, 17)
+            n = reference.EVENTS - reference.WARMUP
+            for profile in ("off", "on"):
+                folder = self.record_loaded(scene, f"boot-{profile}", profile,
+                                            [elapsed_ns] * n, peer=clients == 2)
+                boot = scene.boots[-1]
+                serial_path = folder / "qemu-serial.full.log"
+                serial = serial_path.read_text()
+                self.record_boot(boot, self.metadata(scene, boot, image))
+                serial_path.write_text(serial)
+            return CompletedProcess(argv, 0)
+
+        output = StringIO()
+        with patch.object(reference.subprocess, "run", side_effect=simulate_wrapper), \
+                contextlib.redirect_stdout(output), contextlib.redirect_stderr(StringIO()):
+            result = reference.run(plan, {image: source}, self.args, {})
+        return result, reference.load_json(self.output / "reference.json"), output.getvalue()
+
+    def test_characterization_retained_without_claiming_kvm_budget(self):
+        code, manifest, output = self.run_selected_loaded(clients=1, elapsed_ns=1_000_000)
+        row, = manifest["scenes"]
+        self.assertEqual((code, manifest["status"], row["status"]), (2, "incomplete", "incomplete"))
+        self.assertIn("[PERFORMANCE-REFERENCE] incomplete:", output)
+        self.assertEqual(row["numeric_gates"]["status"], "unavailable")
+        self.assertIn("two verified", row["numeric_gates"]["reason"])
+        self.assertEqual(row["metrics"]["profiles"]["off"]["p95_ms"], 1)
+        self.assertEqual(len(row["boots"]), 2)
+        self.assertTrue(any(artifact["path"].endswith("latency.json") for artifact in row["artifacts"]))
+
+    def test_valid_selected_two_client_kvm_budget_passes(self):
+        code, manifest, _ = self.run_selected_loaded(clients=2, elapsed_ns=25_000_000)
+        row, = manifest["scenes"]
+        self.assertEqual((code, manifest["status"], row["status"]), (0, "pass", "pass"))
+        self.assertEqual(manifest["plan"], ["desktop-loaded"])
+        self.assertEqual(row["numeric_gates"]["status"], "pass")
+        self.assertEqual(row["metrics"]["verified_peer_boots"], 2)
+
+    def test_actual_numeric_failure_is_not_incomplete(self):
+        code, manifest, _ = self.run_selected_loaded(clients=2, elapsed_ns=51_000_000)
+        row, = manifest["scenes"]
+        self.assertEqual((code, manifest["status"], row["status"]), (1, "fail", "fail"))
+        self.assertEqual(row["numeric_gates"]["status"], "fail")
+        self.assertEqual(row["error"], "numeric budget exceeded")
+
+    def test_actual_failure_takes_precedence_over_a_missing_budget(self):
+        code, manifest, _ = self.run_selected_loaded(clients=1, elapsed_ns=1_000_000, fail_last=True)
+        incomplete, failed = manifest["scenes"]
+        self.assertEqual((code, manifest["status"], incomplete["status"], failed["status"]),
+                         (1, "fail", "incomplete", "fail"))
+
+    def test_kvm_drag_needs_resolution_gate_pair_and_tcg_correctness_does_not(self):
+        metrics = {"late_work_percent": {"max": 30}, "long_gap_percent": {"max": 1},
+                   "work_p95_upper_ms": {"max": 20}}
+        for name, work_option, limit in (
+                ("dwm-1080", "max_late_work_percent", 40),
+                ("dwm-1440", "max_work_p95_ms", 21)):
+            with self.subTest(scene=name):
+                scene = self.scene(name)
+                self.args.max_late_work_percent = self.args.max_long_gap_percent = self.args.max_work_p95_ms = None
+                result = reference.gates(scene, self.args, {}, metrics)
+                self.assertEqual(result["status"], "unavailable")
+                self.assertIn("--max-long-gap-percent", result["reason"])
+                self.assertIn(f"--{work_option.replace('_', '-')}", result["reason"])
+                setattr(self.args, work_option, limit)
+                self.assertEqual(reference.gates(scene, self.args, {}, metrics)["status"], "unavailable")
+                self.args.max_long_gap_percent = 2
+                self.assertEqual(reference.gates(scene, self.args, {}, metrics)["status"], "pass")
+                setattr(self.args, work_option, None)
+                self.args.max_long_gap_percent = 0
+                self.assertEqual(reference.gates(scene, self.args, {}, metrics)["status"], "fail")
+        self.args.max_long_gap_percent = None
+        self.args.accel = "tcg"
+        self.assertIsNone(reference.gates(self.scene("dwm-1080"), self.args, {}, metrics))
+        self.assertIsNone(reference.gates(self.scene("cpu-dispatch"), self.args, {}, None))
+
     def test_manifest_retains_failed_wrapper_log_and_runs_next_scene(self):
         source = self.output / "source.iso"
         source.write_bytes(b"pinned input")

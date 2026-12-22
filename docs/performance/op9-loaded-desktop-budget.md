@@ -16,6 +16,9 @@ peer report or incomplete peer is a workload verification failure, not a
 timing sample.
 
 Select the reference workload with
-`--scene desktop-loaded --desktop-clients 2 --vcpus 4`. The two-client
+`--scene desktop-loaded --desktop-clients 2 --vcpus 4 --boots 5`.
+Request `--desktop-clients 1` for characterization only; the report retains
+the measurements but labels the gate unavailable and the run `incomplete`
+(exit 2). A pass covers the selected scene, not all of OP9. The two-client
 [measurement history](measurements.md#two-publishing-clients) remains as
 reported; the host contract tests here do not create new KVM measurements.

@@ -54,6 +54,44 @@ class TimingSamples(unittest.TestCase):
                 bench.samples(sequential_serial("read", counts), "read")
 
 
+class ReadaheadSamples(unittest.TestCase):
+    @staticmethod
+    def alternated_records():
+        records = []
+        for trial in range(bench.TRIALS):
+            modes = ("serial", "interleaved")
+            for mode in modes if trial % 2 == 0 else modes[::-1]:
+                elapsed = 1_000_000 if trial == 0 else trial + (200 if mode == "serial" else 300)
+                records.append(
+                    f"[DUNITFS-READAHEAD] mode={mode} trial={trial} bytes=524288 calls=1024 ns={elapsed}"
+                )
+        return records
+
+    def test_alternates_and_excludes_warmup_for_each_mode(self):
+        scenes = bench.readahead_samples("\r\n".join(self.alternated_records()))
+        for mode, expected_median in (("serial", 203), ("interleaved", 303)):
+            self.assertEqual(len(scenes[mode]["trials"]), 6)
+            self.assertEqual(scenes[mode]["trials"][0]["ns"], 1_000_000)
+            self.assertEqual(scenes[mode]["median_ns"], expected_median)
+
+    def test_rejects_reordering_with_all_per_mode_trials_intact(self):
+        records = self.alternated_records()
+        grouped = [row for mode in ("serial", "interleaved") for row in records if f"mode={mode} " in row]
+        odd_trial_reversed = records[:2] + records[2:4][::-1] + records[4:]
+        for bad in (grouped, odd_trial_reversed):
+            with self.subTest(rows=bad[:4]), self.assertRaisesRegex(ValueError, "read-ahead order"):
+                bench.readahead_samples("\n".join(bad))
+
+    def test_rejects_incomplete_or_changed_work(self):
+        records = self.alternated_records()
+        with self.assertRaisesRegex(ValueError, "complete read-ahead timing records"):
+            bench.readahead_samples("\n".join(records[:-1]))
+        for before, after in (("bytes=524288", "bytes=524287"), ("calls=1024", "calls=1025"),
+                              ("ns=1000000", "ns=0")):
+            with self.subTest(after=after), self.assertRaisesRegex(ValueError, "unexpected read-ahead record"):
+                bench.readahead_samples("\n".join([records[0].replace(before, after), *records[1:]]))
+
+
 class BlockAccounting(unittest.TestCase):
     def test_accounts_only_the_requested_backend_and_excludes_boot(self):
         for bus, device in (("ahci", "ide0-hd0"), ("virtio", "dunitscratch")):
