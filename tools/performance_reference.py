@@ -17,7 +17,7 @@ import sys
 
 from dunit_cli import ROOT
 from dwm_cadence import NS_PER_MS, RESOLUTIONS, compare_drag_boots, drag_result, load_drag_json
-from ipc_contention_bench import CASES
+from ipc_contention_bench import CASES, boot_name as ipc_boot_name, boot_result as ipc_boot_result, load_ipc_json
 from performance_baseline import boot_spread
 from performance_metadata import digest, read
 from scheduler_gui_profile import EVENTS, PEER_READY, WARMUP, parse_evidence
@@ -205,8 +205,8 @@ def make_plan(args):
              "--profile", "both")
     row.report("results.json")
     for case, (_, _, _, n) in CASES.items():
-        for profile in ("plain", "profiled"):
-            row.boot(f"{case}-{profile}", n)
+        for profiled in (False, True):
+            row.boot(ipc_boot_name(case, profiled), n)
 
     selected = tuple(args.scene or scenes)
     unknown = set(selected) - scenes.keys()
@@ -363,11 +363,39 @@ def drag_metrics(scene):
     return stats
 
 
+def ipc_contention_metrics(scene):
+    cases = {ipc_boot_name(case, profiled): (case, profiled)
+             for case in CASES for profiled in (False, True)}
+    if ([boot.group for boot in scene.boots] != list(cases)
+            or len({boot.path for boot in scene.boots}) != len(scene.boots)):
+        raise ValueError("missing, extra or out-of-order IPC contention boots")
+    replayed = {}
+    for boot in scene.boots:
+        case, profiled = cases[boot.group]
+        serial = (boot.path / "qemu-serial.full.log").read_text()
+        metadata = load_ipc_json((boot.path / "metadata.json").read_text())
+        try:
+            replayed[boot.group] = ipc_boot_result(serial, metadata, case, profiled)
+        except (ValueError, KeyError, TypeError) as error:
+            raise ValueError(f"{boot.path}: invalid raw IPC evidence: {error}") from error
+    stored = load_ipc_json((scene.folder / "results.json").read_text())
+    # Compare JSON types too: Python considers True == 1 and 1.0 == 1.
+    if (json.dumps(stored, sort_keys=True, allow_nan=False)
+            != json.dumps(replayed, sort_keys=True, allow_nan=False)):
+        raise ValueError("stored IPC results.json does not match replayed boot evidence")
+    return {name: {"mode": row["mode"], "bytes": row["bytes"], "clients": row["clients"],
+                   "measured_trials": len(row["group_ns"]) - 1,
+                   "median_group_ns": row["median_group_ns"]}
+            for name, row in replayed.items()}
+
+
 def scene_metrics(scene, *, desktop_clients=1):
     if scene.name in ("dwm-1080", "dwm-1440"):
         return drag_metrics(scene)
     if scene.name == "raster":
         return raster_metrics(scene)
+    if scene.name == "ipc-contention":
+        return ipc_contention_metrics(scene)
     if scene.name != "desktop-loaded":
         return None
     if desktop_clients not in (1, 2):

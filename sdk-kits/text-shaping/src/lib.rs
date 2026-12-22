@@ -8,10 +8,16 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::ops::Range;
 use rustybuzz::{script, BufferClusterLevel, Direction, Face, UnicodeBuffer};
-use unicode_bidi::{BidiInfo, Level};
+use unicode_bidi::{BidiInfo, Level, ParagraphInfo};
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 use unicode_script::{Script, UnicodeScript};
 
+
+mod wrap;
+pub use wrap::{
+    wrap_paragraph, wrap_with_fallback, SelectionSpan, VisualCaret, WrapError, WrapFont,
+    WrappedParagraph, WrappedRow, MAX_WRAP_FONTS, MAX_WRAP_ROWS, MAX_WRAP_TEXT_BYTES,
+};
 pub const MAX_FONT_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_TEXT_BYTES: usize = 4 * 1024;
 pub const MAX_RUN_BYTES: usize = 512;
@@ -198,6 +204,16 @@ pub fn shape_line(
     text: &str,
     base: ParagraphDirection,
 ) -> Result<ShapedLine, Error> {
+    let (face, units_per_em) = prepare(font, text)?;
+    if text.is_empty() {
+        return Ok(empty_line(units_per_em));
+    }
+    let bidi = bidi_info(text, base);
+    let [paragraph] = bidi.paragraphs.as_slice() else { return Err(Error::UnsupportedCharacter) };
+    shape_range(&face, units_per_em, text, &bidi, paragraph, paragraph.range.clone())
+}
+
+fn prepare<'font>(font: &'font [u8], text: &str) -> Result<(Face<'font>, u16), Error> {
     if font.len() > MAX_FONT_BYTES {
         return Err(Error::FontLimit);
     }
@@ -220,18 +236,32 @@ pub fn shape_line(
         .ok()
         .filter(|&value| value != 0)
         .ok_or(Error::InvalidFont)?;
-    let mut line = ShapedLine { glyphs: Vec::new(), clusters: Vec::new(), width: 0, units_per_em };
-    if text.is_empty() {
-        return Ok(line);
-    }
+    Ok((face, units_per_em))
+}
+
+fn bidi_info(text: &str, base: ParagraphDirection) -> BidiInfo<'_> {
     let level = match base {
         ParagraphDirection::Auto => None,
         ParagraphDirection::LeftToRight => Some(Level::ltr()),
         ParagraphDirection::RightToLeft => Some(Level::rtl()),
     };
-    let bidi = BidiInfo::new(text, level);
-    let [paragraph] = bidi.paragraphs.as_slice() else { return Err(Error::UnsupportedCharacter) };
-    let (levels, runs) = bidi.visual_runs(paragraph, paragraph.range.clone());
+    BidiInfo::new(text, level)
+}
+
+fn empty_line(units_per_em: u16) -> ShapedLine {
+    ShapedLine { glyphs: Vec::new(), clusters: Vec::new(), width: 0, units_per_em }
+}
+
+fn shape_range(
+    face: &Face<'_>,
+    units_per_em: u16,
+    text: &str,
+    bidi: &BidiInfo<'_>,
+    paragraph: &ParagraphInfo,
+    range: Range<usize>,
+) -> Result<ShapedLine, Error> {
+    let mut line = empty_line(units_per_em);
+    let (levels, runs) = bidi.visual_runs(paragraph, range);
     if runs.len() > MAX_RUNS {
         return Err(Error::RunLimit);
     }
@@ -251,11 +281,11 @@ pub fn shape_line(
         // also run visually right-to-left. Each input item keeps logical UTF-8.
         if rtl {
             for item in items.iter().rev() {
-                shape_run(&face, text, item, rtl, &mut line)?;
+                shape_run(face, text, item, rtl, &mut line)?;
             }
         } else {
             for item in &items {
-                shape_run(&face, text, item, rtl, &mut line)?;
+                shape_run(face, text, item, rtl, &mut line)?;
             }
         }
     }

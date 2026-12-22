@@ -1,10 +1,11 @@
 # Opt-in Dunit text shaping kit
 
 This is a separate SDK supplement. It does not change the default SDK graph,
-bundle contents, seal, C/UI ABI, font discovery or default editor. The kit's
-only text scope is a bounded Latin/Arabic line with a single supplied TrueType
+bundle contents, seal, C/UI ABI, font discovery or default editor. Its line
+interface accepts a bounded Latin/Arabic line with a single supplied TrueType
 face, OpenType shaping, Unicode bidirectional runs and shaped-cluster carets.
-It does not wrap, fall back to another font, support Indic/emoji or provide an
+An independent opt-in wrapped-paragraph interface adds the limited wrapping
+and fallback described below. Neither interface supports Indic/emoji, an
 IME, word segmentation, color rendering, or full bidi text editing.
 
 From a Dunit OS checkout, prepare a **separate** Cargo cache and package
@@ -50,3 +51,37 @@ entries and run Cargo offline. A dependency's own `.cargo/config.toml` is
 not inherited by a separate project. Do not copy kit crates into the default
 SDK/vendor or change its registry configuration. See
 `docs/verification/p4-text-shaping.md` in the OS checkout for the native smoke.
+
+
+## Optional wrapped paragraphs
+
+Use `wrap_paragraph` for one Latin/Arabic paragraph up to 512 UTF-8 bytes.
+The layout resolves bidi for the complete paragraph, applies per-row
+L1/L2 visual ordering and actually reshapes each candidate row. It wraps
+only at a whole shaped-cluster edge after U+0020, keeping the separator on
+the preceding row, and stops greedily at the first non-fitting candidate.
+An overwide unbreakable segment returns an error instead of clipping,
+splitting Arabic letters or inventing carets. This is not UAX #14 line
+breaking, hard paragraphs, justification, or a full editor policy. The
+wrapper caps rows at 32, candidate boundaries at 64 and total retained
+glyphs at 4096.
+
+Rows expose their original paragraph byte ranges. At a wrap edge, a trailing
+caret stays with the preceding row and a leading caret with the following
+row. Use `selection` to obtain visual x intervals (possibly disjoint in a
+bidi row), with both endpoints already valid cluster carets. Render row
+glyph IDs with that same face; the result does not paint or automatically
+pick your pixels-per-em scale.
+
+Optionally pass up to two caller-supplied faces to `wrap_with_fallback`.
+Only a missing glyph retries; the helper chooses one face for the complete
+paragraph, never mixing fonts inside Arabic words. Specify the width in
+each face's design units for the same display area. The host witness with
+stock DejaVu Sans Mono then DejaVu Sans observes U+066E missing in Mono and
+covered by Sans (SHA-256 of Mono:
+`b5babc084554ebdd142fe099d8b7c573ff161738bca913723d3e84f5c3df1c78`).
+This does not change font discovery, default fallback, rendering or widgets.
+
+See `docs/verification/p4-wrapped-text-shaping.md` in the OS checkout for the
+separate wrapped native witness and its staging instructions. The published
+single-line witness is separate.

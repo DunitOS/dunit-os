@@ -1,0 +1,22 @@
+{
+  "description": "Standalone bounded Latin/Arabic wrapped shaping, actual bidi rows and whole-cluster selection on stock faces.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": ["exec /app/p4_text_shaping_wrap_smoke"],
+    "command_actions": {
+      "exec /app/p4_text_shaping_wrap_smoke": [
+        {"wait_marker": "[EXEC] /app/p4_text_shaping_wrap_smoke returned code=0"},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[P4-TEXT-WRAP] row L1/L2 and Arabic glyph metrics passed",
+    "[P4-TEXT-WRAP] disjoint selection and ligature affinities passed",
+    "[P4-TEXT-WRAP] whole-face fallback and coverage control passed",
+    "[P4-TEXT-WRAP] invalid input and wrap limits passed",
+    "[EXEC] /app/p4_text_shaping_wrap_smoke returned code=0"
+  ],
+  "forbidden": ["[PANIC]", "[P4-TEXT-WRAP] FAIL", {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}]
+}

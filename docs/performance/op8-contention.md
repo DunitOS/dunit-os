@@ -122,3 +122,10 @@ taskset -c 0-5 python3 tools/ipc_contention_bench.py \
 taskset -c 0-5 python3 tools/dunitfs_bench.py --accel kvm --cpus 4 --profile \
   --iso build/microkernel.iso --bus virtio --output build/performance/dunitfs-profile
 ```
+
+The integrated reference replays the ten planned plain/profiled IPC boots
+from their full serial logs and boot metadata using the same fixed-work
+verifier as the standalone benchmark. It rejects disagreement with the
+retained result file before reporting the group medians. This is a replay
+of recorded workload and cleanup, not a new speed threshold, accelerator
+witness or verification of historical aggregates without their raw logs.

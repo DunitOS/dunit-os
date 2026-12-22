@@ -13,6 +13,12 @@ import bundle
 import text_shaping_kit
 
 
+FIXTURES = {
+    "line": ("p4_text_shaping_kit_smoke", "native.rs"),
+    "wrapped": ("p4_text_shaping_wrap_smoke", "wrapped-native.rs"),
+}
+
+
 def add_rust_source_vendor(sdk, rust_source, staged):
     """Supply build-std's locked registry resolution without changing SDK or kit."""
     rust_source = rust_source.resolve(strict=True)
@@ -49,7 +55,8 @@ def add_rust_source_vendor(sdk, rust_source, staged):
             staged[name] = source
 
 
-def stage(sdk, kit, project, rust_source=None):
+def stage(sdk, kit, project, rust_source=None, *, fixture="line"):
+    project_name, fixture_source = FIXTURES[fixture]
     sdk, kit = sdk.resolve(strict=True), kit.resolve(strict=True)
     project = project.absolute()
     inputs = (sdk, kit) if rust_source is None else (sdk, kit, rust_source.resolve(strict=True))
@@ -82,12 +89,12 @@ def stage(sdk, kit, project, rust_source=None):
         (result / ".cargo").mkdir()
         (result / ".cargo/config.toml").write_text(text_shaping_kit.CONFIG)
         (result / "src").mkdir()
-        shutil.copyfile(kit / "fixtures/native.rs", result / "src/main.rs")
+        shutil.copyfile(kit / "fixtures" / fixture_source, result / "src/main.rs")
         paths = {name: json.dumps(os.path.relpath(root, project)) for name, root in (
             ("sdk", sdk / "runtime/dunit"), ("font", sdk / "runtime/dunit-text"), ("kit", kit),
         )}
         (result / "Cargo.toml").write_text(
-            f'[package]\nname = "p4_text_shaping_kit_smoke"\nversion = "0.1.0"\nedition = "2021"\n\n'
+            f'[package]\nname = "{project_name}"\nversion = "0.1.0"\nedition = "2021"\n\n'
             f'[dependencies]\ndunit = {{ path = {paths["sdk"]}, features = ["gui"] }}\n'
             f'dunit_text = {{ path = {paths["font"]} }}\n'
             f'dunit_text_shaping = {{ path = {paths["kit"]} }}\n'
@@ -154,16 +161,17 @@ def main():
     parser.add_argument("--kit", type=Path, required=True)
     parser.add_argument("--project", type=Path, required=True)
     parser.add_argument("--check-lock", action="store_true", help="verify the staged project after offline lock generation")
+    parser.add_argument("--fixture", choices=FIXTURES, help="native witness to stage (default: line)")
     args = parser.parse_args()
     if not args.check_lock and args.sdk is None:
         parser.error("--sdk is required when staging")
-    if args.check_lock and (args.sdk is not None or args.rust_source is not None):
+    if args.check_lock and any(value is not None for value in (args.sdk, args.rust_source, args.fixture)):
         parser.error("--check-lock verifies only the sealed kit and staged project")
     try:
         if args.check_lock:
             print(f"verified {verify_project_lock(args.kit, args.project)} resolved kit dependencies")
         else:
-            print(stage(args.sdk, args.kit, args.project, args.rust_source))
+            print(stage(args.sdk, args.kit, args.project, args.rust_source, fixture=args.fixture or "line"))
     except (OSError, ValueError, KeyError) as error:
         parser.error(str(error))
 

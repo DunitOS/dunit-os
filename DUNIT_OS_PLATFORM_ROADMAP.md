@@ -352,6 +352,10 @@ GPU qualification belongs to the [bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMA
   stock face: Arabic OpenType glyph/mark pixels, a ligature cluster, mixed
   bidi digits, two caret affinities and bounded input rejection in QEMU TCG.
   [Native verification](docs/verification/p4-text-shaping.md)
+- [x] Qualify opt-in Latin/Arabic wrapped shaping with stock faces in QEMU TCG:
+  bidi row ordering, caret affinities, disjoint selection, whole ligature
+  boundaries, whole-paragraph font fallback and bounded rejection.
+  [Native verification](docs/verification/p4-wrapped-text-shaping.md)
 - [ ] **Text shaping and font discovery.** Define the SDK font catalog and a
   portable lookup adapter. Run fixed Arabic or Indic, bidirectional and emoji
   samples through shaping, font fallback, wrapping and selection. Verify

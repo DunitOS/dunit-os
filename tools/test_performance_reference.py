@@ -11,6 +11,10 @@ from unittest.mock import patch
 
 import performance_reference as reference
 from dwm_cadence import BINS, DRAG_OFFSET_X, DRAG_PATCH, RESOLUTIONS, contract as drag_contract, drag_result
+from ipc_contention_bench import CASES, LOADED as IPC_LOADED
+from ipc_contention_bench import boot_name as ipc_boot_name, boot_result as ipc_boot_result
+from ipc_contention_bench import contract as ipc_contract
+from ipc_copy_bench import EXIT_MARKER as IPC_EXIT
 from scheduler_gui_profile import (
     PEER_DONE, PEER_FRAMES, PEER_READY, peer_publications, primary_publications, summarize,
 )
@@ -305,6 +309,204 @@ class PerformanceReference(unittest.TestCase):
         result = self.verify_cpu_dispatch(self.record_cpu_dispatch())
         self.assertIsNone(result["numeric_gates"])
         self.assertNotIn("speedup", result["metrics"]["2"])
+
+    @staticmethod
+    def ipc_archive():
+        path = Path(__file__).resolve().parents[1] / "docs/performance/op8-contention-kvm-2026-12-07.json"
+        return json.loads(path.read_text())["ipc"]
+
+    @staticmethod
+    def ipc_serial(case, profiled, archived):
+        # Synthetic serial envelope, using real retained parsed trial shapes, not historical raw logs.
+        suite = ipc_contract(*CASES[case], profiled)
+        done = next(line for line in suite["required"] if line.startswith("[IPC-GROUP] mode="))
+        lines = [line for line in suite["required"] if line not in (IPC_EXIT, "[IO-PROFILE]", done)]
+        lines.append(IPC_LOADED)
+        clients = archived["clients"]
+
+        def rss_line(row):
+            return (f"[USER-RSS] pid={row['pid']} owned={row['owned_pages']} borrowed={row['borrowed_pages']} "
+                    f"inaccessible={row['inaccessible_pages']} page_tables={row['page_table_pages']} "
+                    f"pmm_free_bytes={row['pmm_free_bytes']}")
+
+        seen = set()
+        for row in archived["rss"]:
+            if row["pid"] not in seen:
+                lines.append(rss_line(row))
+                seen.add(row["pid"])
+        for trial, elapsed in enumerate(archived["group_ns"]):
+            for i, lane, pid, ns, checksum in archived["lane_rows"][trial * clients:(trial + 1) * clients]:
+                lines.append(f"[STDOUT] [IPC-LANE] trial={i} lane={lane} pid={pid} ns={ns} checksum={checksum}")
+            lines.append(f"[STDOUT] [IPC-GROUP] trial={trial} ns={elapsed}")
+        keys = ("attempts", "samples", "contended", "wait", "wait_max", "elapsed", "elapsed_max",
+                "irq_count", "irq_max_ns")
+        for row in archived["profiles"]:
+            fields = " ".join(f"{key}={row[key]}" for key in keys)
+            lines.append(f"[IO-PROFILE] cpu={row['cpu']} scope={row['scope']} unit={row['unit']} {fields}")
+        for row in archived["rss"]:
+            if row["pid"] in seen:
+                seen.remove(row["pid"])
+            else:
+                lines.append(rss_line(row))
+        lines.extend(("[STDOUT] " + done, IPC_EXIT, "[PROCESS-RUN] VFS handles clean"))
+        return "\n".join(lines) + "\n"
+
+    def record_ipc_dispatch(self):
+        image = self.output / "ipc-fixture.iso"
+        image.write_bytes(b"synthetic pinned IPC image")
+        scene = self.scene("ipc-contention", image)
+        scene.report("results.json")
+        measured = self.ipc_archive()["candidate"]
+        results = {}
+        for case, (_, _, _, cpus) in CASES.items():
+            for profiled in (False, True):
+                name = ipc_boot_name(case, profiled)
+                scene.boot(name, cpus)
+                boot = scene.boots[-1]
+                meta = self.metadata(scene, boot, image)
+                self.record_boot(boot, meta)
+                serial = self.ipc_serial(case, profiled, measured[name])
+                (boot.path / "qemu-serial.full.log").write_text(serial)
+                results[name] = ipc_boot_result(serial, meta, case, profiled)
+        scene.reports[0].write_text(json.dumps(results))
+        return scene
+
+    def verify_ipc_dispatch(self, scene):
+        pinned = {scene.iso: reference.artifact(scene.iso, self.output)}
+        result, _ = reference.verify_scene(scene, self.args, {}, None, pinned)
+        return result
+
+    def test_ipc_replays_archived_aggregate_shapes_not_original_serial(self):
+        count = 0
+        for cohort in self.ipc_archive().values():
+            for name, row in cohort.items():
+                case, suffix = name.rsplit('-', 1)
+                profiled = suffix == 'profiled'
+                meta = {"guest": row["cpus"], "clock": {"guest_source": "hpet"},
+                        "result": {"ok": True, "missing": [], "forbidden": []}}
+                parsed = ipc_boot_result(self.ipc_serial(case, profiled, row), meta, case, profiled)
+                for key in ("group_ns", "lane_rows", "rss", "profiles"):
+                    self.assertEqual(json.loads(json.dumps(parsed[key])), row[key])
+                self.assertEqual(parsed["median_group_ns"], sorted(row["group_ns"][1:])[2])
+                count += 1
+        self.assertEqual(count, 24)
+
+    def test_ipc_integrated_replays_all_planned_boots_without_timing_gate(self):
+        scene = self.record_ipc_dispatch()
+        result = self.verify_ipc_dispatch(scene)
+        self.assertIsNone(result["numeric_gates"])
+        self.assertEqual(len(result["metrics"]), 10)
+        self.assertEqual(result["metrics"]["shared-smp-profiled"]["bytes"], 64 * 1024)
+        self.assertEqual(result["metrics"]["shared-smp-profiled"]["measured_trials"], 5)
+        self.assertEqual(result["metrics"]["inline-up-plain"]["clients"], 3)
+
+    def test_ipc_integrated_rejects_empty_extra_or_forged_stored_results(self):
+        scene = self.record_ipc_dispatch()
+        path = scene.reports[0]
+        original = path.read_text()
+        for label in ("empty", "extra", "lane checksum", "different JSON type", "distinct boot metadata"):
+            with self.subTest(label=label):
+                result = json.loads(original)
+                row = result["inline-up-plain"]
+                if label == "empty":
+                    result.clear()
+                elif label == "extra":
+                    result["extra-boot"] = row
+                elif label == "lane checksum":
+                    row["lane_rows"][0][-1] += 1
+                elif label == "different JSON type":
+                    row["clients"] = 3.0
+                else:
+                    row["metadata"]["measurements"]["launch_to_ready_wall_ms"] += 1
+                path.write_text(json.dumps(result))
+                with self.assertRaisesRegex(ValueError, "stored IPC results.json does not match replay"):
+                    self.verify_ipc_dispatch(scene)
+        path.write_text(original.replace('"inline-up-plain":', '"inline-up-plain": {}, "inline-up-plain":', 1))
+        with self.assertRaisesRegex(ValueError, "duplicate key in IPC evidence"):
+            self.verify_ipc_dispatch(scene)
+
+    def test_ipc_integrated_rejects_missing_or_contradictory_raw_marker_contract(self):
+        scene = self.record_ipc_dispatch()
+        path = scene.boots[0].path / "qemu-serial.full.log"
+        raw = path.read_text()
+        for changed in ("", raw + "[PANIC] raw-only contradiction\n",
+                        raw + "[IO-PROFILE] plain must not be profiled\n",
+                        raw.replace("[CLOCK] source=hpet", "")):
+            with self.subTest(changed=changed[-64:]):
+                path.write_text(changed)
+                with self.assertRaisesRegex(ValueError, "raw IPC marker contract failed"):
+                    self.verify_ipc_dispatch(scene)
+        path.write_text("[USER-FAULT] deliberately earlier than readiness\n" + raw)
+        self.assertEqual(len(self.verify_ipc_dispatch(scene)["metrics"]), 10)
+
+    def test_ipc_integrated_rejects_raw_order_workers_and_retirement(self):
+        scene = self.record_ipc_dispatch()
+        path = scene.boots[0].path / "qemu-serial.full.log"
+        raw = path.read_text()
+        lane = next(line for line in raw.splitlines() if "[IPC-LANE] " in line)
+        rss = next(line for line in raw.splitlines() if "[USER-RSS] " in line)
+        group = next(line for line in raw.splitlines() if "[IPC-GROUP] trial=" in line)
+        terminal = next(line for line in raw.splitlines() if " all checks passed" in line)
+        checksum = lane.split(" checksum=")[1]
+        for patched, hint in (
+                (raw.replace(lane + "\n", "", 1), "client time samples"),
+                (raw.replace(lane, lane + "\n" + lane, 1), "client time samples"),
+                (raw.replace(lane, lane.replace(checksum, "0"), 1), "client work or time"),
+                (raw.replace(rss + "\n", "", 1), "RSS snapshots"),
+                (raw.replace(group + "\n", "", 1).replace(lane, group + "\n" + lane, 1),
+                 "out-of-order IPC group, client"),
+                (raw.replace(terminal + "\n", "").replace(lane, terminal + "\n" + lane, 1),
+                 "after workload completion"),
+                (raw.replace("[PROCESS-RUN] VFS handles clean", ""), "missing or ambiguous VFS cleanup"),
+                (raw + lane + "\n", "outside the measured exec"),
+        ):
+            with self.subTest(hint=hint):
+                path.write_text(patched)
+                with self.assertRaisesRegex(ValueError, hint):
+                    self.verify_ipc_dispatch(scene)
+
+    def test_ipc_integrated_rejects_spoofed_or_unrelated_kernel_lifecycle(self):
+        scene = self.record_ipc_dispatch()
+        path = scene.boots[0].path / "qemu-serial.full.log"
+        raw = path.read_text()
+        clean = "[PROCESS-RUN] VFS handles clean"
+        for changed, expected in (
+                (raw.replace(IPC_EXIT, "[STDOUT] " + IPC_EXIT).replace(clean, "[STDOUT] " + clean),
+                 "kernel IPC evidence appeared in the user stdout"),
+                (raw.replace(clean, "[EXEC] /app/other returned code=0\n" + clean),
+                 "unexpected IPC exec scope"),
+                (raw.replace(clean, clean + "\n" + clean), "ambiguous VFS cleanup"),
+        ):
+            with self.subTest(expected=expected):
+                path.write_text(changed)
+                with self.assertRaisesRegex(ValueError, expected):
+                    self.verify_ipc_dispatch(scene)
+
+    def test_ipc_integrated_rejects_misplaced_rss_and_profile_phases(self):
+        scene = self.record_ipc_dispatch()
+        path = scene.boots[1].path / "qemu-serial.full.log"
+        original = path.read_text()
+        for prefix in ("[USER-RSS]", "[IO-PROFILE]"):
+            with self.subTest(prefix=prefix):
+                lines = original.splitlines()
+                misplaced = [line for line in lines if line.startswith(prefix)]
+                filtered = [line for line in lines if not line.startswith(prefix)]
+                trial = next(i for i, line in enumerate(filtered) if "[IPC-GROUP] trial=1 " in line)
+                path.write_text("\n".join(filtered[:trial] + misplaced + filtered[trial:]) + "\n")
+                with self.assertRaisesRegex(ValueError, "out-of-order IPC group, client, RSS or profile"):
+                    self.verify_ipc_dispatch(scene)
+
+    def test_ipc_integrated_rejects_ambiguous_raw_profile(self):
+        scene = self.record_ipc_dispatch()
+        path = scene.boots[1].path / "qemu-serial.full.log"
+        raw = path.read_text()
+        line = next(line for line in raw.splitlines() if "[IO-PROFILE] " in line)
+        for patched, hint in ((line + " irq_count=0", "duplicate field"),
+                              (line + "\n[IO-PROFILE] broken", "malformed raw IPC profile")):
+            with self.subTest(hint=hint):
+                path.write_text(raw.replace(line, patched, 1))
+                with self.assertRaisesRegex(ValueError, hint):
+                    self.verify_ipc_dispatch(scene)
 
     @staticmethod
     def loaded_serial(with_peer):
