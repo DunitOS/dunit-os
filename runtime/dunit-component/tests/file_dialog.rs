@@ -178,6 +178,64 @@ fn overwrite_confirmation_is_bound_to_the_original_path() {
     assert_eq!(d.outcome(), Some(&Outcome::Accepted("/a.rs".into())));
 }
 #[test]
+fn overwrite_prompt_blocks_queued_picker_messages_until_declined() {
+    let mut a = Application::new(dialog(Mode::Save)).unwrap();
+    a.update(M::Name("a.rs".into())).unwrap();
+    a.update(M::Accept).unwrap();
+    assert_eq!(a.active_dialog(), Some("picker/replace"));
+
+    for message in [
+        M::Name("different.rs".into()),
+        M::Accept,
+        M::Location("/docs".into()),
+        M::Refresh,
+        M::Hidden,
+    ] {
+        a.update(message).unwrap();
+    }
+    assert_eq!(a.active_dialog(), Some("picker/replace"));
+    assert_eq!(a.component().outcome(), None);
+    assert_eq!(a.component().directory(), "/");
+    assert_eq!(a.component().filename(), "a.rs");
+    assert_eq!(a.component().entries().len(), 2);
+
+    assert!(a.key(Key::plain('\u{1b}')).unwrap());
+    assert_eq!(a.active_dialog(), Some("picker"));
+    assert_eq!(a.component().outcome(), None);
+    a.update(M::Replace).unwrap();
+    assert_eq!(a.component().outcome(), None);
+    a.update(M::Name("different.rs".into())).unwrap();
+    a.update(M::Accept).unwrap();
+    assert_eq!(
+        a.component().outcome(),
+        Some(&Outcome::Accepted("/different.rs".into()))
+    );
+}
+
+#[test]
+fn overwrite_prompt_rejects_replaced_directory_and_allows_full_cancel() {
+    let mut a = Application::new(dialog(Mode::Save)).unwrap();
+    a.update(M::Name("a.rs".into())).unwrap();
+    a.update(M::Accept).unwrap();
+    a.component()
+        .provider()
+        .0
+        .borrow_mut()
+        .insert("/a.rs".into(), vec![]);
+    a.update(M::Replace).unwrap();
+    assert_eq!(a.component().outcome(), None);
+    assert_eq!(a.component().error(), Some("Invalid name"));
+    assert_eq!(a.active_dialog(), Some("picker"));
+
+    a.update(M::Name("b.txt".into())).unwrap();
+    a.update(M::Accept).unwrap();
+    assert_eq!(a.active_dialog(), Some("picker/replace"));
+    a.update(M::Cancel).unwrap();
+    a.update(M::Replace).unwrap();
+    assert_eq!(a.component().outcome(), Some(&Outcome::Cancelled));
+}
+
+#[test]
 fn save_new_name_and_directory_modes_validate_parent_and_kind() {
     let mut d = dialog(Mode::Save);
     for name in ["", "..", "a/b", "x\0y"] {

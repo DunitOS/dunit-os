@@ -303,6 +303,17 @@ impl<P: DirectorySource> Component for FileDialog<P> {
         if self.outcome.is_some() {
             return;
         }
+        // Embedded parents can deliver already queued picker messages while
+        // the confirmation view is active. Only that prompt (or a full cancel)
+        // may act until the user resolves the original save candidate.
+        if self.overwrite.is_some()
+            && !matches!(
+                m,
+                FileDialogMessage::Replace | FileDialogMessage::Decline | FileDialogMessage::Cancel
+            )
+        {
+            return;
+        }
         match m {
             FileDialogMessage::Location(s) => self.location = s,
             FileDialogMessage::Name(s) => {
@@ -366,7 +377,10 @@ impl<P: DirectorySource> Component for FileDialog<P> {
                 }
             }
             FileDialogMessage::Accept => self.accept(),
-            FileDialogMessage::Cancel => self.outcome = Some(FileDialogOutcome::Cancelled),
+            FileDialogMessage::Cancel => {
+                self.overwrite = None;
+                self.outcome = Some(FileDialogOutcome::Cancelled);
+            }
             FileDialogMessage::Replace => {
                 if let Some(path) = self.overwrite.take() {
                     match self.provider.metadata(&path) {

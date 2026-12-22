@@ -26,6 +26,12 @@ pub struct VisualLine {
     stops: Arc<Vec<(usize, f32)>>,
 }
 impl VisualLine {
+    pub(crate) fn unwrapped(stops: Vec<(usize, f32)>) -> Self {
+        let start = stops[0].0;
+        let (end, width) = *stops.last().expect("a visual line has a start stop");
+        Self { start, end, width, soft_break: false, stops: Arc::new(stops) }
+    }
+
     pub fn x(&self, index: usize) -> f32 {
         let end = self.stops.partition_point(|(byte, _)| *byte <= index);
         if end == 0 { 0. } else { self.stops[end - 1].1 }
@@ -138,13 +144,7 @@ impl VisualLines {
                     x += cluster_width(cluster);
                     stops.push((logical_start + byte + cluster.len(), x));
                 }
-                lines.push(VisualLine {
-                    start: logical_start,
-                    end: logical_start + logical.len(),
-                    width: x,
-                    soft_break: false,
-                    stops: Arc::new(stops),
-                });
+                lines.push(VisualLine::unwrapped(stops));
                 logical_start += logical.len() + 1;
                 continue;
             }

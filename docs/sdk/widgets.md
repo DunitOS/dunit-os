@@ -732,9 +732,12 @@ folder; supplied initial directory must be absolute.
 Acceptance revalidates actual target metadata. Open requires a regular file;
 Directory requires a directory; Save requires an existing parent directory and
 valid single-segment filename. Existing files open a separate confirmation view.
-Confirmation is bound to the original path and revalidates it again. Returning a
-path is no filesystem transaction or overwrite guarantee: callers must handle
-errors/races when they subsequently open/write it.
+Confirmation is bound to the original path and revalidates it again. While the
+prompt is open, the model ignores queued edits and navigation from the underlying
+picker. Escape declines the prompt and restores the unchanged filename draft; an
+explicit `Cancel` ends the picker. Returning a path is no filesystem transaction
+or overwrite guarantee: callers must handle errors/races when they subsequently
+open/write it.
 
 Native `fs::read_dir` grows its snapshot buffer to the existing ABI's 1024-entry
 limit. A full maximum buffer returns `ENOBUFS` rather than silently presenting a

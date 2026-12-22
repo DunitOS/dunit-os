@@ -244,6 +244,10 @@ GPU qualification belongs to the [bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMA
 
 ## P4 — Supporting Rich-Application Platform Services
 
+- [x] Add an opt-in bounded font catalog and ordered complete-grapheme
+  fallback for single-line canvases. Verify native font loading, fallback
+  pixels and matching caret/selection stops in QEMU TCG.
+  [Font catalog](docs/sdk/font-catalog.md)
 - [ ] **Text shaping and font discovery.** Define the SDK font catalog and a
   portable lookup adapter. Run fixed Arabic or Indic, bidirectional and emoji
   samples through shaping, font fallback, wrapping and selection. Verify
@@ -254,6 +258,11 @@ GPU qualification belongs to the [bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMA
   capabilities for a userspace mixer. Verify two bounded streams,
   correct mixing with a recorded waveform, underrun recovery, denial without
   authority and cleanup after client or device failure.
+- [x] Preserve the original save candidate while an overwrite prompt is
+  active; reject queued picker actions until the prompt is resolved. Verify
+  the native C++ chooser's Save/Replace path and exact dialog pixels in
+  QEMU TCG with disposable input whose bytes remain unchanged.
+  [File dialog](docs/sdk/widgets.md)
 - [ ] **Rich clipboard and file dialogs.** Build a porting adapter over the SDK's
   existing UTF-8, URI, RGBA, custom MIME and scoped file-capability transfers
   and native Open/Save/Directory picker. Select the first standardized formats

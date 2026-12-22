@@ -4,8 +4,36 @@ use crate::{Error, Result};
 use alloc::{string::String, sync::Arc, vec::Vec};
 use core::{cell::RefCell, ops::Deref};
 pub use dunit_component::Color;
-pub use dunit_render::Surface;
+pub use dunit_render::{CatalogLine, FontCatalog, Surface, MAX_FONT_CATALOG_FACES};
 use dunit_text::{GlyphBitmap, GlyphCache, GlyphId};
+
+/// Load an ordered catalog from explicit, caller-configured native paths.
+/// Like [`Font::load`], each read is bounded and unreadable/malformed files are
+/// skipped. Unlike it, retain every valid face for grapheme fallback. Empty
+/// path strings are ignored; more than the maximum candidates returns E2BIG
+/// before filesystem access. No ambient search directories are consulted.
+pub fn load_font_catalog(paths: &[&str]) -> Result<FontCatalog> {
+    load_font_catalog_with(paths, |path| Font::load_one(path).map(Font::into_inner))
+}
+
+fn load_font_catalog_with(
+    paths: &[&str],
+    mut load: impl FnMut(&str) -> Result<dunit_text::Font>,
+) -> Result<FontCatalog> {
+    let candidates = paths.iter().copied().filter(|path| !path.is_empty());
+    if candidates.clone().count() > MAX_FONT_CATALOG_FACES {
+        return Err(Error(libdunit::E2BIG));
+    }
+    let mut fonts = Vec::new();
+    let mut error = Error(libdunit::ENOENT);
+    for path in candidates {
+        match load(path) {
+            Ok(font) => fonts.push(font),
+            Err(e) => error = e,
+        }
+    }
+    FontCatalog::from_faces(fonts).ok_or(error)
+}
 
 /// One renderer-owned font and bounded coverage cache, shared across its frames.
 pub struct Font {
@@ -84,5 +112,56 @@ impl Deref for Font {
     type Target = dunit_text::Font;
     fn deref(&self) -> &Self::Target {
         &self.font
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_loader_keeps_valid_candidates_in_order_after_lookup_failures() {
+        let sans = include_bytes!("../../../assets/fonts/DejaVuSans.ttf");
+        let mono = include_bytes!("../../../assets/fonts/DejaVuSansMono.ttf");
+        let sans_font = dunit_text::Font::parse(sans.to_vec()).unwrap();
+        let mono_font = dunit_text::Font::parse(mono.to_vec()).unwrap();
+        let mut visited = Vec::new();
+        let catalog = load_font_catalog_with(
+            &["", "missing", "mono", "invalid", "sans"],
+            |path| {
+                visited.push(String::from(path));
+                match path {
+                    "mono" => Ok(mono_font.clone()),
+                    "sans" => Ok(sans_font.clone()),
+                    "invalid" => Font::parse(b"invalid font".to_vec()).map(Font::into_inner),
+                    _ => Err(Error(libdunit::ENOENT)),
+                }
+            },
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(visited, ["missing", "mono", "invalid", "sans"]);
+        let size = 18.;
+        let expected = [(&mono_font, 'i'), (&sans_font, '😀')]
+            .into_iter()
+            .map(|(face, ch)| {
+                face.glyph_metrics(face.glyph_index(ch)).advance as f32 * face.scale_for_px(size)
+            })
+            .sum::<f32>();
+        assert_eq!(catalog.layout_line("i😀", size).unwrap().visual().width, expected);
+    }
+
+    #[test]
+    fn catalog_loader_bounds_io_and_preserves_no_font_error() {
+        let result = load_font_catalog_with(&["x"; MAX_FONT_CATALOG_FACES + 1], |_| {
+            panic!("excess candidates must not be read")
+        });
+        assert_eq!(result.err(), Some(Error(libdunit::E2BIG)));
+        let result = load_font_catalog_with(&[""], |_| panic!("empty path must not be read"));
+        assert_eq!(result.err(), Some(Error(libdunit::ENOENT)));
+        let result = load_font_catalog_with(&["missing", "invalid"], |path| {
+            Err(Error(if path == "missing" { libdunit::ENOENT } else { libdunit::EINVAL }))
+        });
+        assert_eq!(result.err(), Some(Error(libdunit::EINVAL)));
     }
 }

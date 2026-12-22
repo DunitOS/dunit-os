@@ -20,6 +20,7 @@ extern crate alloc;
 pub mod blur;
 mod clip;
 mod effects;
+mod font_catalog;
 mod indicator;
 mod paint;
 mod prepared_input;
@@ -32,6 +33,7 @@ mod text_input;
 pub use prepared_input::PreparedInput;
 
 pub use effects::visual_bounds;
+pub use font_catalog::{CatalogLine, FontCatalog, MAX_FONT_CATALOG_FACES};
 pub use paint::{
     paint, paint_clipped, paint_clipped_with_inputs, paint_clipped_with_progress,
     paint_clipped_with_sliders, paint_clipped_with_widgets, InputOf, ProgressOf, ScrollOf,
