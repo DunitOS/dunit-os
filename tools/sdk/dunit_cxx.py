@@ -243,27 +243,41 @@ def emit_profile(sysroot, output, mode):
     return path
 
 
-def emit_cmake_toolchain(profile, driver, mode):
-    """Emit the optional CMake entry points alongside a validated JSON profile."""
+def emit_project_toolchain(profile, driver, mode, backend):
+    """Emit shared compiler launchers and a build-system-specific cross file."""
     directory = profile.parent
     templates = driver.parent / "templates"
     wrapper = directory / f"dunit-cxx-{mode}"
     c_wrapper = directory / f"dunit-cc-{mode}"
-    toolchain = directory / f"toolchain-cxx-{mode}.cmake"
-    with tempfile.TemporaryDirectory(prefix=".dunit-cmake-", dir=directory) as tmp:
+    launchers = [c_wrapper, wrapper]
+    if backend == "cmake":
+        toolchain = directory / f"toolchain-cxx-{mode}.cmake"
+        body = (templates / "toolchain-cxx.cmake.in").read_text()
+    elif backend == "meson":
+        toolchain = directory / f"meson-cxx-{mode}.cross"
+        launchers.append(directory / f"dunit-ar-{mode}")
+        root = json.loads(profile.read_text())["sysroot"]
+        if any(c in root for c in ("\n", "\r", "\x00", "'''", "@DIRNAME@", "@GLOBAL_SOURCE_ROOT@")):
+            raise ValueError("relative sysroot path contains a Meson cross-file delimiter")
+        body = (templates / "meson-cxx.cross.in").read_text()
+    else:
+        raise ValueError(f"unknown Dunit C++ bootstrap build system: {backend}")
+    values = {"MODE": mode, "TARGET": TARGET}
+    if backend == "meson":
+        values["RELATIVE_SYSROOT"] = root
+    body = re.sub(r"@(MODE|TARGET|RELATIVE_SYSROOT)@", lambda m: values[m[1]], body)
+    with tempfile.TemporaryDirectory(prefix=".dunit-cxx-project-", dir=directory) as tmp:
         staged = Path(tmp)
         # repr quotes a relative path as a Python literal; no shell expansion.
         values = {"DRIVER": repr(os.path.relpath(driver, directory)), "PROFILE": repr(profile.name)}
         launcher = re.sub(r"@(DRIVER|PROFILE)@", lambda m: values[m[1]],
-                          (templates / "cxx-cmake-driver.py.in").read_text())
-        for name in (wrapper.name, c_wrapper.name):
-            (staged / name).write_text(launcher)
-            (staged / name).chmod(0o755)
-        body = (templates / "toolchain-cxx.cmake.in").read_text().replace(
-            "@MODE@", mode).replace("@TARGET@", TARGET)
+                          (templates / "cxx-project-driver.py.in").read_text())
+        for path in launchers:
+            (staged / path.name).write_text(launcher)
+            (staged / path.name).chmod(0o755)
         (staged / toolchain.name).write_text(body)
-        (staged / c_wrapper.name).replace(c_wrapper)
-        (staged / wrapper.name).replace(wrapper)
+        for path in launchers:
+            (staged / path.name).replace(path)
         (staged / toolchain.name).replace(toolchain)
     return toolchain
 
@@ -285,7 +299,8 @@ def load_profile(path):
     return sysroot, pie
 
 
-def profile_step(profile, llvm_bin, inputs, output, *, compile_only, trace, compile_flags=()):
+def profile_step(profile, llvm_bin, inputs, output, *, compile_only, trace,
+                 compile_flags=(), link_flags=(), archive_groups=()):
     sysroot, pie = load_profile(profile)
     inputs = [path.resolve(strict=True) for path in inputs]
     output = output.absolute()
@@ -313,7 +328,10 @@ def profile_step(profile, llvm_bin, inputs, output, *, compile_only, trace, comp
         else:
             start, libc = startup(pie)
             command = link_command(lld, sysroot, pie, trace)
-            subprocess.run([*command, "-o", staged, start, "crti.o", *inputs, libc, "crtn.o"],
+            for first, last in reversed(archive_groups):
+                inputs.insert(last, "--end-group")
+                inputs.insert(first, "--start-group")
+            subprocess.run([*command, *link_flags, "-o", staged, start, "crti.o", *inputs, libc, "crtn.o"],
                            cwd=sysroot / "lib", env=environment, check=True)
             require_profile_image(staged, pie)
         staged.replace(output)

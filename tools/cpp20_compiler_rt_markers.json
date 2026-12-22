@@ -1,0 +1,30 @@
+{
+  "description": "Boot the full developer profile with the verified compiler-rt builtins smoke overlay and run both native link modes.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": ["exec /app/cpp20_builtins_static static", "exec /app/cpp20_builtins_pie pie"],
+    "command_actions": {
+      "exec /app/cpp20_builtins_static static": [
+        {"wait_marker": "[EXEC] /app/cpp20_builtins_static returned code=0"},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+      ],
+      "exec /app/cpp20_builtins_pie pie": [
+        {"wait_marker": "[EXEC] /app/cpp20_builtins_pie returned code=0"},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[CRT-BUILTINS] static 128-bit quotient and remainder passed",
+    "[EXEC] /app/cpp20_builtins_static returned code=0",
+    "[CRT-BUILTINS] pie 128-bit quotient and remainder passed",
+    "[EXEC] /app/cpp20_builtins_pie returned code=0",
+    "[PROCESS-RUN] VFS handles clean"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[CRT-BUILTINS] FAIL",
+    {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}
+  ]
+}

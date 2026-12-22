@@ -67,9 +67,17 @@ and [contributor boundaries](.github/contributors/CLAUDE.md).
 - [x] Generate relocatable CMake cross files for the static and PIE bootstrap
   profiles; build a mixed C/C++ project with an internal static archive.
   [SDK generator](tools/dunit_sdk.py) · [Fixture](tests/fixtures/cpp20-sdk-project)
+- [x] Generate relocatable Meson cross files for the same bootstrap profiles.
+  The mixed C/C++ archive fixture passes the native static and PIE ELF gates
+  and runs both variants in QEMU TCG.
+  [SDK guide](docs/sdk/standalone.md) · [Fixture](tests/fixtures/cpp20-sdk-project)
 - [ ] Integrate the pinned LLVM tools with the generated SDK cross files for
   `x86_64-dunit` C++ with the complete runtime. Audit include and link search
   paths in both static and dynamic builds.
+- [x] Build a pinned, reproducible static PIC `compiler-rt` builtins archive
+  over Dunit musl. Explicitly link and run 128-bit quotient and remainder
+  helpers from the archive in native static and PIE programs under QEMU TCG.
+  [Build and verification](docs/sdk/compiler-rt-builtins.md)
 - [ ] Port `compiler-rt` builtins, `libunwind`, `libc++abi` and `libc++` over
   Dunit musl. Verify DWARF unwinding across executable/DSO boundaries and stage
   the required static and shared libraries with declared loader paths.

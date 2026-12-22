@@ -90,16 +90,20 @@ def main():
                      help="generate only a separate opt-in C++20 bootstrap profile")
     cxx.add_argument("--cxx-cmake", choices=("static", "pie"),
                      help="generate an opt-in C++20 bootstrap profile and matching CMake toolchain")
+    cxx.add_argument("--cxx-meson", choices=("static", "pie"),
+                     help="generate an opt-in C++20 bootstrap profile and matching Meson cross file")
     args = parser.parse_args()
     try:
-        if args.cxx_bootstrap or args.cxx_cmake:
+        mode = args.cxx_bootstrap or args.cxx_cmake or args.cxx_meson
+        if mode:
             from runpy import run_path
             driver = Path(__file__).resolve().with_name("sdk") / "dunit_cxx.py"
             sdk = run_path(str(driver))
-            mode = args.cxx_bootstrap or args.cxx_cmake
             path = sdk["emit_profile"](args.sysroot, args.output, mode)
             if args.cxx_cmake:
-                path = sdk["emit_cmake_toolchain"](path, driver, mode)
+                path = sdk["emit_project_toolchain"](path, driver, mode, "cmake")
+            elif args.cxx_meson:
+                path = sdk["emit_project_toolchain"](path, driver, mode, "meson")
             print(f"[SDK] generated {path.name}")
             return
         metadata = generate(args.sysroot, args.output)

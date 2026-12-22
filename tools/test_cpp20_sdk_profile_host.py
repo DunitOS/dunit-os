@@ -35,16 +35,23 @@ args = sys.argv[1:]
 with open(os.environ["CPP20_TOOL_RECORD"], "a") as log:
     print(json.dumps({"program": program, "args": args, "cwd": os.getcwd(),
                       "search": [key for key in os.environ if key in "SEARCH_ENV_FIXTURE"]}), file=log)
-if args == ["--version"]:
+if args == ["--version"] or (program == "ld.lld" and args == ["-v"]):
     label = "clang version" if program == "clang++" else "LLD"
     override = "CPP20_CLANG_VERSION" if program == "clang++" else "CPP20_LLD_VERSION"
     version = os.environ.get(override, "LLVM_VERSION_FIXTURE")
     print(f"{label} {version} (normal release banner)")
     sys.exit(0)
+if program == "clang++" and "-E" in args:
+    assert "-nostdinc" in args
+    if "-dM" in args:
+        print("#define __cplusplus 202002L")
+    if "-v" in args:
+        print("#include <...> search starts here:", args[args.index("-isystem") + 1], file=sys.stderr)
+    sys.exit(0)
 if program == "ld.lld" and os.environ.get("CPP20_FAIL_LINK"):
     sys.exit(37)
 if program == "x86_64-dunit-ar":
-    assert args[0] == "rcs"
+    assert args[0] in ("rcs", "csrD")
     assert all(Path(path).is_file() for path in args[2:])
     Path(args[1]).write_bytes(b"!<arch>\\n")
     sys.exit(0)
@@ -334,13 +341,74 @@ class CppSdkProfile(unittest.TestCase):
                        "-std=c++23", "-shared", "@flags"):
             with self.subTest(option=option):
                 self.run_command([cxx, option, "-c", "main.cpp", "-o", "existing.obj"],
-                                 extra_env=env, status=1, contains="unsupported CMake bootstrap argument")
+                                 extra_env=env, status=1, contains="unsupported project bootstrap argument")
         self.run_command([cxx, "-MD", "-MF", "main.cpp", "-c", "main.cpp", "-o", "existing.obj"],
                          extra_env=env, status=1, contains="dependency output aliases")
         self.run_command([cxx, "-MD", "-MF", "-c", "main.cpp", "-o", "existing.obj"],
                          extra_env=env, status=1, contains="requires an explicit dependency path")
         self.assertEqual((self.project / "existing.obj").read_bytes(), b"unchanged")
         self.assertEqual(self.events(), [])
+
+    def test_meson_cross_files_and_native_tool_arguments(self):
+        original = self.kit
+        self.seal_bundle()
+        verified = self.verify_bundle()
+        for mode in ("static", "pie"):
+            self.cmake_profiles(mode)
+            cmake = self.profiles / f"toolchain-cxx-{mode}.cmake"
+            previous = cmake.read_bytes()
+            self.run_command([sys.executable, self.sdk / "tools/dunit_sdk.py",
+                              "--sysroot", self.sysroot, "--output", self.profiles,
+                              "--cxx-meson", mode], contains=f"generated meson-cxx-{mode}.cross")
+            self.assertEqual(cmake.read_bytes(), previous)
+        self.kit = self.root / "relocated SDK and Meson cross files"
+        original.rename(self.kit)
+        self.sdk = self.kit / "installed SDK"
+        env = {"DUNIT_LLVM_BIN": str(self.llvm)}
+        for mode, kind in (("static", 2), ("pie", 3)):
+            with self.subTest(mode=mode):
+                cxx = self.profiles / f"dunit-cxx-{mode}"
+                ar = self.profiles / f"dunit-ar-{mode}"
+                cross = (self.profiles / f"meson-cxx-{mode}.cross").read_text()
+                for required in ("@DIRNAME@", "../installed SDK/sysroot", cxx.name, ar.name,
+                                 "system = 'dunit'", "needs_exe_wrapper = true", "cpp_std = 'c++20'"):
+                    self.assertIn(required, cross)
+                self.assertNotIn(str(original), cross)
+                self.run_command([cxx, "-x", "c++", "-E", "-dM", "-"], extra_env=env,
+                                 contains="#define __cplusplus 202002L")
+                event = self.events()[-1]
+                self.assertEqual(event["program"], "clang++")
+                self.assertIn(f"--target={TARGET}", event["args"])
+                self.assertIn(f"--sysroot={self.sysroot}", event["args"])
+                self.assertEqual(event["search"], [])
+                self.run_command([cxx, "-xc++", "-E", "-v", "-"], extra_env=env,
+                                 contains=str(self.sysroot / "include"))
+                self.run_command([cxx, "-Wl,--version"], extra_env=env, contains=f"LLD {LLVM_VERSION}")
+                self.run_command([cxx, "-Wl,-v"], extra_env=env, contains=f"LLD {LLVM_VERSION}")
+                self.put(self.project / "target.p/generated.h", b"/* fixture */\n")
+                self.run_command([cxx, "-Itarget.p", "-fdiagnostics-color=always",
+                                  "-U_FORTIFY_SOURCE", "-fpermissive", "-Werror=unused-command-line-argument",
+                                  "-MD", "-MQ", "main.o", "-MF", "main.o.d",
+                                  "-c", "main.cpp", "-o", "main.o"], extra_env=env)
+                self.assertIn("-Itarget.p", self.events()[-1]["args"])
+                self.run_command([ar, "csrDT", "libproject.a", "main.o"], extra_env=env)
+                self.assertEqual(self.events()[-1]["args"][0], "csrD")
+                self.assertEqual((self.project / "libproject.a").read_bytes()[:8], b"!<arch>\n")
+                self.run_command([cxx, "main.o", "-Wl,--start-group", "libproject.a"],
+                                 extra_env=env, status=1, contains="unterminated archive group")
+                self.run_command([cxx, "-Wl,--no-undefined", "-Wl,-O1", "main.o",
+                                  "-Wl,--start-group", "libproject.a", "-Wl,--end-group",
+                                  "-o", "fixture"], extra_env=env)
+                event = self.events()[-1]
+                self.assertEqual(event["program"], "ld.lld")
+                self.assertIn("-O1", event["args"])
+                self.assertIn("--no-undefined", event["args"])
+                group_at = event["args"].index("--start-group")
+                self.assertEqual(event["args"][group_at:group_at + 3],
+                                 ["--start-group", str(self.project / "libproject.a"), "--end-group"])
+                self.assert_link_metadata(self.project / "fixture", kind)
+        self.assertNotIn(str(original), self.record.read_text())
+        self.assertEqual(self.verify_bundle(), verified)
 
     def test_default_c_cross_files_and_legacy_source_build(self):
         self.generate()

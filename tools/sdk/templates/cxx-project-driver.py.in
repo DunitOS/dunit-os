@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Build-system adapter for Dunit's limited C++20 profile, not a general clang++."""
+import os
+from pathlib import Path
+import re
+from runpy import run_path
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+PROFILE = HERE / @PROFILE@
+SDK = run_path(str(HERE / @DRIVER@))
+
+
+def main(argv):
+    name = Path(__file__).name
+    if name.startswith("dunit-ar-"):
+        # Meson uses thin archives for private Ninja targets. This profile
+        # always embeds the object bytes and keeps the ordinary archive gate.
+        sysroot, _ = SDK["load_profile"](PROFILE)
+        ar = sysroot / "bin/x86_64-dunit-ar"
+        if argv and argv[0] in ("csrDT", "csrT"):
+            argv = [argv[0].removesuffix("T"), *argv[1:]]
+        os.execve(ar, [str(ar), *argv], SDK["safe_environment"]())
+    if name.startswith("dunit-cc-"):
+        # Older CMake policies export CC=<configured target compiler> during
+        # try_compile. The Dunit C wrapper treats CC as the *host* C compiler.
+        sysroot, pie = SDK["load_profile"](PROFILE)
+        cc = sysroot / "bin/x86_64-dunit-cc"
+        env = SDK["safe_environment"]()
+        env["CC"] = env.get("DUNIT_HOST_CC") or "cc"
+        # Native dunit-cc consumes -dynamic itself. It selects PIE codegen
+        # for C objects and the Dunit musl loader for a C-only executable.
+        if pie:
+            argv = ["-dynamic", *argv]
+        os.execve(cc, [str(cc), *argv], env)
+    llvm = os.environ.get("DUNIT_LLVM_BIN")
+    llvm = Path(llvm) if llvm else None
+    # Meson detects the real C++ compiler, target macros, and ELF linker.
+    # Only these exact probe forms are allowed to bypass the build parser.
+    predefines = argv in (["-E", "-dM", "-"], ["-x", "c++", "-E", "-dM", "-"])
+    include_probe = argv == ["-xc++", "-E", "-v", "-"]
+    if predefines or include_probe or argv in (["--version"], ["-Wl,--version"], ["-Wl,-v"]):
+        env = SDK["safe_environment"]()
+        clang, lld = SDK["llvm_tools"](llvm, env, exact_token=True)
+        if predefines or include_probe:
+            sysroot, pie = SDK["load_profile"](PROFILE)
+            command = SDK["compile_command"](clang, sysroot, pie, include_probe)
+            flags = ["-E", "-dM", "-"] if predefines else ["-E", "-"]
+            return subprocess.call([*command, *flags], env=env)
+        if argv == ["--version"]:
+            return subprocess.call([clang, "--version"], env=env)
+        return subprocess.call([lld, argv[0].removeprefix("-Wl,")], env=env)
+
+    inputs, flags, depfiles, link_flags, archive_groups = [], [], [], [], []
+    output = group_start = None
+    compile_only = trace = False
+    args = iter(argv)
+    for arg in args:
+        if arg == "-o":
+            if output is not None:
+                raise ValueError("multiple output paths")
+            output = Path(next(args))
+        elif arg == "-c":
+            compile_only = True
+        elif arg == "-v":
+            trace = True
+        elif arg == "--target=" + SDK["TARGET"]:
+            continue  # enforced by the SDK for every compile
+        elif arg in ("-MF", "-MT", "-MQ"):
+            value = next(args)
+            if not value or value.startswith(("-", "@")):
+                raise ValueError(f"{arg} requires an explicit dependency path or target")
+            flags.extend((arg, value))
+            if arg == "-MF":
+                depfiles.append(Path(value))
+        elif (arg in ("-MD", "-MMD", "-MP", "-std=c++20", "-g", "-fpermissive")
+              or re.fullmatch(r"-O(?:[0123gsz]|fast)", arg)
+              or re.fullmatch(r"-fdiagnostics-color=(?:auto|always|never)", arg)
+              or re.fullmatch(r"-D[A-Za-z_][A-Za-z_0-9]*(?:=.*)?", arg)
+              or re.fullmatch(r"-U[A-Za-z_][A-Za-z_0-9]*", arg)
+              or re.fullmatch(r"-W(?:all|extra|invalid-pch|error(?:=[A-Za-z0-9_-]+)?|no-[A-Za-z0-9_-]+)", arg)):
+            flags.append(arg)
+        elif arg in ("-Wl,--no-undefined", "-Wl,-O1"):
+            link_flags.append(arg.removeprefix("-Wl,"))
+        elif arg == "-Wl,--start-group":
+            if group_start is not None:
+                raise ValueError("nested archive groups are not supported")
+            group_start = len(inputs)
+        elif arg == "-Wl,--end-group":
+            if group_start is None or group_start == len(inputs):
+                raise ValueError("unmatched or empty archive group")
+            archive_groups.append((group_start, len(inputs)))
+            group_start = None
+        elif arg.startswith("-I") and arg != "-I":
+            # Meson supplies an include directory for generated files in
+            # each target's private build subtree even without implicit dirs.
+            include = Path(arg[2:])
+            if include.is_absolute() or not include.is_dir() or not include.resolve().is_relative_to(Path.cwd()):
+                raise ValueError(f"unsupported project bootstrap argument: {arg}")
+            flags.append(arg)
+        elif arg.startswith(("-", "@")):
+            raise ValueError(f"unsupported project bootstrap argument: {arg}")
+        else:
+            inputs.append(Path(arg))
+    if group_start is not None:
+        raise ValueError("unterminated archive group")
+    if not inputs:
+        raise ValueError("missing compiler inputs")
+    if compile_only:
+        if link_flags or archive_groups:
+            raise ValueError("linker flags are only valid when linking")
+        if len(inputs) != 1:
+            raise ValueError("expected one C++ source")
+        output = output or Path(inputs[0].stem + ".o")
+        if depfiles:
+            sysroot, _ = SDK["load_profile"](PROFILE)
+            for dep in depfiles:
+                path = dep.resolve()
+                if path in (inputs[0].resolve(), output.resolve(), PROFILE.resolve()) or path.is_relative_to(sysroot):
+                    raise ValueError("dependency output aliases a compiler input or output")
+        SDK["profile_step"](PROFILE, llvm, inputs, output, compile_only=True, trace=trace, compile_flags=flags)
+    else:
+        # Build systems repeat configuration-specific compile options during linking.
+        # Only explicitly supported linker flags reach LLD.
+        if any(f.startswith(("-I", "-M")) for f in flags):
+            raise ValueError("include paths and dependency flags are only valid when compiling")
+        SDK["profile_step"](PROFILE, llvm, inputs, output or Path("a.out"),
+                            compile_only=False, trace=trace, link_flags=link_flags,
+                            archive_groups=archive_groups)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (OSError, ValueError, StopIteration) as error:
+        sys.exit(f"Dunit project bootstrap: {error or 'missing option value'}")
+    except subprocess.CalledProcessError as error:
+        sys.exit(error.returncode)

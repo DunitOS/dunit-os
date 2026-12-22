@@ -192,7 +192,7 @@ python3 tools/qemu_test.py --build --image-profile full --accel tcg \
 Keep the existing native C loader lane alongside this fixture.
 
 `python3 tools/test_cpp20_sdk_profile_host.py` exercises the CLI, external Make
-project and generated CMake compiler launchers with fake tools. It does not
+project and generated CMake/Meson launchers with fake tools. It does not
 qualify native ELF executables.
 
 ### CMake for the C++20 bootstrap
@@ -232,11 +232,45 @@ the results in Dunit, use the ELF and guest checks above on
 after relocating or regenerating the SDK or toolchain.
 
 This is a bootstrap adapter, not general Clang flag passthrough. It supports
-project-local quoted headers, musl headers, definitions, common optimization
-and warning options, dependency files, static archives and executable links.
-Extra include/library search paths, response files, C++ shared-library links,
-modules and Meson C++ integration are outside this profile. The C++ standard
-libraries, exceptions, RTTI and unwinding are still separate roadmap work.
+project-local quoted headers, musl headers, include directories in the active
+build tree, definitions, common optimization and warning options, dependency
+files, ordinary static archives and executable links. External include/library
+search paths, response files, C++ shared-library links and modules are outside
+this profile. The C++ standard libraries, exceptions, RTTI and unwinding are
+still separate roadmap work.
+
+### Meson for the C++20 bootstrap
+
+Use Meson 1.3 or later and the Ninja backend with the same prepared SDK and
+LLVM version as above. The opt-in Meson cross files can coexist with the
+CMake toolchains and share their mode-specific profiles and compilers. They
+do not modify the default C-only Meson cross file.
+
+```sh
+export DUNIT_LLVM_BIN="$LLVM_BIN"
+for mode in static pie; do
+  python3 "$SDK/tools/dunit_sdk.py" --sysroot "$SDK/sysroot" \
+    --output "$CXX_PROFILE_DIR" --cxx-meson "$mode"
+done
+
+# Move the SDK and cross-file directory together if relocating the kit.
+# Set CXX_PROFILE_DIR to its new absolute path and build an external fixture copy:
+for mode in static pie; do
+  meson setup --cross-file "$CXX_PROFILE_DIR/meson-cxx-$mode.cross" \
+    --buildtype=release "build/meson-$mode"
+  meson compile -v -C "build/meson-$mode"
+done
+```
+
+[The fixture](../../tests/fixtures/cpp20-sdk-project/meson.build) builds a mixed
+C/C++ archive and C++ executable. Meson identifies the target as Dunit (some
+versions warn that it is an unknown system), detects real compiler and linker
+versions, and compiles its cross sanity probes without running target programs.
+The Meson archive launcher converts the backend's thin-archive creation to a
+regular archive containing its object files. Use the existing ELF and Dunit
+QEMU checks above with `build/meson-{static,pie}/cpp20_sdk`. The same
+bootstrap limits apply; this is not support for arbitrary Meson C++ projects.
+Use a fresh Meson build directory after moving or regenerating the kit.
 
 ## Native execution
 
