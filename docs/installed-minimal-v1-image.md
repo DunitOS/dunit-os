@@ -19,6 +19,61 @@ v2 image or install a full desktop. To skip the installer build, first run
 `--no-build` to the installer command. Building the extra static init artifact
 does not add it to the Minimal Live archive.
 
+### Expanded System preview (ordinary Terminal only)
+
+Use a new private regular image path. This explicit first M5 geometry step
+does not install the compact or stock graphical desktop:
+
+```bash
+python3 tools/install_disk.py /absolute/scratch/minimal-expanded-v1.img \
+  --profile minimal --disk-root --installed-system-v1 --expanded-system-v1 \
+  --image-size-mib 384 --system-fs-version 3 --yes-i-know-this-erases-the-disk
+```
+
+The ESP stays at `[1, 145)` MiB. System is read-only DunitFS v3 at
+`[145, 305)` MiB (LBA `[296960, 624640)`); Data stays v2 from LBA 624640
+through the last usable LBA 786398, before the backup GPT. Terminal and
+Archive Recovery use the same commands and same-build rescue bytes as the
+ordinary installed image. This flag rejects other image sizes, Data v3,
+Compact, the native-C add-on, custom payload, existing paths and devices.
+Nothing is resized or migrated. Ordinary installed images remain at 32 MiB
+System, and existing v2/v3 options and Live defaults are unchanged.
+
+Run the existing installer/session host tests first. The separate
+`tools/test_expanded_system_preview.py --workdir /absolute/scratch/new-report`
+acceptance driver uses an already prepared ordinary Minimal build including
+installed init. It uses a fresh BIOS/AHCI TCG disk, reads a sentinel beyond
+the former System end through the installed shell, and checks explicit
+Archive Recovery with unchanged protected GPT/System/ESP and Data after
+initial Terminal provisioning.
+
+The corrected expanded candidate on `cd92b4d` passed both BIOS/AHCI QEMU TCG
+scenes. The disk-backed Terminal read exact asset 069 at LBA 366370, beyond
+LBA 362496 (the former System end), and returned to the installed shell after
+using Calculator. The explicit Recovery entry kept Data and System intact
+and did not launch installed init or expose installed programs. Both GPT
+copies and read-only System stayed byte-identical; each boot preserved its
+ESP after the deliberate menu selection. Only Terminal provisioning changed
+Data. Neither UEFI nor VirtIO was qualified for this expanded profile.
+
+### Fresh-image ESP formatting
+
+The first expanded BIOS/AHCI attempt and a matched ordinary 32 MiB System
+control both stopped before the kernel. The ordinary control's VGA showed a
+Limine Stage 3 file lookup error. The old formatter selected eight sectors
+per cluster based on the 384 MiB backing file, leaving 36,786 data clusters
+in a volume labeled FAT32, below the bootloader's 65,525-cluster threshold.
+With one sector per cluster, the unchanged 144 MiB ESP has 290,333 FAT32
+clusters and the matched ordinary BIOS/AHCI control reaches installed
+Terminal and Calculator. Fresh regular disk and standalone installer ESP
+outputs verify the FAT32 geometry, mirrors, and packaged Limine Stage 3
+before publication. The 64 MiB standalone ESP and its separate BIOS
+companion were verified on the host only; the two files are not one atomic
+publication. Existing-output and device invocations retain their former
+formatting paths; the evidence here applies only to fresh regular images.
+It does not close full M5 or qualify a firmware matrix, migration, or real
+hardware.
+
 The [installed image manifest](../images/minimal/installed-system-v1.json)
 selects separately verified static executables and policy files for the
 read-only System partition. Its root has `/system/bin` for init and base tools,

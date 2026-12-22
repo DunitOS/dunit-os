@@ -8,11 +8,14 @@ import json
 import os
 from pathlib import Path
 import struct
+import subprocess
 import tempfile
 import unittest
+import zlib
 from unittest.mock import patch
 
 import install_disk
+from esp_fat32 import capture_gpt, fat32_geometry, verify_fat32_image, verify_stage3
 from installed_system import MANIFEST, _DWM_DATA, _DWM_PROGRAMS, load_compact_dwm, load_installed_system
 from check_image_profile import read_archive
 
@@ -28,6 +31,12 @@ PROGRAMS = {
 }
 
 
+
+# Sector values asserted independently of the installer layout constants.
+EXPANDED_PARTS = {1: (2_048, 294_912), 2: (296_960, 327_680), 3: (624_640, 161_759)}
+EXPANDED_FLAGS = ["--expanded-system-v1", "--system-fs-version", "3"]
+
+
 def static_elf(name):
     """Minimal checkable static ELF, never executed by these tests."""
     marker = b"\xc3" + name.encode()
@@ -41,8 +50,8 @@ def static_elf(name):
             + marker)
 
 
-def read_partition(path, index):
-    start, size = PARTS[index]
+def read_partition(path, index, parts=PARTS):
+    start, size = parts[index]
     with path.open("rb") as stream:
         stream.seek(start * 512)
         header = stream.read(512)
@@ -106,17 +115,20 @@ class InstalledSystemImageTest(unittest.TestCase):
             self.copy[args[-1]] = Path(args[-2]).read_bytes()
 
     @contextmanager
-    def cli(self, flags=(), *, disk_root=True, session=True):
-        args = ["install_disk.py", str(self.output), "--profile", "minimal",
-                "--image-size-mib", "192", "--no-build", "--yes-i-know-this-erases-the-disk"]
+    def cli(self, flags=(), *, disk_root=True, session=True, profile="minimal",
+            image_mib=192, parts=PARTS):
+        args = ["install_disk.py", str(self.output), "--profile", profile,
+                "--image-size-mib", str(image_mib), "--no-build", "--yes-i-know-this-erases-the-disk"]
         if disk_root:
             args += ["--disk-root"]
         if session:
             args += ["--installed-system-v1"]
         args += flags
 
-        def partition(staged, enabled):
+        def partition(staged, enabled, *, expanded_system=False):
             self.assertTrue(enabled)
+            self.assertEqual(expanded_system, "--expanded-system-v1" in flags)
+            self.assertEqual(staged.stat().st_size, image_mib * 1024 * 1024)
             self.assertFalse(self.output.exists())
             self.assertEqual(staged.parent.parent, self.output.parent)
             self.staged = staged
@@ -128,8 +140,10 @@ class InstalledSystemImageTest(unittest.TestCase):
             for method in ("require_tools", "set_partition_type_guid"):
                 stack.enter_context(patch("install_disk." + method))
             stack.enter_context(patch("install_disk.partition_disk", side_effect=partition))
-            stack.enter_context(patch("install_disk.partition_ranges", return_value=PARTS))
+            stack.enter_context(patch("install_disk.partition_ranges", return_value=parts))
             stack.enter_context(patch("install_disk.format_esp", return_value="fat-fixture"))
+            stack.enter_context(patch("install_disk.capture_gpt"))
+            stack.enter_context(patch("install_disk._verify_packaged_esp"))
             stack.enter_context(patch("install_disk.run", side_effect=self.capture_tool))
             stack.enter_context(patch("install_disk.build_initrd", side_effect=AssertionError("full archive build")))
             yield
@@ -275,6 +289,111 @@ class InstalledSystemImageTest(unittest.TestCase):
         self.assertEqual(set(rescue), {"/app/dsh", "/assets/exec-path"})
         self.assert_clean_stage()
 
+    def test_expanded_system_keeps_ordinary_terminal_and_rescue_bytes(self):
+        with self.cli(["--system-fs-version", "3"]):
+            self.assertEqual(install_disk.main(), 0)
+        base_tree = read_partition(self.output, 2)
+        base_data = read_partition(self.output, 3)
+        base_rescue = self.copy["::/boot/initrd.img"]
+        base_menu = self.copy["::/boot/limine/limine.conf"]
+
+        self.output = self.root / "expanded-384.img"
+        with self.cli(EXPANDED_FLAGS, image_mib=384, parts=EXPANDED_PARTS), patch(
+                "install_disk.load_installed_system", wraps=load_installed_system) as load:
+            self.assertEqual(install_disk.main(), 0)
+        load.assert_called_once_with(self.root, (327_680 - 1_186) * 512, native_c_v1=False)
+        self.assertEqual(self.output.stat().st_size, 384 * 1024 * 1024)
+        self.assertEqual(read_partition(self.output, 2, EXPANDED_PARTS), base_tree)
+        self.assertEqual(read_partition(self.output, 3, EXPANDED_PARTS), base_data)
+        self.assertEqual((base_tree[0], base_data[0]), (b"DUNITFS3", b"DUNITFS2"))
+        self.assertEqual(self.copy["::/boot/initrd.img"], base_rescue)
+        self.assertEqual(self.copy["::/boot/limine/limine.conf"], base_menu)
+        self.assertNotIn(b"dunit.root=dwm-v1", base_menu)
+        self.assertEqual(set(read_archive(base_rescue)), {"/app/dsh", "/assets/exec-path"})
+        with self.output.open("rb") as disk:
+            disk.seek(EXPANDED_PARTS[2][0] * 512)
+            header = disk.read(512)
+            self.assertEqual(header, disk.read(512))
+            self.assertEqual(struct.unpack_from("<Q", header, 80), (1_186,))
+            disk.seek(EXPANDED_PARTS[3][0] * 512)
+            self.assertEqual(disk.read(8), b"DUNITFS2")
+        self.assert_clean_stage()
+
+    def test_expanded_system_rejects_mixed_modes_and_exact_image_required(self):
+        cases = [
+            (["--expanded-system-v1"], {}),
+            (EXPANDED_FLAGS, {"profile": "dwm"}),
+            (EXPANDED_FLAGS, {"profile": "full"}),
+            (EXPANDED_FLAGS, {"disk_root": False}),
+            (EXPANDED_FLAGS, {"session": False}),
+            (EXPANDED_FLAGS, {"image_mib": 383}),
+            (EXPANDED_FLAGS, {"image_mib": 385}),
+            ([*EXPANDED_FLAGS, "--data-fs-version", "3"], {}),
+            ([*EXPANDED_FLAGS, "--installed-dwm-v1"], {}),
+            ([*EXPANDED_FLAGS, "--installed-native-c-v1"], {}),
+            ([*EXPANDED_FLAGS, "--config", "another.conf"], {}),
+            ([*EXPANDED_FLAGS, "--initrd-overlay", "payload"], {}),
+            ([*EXPANDED_FLAGS, "--esp-image-only"], {}),
+        ]
+        for flags, settings in cases:
+            with self.subTest(flags=flags, settings=settings), self.cli(
+                    flags, **({"image_mib": 384} | settings)), self.assertRaisesRegex(
+                    RuntimeError, "--expanded-system-v1 requires"):
+                install_disk.main()
+            self.assertFalse(self.output.exists())
+            self.assertIsNone(self.staged)
+
+    def test_expanded_system_does_not_touch_existing_symlink_or_device_target(self):
+        self.output.write_bytes(b"existing image")
+        with self.cli(EXPANDED_FLAGS, image_mib=384), self.assertRaisesRegex(RuntimeError, "new output path"):
+            install_disk.main()
+        self.assertEqual(self.output.read_bytes(), b"existing image")
+        victim = self.output
+        self.output = self.root / "symlink.img"
+        self.output.symlink_to(victim)
+        with self.cli(EXPANDED_FLAGS, image_mib=384), self.assertRaisesRegex(RuntimeError, "named regular image"):
+            install_disk.main()
+        self.assertTrue(self.output.is_symlink())
+        self.assertEqual(victim.read_bytes(), b"existing image")
+        self.output = self.root / "device-name.img"
+        with self.cli(EXPANDED_FLAGS, image_mib=384), patch(
+                "install_disk.is_block_device", return_value=True), self.assertRaisesRegex(
+                RuntimeError, "named regular image"):
+            install_disk.main()
+        self.assertFalse(self.output.exists())
+        self.assertIsNone(self.staged)
+
+    def test_expanded_system_binds_exact_sector_even_when_parted_would_align(self):
+        with self.output.open("xb") as disk:
+            disk.truncate(384 * 1024 * 1024)
+        with patch("install_disk.run") as commands:
+            install_disk.partition_disk(self.output, True, expanded_system=True)
+        self.assertEqual(commands.call_args_list[-2].args[0][-2:], ["145MiB", "305MiB"])
+        self.assertEqual(commands.call_args_list[-1].args[0][-2:], ["305MiB", "786398s"])
+        install_disk.validate_installed_ranges(self.output, EXPANDED_PARTS, 2, expanded_system=True)
+        for changed in (
+                {1: (2048, 294911)}, {2: (296960, 65536)}, {3: (624639, 161760)},
+                {3: (624640, 161758)}, {3: (624640, 161760)}, {4: (624641, 1)}):
+            with self.subTest(changed=changed), self.assertRaisesRegex(RuntimeError, "unexpected GPT"):
+                install_disk.validate_installed_ranges(self.output, EXPANDED_PARTS | changed, 2,
+                                                        expanded_system=True)
+        with self.assertRaisesRegex(RuntimeError, "requires Data v2"):
+            install_disk.validate_installed_ranges(self.output, EXPANDED_PARTS, 3, expanded_system=True)
+        with patch("install_disk.run") as commands:
+            install_disk.partition_disk(self.output, True)
+        self.assertEqual(commands.call_args_list[-2].args[0][-2:], ["145MiB", "177MiB"])
+        self.assertEqual(commands.call_args_list[-1].args[0][-2:], ["177MiB", "100%"])
+
+    def test_wrong_expanded_partition_range_aborts_before_formatter(self):
+        with self.cli(EXPANDED_FLAGS, image_mib=384, parts=EXPANDED_PARTS | {3: (624640, 161758)}), patch(
+                "install_disk.format_esp") as format_esp, patch("install_disk.format_dunitfs") as format_fs:
+            with self.assertRaisesRegex(RuntimeError, "unexpected GPT"):
+                install_disk.main()
+        format_esp.assert_not_called()
+        format_fs.assert_not_called()
+        self.assertFalse(self.output.exists())
+        self.assert_clean_stage()
+
     def test_system_v3_does_not_change_legacy_or_existing_images(self):
         with self.cli(["--system-fs-version", "3"], session=False), self.assertRaisesRegex(
                 RuntimeError, r"--system-fs-version 3 requires .*--installed-system-v1"):
@@ -363,6 +482,270 @@ class InstalledSystemImageTest(unittest.TestCase):
                 install_disk.main()
         self.assertEqual(self.output.read_bytes(), b"other writer")
         self.assert_clean_stage()
+
+
+    def test_fresh_direct_image_verification_failure_and_publication_race(self):
+        def make_case(result=None, racing=False, existing=False):
+            def build(staged, *_args, **kwargs):
+                self.assertEqual(kwargs.get("verify_regular_esp", False), not existing)
+                if existing:
+                    self.assertEqual(staged, self.output)
+                else:
+                    self.assertNotEqual(staged, self.output)
+                    self.assertFalse(self.output.exists())
+                    self.assertEqual(staged.parent.parent, self.output.parent)
+                self.assertTrue(staged.is_file())
+                with staged.open("r+b") as image:
+                    image.write(b"completed candidate")
+                if racing:
+                    self.output.write_bytes(b"not ours")
+                if result:
+                    raise result
+            return build
+
+        with self.cli(disk_root=False, session=False), patch("install_disk.build_initrd", return_value=self.root / "archive"), patch(
+                "install_disk.build_full_disk", side_effect=make_case(RuntimeError("ESP rejected"))):
+            with self.assertRaisesRegex(RuntimeError, "ESP rejected"):
+                install_disk.main()
+        self.assertFalse(self.output.exists())
+        self.assertEqual(list(self.root.glob(".dunit-image-*")), [])
+        with self.cli(disk_root=False, session=False), patch("install_disk.build_initrd", return_value=self.root / "archive"), patch(
+                "install_disk.build_full_disk", side_effect=make_case(racing=True)):
+            with self.assertRaises(FileExistsError):
+                install_disk.main()
+        self.assertEqual(self.output.read_bytes(), b"not ours")
+        self.assertEqual(list(self.root.glob(".dunit-image-*")), [])
+        with self.cli(disk_root=False, session=False), patch("install_disk.build_initrd", return_value=self.root / "archive"), patch(
+                "install_disk.build_full_disk", side_effect=make_case(existing=True)):
+            self.assertEqual(install_disk.main(), 0)
+        self.assertEqual(self.output.read_bytes()[:19], b"completed candidate")
+
+    def test_fresh_standalone_verification_failure_retry_and_no_clobber(self):
+        out = self.root / "installer-esp.img"
+        bios = self.root / "installer-bios.bin"
+        header = bytes(510) + b"\x55\xaa" + b"payload"
+        self.write("limine/limine-bios-hdd.h", ",".join(hex(x).replace("0x", "0x0") if x < 16 else hex(x)
+                                                         for x in header).encode("ascii"))
+        cfg = self.root / "limine_minimal.conf"
+        with patch("install_disk._make_fat32") as mkfs, patch("install_disk.copy_boot_files"), patch(
+                "install_disk._verify_packaged_esp", side_effect=RuntimeError("stage3 read-back differs")):
+            with self.assertRaisesRegex(RuntimeError, "stage3 read-back differs"):
+                install_disk.build_esp_image(out, self.root, cfg, "minimal")
+        self.assertTrue(mkfs.call_args.kwargs["verify_regular_esp"])
+        self.assertFalse(out.exists())
+        self.assertFalse(bios.exists())
+        self.assertEqual(list(self.root.glob(".dunit-esp-*")), [])
+
+        def create_racing_target(*_args):
+            self.assertFalse(out.exists())
+            out.write_bytes(b"concurrent ESP")
+        bios.write_bytes(header)
+        bios_inode = bios.stat().st_ino
+        with patch("install_disk._make_fat32") as mkfs, patch("install_disk.copy_boot_files"), patch(
+                "install_disk._verify_packaged_esp", side_effect=create_racing_target):
+            with self.assertRaises(FileExistsError):
+                install_disk.build_esp_image(out, self.root, cfg, "minimal")
+        self.assertTrue(mkfs.call_args.kwargs["verify_regular_esp"])
+        self.assertEqual(out.read_bytes(), b"concurrent ESP")
+        self.assertEqual(bios.read_bytes(), header)
+        self.assertEqual(bios.stat().st_ino, bios_inode)
+        self.assertEqual(list(self.root.glob(".dunit-esp-*")), [])
+        with patch("install_disk._make_fat32") as mkfs, patch("install_disk.copy_boot_files"), patch(
+                "install_disk._verify_packaged_esp", side_effect=AssertionError("existing path must be legacy")):
+            install_disk.build_esp_image(out, self.root, cfg, "minimal")
+        self.assertFalse(mkfs.call_args.kwargs["verify_regular_esp"])
+
+    def test_fresh_standalone_sidecar_failure_mismatch_and_identical_reuse(self):
+        out = self.root / "fresh-esp.img"
+        bios = self.root / "installer-bios.bin"
+        header = bytes(510) + b"\x55\xaa" + b"vendor companion"
+        self.write("limine/limine-bios-hdd.h", ",".join(f"0x{x:02x}" for x in header).encode("ascii"))
+        cfg = self.root / "limine_minimal.conf"
+
+        def build():
+            with patch("install_disk._make_fat32"), patch("install_disk.copy_boot_files"), patch(
+                    "install_disk._verify_packaged_esp"):
+                install_disk.build_esp_image(out, self.root, cfg, "minimal")
+
+        with patch("install_disk.os.link", side_effect=OSError("late companion link failure")) as link:
+            with self.assertRaisesRegex(OSError, "late companion link failure"):
+                build()
+        self.assertEqual(link.call_count, 1)
+        self.assertEqual(link.call_args.args[1], bios)
+        self.assertFalse(out.exists())
+        self.assertFalse(bios.exists())
+        self.assertEqual(list(self.root.glob(".dunit-esp-*")), [])
+
+        real_link = os.link
+        def race_sidecar(staged, target, **kwargs):
+            self.assertEqual(target, bios)
+            bios.write_bytes(b"external inode wins")
+            return real_link(staged, target, **kwargs)
+        with patch("install_disk.os.link", side_effect=race_sidecar):
+            with self.assertRaisesRegex(RuntimeError, "companion differs"):
+                build()
+        self.assertFalse(out.exists())
+        self.assertEqual(bios.read_bytes(), b"external inode wins")
+        original = bios.stat()
+        with self.assertRaisesRegex(RuntimeError, "companion differs"):
+            build()
+        self.assertFalse(out.exists())
+        self.assertEqual(bios.read_bytes(), b"external inode wins")
+        self.assertEqual(bios.stat().st_ino, original.st_ino)
+
+        bios.unlink()  # Synthetic test file inside this test's private directory.
+        target = self.write("different.txt", header)
+        bios.symlink_to(target)
+        with self.assertRaisesRegex(RuntimeError, "cannot verify existing installer BIOS companion"):
+            build()
+        self.assertTrue(bios.is_symlink())
+        self.assertFalse(out.exists())
+        self.assertEqual(target.read_bytes(), header)
+        bios.unlink()
+        bios.mkdir()
+        with self.assertRaisesRegex(RuntimeError, "invalid standalone BIOS payload destination"):
+            build()
+        self.assertFalse(out.exists())
+        self.assertTrue(bios.is_dir())
+        bios.rmdir()
+
+        bios.write_bytes(header)
+        original = bios.stat()
+        build()
+        self.assertTrue(out.is_file())
+        self.assertEqual(bios.stat().st_ino, original.st_ino)
+        self.assertEqual(bios.stat().st_mtime_ns, original.st_mtime_ns)
+        self.assertEqual(bios.read_bytes(), header)
+        self.assertEqual(list(self.root.glob(".dunit-esp-*")), [])
+
+
+class FreshEspFat32Test(unittest.TestCase):
+    @staticmethod
+    def bpb(*, spc=1, total=66_583, sectors_per_fat=513, root=2, track=63):
+        data = bytearray(512)
+        struct.pack_into("<HBHB", data, 11, 512, spc, 32, 2)
+        struct.pack_into("<H", data, 24, track)
+        struct.pack_into("<II", data, 32, total, sectors_per_fat)
+        struct.pack_into("<I", data, 44, root)
+        struct.pack_into("<H", data, 50, 6)
+        data[82:90] = b"FAT32   "
+        data[510:512] = b"\x55\xaa"
+        return data
+
+    def test_derived_cluster_threshold_and_actual_old_mislabeled_bpb(self):
+        edge = self.bpb()
+        self.assertEqual(fat32_geometry(edge, 0, 66_583, 1).data_clusters, 65_525)
+        with self.assertRaisesRegex(RuntimeError, "65524 clusters"):
+            fat32_geometry(self.bpb(total=66_582), 0, 66_582, 1)
+        old = self.bpb(spc=8, total=294_903, sectors_per_fat=288)
+        with self.assertRaisesRegex(RuntimeError, "36786 clusters"):
+            fat32_geometry(old, 2048, 294_912, 1)
+
+    def test_track_alignment_slack_accepted_but_never_out_of_partition(self):
+        good = self.bpb(total=294_903, sectors_per_fat=2304)
+        self.assertEqual(fat32_geometry(good, 2048, 294_912, 1).total_sectors, 294_903)
+        self.assertGreater(fat32_geometry(good, 2048, 294_912, 1).data_clusters, 65_525)
+        for total, span in ((294_913, 294_912), (294_902, 294_912), (294_840, 294_912)):
+            with self.subTest(total=total), self.assertRaisesRegex(RuntimeError, "bounds"):
+                fat32_geometry(self.bpb(total=total, sectors_per_fat=2304), 2048, span, 1)
+
+    def test_reject_bad_root_bad_fat_capacity_label_and_nonmirrored_mode(self):
+        for raw in (self.bpb(root=67_000), self.bpb(sectors_per_fat=30)):
+            with self.assertRaisesRegex(RuntimeError, "capacity or root"):
+                fat32_geometry(raw, 0, 66_583, 1)
+        for offset, raw_byte in ((82,b"X"), (40,b"\x80"), (50,b"\x00"), (510,b"X")):
+            raw = self.bpb(); raw[offset:offset+1] = raw_byte
+            with self.subTest(offset=offset), self.assertRaises(RuntimeError):
+                fat32_geometry(raw, 0, 66_583, 1)
+
+    def test_real_file_readback_rejects_mirror_backup_and_unallocated_root(self):
+        with tempfile.TemporaryDirectory() as work:
+            image = Path(work) / "fat.img"
+            boot = self.bpb()
+            with image.open('xb') as data:
+                data.truncate(66_583 * 512)
+            with image.open('r+b') as data:
+                for at in (0, 6 * 512):
+                    data.seek(at); data.write(boot)
+                for at in (32, 32 + 513):
+                    data.seek(at * 512 + 8); data.write(b"\xff\xff\xff\x0f")
+            self.assertEqual(verify_fat32_image(image, 0, 66_583, 1).root_cluster, 2)
+            self.assertRaises(RuntimeError, verify_fat32_image, image, 0, 66_584, 1)
+            cases = ((6 * 512 + 24, b"\x3c", "backup BPB"), ((32+513)*512+10, b"\x00", "copies differ"))
+            for at, overwrite, err in cases:
+                with image.open('r+b') as data:
+                    data.seek(at); saved = data.read(1); data.seek(at); data.write(overwrite)
+                with self.assertRaisesRegex(RuntimeError, err):
+                    verify_fat32_image(image, 0, 66_583, 1)
+                with image.open('r+b') as data:
+                    data.seek(at); data.write(saved)
+            with image.open('r+b') as data:
+                for at in (32,32+513):
+                    data.seek(at * 512 + 8); data.write(bytes(4))
+            with self.assertRaisesRegex(RuntimeError, "not allocated"):
+                verify_fat32_image(image, 0, 66_583, 1)
+
+    def test_exact_stage3_path_hash_wrong_bytes_and_lookup_failure(self):
+        with tempfile.TemporaryDirectory() as work:
+            expected = Path(work) / "limine-bios.sys"; expected.write_bytes(b"vendor stage3")
+            with patch('esp_fat32.subprocess.run', return_value=subprocess.CompletedProcess([],0,b'vendor stage3')) as run:
+                self.assertEqual(verify_stage3('fixture@@1048576',expected), hashlib.sha256(b'vendor stage3').hexdigest())
+                self.assertEqual(run.call_args.args[0],['mcopy','-i','fixture@@1048576','::/boot/limine/limine-bios.sys','-'])
+            with patch('esp_fat32.subprocess.run', return_value=subprocess.CompletedProcess([],0,b'other-loader!')):
+                with self.assertRaisesRegex(RuntimeError, "read-back differs"):
+                    verify_stage3('fixture@@1048576', expected)
+            with patch('esp_fat32.subprocess.run', side_effect=subprocess.CalledProcessError(1,['mcopy'])):
+                with self.assertRaisesRegex(RuntimeError, "cannot read Limine"):
+                    verify_stage3('fixture@@1048576', expected)
+
+    def test_gpt_raw_guards_and_bootloader_empty_table_compaction(self):
+        with tempfile.TemporaryDirectory() as work:
+            image=Path(work)/'gpt.img'
+            def write(entries):
+                layout=bytearray(256*512); layout[510:512]=b'\x55\xaa'
+                table=bytearray(entries*128)
+                table[:16]=bytes.fromhex('28732ac11ff8d211ba4b00a0c93ec93b')
+                table[16:32]=b'e'*16; struct.pack_into('<QQ',table,32,34,63)
+                table[128:144]=b'T'*16; table[144:160]=b's'*16
+                struct.pack_into('<QQ',table,160,64,100)
+                for own,other,start in ((1,255,2),(255,1,223)):
+                    at=own*512; struct.pack_into('<8sIIIIQQQQ16sQIII',layout,at,b'EFI PART',65536,92,0,0,
+                                                 own,other,34,222,b'G'*16,start,entries,128,zlib.crc32(table))
+                    struct.pack_into('<I',layout,at+16,zlib.crc32(layout[at:at+92]))
+                    layout[start*512:start*512+len(table)]=table
+                image.write_bytes(layout)
+            parts={1:(34,30),2:(64,37)}
+            write(128); earlier=capture_gpt(image,parts)
+            write(44); later=capture_gpt(image,parts)
+            self.assertNotEqual(earlier.protected,later.protected)
+            self.assertEqual(earlier.identity,later.identity)
+            with image.open('r+b') as data:
+                data.seek(223*512+2); data.write(b"X")
+            with self.assertRaisesRegex(RuntimeError,"CRC"):
+                capture_gpt(image,parts)
+
+    def test_fresh_mkfs_arguments_match_both_supported_distinct_paths(self):
+        with tempfile.TemporaryDirectory() as work:
+            image=Path(work)/'fixture.img'
+            with image.open('xb') as data: data.truncate(145*1024**2)
+            with patch('install_disk.run') as run, patch('install_disk.verify_fat32_image') as verify:
+                install_disk.format_esp(image,2048,294_912,verify_regular_esp=True)
+                whole=run.call_args.args[0]
+                self.assertEqual(whole[1:6],['-F','32','-s','1','-n'])
+                self.assertIn('--offset=2048',whole)
+                verify.assert_called_once_with(image,2048,294_912,1)
+                install_disk._make_fat32(image,0,131_072,verify_regular_esp=True)
+                self.assertEqual(run.call_args.args[0][1:6],whole[1:6])
+                self.assertFalse(any(flag.startswith('--offset') for flag in run.call_args.args[0]))
+                verify.assert_called_with(image,0,131_072,1)
+                install_disk.format_esp(image,2048,294_912)
+                self.assertNotIn('-s',run.call_args.args[0])
+                self.assertEqual(verify.call_count,2)
+                with self.assertRaisesRegex(RuntimeError, "unexpected ESP geometry"):
+                    install_disk.format_esp(image,2048,131_072,verify_regular_esp=True)
+                symlink=Path(work)/'symlink.img'; symlink.symlink_to(image)
+                with self.assertRaisesRegex(RuntimeError, "new regular"):
+                    install_disk.format_esp(symlink,2048,294_912,verify_regular_esp=True)
 
 
 if __name__ == "__main__":

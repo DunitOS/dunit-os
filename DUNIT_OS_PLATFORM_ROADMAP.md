@@ -253,6 +253,13 @@ opt-in Installed Minimal session instead boots with a read-only DunitFS System.
   retire the seat on post-acquisition configuration failure without switching
   the published root. Live and ordinary Installed choices are unchanged.
   [Compact scope and exact software checks](docs/verification/installed-dwm-compact.md)
+- [x] Qualify opt-in 160 MiB read-only System v3 on a fresh 384 MiB
+  Installed Minimal image with Data v2. After correcting fresh FAT32 ESP
+  formatting, BIOS/AHCI QEMU TCG passed two scenes: disk-backed Terminal
+  read exact asset 069 at LBA 366370, and separate explicit Archive Recovery
+  preserved System and Data. System defaults are unchanged; other firmware
+  and buses, migration, and real hardware remain outside this check.
+  [Expanded image and verification scope](docs/installed-minimal-v1-image.md)
 - [ ] Close [M5 installed root](DUNIT_OS_TECHNICAL_ROADMAP.md#m5--installed-root-provisioning-and-recoverable-storage).
   Produce a disk image where `/system/{bin,lib,share,services}` and `/apps/<id>`
   come from DunitFS. Qualify full boot into init and userspace without the ISO or

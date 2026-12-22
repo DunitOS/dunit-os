@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from esp_fat32 import capture_gpt, require_regular, verify_fat32_image, verify_stage3
 from image_profile import load_profile
 from installed_system import InstalledSystem, load_compact_dwm, load_installed_system
 import os
@@ -24,8 +25,16 @@ ESP_START_MIB = 1
 ESP_END_MIB = 145
 MIN_DISK_MIB = 160
 SYSTEM_END_MIB = 177
+EXPANDED_SYSTEM_END_MIB = 305
+EXPANDED_IMAGE_MIB = 384
+# Default GPT: 128 128-byte backup entries and one backup header.
+GPT_BACKUP_SECTORS = 128 * 128 // SECTOR_SIZE + 1
 MIN_DISK_ROOT_MIB = 192
 ESP_SIZE_MIB = ESP_END_MIB - ESP_START_MIB
+# Fresh formatted outputs include the 64 MiB Minimal installer payload as
+# well as the 144 MiB partition on whole-disk images. One sector/cluster
+# clears the FAT32 minimum on both, independent of mkfs's disk heuristics.
+ESP_CLUSTER_SECTORS = 1
 # DunitFS format — mirror kernel/src/fs/dunitfs.rs exactly. V3 keeps the
 # record layout and grows the node table. The legacy formatter remains v2.
 DUNITFS_VERSION = 2
@@ -87,7 +96,7 @@ def reject_mounted_disk(path: Path) -> None:
         raise RuntimeError("target or one of its partitions is mounted")
 
 
-def prepare_target(path: Path, size_mib: int, block_device: bool) -> None:
+def prepare_target(path: Path, size_mib: int, block_device: bool, *, exclusive: bool = False) -> None:
     if block_device:
         reject_mounted_disk(path)
         if not os.access(path, os.R_OK | os.W_OK):
@@ -96,7 +105,7 @@ def prepare_target(path: Path, size_mib: int, block_device: bool) -> None:
     if size_mib < MIN_DISK_MIB:
         raise RuntimeError(f"image must be at least {MIN_DISK_MIB} MiB")
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("wb") as image:
+    with path.open("xb" if exclusive else "wb") as image:
         image.truncate(size_mib * 1024 * 1024)
 
 
@@ -148,7 +157,23 @@ def build_initrd(root: Path, config: Path, profile: str = "full", overlay: Path 
     return out
 
 
-def partition_disk(path: Path, disk_root: bool = False) -> None:
+def _installed_system_end_mib(expanded_system: bool) -> int:
+    return EXPANDED_SYSTEM_END_MIB if expanded_system else SYSTEM_END_MIB
+
+
+def _require_expanded_image(path: Path) -> None:
+    if path.is_symlink() or path.resolve().is_relative_to("/dev") or not path.is_file():
+        raise RuntimeError("expanded System requires a regular staged image")
+    if path.stat().st_size != EXPANDED_IMAGE_MIB * MIB:
+        raise RuntimeError("expanded System requires an exact 384 MiB image")
+
+
+def partition_disk(path: Path, disk_root: bool = False, *, expanded_system: bool = False) -> None:
+    if expanded_system:
+        if not disk_root:
+            raise RuntimeError("expanded System requires an installed disk root")
+        _require_expanded_image(path)
+    system_end = _installed_system_end_mib(expanded_system)
     run(["parted", "-s", str(path), "mklabel", "gpt"])
     run(
         [
@@ -171,11 +196,15 @@ def partition_disk(path: Path, disk_root: bool = False) -> None:
             "mkpart",
             "DUNIT-SYSTEM",
             f"{ESP_END_MIB}MiB",
-            f"{SYSTEM_END_MIB}MiB" if disk_root else "100%",
+            f"{system_end}MiB" if disk_root else "100%",
         ]
     )
     if disk_root:
-        run(["parted", "-s", str(path), "mkpart", "DUNIT-DATA", f"{SYSTEM_END_MIB}MiB", "100%"])
+        # Keep legacy percent placement untouched. The bounded preview binds
+        # the last usable sector, not Parted's percent-end alignment guess.
+        data_end = (f"{EXPANDED_IMAGE_MIB * MIB // SECTOR_SIZE - GPT_BACKUP_SECTORS - 1}s"
+                    if expanded_system else "100%")
+        run(["parted", "-s", str(path), "mkpart", "DUNIT-DATA", f"{system_end}MiB", data_end])
 
 
 def partition_ranges(path: Path) -> dict[int, tuple[int, int]]:
@@ -257,23 +286,80 @@ def set_partition_type_guid(path: Path, part_number: int, type_guid: bytes) -> N
         os.fsync(disk.fileno())
 
 
-def format_esp(path: Path, start: int, sectors: int) -> str:
+def _make_fat32(path: Path, start: int, sectors: int, *, verify_regular_esp: bool) -> None:
     if sectors % 2:
         raise RuntimeError("ESP size must be aligned to 1024-byte FAT blocks")
-    run(
-        [
-            "mkfs.fat",
-            "-F",
-            "32",
-            "-n",
-            "DUNITBOOT",
-            "-I",
-            f"--offset={start}",
-            str(path),
-            str(sectors // 2),
-        ]
-    )
+    cluster_option = []
+    if verify_regular_esp:
+        size = require_regular(path)
+        if start < 0 or sectors < 64 * MIB // SECTOR_SIZE or (start + sectors) * SECTOR_SIZE > size:
+            raise RuntimeError("invalid FAT32 geometry for a fresh regular installer image")
+        cluster_option = ["-s", str(ESP_CLUSTER_SECTORS)]
+    offset = [f"--offset={start}"] if start else []
+    run(["mkfs.fat", "-F", "32", *cluster_option, "-n", "DUNITBOOT", "-I", *offset,
+         str(path), str(sectors // 2)])
+    if verify_regular_esp:
+        verify_fat32_image(path, start, sectors, ESP_CLUSTER_SECTORS)
+
+
+def format_esp(path: Path, start: int, sectors: int, *, verify_regular_esp: bool = False) -> str:
+    if verify_regular_esp and (start, sectors) != (ESP_START_MIB * MIB // SECTOR_SIZE,
+                                                   ESP_SIZE_MIB * MIB // SECTOR_SIZE):
+        raise RuntimeError("unexpected ESP geometry for a fresh regular installer image")
+    _make_fat32(path, start, sectors, verify_regular_esp=verify_regular_esp)
     return f"{path}@@{start * SECTOR_SIZE}"
+
+
+def _verify_packaged_esp(path: Path, start: int, sectors: int, fat_image: str, root: Path) -> None:
+    geometry = verify_fat32_image(path, start, sectors, ESP_CLUSTER_SECTORS)
+    stage3_sha = verify_stage3(fat_image, root / "limine/limine-bios.sys")
+    print(f"[INSTALL] FAT32 ESP verified: {geometry.data_clusters} clusters; "
+          f"Limine BIOS Stage 3 sha256={stage3_sha}")
+
+
+def _publish_fresh_image(staged: Path, target: Path) -> None:
+    with staged.open("rb") as complete:
+        os.fsync(complete.fileno())
+    # The stage and destination share a parent filesystem. Never replace a
+    # concurrently created destination, even when it is a regular file.
+    os.link(staged, target, follow_symlinks=False)
+
+
+def _publish_bios_companion(staged: Path, target: Path, expected: bytes) -> None:
+    if staged.read_bytes() != expected:
+        raise RuntimeError("staged installer BIOS payload read-back differs")
+    try:
+        _publish_fresh_image(staged, target)
+    except FileExistsError:
+        # An identical companion can be shared without changing it. Refuse
+        # symlinks, directories, devices or a different existing payload.
+        try:
+            fd = os.open(target, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as existing:
+                same = (stat.S_ISREG(os.fstat(existing.fileno()).st_mode)
+                        and existing.read(len(expected) + 1) == expected)
+        except OSError as exc:
+            raise RuntimeError("cannot verify existing installer BIOS companion") from exc
+        if not same:
+            raise RuntimeError("existing installer BIOS companion differs")
+
+
+def _build_esp_payload(path: Path, root: Path, config: Path, profile: str, sectors: int,
+                       *, verify_regular_esp: bool) -> bytes:
+    with path.open("xb" if verify_regular_esp else "wb") as image:
+        image.truncate(sectors * SECTOR_SIZE)
+    _make_fat32(path, 0, sectors, verify_regular_esp=verify_regular_esp)
+    copy_boot_files(root, str(path), config, profile)
+    if verify_regular_esp:
+        _verify_packaged_esp(path, 0, sectors, str(path), root)
+    bios_header = (root / "limine/limine-bios-hdd.h").read_text(encoding="ascii")
+    bios_payload = bytes(
+        int(value, 16) for value in re.findall(r"0x([0-9a-fA-F]{2})", bios_header)
+    )
+    if len(bios_payload) <= SECTOR_SIZE or bios_payload[510:512] != b"\x55\xaa":
+        raise RuntimeError("invalid Limine BIOS HDD payload")
+    path.with_name("installer-bios.bin").write_bytes(bios_payload)
+    return bios_payload
 
 
 def build_esp_image(path: Path, root: Path, config: Path, profile: str = "full") -> None:
@@ -287,28 +373,23 @@ def build_esp_image(path: Path, root: Path, config: Path, profile: str = "full")
     size_mib = max(size_mib, needed_mib)
     sectors = size_mib * 1024 * 1024 // SECTOR_SIZE
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("wb") as image:
-        image.truncate(sectors * SECTOR_SIZE)
-    run(
-        [
-            "mkfs.fat",
-            "-F",
-            "32",
-            "-n",
-            "DUNITBOOT",
-            "-I",
-            str(path),
-            str(sectors // 2),
-        ]
-    )
-    copy_boot_files(root, str(path), config, profile)
-    bios_header = (root / "limine/limine-bios-hdd.h").read_text(encoding="ascii")
-    bios_payload = bytes(
-        int(value, 16) for value in re.findall(r"0x([0-9a-fA-F]{2})", bios_header)
-    )
-    if len(bios_payload) <= SECTOR_SIZE or bios_payload[510:512] != b"\x55\xaa":
-        raise RuntimeError("invalid Limine BIOS HDD payload")
-    path.with_name("installer-bios.bin").write_bytes(bios_payload)
+    fresh_regular = (not path.exists() and not path.is_symlink()
+                     and not path.resolve().is_relative_to("/dev"))
+    if not fresh_regular:
+        _build_esp_payload(path, root, config, profile, sectors, verify_regular_esp=False)
+        return
+    bios = path.with_name("installer-bios.bin")
+    if path == bios or bios.is_dir():
+        raise RuntimeError("invalid standalone BIOS payload destination")
+    # Verify both staged outputs before publishing. The companion must be
+    # valid and public before the new ESP appears. If the primary name races,
+    # a verified newly published companion may remain; we never unlink or
+    # replace either public name as rollback for a two-file operation.
+    with tempfile.TemporaryDirectory(prefix=".dunit-esp-", dir=path.parent) as scratch:
+        staged = Path(scratch) / "esp.img"
+        expected = _build_esp_payload(staged, root, config, profile, sectors, verify_regular_esp=True)
+        _publish_bios_companion(staged.with_name(bios.name), bios, expected)
+        _publish_fresh_image(staged, path)
 
 
 def load_installed_module_manifest(root: Path) -> set[str]:
@@ -606,19 +687,22 @@ def format_dunitfs(path: Path, start: int, sectors: int,
 
 
 def validate_installed_ranges(target: Path, ranges: dict[int, tuple[int, int]],
-                              data_fs_version: int) -> None:
+                              data_fs_version: int, *, expanded_system: bool = False) -> None:
     """Verify parted produced the expected installed layout before formatting."""
+    if expanded_system:
+        _require_expanded_image(target)
+        if data_fs_version != DUNITFS_VERSION:
+            raise RuntimeError("expanded System requires Data v2")
     sectors_per_mib = MIB // SECTOR_SIZE
+    system_end = _installed_system_end_mib(expanded_system)
     esp = (ESP_START_MIB * sectors_per_mib, ESP_SIZE_MIB * sectors_per_mib)
-    system = (ESP_END_MIB * sectors_per_mib,
-              (SYSTEM_END_MIB - ESP_END_MIB) * sectors_per_mib)
+    system = (ESP_END_MIB * sectors_per_mib, (system_end - ESP_END_MIB) * sectors_per_mib)
     if set(ranges) != {1, 2, 3} or ranges[1] != esp or ranges[2] != system:
         raise RuntimeError(f"unexpected GPT layout for DunitFS v{data_fs_version} Data")
     start, sectors = ranges[3]
-    # The fresh GPT reserves its default 128-entry backup array and header.
-    backup_gpt_blocks = (128 * 128 // SECTOR_SIZE) + 1
-    if (start != SYSTEM_END_MIB * sectors_per_mib or
-            start + sectors + backup_gpt_blocks > target.stat().st_size // SECTOR_SIZE):
+    tail = target.stat().st_size // SECTOR_SIZE - GPT_BACKUP_SECTORS
+    if (start != system_end * sectors_per_mib or start + sectors > tail
+            or (expanded_system and start + sectors != tail)):
         raise RuntimeError(f"unexpected GPT bounds for DunitFS v{data_fs_version} Data")
     _dunitfs_payload_blocks(_dunitfs_geometry(sectors, data_fs_version), {})
 
@@ -627,7 +711,12 @@ def build_full_disk(target: Path, root: Path, config: Path, profile: str,
                     archive: Path, disk_root: bool, *, data_fs_version: int = DUNITFS_VERSION,
                     session: InstalledSystem | None = None,
                     system_fs_version: int = DUNITFS_VERSION,
-                    compact_dwm: bool = False) -> None:
+                    compact_dwm: bool = False, expanded_system: bool = False,
+                    verify_regular_esp: bool = False) -> None:
+    if expanded_system and (
+            system_fs_version != DUNITFS_V3_VERSION or data_fs_version != DUNITFS_VERSION
+            or session is None or not disk_root or profile != "minimal" or compact_dwm):
+        raise RuntimeError("expanded System requires ordinary installed Minimal with System v3 and Data v2")
     if compact_dwm and (system_fs_version != DUNITFS_VERSION or data_fs_version != DUNITFS_VERSION
                         or session is None or not disk_root or profile != "minimal"):
         raise RuntimeError("compact Installed DWM requires the installed Minimal v2/v2 layout")
@@ -636,14 +725,15 @@ def build_full_disk(target: Path, root: Path, config: Path, profile: str,
             or profile != "minimal" or target.is_symlink() or not target.is_file()
             or target.resolve().is_relative_to("/dev")):
         raise RuntimeError("DunitFS v3 System requires a regular installed Minimal session image")
-    partition_disk(target, disk_root)
+    partition_disk(target, disk_root, expanded_system=expanded_system)
     ranges = partition_ranges(target)
     if session is not None or data_fs_version == DUNITFS_V3_VERSION:
-        validate_installed_ranges(target, ranges, data_fs_version)
+        validate_installed_ranges(target, ranges, data_fs_version, expanded_system=expanded_system)
     set_partition_type_guid(target, 2, DUNIT_SYSTEM_TYPE_GUID)
     if disk_root:
         set_partition_type_guid(target, 3, DUNIT_DATA_TYPE_GUID)
-    fat_image = format_esp(target, *ranges[1])
+    gpt = capture_gpt(target, ranges) if verify_regular_esp else None
+    fat_image = format_esp(target, *ranges[1], verify_regular_esp=verify_regular_esp)
     if session is not None:
         copy_boot_files(root, fat_image, config, profile, disk_root, rescue_archive=archive,
                         compact_dwm=compact_dwm)
@@ -656,7 +746,13 @@ def build_full_disk(target: Path, root: Path, config: Path, profile: str,
         format_dunitfs(target, *ranges[2], archive_entries(archive) if disk_root else None)
         if disk_root:
             format_dunitfs(target, *ranges[3], version=data_fs_version)
+    if gpt is not None and capture_gpt(target, ranges).protected != gpt.protected:
+        raise RuntimeError("installed formatter modified protected GPT sectors")
     run([str(root / "limine/limine"), "bios-install", str(target)])
+    if gpt is not None:
+        if capture_gpt(target, ranges).identity != gpt.identity:
+            raise RuntimeError("installed BIOS setup changed GPT partition identity")
+        _verify_packaged_esp(target, *ranges[1], fat_image, root)
 
 
 def parse_args() -> argparse.Namespace:
@@ -674,6 +770,9 @@ def parse_args() -> argparse.Namespace:
                         help="opt in to a disk-backed Minimal session on a new --disk-root image")
     parser.add_argument("--installed-dwm-v1", action="store_true",
                         help="include compact local DWM and add its boot choice to a new installed Minimal image")
+    parser.add_argument("--expanded-system-v1", action="store_true",
+                        help="opt in to a 160 MiB read-only System v3 on a fresh 384 MiB "
+                             "ordinary installed Minimal image (Data v2)")
     parser.add_argument("--installed-native-c-v1", action="store_true",
                         help="add pinned dynamic C fixtures to a new installed Minimal System image")
     parser.add_argument("--system-fs-version", type=int, choices=(DUNITFS_V3_VERSION,),
@@ -698,6 +797,15 @@ def main() -> int:
 
     root = Path(__file__).resolve().parents[1]
     target = args.target.expanduser().absolute()
+    if args.expanded_system_v1 and not (
+            args.profile == "minimal" and args.disk_root and args.installed_system_v1
+            and args.image_size_mib == EXPANDED_IMAGE_MIB
+            and args.system_fs_version == DUNITFS_V3_VERSION and args.data_fs_version == DUNITFS_VERSION
+            and not args.installed_dwm_v1 and not args.installed_native_c_v1
+            and args.config is None and not args.esp_image_only and args.initrd_overlay is None):
+        raise RuntimeError("--expanded-system-v1 requires --profile minimal --disk-root "
+                           "--installed-system-v1 --image-size-mib 384 --system-fs-version 3 "
+                           "with default Data v2 and no Compact, native-C, or custom payload")
     selected_config = args.config or Path(load_profile(args.profile)["boot_config"])
     config = selected_config if selected_config.is_absolute() else root / selected_config
     if args.installed_native_c_v1 and not (args.disk_root and args.installed_system_v1
@@ -717,6 +825,8 @@ def main() -> int:
     if args.installed_system_v1 and not args.disk_root:
         raise RuntimeError("--installed-system-v1 requires --disk-root")
     block_device = is_block_device(target)
+    fresh_regular = (not block_device and not target.exists() and not target.is_symlink()
+                     and not target.resolve().is_relative_to("/dev"))
     if args.disk_root:
         if (args.profile != "minimal" or args.config is not None
                 or args.esp_image_only or args.initrd_overlay is not None):
@@ -755,7 +865,8 @@ def main() -> int:
     validate_payload(root, config)
     session = None
     if args.installed_system_v1:
-        system_sectors = (SYSTEM_END_MIB - ESP_END_MIB) * MIB // SECTOR_SIZE
+        system_end = _installed_system_end_mib(args.expanded_system_v1)
+        system_sectors = (system_end - ESP_END_MIB) * MIB // SECTOR_SIZE
         geom = _dunitfs_geometry(system_sectors, args.system_fs_version)
         limit = (system_sectors - geom["data_start"]) * SECTOR_SIZE
         session = (load_compact_dwm(root, limit) if args.installed_dwm_v1 else
@@ -779,20 +890,25 @@ def main() -> int:
                 archive = staged.with_name("rescue-initrd.img")
                 with archive.open("xb", buffering=0) as rescue:
                     write_all(rescue, session.rescue_archive)
-            prepare_target(staged, args.image_size_mib, False)
+            prepare_target(staged, args.image_size_mib, False, exclusive=True)
             build_full_disk(staged, root, config, args.profile, archive, True,
                             data_fs_version=args.data_fs_version, session=session,
                             system_fs_version=args.system_fs_version,
-                            compact_dwm=args.installed_dwm_v1)
-            # Flush final boot-loader writes before publishing the staged file.
-            with staged.open("rb") as complete:
-                os.fsync(complete.fileno())
-            if session is not None:
-                # The destination did not exist at validation; link without a
-                # replacement so a concurrent creator is also left untouched.
-                os.link(staged, target, follow_symlinks=False)
+                            compact_dwm=args.installed_dwm_v1, expanded_system=args.expanded_system_v1,
+                            verify_regular_esp=fresh_regular)
+            if session is not None or fresh_regular:
+                _publish_fresh_image(staged, target)
             else:
+                with staged.open("rb") as complete:
+                    os.fsync(complete.fileno())
                 staged.replace(target)
+    elif fresh_regular:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".dunit-image-", dir=target.parent) as scratch:
+            staged = Path(scratch) / "disk.img"
+            prepare_target(staged, args.image_size_mib, False, exclusive=True)
+            build_full_disk(staged, root, config, args.profile, archive, False, verify_regular_esp=True)
+            _publish_fresh_image(staged, target)
     else:
         prepare_target(target, args.image_size_mib, block_device)
         build_full_disk(target, root, config, args.profile, archive, False)

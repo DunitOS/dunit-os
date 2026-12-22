@@ -11,7 +11,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from install_disk import parse_args as parse_install_args
+from install_disk import _dunitfs_geometry, format_dunitfs, parse_args as parse_install_args
+from test_expanded_system_preview import EXACT_FLAGS, EXPECTED_PARTS, fixture_witness, require_late_witness
 from test_installed_session import (
     BOOT_LANES, V3_WITNESS, V3_WITNESS_PATH, boot, corrupt_system_mirror,
     installed_options, parse_args, require_system_version,
@@ -50,6 +51,29 @@ class InstalledArguments(unittest.TestCase):
         self.assertEqual(parse_args(["--system-fs-version", "3"]).system_fs_version, 3)
         with self.assertRaisesRegex(ValueError, "unsupported test System version"):
             installed_options(2, 4)
+
+    def test_expanded_preview_is_explicit_and_preserves_data_v2(self):
+        with patch.object(sys, "argv", ["install_disk.py", "private.img", *EXACT_FLAGS]):
+            parsed = parse_install_args()
+        self.assertTrue(parsed.expanded_system_v1)
+        self.assertTrue(parsed.installed_system_v1)
+        self.assertFalse(parsed.installed_dwm_v1)
+        self.assertEqual((parsed.image_size_mib, parsed.system_fs_version, parsed.data_fs_version),
+                         (384, 3, 2))
+        with tempfile.TemporaryDirectory() as workdir:
+            image = Path(workdir) / "probe.img"
+            with image.open("xb") as disk:
+                disk.truncate(384 * 1024 * 1024)
+            system = EXPECTED_PARTS[2]
+            # An injected early file is not qualified merely because it has
+            # the correct path and contents.
+            format_dunitfs(image, *system, {V3_WITNESS_PATH: (V3_WITNESS + "\n").encode()}, version=3)
+            with self.assertRaisesRegex(RuntimeError, "not beyond"):
+                require_late_witness(image, system)
+        self.assertEqual(fixture_witness({})[V3_WITNESS_PATH], (V3_WITNESS + "\n").encode())
+        with self.assertRaisesRegex(RuntimeError, "overwrite"):
+            fixture_witness({V3_WITNESS_PATH: b"existing production"})
+        self.assertEqual(_dunitfs_geometry(EXPECTED_PARTS[2][1], 3)["data_start"], 1186)
 
     def test_unknown_data_version_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "unsupported test Data version"):
