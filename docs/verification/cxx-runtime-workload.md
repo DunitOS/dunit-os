@@ -25,7 +25,7 @@ disk-backed behavior, locale or timezone data.
 | --- | --- | --- |
 | static with filesystem | existing explicit static `build_libcxx.py --filesystem` | worker/clock and filesystem markers |
 | dynamic core | existing shared core libc++, no filesystem | worker/clock marker only |
-| dynamic with filesystem | [separate opt-in shared filesystem package](libcxx-shared-filesystem-opt-in.md) | worker/clock and filesystem markers; native acceptance pending |
+| dynamic with filesystem | [separate opt-in shared filesystem package](libcxx-shared-filesystem-opt-in.md) | worker/clock and filesystem markers in a dedicated current-pin boot |
 
 The published shared core intentionally has no filesystem operations.
 The separate recipe variant requires real upstream PIC directory/operations
@@ -60,10 +60,9 @@ strong libc++abi forwarding paths using the same symbol predicates as the
 [separate native TLS qualification](native-cxx-tls.md). Both ABI receipts
 must explicitly record `native_tls_destructors: true`, and the shared ABI
 receipt must name the exact paired static ABI archive as its build input.
-Build the current
-optional shared filesystem package separately; do not use the core or old
-filesystem package as a stand-in. No current-lineage shared filesystem
-ELF or worker guest qualification is asserted by these host checks.
+Build the current optional shared filesystem package separately; do not
+use the core or old filesystem package as a stand-in. These host checks
+are not a substitute for its separate packed-image and guest proof.
 
 This worker does not use a nontrivial `thread_local` destructor or test
 cross-DSO exceptions, RTTI, constructor/destructor order or dlopen lifecycle.
@@ -182,6 +181,42 @@ This qualification is specific to the static filesystem and shared-core
 worker cells and the separate stock C boot. It does not qualify shared
 filesystem, the wider integrated C++/POSIX workload, C++23, timezone data,
 KVM or physical hardware.
+
+## Separate shared-filesystem native qualification
+
+The optional `dynamic-filesystem` cell was built from exact source
+`197bb82f6cb2495d9692694b9aade7c216c010b2` using the same installed-SDK
+link context, Clang/LLD 23.1.5 and current musl family above. Its Full SDK
+Terminal stock payload reused the byte-verified no-smoke donor compiled
+at `88f1fcc0f7bcd0bcb8394a68e833b8a85aad4716`, not a new SDK distribution.
+The new provider used 44 native PIC objects and a filesystem-enabled
+configuration header. Its five checked C++ exports match strong imports
+in the versioned bridge: directory creation, file size, rename, removal
+and the directory iterator constructor. No compatibility stubs were used.
+
+The exact [filesystem-only manifest](../../tools/cpp20_runtime_workload_shared_filesystem_markers.json)
+ran one command in a fresh QEMU 10.0.13 TCG BIOS/q35 boot (4 vCPUs,
+512 MiB). The actual Live and embedded ESP archives contained 726
+unchanged stock entries and five overlay files: one filesystem PIE, its
+bridge and the three LLVM DSOs. The filesystem-off libc++ provider and
+bridge are not present. The paired static profile was a host-side
+provenance input only. Static, shared core and the C loader were not run
+again in this image.
+
+| SHA-256 identity | Value |
+| --- | --- |
+| Filesystem PIE ELF | `72315b1e3f02951f1a33a43a65afdcbfbd76fecff87585b745dddeb379abee42` |
+| Filesystem workload bridge | `4db9bf31839a6a36b3f0458120cbd9589f1d2557860a11fada8afee5f6d00d5c` |
+| Filesystem-enabled `libc++.so.1` / producer receipt | `3b3edf91b15e2ea67a83c746a3d4fc66ac1a26a139edbdb5fdf095e9fd4a76a7` / `ec8b69fc35e04f34d799aaa26196fa84ab0978d8f02459d373d7d91c73e8fb6a` |
+| Actual Full SDK Terminal ISO / root archive | `b2c0065b4174d5355ec86fbb6dee7d8795318f1309a9c0e8ce0c0b819ed6efd3` / `8c8caff7fa144062d58535175a27fde8e017c8ed1c05d0b467ef02391743fe61` |
+| Guest raw serial / harness JSON | `c25135bb6815a2b2b3695a069644f637b53d8f89e49949562f6065084c0e753a` / `c378e1cc1899d48e0b99d988e2f58c254ed3a9ecd3512d115c73bceb85f2b778` |
+
+PID 2 joined both workers, emitted both complete records in its own
+command scope and exited 0 with clean VFS handles and no user fault.
+The worker verified exact bytes in two files in its own newly created
+`/tmp` directory, then removed both files and the directory. This is
+not a disk, permission, symlink, timestamp or timezone qualification.
+The production fixture/manifest and filesystem-off default are unchanged.
 
 ## Host-only control
 

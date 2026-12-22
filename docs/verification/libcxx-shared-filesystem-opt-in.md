@@ -1,9 +1,9 @@
 # Opt-in native shared libc++ filesystem package
 
-This is an experimental, host-tested producer option only. No
-filesystem-enabled shared runtime or SDK distribution is qualified by
-this document. The shared core remains filesystem-off by default and
-its configuration and receipt are unchanged. To prepare a **separate**
+This producer option has a [separate native worker qualification](cxx-runtime-workload.md#separate-shared-filesystem-native-qualification)
+for current musl. It is not a default shared runtime or an installed SDK
+package. The shared core remains filesystem-off by default and its
+configuration and receipt are unchanged. To prepare a **separate**
 package, select the verified Dunit producer sysroot and matching
 compiler-rt builtins, shared libc++abi and libunwind. Upstream CMake
 probes require whitespace-free producer paths; the relocated installed
@@ -22,8 +22,9 @@ The recipe checks the exact sysroot and package receipts. The current
 `native-tls-7492af8` family must use its own libc/loader pair and native
 TLS-aware shared libc++abi receipt, linked to the exact paired static ABI
 archive. Never mix the earlier `stock-da0463d6` core ABI/loader or
-filesystem artifacts with it. The [qualified mixed workload](cxx-runtime-workload.md)
-uses the current shared **core**, not this filesystem-enabled provider.
+filesystem artifacts with it. The shared **core** and the filesystem-enabled
+worker were qualified in different images; their providers have the
+same SONAME and must not be mixed.
 
 The pinned source builds the actual upstream shared PIC target, including
 the optional directory-entry, directory-iterator and operations objects.
@@ -41,8 +42,13 @@ only. Known libc operations whose Dunit semantics are not covered by the
 worker fixture remain unqualified; no syscall, policy or runtime stub
 is added.
 
-The follow-up [mixed workload](cxx-runtime-workload.md) must link the exact
-new shared package, require real out-of-line filesystem imports in its
-versioned user DSO, and run in a compatible verified Dunit guest before
-claiming shared filesystem qualification. Host-only controls are not
-that guest gate.
+The dedicated guest uses `libc++.so.1` SHA-256
+`3b3edf91b15e2ea67a83c746a3d4fc66ac1a26a139edbdb5fdf095e9fd4a76a7`
+and producer receipt SHA-256
+`ec8b69fc35e04f34d799aaa26196fa84ab0978d8f02459d373d7d91c73e8fb6a`.
+The producer's separate standard-library smoke executables were host-link
+checks only and were not packed into this filesystem guest. The versioned
+worker bridge instead imports all five checked out-of-line filesystem
+functions from the selected provider. The guest qualifies only the owned
+scratch-record operations described in the mixed workload, not general
+permissions, symlinks, times, persistence or timezone support.

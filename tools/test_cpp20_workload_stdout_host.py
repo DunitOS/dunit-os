@@ -46,7 +46,7 @@ def run(command, **kwargs):
 
 def verify(executable, mode, fault=None):
     records = [f"{PREFIX} {mode}{BRIDGE}".encode()]
-    if mode == "static-filesystem":
+    if mode.endswith("-filesystem"):
         records += [f"{PREFIX} {mode}{FILES}".encode()]
     env = dict(os.environ)
     env.pop("DUNIT_WORKLOAD_TEST_WRITE", None)
@@ -80,8 +80,10 @@ def main():
         wrapper.write_text(WRAPPER, encoding="ascii")
         obj = base / "wrap.o"
         run([args.cc, "-std=c17", "-Wall", "-Wextra", "-Werror", "-c", wrapper, "-o", obj])
-        for mode, fs, literal in (("static", "ON", "static-filesystem"), ("dynamic", "OFF", "dynamic")):
-            build = base / mode
+        for mode, fs, literal in (("static", "ON", "static-filesystem"),
+                                  ("dynamic", "OFF", "dynamic"),
+                                  ("dynamic", "ON", "dynamic-filesystem")):
+            build = base / literal
             run([args.cmake, "-S", FIXTURE, "-B", build, "-G", "Ninja",
                  "-DCMAKE_BUILD_TYPE=Release", "-DDUNIT_WORKLOAD_HOST_CONTROL=ON",
                  f"-DDUNIT_RUNTIME_MODE={mode}", f"-DDUNIT_WORKLOAD_FILESYSTEM={fs}",

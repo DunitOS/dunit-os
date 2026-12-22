@@ -151,6 +151,12 @@ and [contributor boundaries](.github/contributors/CLAUDE.md).
   Terminal image. Both QEMU TCG boots passed with exact linked dependencies,
   attributed exit codes and clean VFS handles.
   [Current-pin mixed workload](docs/verification/cxx-runtime-workload.md)
+- [x] Qualify the separate opt-in shared `std::filesystem` worker case on
+  current musl. A native PIE and versioned DSO used real libc++ filesystem
+  functions to create, rename, size, enumerate, read and remove owned
+  temporary records. The one-command QEMU TCG boot exited 0 with clean VFS
+  handles; the shared core remains filesystem-off by default.
+  [Separate shared filesystem case](docs/verification/cxx-runtime-workload.md#separate-shared-filesystem-native-qualification)
 - [ ] Port `compiler-rt` builtins, `libunwind`, `libc++abi` and `libc++` over
   Dunit musl. Verify DWARF unwinding across executable/DSO boundaries and stage
   the required static and shared libraries with declared loader paths.
