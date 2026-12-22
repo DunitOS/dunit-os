@@ -10,7 +10,10 @@ import subprocess
 import sys
 import tempfile
 
-from build_libcxxabi import ABI, ABI_SYMBOLS, BUILTINS, SOURCE_SHA256, SOURCE_VERSION, sdk, verified_archive
+from build_libcxxabi import (
+    ABI, ABI_SYMBOLS, BUILTINS, SOURCE_SHA256, SOURCE_VERSION, TLS_ENTRY, TLS_PROVIDER,
+    sdk, strong_archive_function, verified_archive,
+)
 from prepare_builtins_smoke import readelf_metadata
 
 
@@ -76,6 +79,25 @@ def link_dso(lld, sysroot, output, soname, inputs, env):
     )
 
 
+def strong_dynamic_function(metadata, symbol, *, defined):
+    rows = [fields for line in metadata.splitlines() if len(fields := line.split()) >= 8
+            and fields[0].endswith(":") and fields[7] == symbol]
+    if not rows:
+        return False
+    if len(rows) == 1:
+        kind, binding, visibility, section = rows[0][3:7]
+        allowed = ("FUNC",) if defined else ("FUNC", "NOTYPE")
+        if (kind in allowed and binding == "GLOBAL" and visibility == "DEFAULT"
+                and (section != "UND") == defined):
+            return True
+    raise ValueError(f"unexpected dynamic TLS symbol: {symbol}")
+
+
+def dynamic_symbols(path, env):
+    return subprocess.check_output(["readelf", "--wide", "--dyn-syms", path],
+                                   env={**env, "LC_ALL": "C"}, text=True)
+
+
 def ensure_symbols(llvm_bin, image, env):
     names = subprocess.check_output(
         [llvm_bin / "llvm-nm", "--defined-only", "--extern-only", "--dynamic", "--format=posix", image],
@@ -108,6 +130,13 @@ def build(args):
         raise ValueError("compiler-rt identity does not match the libc++abi producer")
     env = sdk.safe_environment()
     clang, lld = sdk.llvm_tools(llvm_bin, env, exact_token=True)
+    native_tls = strong_archive_function(llvm_bin / "llvm-nm", abi_archive, TLS_ENTRY, env)
+    claimed_tls = abi_receipt.get("native_tls_destructors", False)
+    if type(claimed_tls) is not bool or claimed_tls != native_tls:
+        raise ValueError("libc++abi TLS receipt does not match the static ABI archive")
+    if strong_dynamic_function(dynamic_symbols(sysroot / "lib/libc.so", env), TLS_PROVIDER,
+                               defined=True) != native_tls:
+        raise ValueError("libc++abi TLS wrapper does not match the shared libc provider")
     unwind = verify_unwind(unwind_package, pie_inputs, env)
     with tempfile.TemporaryDirectory(prefix=".dunit-libcxxabi-shared-", dir=output.parent) as temp:
         scratch = Path(temp)
@@ -124,6 +153,11 @@ def build(args):
         abi_trace = link_dso(lld, sysroot, abi, ABI_SONAME,
                              ["--whole-archive", abi_archive, "--no-whole-archive", unwind, builtins, LIBC], env)
         ensure_symbols(llvm_bin, abi, env)
+        if native_tls:
+            symbols = dynamic_symbols(abi, env)
+            if (not strong_dynamic_function(symbols, TLS_ENTRY, defined=True)
+                    or not strong_dynamic_function(symbols, TLS_PROVIDER, defined=False)):
+                raise ValueError("shared libc++abi lacks the native TLS wrapper or strong libc import")
         abi_headers = verify_image(abi, ABI_SONAME, [UNWIND_SONAME, LIBC], env)
         shutil.copyfile(abi, system / ABI_SONAME)
         shutil.copyfile(unwind, system / UNWIND_SONAME)
@@ -162,6 +196,8 @@ def build(args):
                    "builtins_sha256": sdk.digest(builtins), "unwind_sha256": sdk.digest(unwind),
                    "bridge_sha256": sdk.digest(bridge), "smoke_sha256": sdk.digest(image),
                    "soname": ABI_SONAME, "sysroot_inputs": pie_inputs}
+        if native_tls:
+            receipt["native_tls_destructors"] = True
         (result / "build.json").write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n")
         result.rename(output)
     print(f"[CXXABI-DSO] {ABI_SONAME}: sha256={receipt['abi_sha256']}")

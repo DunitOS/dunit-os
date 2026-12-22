@@ -24,6 +24,10 @@ SOURCE_TREES = ("cmake", "llvm/cmake", "runtimes", "third-party", "libunwind", "
 UNWIND = "lib/libunwind.a"
 ABI = "lib/libc++abi.a"
 ABI_SYMBOLS = {"__cxa_throw", "__cxa_rethrow", "__cxa_begin_catch", "__gxx_personality_v0"}
+TLS_ENTRY = "__cxa_thread_atexit"
+TLS_PROVIDER = "__cxa_thread_atexit_impl"
+TLS_SOURCE = "libcxxabi/src/cxa_thread_atexit.cpp"
+TLS_GUARD = "#if defined(__linux__) || defined(__Fuchsia__)"
 
 
 def verified_archive(package, relative, sysroot_inputs=None):
@@ -51,6 +55,40 @@ def exported_symbols(llvm_nm, path, env):
     return {parts[0] for line in stdout.splitlines() if (parts := line.split())}
 
 
+def archive_symbol_kinds(llvm_nm, path, symbol, env, *, defined):
+    selector = "--defined-only" if defined else "--undefined-only"
+    stdout = subprocess.check_output(
+        [llvm_nm, selector, "--extern-only", "--format=posix", path], env=env, text=True,
+    )
+    return [parts[1] for line in stdout.splitlines() if len(parts := line.split()) >= 2
+            and parts[0] == symbol]
+
+
+def strong_archive_function(llvm_nm, path, symbol, env):
+    kinds = archive_symbol_kinds(llvm_nm, path, symbol, env, defined=True)
+    if kinds and kinds != ["T"]:
+        raise ValueError(f"{path}: expected one strong text definition of {symbol}, got {kinds}")
+    return bool(kinds)
+
+
+def verify_tls_archive(llvm_nm, artifact, native_tls, env):
+    if strong_archive_function(llvm_nm, artifact, TLS_ENTRY, env) != native_tls:
+        raise ValueError("libc++abi TLS wrapper does not match the native libc provider")
+    if native_tls and archive_symbol_kinds(
+            llvm_nm, artifact, TLS_PROVIDER, env, defined=False) != ["U"]:
+        raise ValueError("libc++abi TLS wrapper does not require the strong libc provider")
+
+
+def enable_native_tls_wrapper(tree):
+    # This file was selected from the verified source tarball. Change only the
+    # export guard; the actual forwarding body and visibility are upstream.
+    source = tree / TLS_SOURCE
+    text = source.read_text()
+    if text.splitlines().count(TLS_GUARD) != 1:
+        raise ValueError("unexpected pinned libc++abi TLS wrapper guard")
+    source.write_text(text.replace(TLS_GUARD + "\n",
+                                   TLS_GUARD + " || defined(HAVE___CXA_THREAD_ATEXIT_IMPL)\n"))
+
 
 def audit_compile_commands(records, sysroot):
     commands = [record for record in records if "cxxabi_static_objects.dir/" in record["command"]]
@@ -74,6 +112,9 @@ def compile_archive(tree, output, sysroot, tools, env, jobs):
     libc = exported_symbols(tools["llvm-nm"], sysroot / "lib/libc.a", env)
     if not {"fopen", "dladdr", "pthread_once", "pthread_mutex_lock"} <= libc:
         raise ValueError("the Dunit sysroot does not provide libc, dl and pthread exports")
+    native_tls = strong_archive_function(tools["llvm-nm"], sysroot / "lib/libc.a", TLS_PROVIDER, env)
+    if native_tls:
+        enable_native_tls_wrapper(tree)
     resource = Path(subprocess.check_output(
         [tools["clang"], "--no-default-config", "-print-resource-dir"],
         env=env, text=True,
@@ -114,7 +155,7 @@ def compile_archive(tree, output, sysroot, tools, env, jobs):
         "LIBCXXABI_USE_LLVM_UNWINDER": "ON",
         "LIBCXXABI_ENABLE_STATIC_UNWINDER": "OFF",
         "LIBCXXABI_HAS_PTHREAD_LIB": "OFF",
-        "LIBCXXABI_HAS_CXA_THREAD_ATEXIT_IMPL": "ON" if "__cxa_thread_atexit_impl" in libc else "OFF",
+        "LIBCXXABI_HAS_CXA_THREAD_ATEXIT_IMPL": "ON" if native_tls else "OFF",
         "LIBCXX_HAS_MUSL_LIBC": "ON",
         "LIBCXX_HAS_PTHREAD_API": "ON",
         "LIBCXXABI_HAS_PTHREAD_API": "ON",
@@ -132,7 +173,8 @@ def compile_archive(tree, output, sysroot, tools, env, jobs):
     sdk.require_archive(artifact)
     if not ABI_SYMBOLS <= exported_symbols(tools["llvm-nm"], artifact, env):
         raise ValueError("libc++abi archive is missing the exception implementation")
-    return artifact, count
+    verify_tls_archive(tools["llvm-nm"], artifact, native_tls, env)
+    return artifact, count, native_tls
 
 
 def link_smoke(result, scratch, sysroot, llvm_bin, abi, unwind, builtins, env):
@@ -190,7 +232,7 @@ def build(args):
     with tempfile.TemporaryDirectory(prefix=".dunit-libcxxabi-", dir=output.parent) as temp:
         scratch = Path(temp)
         tree = extract_source(args.source_archive, scratch, SOURCE_TREES)
-        artifact, commands = compile_archive(tree, scratch / "build", sysroot, tools, env, args.jobs)
+        artifact, commands, native_tls = compile_archive(tree, scratch / "build", sysroot, tools, env, args.jobs)
         result = scratch / "result"
         fixture = link_smoke(result, scratch, sysroot, llvm_bin, artifact, unwind, builtins, env)
         (result / "lib").mkdir()
@@ -205,6 +247,8 @@ def build(args):
             "sysroot_inputs": inputs, "unwind_sha256": sdk.digest(unwind),
             "builtins_sha256": sdk.digest(builtins), "smoke_sha256": sdk.digest(fixture),
         }
+        if native_tls:
+            metadata["native_tls_destructors"] = True
         (result / "build.json").write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
         result.rename(output)
     print(f"[CXXABI] {output / ABI} sha256={metadata['archive_sha256']}")

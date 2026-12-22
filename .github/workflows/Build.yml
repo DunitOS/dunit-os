@@ -161,6 +161,7 @@ jobs:
           python3 tools/test_shared_libunwind_host.py
           python3 tools/test_cpp20_libcxxabi_host.py
           python3 tools/test_cpp20_libcxxabi_shared_host.py
+          python3 tools/test_cpp20_native_tls_host.py
           python3 tools/test_libcxx_bootstrap_host.py
           python3 tools/test_cpp20_libcxx_shared_host.py
           python3 tools/test_cxx_dso_lifecycle_host.py

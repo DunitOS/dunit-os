@@ -51,6 +51,18 @@ class SharedCxxAbiTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "unexpected SONAME, dependencies or interpreter"):
                     module.verify_dynamic_metadata(invalid, None, [module.LIBC], pie=True)
 
+    def test_tls_wrapper_and_provider_require_strong_dynamic_symbols(self):
+        defined = f"1: 0000000000000050 16 FUNC GLOBAL DEFAULT 9 {module.TLS_ENTRY}"
+        imported = f"2: 0000000000000000 0 FUNC GLOBAL DEFAULT UND {module.TLS_PROVIDER}"
+        symbols = defined + "\n" + imported
+        self.assertTrue(module.strong_dynamic_function(symbols, module.TLS_ENTRY, defined=True))
+        self.assertTrue(module.strong_dynamic_function(symbols, module.TLS_PROVIDER, defined=False))
+        self.assertFalse(module.strong_dynamic_function("", module.TLS_ENTRY, defined=True))
+        for bad in (imported.replace("GLOBAL", "WEAK"), imported.replace("DEFAULT", "HIDDEN"),
+                    imported.replace("UND", "9"), imported + "\n" + imported):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "unexpected dynamic TLS symbol"):
+                module.strong_dynamic_function(bad, module.TLS_PROVIDER, defined=False)
+
     def test_runtime_requires_unwind_relro_now_without_search_path_or_textrel(self):
         for invalid in (
             CXXABI.replace("GNU_RELRO", "LOAD"),

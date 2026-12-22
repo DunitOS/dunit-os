@@ -72,6 +72,41 @@ class CxxAbiRuntimeTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "lacks isolated Dunit sysroot"):
                     abi.audit_compile_commands([{**record, "command": wrong}], sysroot)
 
+    def test_native_tls_requires_one_strong_libc_definition(self):
+        for listing, expected in (("", False), (f"{abi.TLS_PROVIDER} T 0 16\n", True)):
+            with patch.object(abi.subprocess, "check_output", return_value=listing):
+                self.assertEqual(abi.strong_archive_function("llvm-nm", self.archive,
+                                                            abi.TLS_PROVIDER, {}), expected)
+        for listing in (f"{abi.TLS_PROVIDER} W 0 16\n", f"{abi.TLS_PROVIDER} D 0 16\n",
+                        f"{abi.TLS_PROVIDER} T 0 16\n" * 2):
+            with patch.object(abi.subprocess, "check_output", return_value=listing):
+                with self.assertRaisesRegex(ValueError, "one strong text definition"):
+                    abi.strong_archive_function("llvm-nm", self.archive, abi.TLS_PROVIDER, {})
+
+    def test_native_abi_wrapper_requires_one_strong_provider_reference(self):
+        wrapper = f"{abi.TLS_ENTRY} T 0 16\n"
+        for kind in ("U", "w", "v", ""):
+            reference = f"{abi.TLS_PROVIDER} {kind} 0 0\n" if kind else ""
+            with patch.object(abi.subprocess, "check_output", side_effect=[wrapper, reference]):
+                if kind == "U":
+                    abi.verify_tls_archive("llvm-nm", self.archive, True, {})
+                else:
+                    with self.assertRaisesRegex(ValueError, "does not require the strong"):
+                        abi.verify_tls_archive("llvm-nm", self.archive, True, {})
+        with patch.object(abi.subprocess, "check_output", return_value=wrapper):
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                abi.verify_tls_archive("llvm-nm", self.archive, False, {})
+
+    def test_guard_adapter_changes_only_the_exact_pinned_source_line(self):
+        source = self.root / abi.TLS_SOURCE
+        source.parent.mkdir(parents=True)
+        source.write_text("before\n" + abi.TLS_GUARD + "\nafter\n")
+        abi.enable_native_tls_wrapper(self.root)
+        self.assertEqual(source.read_text(), "before\n" + abi.TLS_GUARD
+                         + " || defined(HAVE___CXA_THREAD_ATEXIT_IMPL)\nafter\n")
+        with self.assertRaisesRegex(ValueError, "unexpected pinned"):
+            abi.enable_native_tls_wrapper(self.root)
+
     def test_source_extraction_can_opt_into_another_runtime_tree(self):
         archive = self.root / "source.tar.xz"
         paths = ("libcxxabi/CMakeLists.txt", "compiler-rt/README", "unrelated/file")

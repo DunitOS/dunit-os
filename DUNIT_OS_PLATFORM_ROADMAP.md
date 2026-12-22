@@ -119,9 +119,14 @@ and [contributor boundaries](.github/contributors/CLAUDE.md).
   [DSO lifecycle smoke](docs/sdk/cxx-dso-lifecycle.md)
 - [x] Qualify a static standard-library synchronization fixture in QEMU TCG:
   two `std::thread` workers, condition variable signal/timeout, atomic
-  wait/notify and isolated primitive TLS. Nontrivial TLS destructors remain
-  unqualified.
+  wait/notify and isolated primitive TLS.
   [Threading smoke](docs/sdk/libcxx-threading-smoke.md)
+- [x] Qualify nontrivial C++ thread-local destruction with the native musl
+  hook and pinned libc++abi forwarding entry. Static and native PIE tests
+  with a resident DSO verify main-before-global ordering, ordinary and
+  explicit pthread teardown, re-entrant registration, late POSIX key
+  callbacks, and abnormal-exit exclusions in QEMU TCG.
+  [TLS qualification](docs/verification/native-cxx-tls.md)
 - [x] Build an opt-in static `std::filesystem` profile and exercise path,
   status, size, directory iteration, rename/readback and removal of owned
   temporary files in QEMU TCG.
@@ -146,9 +151,9 @@ and [contributor boundaries](.github/contributors/CLAUDE.md).
   and destructors, `std::thread`, TLS, mutex/condition variable, atomic wait,
   `std::filesystem`, `std::chrono` and `dlopen`. Verify output and exit status,
   W^X/RELRO and resource reclamation. Run the static variant and existing C
-  loader regression alongside it. Nontrivial TLS destruction and that
-  combined C loader regression are still outstanding. Add individual C++23
-  features as workloads require them.
+  loader regression alongside it. The isolated TLS qualification does not
+  close this combined SDK workload and C loader regression. Add individual
+  C++23 features as workloads require them.
 
 ### P0.3 Missing POSIX Runtime Foundations
 
