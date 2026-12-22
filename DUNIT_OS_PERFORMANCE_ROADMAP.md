@@ -571,6 +571,11 @@ retains byte-identical host pixels and improves the fixed vertical paints.
 The SDK effects smoke passed in QEMU TCG. These results cover the software
 raster path, not desktop frame-time or an OP9 timing budget.
 
+The [SDK canvas-overlay comparison](docs/performance/canvas-overlay.md)
+retains exact pixels and reduces the fixed mixed-alpha host paint work.
+The separate QEMU TCG canvas smoke verified stale snapshot deferral and
+complete maximize/restore publications. It does not close an OP9 budget.
+
 The [CPU summary](docs/performance/op9-cpu.md) retains between-boot medians,
 ranges, median absolute deviations and sample counts alongside the original
 pooled acceptance gates. Host replay of the archived measurements preserves

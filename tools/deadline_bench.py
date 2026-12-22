@@ -19,10 +19,16 @@ READY = "[TERM-007] Starting main loop"
 EXIT = f"[EXEC] {APP} returned code=0"
 TRIALS = 6
 DELAYS_MS = [13, 17, 23, 29] * 4
+IDLE_DELAY_MS = 1003
 NS_PER_MS = 1_000_000
 WAKE_LIMIT_NS = 500 * NS_PER_MS
 APIC_MODES = {"xapic": "xapic-mmio", "x2apic": "x2apic-msr"}
 PIT_MASKED = "[CLOCK-PROBE] PIT IRQ0 masked for BSP LAPIC watchdog"
+DEADLINE_STDOUT = "[STDOUT] [DEADLINE] "
+STATUS_LINES = {
+    DEADLINE_STDOUT + "idle wait delivered",
+    DEADLINE_STDOUT + "all waits delivered and workers joined",
+}
 
 
 def manifest(firmware, clock, cpus, apic_mode="xapic", pit_masked=False):
@@ -61,45 +67,90 @@ def manifest(firmware, clock, cpus, apic_mode="xapic", pit_masked=False):
     }
 
 
+def load_json(text):
+    def unique_keys(items):
+        result = dict(items)
+        if len(result) != len(items):
+            raise ValueError("duplicate key in deadline data")
+        return result
+    return json.loads(text, object_pairs_hook=unique_keys)
+
+
+def uint(value):
+    return type(value) is int and 0 <= value < 2**64
+
+
+def counters(values, count):
+    return isinstance(values, list) and len(values) == count and all(map(uint, values))
+
+
+def verify_topology(observed, cpus):
+    if not isinstance(observed, dict) or any(
+            not uint(observed.get(key)) or observed[key] != cpus
+            for key in ("emulator_vcpus", "kernel_online_cpus", "dispatch_cpus")):
+        raise ValueError("unexpected emulator/online/dispatch CPU count")
+
+
+def verify_clock(observed, clock):
+    if (not isinstance(observed, dict) or observed.get("guest_source") != clock
+            or observed.get("guest_timer_event") != "pit-100hz"
+            or not uint(observed.get("guest_resolution_ns"))
+            or observed["guest_resolution_ns"] != {"hpet": 10, "pit": 10_000_000}[clock]):
+        raise ValueError(f"unexpected guest clock metadata: {observed}")
+
+
 def verify(serial, metadata, clock, cpus, apic_mode="xapic", pit_masked=False):
     boot = verify_hardware(serial, cpus)
     modes = re.findall(r"^\[SMP\] apic_mode=(\S+)$", serial, re.M)
     if modes != [APIC_MODES[apic_mode]]:
         raise ValueError(f"unexpected guest APIC mode: {modes}")
-    guest = metadata["guest"]
-    if any(guest[key] != cpus for key in
-           ("emulator_vcpus", "kernel_online_cpus", "dispatch_cpus")):
-        raise ValueError("unexpected emulator/online/dispatch CPU count")
-    observed = metadata["clock"]
-    if (observed["guest_source"] != clock or observed["guest_timer_event"] != "pit-100hz"
-            or observed["guest_resolution_ns"] != {"hpet": 10, "pit": 10_000_000}[clock]):
-        raise ValueError(f"unexpected guest clock metadata: {observed}")
+    verify_topology(metadata["guest"], cpus)
+    verify_clock(metadata["clock"], clock)
 
-    records = re.findall(r"^\[STDOUT\] \[DEADLINE\] (\{[^\n]+\})$", serial, re.M)
-    rows = [json.loads(line) for line in records]
-    order = [("idle", 0)] + list(product(("quiet", "loaded"), range(TRIALS)))
-    if [(row["scene"], row["trial"]) for row in rows] != order:
-        raise ValueError("missing or out-of-order deadline trials")
-    if "[PROCESS-RUN] VFS handles clean" not in serial.split(EXIT, 1)[1]:
+    lines = serial.splitlines()
+    if lines.count(EXIT) != 1:
+        raise ValueError("missing or duplicate benchmark exit")
+    exit_line = lines.index(EXIT)
+    if "[PROCESS-RUN] VFS handles clean" not in lines[exit_line + 1:]:
         raise ValueError("missing benchmark cleanup")
+    rows = []
+    for index, line in enumerate(lines):
+        if line.startswith(DEADLINE_STDOUT) and line not in STATUS_LINES:
+            if index >= exit_line:
+                raise ValueError("unexpected deadline record after exit")
+            rows.append(load_json(line.removeprefix(DEADLINE_STDOUT)))
+    verify_trials(rows, cpus, pit_masked)
+    return {
+        "apic_mode": modes[0], "pit_irq0_masked": pit_masked,
+        "boot_cpu_rows": boot, "trials": rows,
+    }
 
-    for row in rows:
-        label = (row["scene"], row["trial"])
-        delays = [1003] if row["scene"] == "idle" else DELAYS_MS
-        elapsed = row["overshoot_ns"]
-        if len(elapsed) != len(delays) or any(not 0 <= ns < WAKE_LIMIT_NS for ns in elapsed):
+
+def verify_trials(rows, cpus, pit_masked=False):
+    """Apply the same correctness gates to live trial rows and retained data."""
+    order = [("idle", 0)] + list(product(("quiet", "loaded"), range(TRIALS)))
+    if not isinstance(rows, list) or len(rows) != len(order):
+        raise ValueError("missing or out-of-order deadline trials")
+    for row, (scene, trial) in zip(rows, order):
+        if (not isinstance(row, dict) or row.get("scene") != scene
+                or not uint(row.get("trial")) or row["trial"] != trial):
+            raise ValueError("missing or out-of-order deadline trials")
+        label = (scene, trial)
+        delays = [IDLE_DELAY_MS] if scene == "idle" else DELAYS_MS
+        elapsed = row.get("overshoot_ns")
+        if not counters(elapsed, len(delays)) or any(ns >= WAKE_LIMIT_NS for ns in elapsed):
             raise ValueError(f"incomplete deadline delivery in {label}")
-        if row["span_ns"] < sum(delays) * NS_PER_MS + sum(elapsed):
+        if not uint(row.get("span_ns")) or row["span_ns"] < sum(delays) * NS_PER_MS + sum(elapsed):
             raise ValueError(f"inconsistent timestamps in {label}")
-        if len(row["lapic"]) != cpus:
-            raise ValueError(f"invalid LAPIC counter count in {label}")
+        if not counters(row.get("lapic"), cpus) or not uint(row.get("pit")):
+            raise ValueError(f"invalid PIT or LAPIC counters in {label}")
         if pit_masked:
             if row["pit"] != 0 or row["lapic"][0] <= 0:
                 raise ValueError(f"missing BSP LAPIC fallback or unexpected PIT events in {label}")
         elif row["pit"] <= 0 or row["lapic"][0] != 0:
             raise ValueError(f"missing BSP PIT or duplicate BSP LAPIC events in {label}")
-        chunks = row["worker_chunks"]
-        if len(chunks) != 4 or any((count > 0) != (row["scene"] == "loaded") for count in chunks):
+        chunks = row.get("worker_chunks")
+        if not counters(chunks, 4) or any((count > 0) != (scene == "loaded") for count in chunks):
             raise ValueError(f"worker progress mismatch in {label}")
 
     # Allow one AP tick at the boundary of the blocked idle interval.
@@ -108,10 +159,6 @@ def verify(serial, metadata, clock, cpus, apic_mode="xapic", pit_masked=False):
     loaded = [row for row in rows if row["scene"] == "loaded" and row["trial"] > 0]
     if any(not any(row["lapic"][cpu] > 0 for row in loaded) for cpu in range(1, cpus)):
         raise ValueError("an active AP delivered no LAPIC timer events under load")
-    return {
-        "apic_mode": modes[0], "pit_irq0_masked": pit_masked,
-        "boot_cpu_rows": boot, "trials": rows,
-    }
 
 
 def main():
@@ -163,7 +210,7 @@ def main():
             subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
         if iso is None:
             iso = ROOT / "build/microkernel.iso"
-        metadata = json.loads(metadata_path.read_text())
+        metadata = load_json(metadata_path.read_text())
         case_hash = metadata["image"]["sha256"]
         if image_hash is None:
             image_hash = case_hash

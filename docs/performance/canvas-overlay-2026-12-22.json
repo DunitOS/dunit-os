@@ -1,0 +1,717 @@
+{
+  "date_utc": "2026-12-22",
+  "baseline_sha": "08954a4416190e8d15c52cd4d3b8bd9dbe0f45b8",
+  "candidate": "baseline plus clipped row spans and portable paired-channel SDK canvas blend",
+  "toolchain": [
+    "rustc 1.103.0-nightly (bd0fb336e 2026-12-21)",
+    "binary: rustc",
+    "commit-hash: bd0fb336e8ff18611c2743d68fd5ae792664e3d8",
+    "commit-date: 2026-12-21",
+    "host: x86_64-unknown-linux-gnu",
+    "release: 1.103.0-nightly",
+    "LLVM version: 23.1.8"
+  ],
+  "release_command": "cargo build --locked --release --manifest-path runtime/dunit-render/Cargo.toml --example canvas_overlay_bench",
+  "runner_command": "taskset -c 7 <variant_binary>",
+  "host": "shared cloud Linux x86_64, logical CPU 7",
+  "measurement": "per-process wall time via std::time::Instant; work per sample in iterations",
+  "baseline_binary_sha256": "e12d97b206f70e0f6c3c212b45f512943a453d9013628be7b7c2b2a53814267c",
+  "candidate_binary_sha256": "c6b2ab14aaac78b526a2b9559a1ff8a085130da2003e0fb467dc7d88e01fbaa8",
+  "output_argb_sha256": "39241f58df035a7124477f70832f464f20bae3a39a704602d19e6dc10a040ec6",
+  "output_argb_bytes": 14783040,
+  "pairs": [
+    {
+      "id": 1,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "baseline": [
+        {
+          "case": "opaque",
+          "iterations": 48,
+          "samples_ns": [
+            33638133,
+            34806697,
+            32425773,
+            37583478,
+            36259140
+          ]
+        },
+        {
+          "case": "sparse",
+          "iterations": 48,
+          "samples_ns": [
+            50141998,
+            427659772,
+            51360654,
+            63462513,
+            52574205
+          ]
+        },
+        {
+          "case": "mixed",
+          "iterations": 12,
+          "samples_ns": [
+            61225655,
+            62092880,
+            63844690,
+            62303248,
+            63356247
+          ]
+        },
+        {
+          "case": "clipped-mixed",
+          "iterations": 256,
+          "samples_ns": [
+            37723225,
+            39300120,
+            37993653,
+            37141902,
+            37928941
+          ]
+        }
+      ],
+      "candidate": [
+        {
+          "case": "opaque",
+          "iterations": 48,
+          "samples_ns": [
+            25122867,
+            25551304,
+            24699929,
+            25491634,
+            24839319
+          ]
+        },
+        {
+          "case": "sparse",
+          "iterations": 48,
+          "samples_ns": [
+            41354182,
+            41561865,
+            42356845,
+            42468794,
+            41492350
+          ]
+        },
+        {
+          "case": "mixed",
+          "iterations": 12,
+          "samples_ns": [
+            48932762,
+            49492077,
+            43380321,
+            46074096,
+            43681296
+          ]
+        },
+        {
+          "case": "clipped-mixed",
+          "iterations": 256,
+          "samples_ns": [
+            27446785,
+            40438535,
+            29569630,
+            27454477,
+            29172561
+          ]
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "baseline": [
+        {
+          "case": "opaque",
+          "iterations": 48,
+          "samples_ns": [
+            32841130,
+            32273683,
+            34767418,
+            32508867,
+            33681478
+          ]
+        },
+        {
+          "case": "sparse",
+          "iterations": 48,
+          "samples_ns": [
+            48429272,
+            50521346,
+            50751939,
+            52889122,
+            50175819
+          ]
+        },
+        {
+          "case": "mixed",
+          "iterations": 12,
+          "samples_ns": [
+            63272592,
+            62756662,
+            61780248,
+            60100853,
+            61002744
+          ]
+        },
+        {
+          "case": "clipped-mixed",
+          "iterations": 256,
+          "samples_ns": [
+            36483308,
+            35624922,
+            36455996,
+            39314829,
+            42538779
+          ]
+        }
+      ],
+      "candidate": [
+        {
+          "case": "opaque",
+          "iterations": 48,
+          "samples_ns": [
+            26792608,
+            26079792,
+            25544053,
+            27307876,
+            26957006
+          ]
+        },
+        {
+          "case": "sparse",
+          "iterations": 48,
+          "samples_ns": [
+            45929769,
+            51894764,
+            171327900,
+            44393961,
+            44854676
+          ]
+        },
+        {
+          "case": "mixed",
+          "iterations": 12,
+          "samples_ns": [
+            46246242,
+            45712772,
+            43578729,
+            44496976,
+            45155546
+          ]
+        },
+        {
+          "case": "clipped-mixed",
+          "iterations": 256,
+          "samples_ns": [
+            28075004,
+            28772838,
+            28055815,
+            33894489,
+            35642059
+          ]
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "baseline": [
+        {
+          "case": "opaque",
+          "iterations": 48,
+          "samples_ns": [
+            31749581,
+            31695500,
+            31792908,
+            32147362,
+            31707348
+          ]
+        },
+        {
+          "case": "sparse",
+          "iterations": 48,
+          "samples_ns": [
+            48581272,
+            46701794,
+            245634286,
+            47203677,
+            53581365
+          ]
+        },
+        {
+          "case": "mixed",
+          "iterations": 12,
+          "samples_ns": [
+            58723639,
+            66291896,
+            69875155,
+            59007638,
+            57975439
+          ]
+        },
+        {
+          "case": "clipped-mixed",
+          "iterations": 256,
+          "samples_ns": [
+            36862263,
+            36761541,
+            37055475,
+            36718767,
+            37748011
+          ]
+        }
+      ],
+      "candidate": [
+        {
+          "case": "opaque",
+          "iterations": 48,
+          "samples_ns": [
+            26200777,
+            25584046,
+            26219585,
+            25571297,
+            27085443
+          ]
+        },
+        {
+          "case": "sparse",
+          "iterations": 48,
+          "samples_ns": [
+            51807317,
+            42036735,
+            41527177,
+            44926789,
+            46069074
+          ]
+        },
+        {
+          "case": "mixed",
+          "iterations": 12,
+          "samples_ns": [
+            46373082,
+            43900550,
+            44758254,
+            50653496,
+            46628587
+          ]
+        },
+        {
+          "case": "clipped-mixed",
+          "iterations": 256,
+          "samples_ns": [
+            30715793,
+            28553129,
+            33831368,
+            41409268,
+            28018401
+          ]
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "baseline": [
+        {
+          "case": "opaque",
+          "iterations": 48,
+          "samples_ns": [
+            44528527,
+            42976124,
+            34695192,
+            35899090,
+            40677263
+          ]
+        },
+        {
+          "case": "sparse",
+          "iterations": 48,
+          "samples_ns": [
+            48635138,
+            48456508,
+            47641277,
+            48387785,
+            49369425
+          ]
+        },
+        {
+          "case": "mixed",
+          "iterations": 12,
+          "samples_ns": [
+            58350645,
+            58630449,
+            61063181,
+            59198676,
+            59572761
+          ]
+        },
+        {
+          "case": "clipped-mixed",
+          "iterations": 256,
+          "samples_ns": [
+            37658435,
+            37814902,
+            37189618,
+            37709983,
+            36606827
+          ]
+        }
+      ],
+      "candidate": [
+        {
+          "case": "opaque",
+          "iterations": 48,
+          "samples_ns": [
+            26979433,
+            28177567,
+            35780791,
+            33702132,
+            27664296
+          ]
+        },
+        {
+          "case": "sparse",
+          "iterations": 48,
+          "samples_ns": [
+            56926726,
+            58944983,
+            328610505,
+            54895063,
+            46595479
+          ]
+        },
+        {
+          "case": "mixed",
+          "iterations": 12,
+          "samples_ns": [
+            45655559,
+            48433904,
+            46231579,
+            46034802,
+            52495376
+          ]
+        },
+        {
+          "case": "clipped-mixed",
+          "iterations": 256,
+          "samples_ns": [
+            30100624,
+            31904067,
+            33745038,
+            29555482,
+            30761904
+          ]
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "baseline": [
+        {
+          "case": "opaque",
+          "iterations": 48,
+          "samples_ns": [
+            35353786,
+            33421959,
+            168768821,
+            35148797,
+            34553417
+          ]
+        },
+        {
+          "case": "sparse",
+          "iterations": 48,
+          "samples_ns": [
+            47810853,
+            49325929,
+            49870974,
+            50210957,
+            47981111
+          ]
+        },
+        {
+          "case": "mixed",
+          "iterations": 12,
+          "samples_ns": [
+            59852934,
+            59452719,
+            62445639,
+            60465899,
+            61388772
+          ]
+        },
+        {
+          "case": "clipped-mixed",
+          "iterations": 256,
+          "samples_ns": [
+            37045811,
+            39811746,
+            39169677,
+            40150258,
+            39516410
+          ]
+        }
+      ],
+      "candidate": [
+        {
+          "case": "opaque",
+          "iterations": 48,
+          "samples_ns": [
+            29361860,
+            26949848,
+            31239765,
+            29008226,
+            33852759
+          ]
+        },
+        {
+          "case": "sparse",
+          "iterations": 48,
+          "samples_ns": [
+            46082494,
+            54363752,
+            49187942,
+            47970524,
+            50570901
+          ]
+        },
+        {
+          "case": "mixed",
+          "iterations": 12,
+          "samples_ns": [
+            50810798,
+            51523814,
+            48856493,
+            47429994,
+            45304525
+          ]
+        },
+        {
+          "case": "clipped-mixed",
+          "iterations": 256,
+          "samples_ns": [
+            28146362,
+            30243868,
+            28023456,
+            27422709,
+            35928091
+          ]
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "baseline": [
+        {
+          "case": "opaque",
+          "iterations": 48,
+          "samples_ns": [
+            33760057,
+            32506835,
+            32573165,
+            33372081,
+            32546204
+          ]
+        },
+        {
+          "case": "sparse",
+          "iterations": 48,
+          "samples_ns": [
+            47481802,
+            47224764,
+            46908821,
+            55472630,
+            51871154
+          ]
+        },
+        {
+          "case": "mixed",
+          "iterations": 12,
+          "samples_ns": [
+            59549646,
+            58592210,
+            60411127,
+            60339118,
+            58970872
+          ]
+        },
+        {
+          "case": "clipped-mixed",
+          "iterations": 256,
+          "samples_ns": [
+            37447246,
+            35959841,
+            35554489,
+            36670274,
+            50480954
+          ]
+        }
+      ],
+      "candidate": [
+        {
+          "case": "opaque",
+          "iterations": 48,
+          "samples_ns": [
+            25771908,
+            25429940,
+            25158212,
+            25328077,
+            25271241
+          ]
+        },
+        {
+          "case": "sparse",
+          "iterations": 48,
+          "samples_ns": [
+            44901368,
+            42950702,
+            42057182,
+            44174619,
+            44765843
+          ]
+        },
+        {
+          "case": "mixed",
+          "iterations": 12,
+          "samples_ns": [
+            43970351,
+            44681936,
+            44295101,
+            44675216,
+            44141019
+          ]
+        },
+        {
+          "case": "clipped-mixed",
+          "iterations": 256,
+          "samples_ns": [
+            27242277,
+            27736844,
+            28175927,
+            27617494,
+            27070387
+          ]
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "baseline": [
+        {
+          "case": "opaque",
+          "iterations": 48,
+          "samples_ns": [
+            32872289,
+            33080584,
+            32453798,
+            34337111,
+            32781622
+          ]
+        },
+        {
+          "case": "sparse",
+          "iterations": 48,
+          "samples_ns": [
+            48334393,
+            51356636,
+            57033488,
+            50369445,
+            53759975
+          ]
+        },
+        {
+          "case": "mixed",
+          "iterations": 12,
+          "samples_ns": [
+            57952284,
+            57768467,
+            59126306,
+            62979895,
+            62026876
+          ]
+        },
+        {
+          "case": "clipped-mixed",
+          "iterations": 256,
+          "samples_ns": [
+            38210278,
+            35891148,
+            36699177,
+            36593948,
+            35430832
+          ]
+        }
+      ],
+      "candidate": [
+        {
+          "case": "opaque",
+          "iterations": 48,
+          "samples_ns": [
+            26734774,
+            26100745,
+            28610451,
+            28095017,
+            28704106
+          ]
+        },
+        {
+          "case": "sparse",
+          "iterations": 48,
+          "samples_ns": [
+            46325380,
+            46336046,
+            42825136,
+            42275797,
+            42822612
+          ]
+        },
+        {
+          "case": "mixed",
+          "iterations": 12,
+          "samples_ns": [
+            44112580,
+            44045108,
+            45610571,
+            46284648,
+            45757853
+          ]
+        },
+        {
+          "case": "clipped-mixed",
+          "iterations": 256,
+          "samples_ns": [
+            27150732,
+            27439457,
+            27647571,
+            33382690,
+            81245351
+          ]
+        }
+      ]
+    }
+  ]
+}

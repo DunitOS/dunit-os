@@ -43,6 +43,14 @@ def verify_hardware(text, cpus):
     if len(rows) != cpus:
         raise ValueError(f"expected {cpus} rows, got {rows}")
     values = [tuple(map(int, r)) for r in rows]
+    verify_hardware_rows(values, cpus)
+    return values
+
+
+def verify_hardware_rows(values, cpus):
+    if (len(values) != cpus or any(len(row) != 6 for row in values)
+            or any(type(value) is not int or value < 0 for row in values for value in row)):
+        raise ValueError("invalid boot CPU rows")
     if [r[0] for r in values] != list(range(cpus)) or len(
         {r[1] for r in values}
     ) != cpus:
@@ -52,7 +60,6 @@ def verify_hardware(text, cpus):
             raise ValueError("missing actual timer/IPI progress")
         if work != (0 if i == 0 else 2147450880 * (i + 1)):
             raise ValueError("AP work checksum mismatch")
-    return values
 
 
 def verify(serial, cpus):

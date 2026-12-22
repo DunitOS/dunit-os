@@ -112,27 +112,23 @@ impl<'a> Surface<'a> {
         if width.checked_mul(height) != Some(pixels.len()) {
             return false;
         }
-        for y in self.clip.1..self.clip.3.min(height) {
-            for x in self.clip.0..self.clip.2.min(width) {
-                let word = pixels[y * width + x];
-                let a = word >> 24;
-                if a == 0 {
-                    continue;
+        let (x0, y0, x1, y1) = self.clip;
+        let x1 = x1.min(width);
+        if x0 >= x1 {
+            return true;
+        }
+        for y in y0..y1.min(height) {
+            let from = y * width;
+            let to = y * self.stride;
+            let src = &pixels[from + x0..from + x1];
+            let dst = &mut self.pixels[to + x0..to + x1];
+            for (dst, &src) in dst.iter_mut().zip(src) {
+                let alpha = src >> 24;
+                if alpha == 255 {
+                    *dst = src;
+                } else if alpha != 0 {
+                    *dst = blend_premultiplied_pixel(*dst, src, 255 - alpha);
                 }
-                let idx = y * self.stride + x;
-                if a == 255 {
-                    self.pixels[idx] = word;
-                    continue;
-                }
-                let dst = self.pixels[idx];
-                let inv = 255 - a;
-                let channel = |shift: u32| {
-                    (((word >> shift) & 255) + (((dst >> shift) & 255) * inv) / 255).min(255)
-                };
-                self.pixels[idx] = ((a + (dst >> 24) * inv / 255) << 24)
-                    | (channel(16) << 16)
-                    | (channel(8) << 8)
-                    | channel(0);
             }
         }
         true
@@ -259,6 +255,23 @@ impl<'a> Surface<'a> {
         let y1 = clamp_usize(round_i32(y + h), self.height).min(self.clip.3);
         (x0, y0, x1, y1)
     }
+}
+
+/// Blend the red/blue and alpha/green pairs in independent 16-bit lanes.
+#[inline]
+fn blend_premultiplied_pixel(dst: u32, src: u32, inv: u32) -> u32 {
+    const LANES: u32 = 0x00ff_00ff;
+    fn pair(dst: u32, src: u32, inv: u32) -> u32 {
+        let product = (dst & LANES) * inv;
+        // Exact floor(p / 255) = (p + 1 + (p >> 8)) >> 8 for p <= 255².
+        // Each lane's largest biased numerator is 65,280, so no lane carries.
+        let sum = ((product + 0x0001_0001 + ((product >> 8) & LANES)) >> 8) & LANES;
+        let sum = sum + (src & LANES);
+        // Each lane is in 0..=510. Its ninth bit selects saturation to 255.
+        let saturated = ((sum & 0x0100_0100) >> 8) * 255;
+        (sum | saturated) & LANES
+    }
+    pair(dst, src, inv) | (pair(dst >> 8, src >> 8, inv) << 8)
 }
 
 #[inline]

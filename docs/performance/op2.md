@@ -82,6 +82,17 @@ terminal smoke ISO. Every boot reported xAPIC MMIO. The guest used 10 ns
 HPET counter steps or 10 ms PIT steps as requested.
 [Raw trials and provenance](op2-kvm-2026-12-07.json)
 
+Recheck the retained xAPIC reference without QEMU:
+
+```sh
+python3 tools/check_deadline_archive.py docs/performance/op2-kvm-2026-12-07.json
+```
+
+This verifies all eight saved firmware/clock/CPU lanes and 1,544 wake observations
+using the current trial checks. It recomputes nearest-rank p95 and maxima for
+each scene without warmups. It does not attest the original launch artifacts,
+validate the later x2APIC or masked-IRQ0 series, or replace a new native run.
+
 Each quiet and loaded p95 is the nearest-rank value across 80 measured
 wakes from one boot. All 1,544 wakes, including warmups and idle waits,
 returned the expected event. There were zero early or missed wakes.

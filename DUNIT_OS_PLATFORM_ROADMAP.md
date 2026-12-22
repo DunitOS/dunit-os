@@ -162,9 +162,11 @@ complete within those workloads. [OP3](docs/performance/op3-verification.md) ·
 [OP5](docs/performance/scheduler-profile.md#loaded-gui-acceptance) ·
 [OP6](docs/performance/op6.md) · [OP7](docs/performance/op7.md)
 
-- [ ] Close the remaining OP0 measurement and OP2 timer/APIC work and the OP8
-  memory/file/I/O gates. Use the workload definitions, repeated trials and
-  budgets owned by the [performance roadmap](DUNIT_OS_PERFORMANCE_ROADMAP.md).
+- [x] Record the OP0 reference and OP2 timer/APIC software results for their
+  named workloads. [OP0 reference](docs/performance/measurements.md#integrated-op0-and-op9-reference) ·
+  [OP2 deadline results](docs/performance/op2.md#7-december-2026-kvm-results).
+- [ ] Close the remaining OP8 memory/file/I/O gates using the workloads and
+  budgets owned by the [performance roadmap](DUNIT_OS_PERFORMANCE_ROADMAP.md#op8--memory-files-and-io).
 - [ ] Publish the OP9 scaling and loaded-desktop results with the agreed budget
   decisions and the correctness and performance regression gates. Record
   physical system results through the
