@@ -8,6 +8,7 @@ EVENTS = ("start", "overlay-open", "overlay-close", "promote", "demote", "direct
 RECORD = re.compile(
     r"(?:\[STDOUT\] )?\[SCANOUT-WORK\] seq=([0-9]{1,3}) event=([a-z-]+)"
     + "".join(fr" {key}=([0-9]{{1,20}})" for key in STATS)
+    + r"(?: timed_presents=([0-9]{1,20}) present_ns=([0-9]{1,20}))?"
     + r"(?: rect=([0-9]{1,10}),([0-9]{1,10}),([0-9]{1,10}),([0-9]{1,10}) full=([01]) backing=(initial|replaced|same))?"
 )
 NO_DRAW = "[SCANOUT-SCENE] 12 pointer moves without client draw"
@@ -22,6 +23,7 @@ class Report:
     rect: tuple[int, ...] | None
     full: bool | None
     backing: str | None
+    timing: tuple[int, int] | None
 
 
 def require(condition, reason):
@@ -47,7 +49,10 @@ def parse(serial, geometry):
         require(int(seq) == len(reports) < 32 and event in EVENTS, "missing or mixed scanout work records")
         counts = dict(zip(STATS, map(int, values[:len(STATS)])))
         require(all(v < 1 << 64 for v in counts.values()), "scanout work counter is out of range")
-        fields = values[len(STATS):]
+        samples, duration = values[len(STATS):len(STATS) + 2]
+        timing = None if samples is None else (int(samples), int(duration))
+        require(timing is None or all(v < 1 << 64 for v in timing), "scanout timing counter is out of range")
+        fields = values[len(STATS) + 2:]
         if fields[0] is not None:
             rect = tuple(map(int, fields[:4]))
             full = fields[4] == "1"
@@ -57,7 +62,7 @@ def parse(serial, geometry):
             require(not full or rect == (0, 0, width, height), "full scanout work rectangle is not full")
         else:
             rect = full = backing = None
-        report = Report(at, event, counts, rect, full, backing)
+        report = Report(at, event, counts, rect, full, backing, timing)
         if reports:
             require(event != "start", "restarted scanout work sequence")
             change = delta(reports[-1], report)
@@ -68,6 +73,15 @@ def parse(serial, geometry):
                 and change["direct_presents"] <= change["accepted"] <= change["presents"],
                 "inconsistent scanout work counters",
             )
+            previous_timing = reports[-1].timing
+            require((timing is None) == (previous_timing is None),
+                    "mixed scanout timing records")
+            if timing is not None:
+                timed = timing[0] - previous_timing[0]
+                present_ns = timing[1] - previous_timing[1]
+                require(0 <= timed <= change["accepted"] and present_ns >= 0
+                        and (timed > 0 or present_ns == 0),
+                        "inconsistent scanout timing counters")
             expected_area = rect[2] * rect[3] if rect else 0
             require(
                 change["direct_presents"] == int(rect is not None)
@@ -78,6 +92,7 @@ def parse(serial, geometry):
         else:
             require(event == "start" and not any(counts.values()) and rect is None,
                     "no initial scanout work record")
+            require(timing is None or timing == (0, 0), "nonzero initial scanout timing counters")
         # Overlay edges are emitted before work; a following demote may
         # therefore share the opening frame, but cannot occur after it closes.
         if event == "overlay-open":
@@ -101,6 +116,21 @@ def parse(serial, geometry):
     return reports
 
 
+def guest_present_timing(last, point):
+    """Describe elapsed time around successful display calls, not scanout."""
+    accepted = point.counts["accepted"] - last.counts["accepted"]
+    if point.timing is None:
+        return {"status": "unmeasured", "accepted_calls": accepted}
+    measured = point.timing[0] - last.timing[0]
+    duration = point.timing[1] - last.timing[1]
+    return {
+        "status": "no-calls" if accepted == 0 else "measured" if measured == accepted else "incomplete",
+        "accepted_calls": accepted,
+        "measured_calls": measured,
+        "measured_elapsed_ns": duration,
+    }
+
+
 def evidence(serial, backend, scroll, geometry, characterize=False):
     """Capsule reports exact quantities plus explicit open reasons.
 
@@ -114,8 +144,9 @@ def evidence(serial, backend, scroll, geometry, characterize=False):
     promote = [r for r in reports if r.event == "promote"]
     demote = [r for r in reports if r.event == "demote"]
     reasons = []
+    timing_phases = {"recorded_window": guest_present_timing(reports[0], reports[-1])}
     result = {"events": len(reports), "logical_pixels": reports[-1].counts["logical_pixels"],
-              "qualification": "open", "open": reasons}
+              "guest_present_call_timing": timing_phases, "qualification": "open", "open": reasons}
 
     def check(ok, reason):
         if not ok:
@@ -134,6 +165,7 @@ def evidence(serial, backend, scroll, geometry, characterize=False):
             "no unique ordered overlay work phase")
     opening, closing = overlay_open[0], overlay_close[0]
     overlay_work = delta(opening, closing)
+    timing_phases["overlay"] = guest_present_timing(opening, closing)
     require(overlay_work["paints"] > 0 and overlay_work["accepted"] > 0,
             "overlay phase did not paint and publish")
     if backend == "virtio":
@@ -146,6 +178,7 @@ def evidence(serial, backend, scroll, geometry, characterize=False):
                  "no initial promotion before the pointer window"):
             pointer = delta(promote[0], opening)
             result["cursor_only"] = pointer
+            timing_phases["cursor_only"] = guest_present_timing(promote[0], opening)
             marker = [i for i, line in enumerate(serial.splitlines()) if NO_DRAW in line]
             check(len(marker) == 1 and promote[0].line < marker[0] < opening.line,
                   "client pointer witness outside the measured window")
@@ -163,6 +196,7 @@ def evidence(serial, backend, scroll, geometry, characterize=False):
             if check(len(updates) == 1 and len(restored) == 1 and updates[0].line < restored[0],
                      "scroll did not submit exactly one direct update before restore"):
                 update = updates[0]
+                timing_phases["scroll_submission"] = guest_present_timing(promote[1], update)
                 result["scroll_rectangle"] = update.rect
                 result["scroll_backing"] = update.backing
                 result["scroll_full"] = update.full

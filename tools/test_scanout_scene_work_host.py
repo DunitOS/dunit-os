@@ -39,6 +39,16 @@ def virtio(scroll_backing="same", scroll_full=False):
     ))
 
 
+def timed(trace, missed_at=None):
+    """Model one unavailable monotonic sample without lowering accepted work."""
+    def add_timing(match):
+        accepted = int(match[1])
+        measured = accepted - int(missed_at is not None and accepted >= missed_at)
+        return f"{match[0]} timed_presents={measured} present_ns={measured * 10}"
+    return re.sub(r"accepted=([0-9]+) direct_presents=[0-9]+ logical_pixels=[0-9]+",
+                  add_timing, trace)
+
+
 class WorkEvidence(unittest.TestCase):
     def test_guest_trace_uses_production_source(self):
         src = Path(__file__).with_name("test_scanout_diagnostics_host.rs")
@@ -75,6 +85,44 @@ class WorkEvidence(unittest.TestCase):
                            line(1, "overlay-open", 45, 0, 2, 3, 3, 0, 0),
                            line(2, "overlay-close", 60, 0, 5, 6, 6, 0, 0)))
         self.assertEqual(evidence(trace, "bochs", PATCH, GEOMETRY)["logical_pixels"], 0)
+
+    def test_guest_present_timing_preserves_phase_boundaries_and_old_receipts(self):
+        old = evidence(virtio(), "virtio", PATCH, GEOMETRY)["guest_present_call_timing"]
+        self.assertEqual(old["recorded_window"], {"status": "unmeasured", "accepted_calls": 8})
+        accepted = evidence(timed(virtio()), "virtio", PATCH, GEOMETRY)
+        self.assertEqual(accepted["qualification"], "passed")
+        timing = accepted["guest_present_call_timing"]
+        self.assertEqual(timing["overlay"], {
+            "status": "measured", "accepted_calls": 2, "measured_calls": 2, "measured_elapsed_ns": 20,
+        })
+        self.assertEqual(timing["cursor_only"], {
+            "status": "no-calls", "accepted_calls": 0, "measured_calls": 0, "measured_elapsed_ns": 0,
+        })
+        self.assertEqual(timing["scroll_submission"], {
+            "status": "measured", "accepted_calls": 1, "measured_calls": 1, "measured_elapsed_ns": 10,
+        })
+
+    def test_missing_successful_timing_is_incomplete_not_a_zero_cost_call(self):
+        accepted = evidence(timed(virtio(), missed_at=4), "virtio", PATCH, GEOMETRY)
+        self.assertEqual(accepted["qualification"], "passed")
+        self.assertEqual(accepted["guest_present_call_timing"]["overlay"], {
+            "status": "incomplete", "accepted_calls": 2, "measured_calls": 1, "measured_elapsed_ns": 10,
+        })
+
+    def test_timing_parser_rejects_mixed_and_impossible_samples(self):
+        trace = timed(virtio())
+        for broken, reason in (
+            (trace.replace(" timed_presents=5 present_ns=50", "", 1), "mixed scanout timing"),
+            (trace.replace("present_ns=40", "present_ns=20", 1), "inconsistent scanout timing"),
+            (trace.replace("timed_presents=4 present_ns=40", "timed_presents=5 present_ns=40", 1),
+             "inconsistent scanout timing"),
+            (trace.replace("timed_presents=4 present_ns=40", "timed_presents=3 present_ns=40", 1),
+             "inconsistent scanout timing"),
+            (trace.replace("timed_presents=0 present_ns=0", "timed_presents=0 present_ns=1", 1),
+             "nonzero initial scanout timing"),
+        ):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                parse(broken, GEOMETRY)
 
     def test_work_is_not_inferred_from_unchanged_pixels_or_no_client_draw(self):
         lines = virtio().splitlines()

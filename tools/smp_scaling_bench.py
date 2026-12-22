@@ -13,6 +13,7 @@ import subprocess
 import sys
 
 from deadline_bench import READY, WAKE_LIMIT_NS
+from performance_baseline import boot_spread
 from test_smp_dispatch import read_manifest
 from test_smp_boot import verify_hardware
 from dunit_cli import ROOT
@@ -189,14 +190,39 @@ def summarize(results, accel, mode):
     totals = {}
     for n, boots in results.items():
         dispatch = 1 if mode == "parked" else n
-        groups = {scene: [t["elapsed_ns"] for boot in boots for t in boot["trials"]
-                          if t["trial"] and t["scene"] == scene] for scene in ("fixed", "jobs")}
+        if not boots:
+            raise ValueError(f"{n} vCPUs: no verified boots")
+        groups = {"fixed": [], "jobs": []}
+        boot_medians = {"fixed": [], "jobs": []}
+        for index, boot in enumerate(boots, start=1):
+            per_boot = {"fixed": [], "jobs": []}
+            for trial in boot["trials"]:
+                scene, number, elapsed = (trial[key] for key in ("scene", "trial", "elapsed_ns"))
+                samples = per_boot.get(scene)
+                if (samples is None or type(number) is not int or number != len(samples)
+                        or type(elapsed) is not int or elapsed <= 0):
+                    raise ValueError(f"{n} vCPUs boot {index}: invalid CPU timing trial")
+                samples.append(elapsed)
+            for scene, samples in per_boot.items():
+                if len(samples) != TRIALS:
+                    raise ValueError(f"{n} vCPUs boot {index}: expected {TRIALS} {scene} trials")
+                measured = samples[1:]
+                groups[scene].extend(measured)
+                boot_medians[scene].append(median(measured))
         fixed = groups["fixed"]
         totals[n] = {
             "fixed_median_ns": median(fixed),
             "fixed_range_ns": [min(fixed), max(fixed)],
             "jobs_per_second": dispatch * 1e9 / median(groups["jobs"]),
             "boot_ready_ms": [b["metadata"]["measurements"]["launch_to_ready_wall_ms"] for b in boots],
+            "between_boots": {
+                "boots": len(boots),
+                "timed_trials_per_scene_per_boot": TRIALS - 1,
+                "fixed_elapsed_ns": boot_spread(boot_medians["fixed"]),
+                "independent_jobs_per_second": boot_spread([
+                    dispatch * 1e9 / duration for duration in boot_medians["jobs"]
+                ]),
+            },
         }
     if accel == "kvm" and mode == "dispatch" and 1 in totals:
         for n, row in totals.items():

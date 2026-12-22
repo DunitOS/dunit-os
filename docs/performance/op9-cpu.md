@@ -188,3 +188,12 @@ done
 The harness retains each boot's markers, serial output and monotonic
 samples. On a different host, substitute CPU IDs with the documented
 physical-core and SMT placement for that host.
+
+In `summary.json`, the original fixed-work median, range, and independent
+job rate still pool measured trials for each topology. The additional
+`between_boots` section gives each cold boot one observation: the median
+fixed-work duration and dispatch CPUs divided by the median independent-job
+duration, both excluding trial zero. It records the sample counts, ordered
+per-boot values, median, range and median absolute deviation. One boot
+does not estimate between-boot variation. These are diagnostics alongside
+the existing KVM speedup gates, not new thresholds or TCG scaling claims.

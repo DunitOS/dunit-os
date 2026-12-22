@@ -11,20 +11,20 @@ fn frame(trace: &mut Trace, log: &mut Vec<String>, overlay: bool, cursor: bool, 
 fn opening_edge_cuts_before_the_overlay_paint_and_present() {
     let mut trace = Trace::default();
     let mut log = Vec::new();
-    trace.present(true);
+    trace.present(true, None);
     trace.direct_present(None, 1920, 1080, Backing::Initial);
     frame(&mut trace, &mut log, false, false, true, false);
     frame(&mut trace, &mut log, false, true, true, false);
     frame(&mut trace, &mut log, false, true, true, false);
-    trace.present(false);
-    trace.present(true);
+    trace.present(false, None);
+    trace.present(true, None);
     frame(&mut trace, &mut log, true, true, false, true);
 
     assert_eq!(log.len(), 4);
-    assert_eq!(log[0], "seq=0 event=start frames=0 cursor=0 paints=0 presents=0 accepted=0 direct_presents=0 logical_pixels=0");
-    assert_eq!(log[1], "seq=1 event=promote frames=1 cursor=0 paints=0 presents=1 accepted=1 direct_presents=1 logical_pixels=2073600 rect=0,0,1920,1080 full=1 backing=initial");
-    assert_eq!(log[2], "seq=2 event=overlay-open frames=3 cursor=2 paints=0 presents=1 accepted=1 direct_presents=1 logical_pixels=2073600");
-    assert_eq!(log[3], "seq=3 event=demote frames=4 cursor=3 paints=1 presents=3 accepted=2 direct_presents=1 logical_pixels=2073600");
+    assert_eq!(log[0], "seq=0 event=start frames=0 cursor=0 paints=0 presents=0 accepted=0 direct_presents=0 logical_pixels=0 timed_presents=0 present_ns=0");
+    assert_eq!(log[1], "seq=1 event=promote frames=1 cursor=0 paints=0 presents=1 accepted=1 direct_presents=1 logical_pixels=2073600 timed_presents=0 present_ns=0 rect=0,0,1920,1080 full=1 backing=initial");
+    assert_eq!(log[2], "seq=2 event=overlay-open frames=3 cursor=2 paints=0 presents=1 accepted=1 direct_presents=1 logical_pixels=2073600 timed_presents=0 present_ns=0");
+    assert_eq!(log[3], "seq=3 event=demote frames=4 cursor=3 paints=1 presents=3 accepted=2 direct_presents=1 logical_pixels=2073600 timed_presents=0 present_ns=0");
 }
 
 #[test]
@@ -32,15 +32,15 @@ fn repromotion_and_later_patch_report_the_submitted_rectangle() {
     let mut trace = Trace::default();
     let mut log = Vec::new();
     frame(&mut trace, &mut log, true, false, false, true);
-    trace.present(true);
+    trace.present(true, None);
     trace.direct_present(None, 1920, 1080, Backing::Initial);
     frame(&mut trace, &mut log, false, false, true, false);
-    trace.present(true);
+    trace.present(true, None);
     trace.direct_present(Some([800, 400, 160, 100]), 1920, 1080, Backing::Same);
     frame(&mut trace, &mut log, false, false, true, false);
     assert!(log[2].starts_with("seq=2 event=overlay-close frames=1 "));
-    assert!(log[3].ends_with("logical_pixels=2073600 rect=0,0,1920,1080 full=1 backing=initial"));
-    assert!(log[4].ends_with("logical_pixels=2089600 rect=800,400,160,100 full=0 backing=same"));
+    assert!(log[3].ends_with("logical_pixels=2073600 timed_presents=0 present_ns=0 rect=0,0,1920,1080 full=1 backing=initial"));
+    assert!(log[4].ends_with("logical_pixels=2089600 timed_presents=0 present_ns=0 rect=800,400,160,100 full=0 backing=same"));
 }
 
 #[test]
@@ -62,9 +62,9 @@ fn idle_frames_are_in_memory_only_and_overflow_is_visible_once() {
 fn duplicate_transfers_cannot_silently_replace_the_first_rectangle() {
     let mut trace = Trace::default();
     let mut log = Vec::new();
-    trace.present(true);
+    trace.present(true, None);
     trace.direct_present(None, 1920, 1080, Backing::Initial);
-    trace.present(true);
+    trace.present(true, None);
     trace.direct_present(Some([800, 400, 160, 100]), 1920, 1080, Backing::Same);
     frame(&mut trace, &mut log, false, false, true, false);
     assert_eq!(log.len(), 1);
@@ -75,12 +75,34 @@ fn duplicate_transfers_cannot_silently_replace_the_first_rectangle() {
 fn replacement_is_reported_as_distinct_from_initial_and_retained() {
     let mut trace = Trace::default();
     let mut log = Vec::new();
-    trace.present(true);
+    trace.present(true, None);
     trace.direct_present(None, 1920, 1080, Backing::Initial);
     frame(&mut trace, &mut log, false, false, true, false);
-    trace.present(true);
+    trace.present(true, None);
     trace.direct_present(None, 1920, 1080, Backing::Replaced);
     frame(&mut trace, &mut log, false, false, true, false);
     assert!(log[2].starts_with("seq=2 event=direct-present "));
-    assert!(log[2].ends_with("logical_pixels=4147200 rect=0,0,1920,1080 full=1 backing=replaced"));
+    assert!(log[2].ends_with("logical_pixels=4147200 timed_presents=0 present_ns=0 rect=0,0,1920,1080 full=1 backing=replaced"));
+}
+
+#[test]
+fn timing_counts_successful_observed_calls_and_respects_the_overlay_edge() {
+    let mut trace = Trace::default();
+    let mut log = Vec::new();
+    trace.present(true, Some(12));
+    trace.direct_present(None, 1920, 1080, Backing::Initial);
+    frame(&mut trace, &mut log, false, false, true, false);
+
+    trace.present(false, Some(99));
+    trace.present(true, None);
+    trace.present(true, Some(25));
+    trace.present(true, Some(0));
+    frame(&mut trace, &mut log, true, false, false, true);
+
+    assert!(log[1].contains("accepted=1 direct_presents=1 logical_pixels=2073600 timed_presents=1 present_ns=12"));
+    assert!(log[2].contains("event=overlay-open frames=1 "));
+    assert!(log[2].ends_with("timed_presents=1 present_ns=12"));
+    assert!(log[3].contains("event=demote frames=2 "));
+    assert!(log[3].contains("presents=5 accepted=4 "));
+    assert!(log[3].ends_with("timed_presents=3 present_ns=37"));
 }

@@ -482,6 +482,11 @@ native two-lane raster benchmark met the fixed-work goals. [Verification](docs/p
   pairs with equal write and flush counts. Shrink and grow improved in each
   NOCOW pair, while the 4 KiB write effect changed direction.
   [CoW control](docs/performance/op8.md#ahci-file-cow-control-on-btrfs)
+- [x] Retain per-disk QMP I/O and flush counters in the standalone DunitFS
+  benchmark alongside guest timing and raw snapshots. Validate counter
+  identity, monotonicity and the fixed six trials per transfer size in host
+  tests. These diagnostics do not establish an AHCI timing improvement.
+  [Command-window accounting](docs/performance/op8.md#ata-command-timing-for-4-kib-writes)
 - [ ] Resolve the 4 KiB AHCI write slowdown and remaining shrink latency on the
   Btrfs-backed reference. Keep the controller wait and fsync measurements
   alongside the checksum comparison. The ATA trace attributes 96.44% of
@@ -556,6 +561,11 @@ candidate must share guest work and correctness assertions.
 The [vertical box-filter comparison](docs/performance/op7.md#vertical-box-filter)
 adds exact-pixel checks and paired host evidence for the software raster row.
 It does not replace the guest display comparison or close any OP9 budget.
+
+The [CPU summary](docs/performance/op9-cpu.md) retains between-boot medians,
+ranges, median absolute deviations and sample counts alongside the original
+pooled acceptance gates. Host replay of the archived measurements preserves
+the original summaries; no new CPU scaling measurement is implied.
 
 OP9 closes when the mandatory matrix passes its correctness and agreed numeric
 gates and demonstrates scaling of useful work. A missed gate leaves its row

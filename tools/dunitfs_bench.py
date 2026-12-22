@@ -20,6 +20,15 @@ CHUNKS = (4096, 65536)
 RESIZE_PREFIX = 1536 * 1024 + 17
 RESIZE_GROWN = FILE_BYTES - 9
 DISK_DEVICES = {"ahci": "sda", "virtio": "vd0"}
+# QMP backend IDs, distinct from Dunit's names for the guest disks.
+BLOCK_DEVICES = {"ahci": "ide0-hd0", "virtio": "dunitscratch"}
+BLOCK_STATS_FILE = "block-stats.json"
+BLOCK_STATS_FIELDS = (
+    "rd_operations", "wr_operations", "flush_operations", "rd_bytes", "wr_bytes",
+    "rd_total_time_ns", "wr_total_time_ns", "flush_total_time_ns",
+    "failed_rd_operations", "failed_wr_operations", "failed_flush_operations",
+    "invalid_rd_operations", "invalid_wr_operations", "invalid_flush_operations",
+)
 RECORD = (
     r"\[DUNITFS-BENCH\] mode=(write|read) chunk=(\d+) trial=(\d+) bytes=(\d+)"
     r" calls=(\d+) ns=(\d+) fsync_ns=(\d+)(?:\r?\n|$)"
@@ -120,6 +129,8 @@ def samples(serial, mode):
         if size != FILE_BYTES or calls != size // chunk or not elapsed or bool(sync) != (mode == "write"):
             raise ValueError(f"{mode}: unexpected transfer or fsync count {values}")
         by_chunk[chunk].append({"trial": trial, "bytes": size, "calls": calls, "ns": elapsed, "fsync_ns": sync})
+    if any(len(trials) != TRIALS for trials in by_chunk.values()):
+        raise ValueError(f"{mode}: expected {TRIALS} timing records per chunk size")
     return {
         chunk: {
             "trials": trials,
@@ -175,6 +186,42 @@ def virtio_read_counts(trace):
     return {"requests": requests, "sectors": sectors}
 
 
+def block_stats_delta(report, device):
+    """Summarize QEMU command-window counters for only the benchmark disk."""
+    def snapshot(phase):
+        rows = report.get(phase) if isinstance(report, dict) else None
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError(f"invalid QMP block statistics snapshot: {phase}")
+        matches = [row for row in rows if row.get("device") == device]
+        if len(matches) != 1:
+            raise ValueError(f"expected one QMP backend {device} in {phase}, got {len(matches)}")
+        row = matches[0]
+        stats = row.get("stats")
+        if not isinstance(stats, dict):
+            raise ValueError(f"missing counters for QMP backend {device} in {phase}")
+        for field in BLOCK_STATS_FIELDS:
+            value = stats.get(field)
+            if type(value) is not int or value < 0:
+                raise ValueError(f"invalid QMP counter {device}.{field} in {phase}")
+        return row
+
+    before = snapshot("before_commands")
+    after = snapshot("after_commands")
+    if any(before.get(key) != after.get(key) for key in ("node-name", "qdev")):
+        raise ValueError(f"QMP backend {device} changed identity during the run")
+    delta = {key: after["stats"][key] - before["stats"][key] for key in BLOCK_STATS_FIELDS}
+    if any(value < 0 for value in delta.values()):
+        raise ValueError(f"QMP counters went backwards for backend {device}")
+    return {"device": device, "scope": "all guest commands after terminal readiness", "delta": delta}
+
+
+def phase_block_stats(folder, bus):
+    path = folder / BLOCK_STATS_FILE
+    result = block_stats_delta(json.loads(path.read_text(encoding="utf-8")), BLOCK_DEVICES[bus])
+    result["snapshots"] = BLOCK_STATS_FILE
+    return result
+
+
 def disk_args(bus, disk):
     if bus == "virtio":
         return [
@@ -200,8 +247,9 @@ def run_phase(args, iso, folder, markers, disk=None, trace=None):
             "--qemu-arg=-D", f"--qemu-arg={trace}",
         ]
     metadata = folder / "metadata.json"
+    counters = ["--block-stats-file", str(folder / BLOCK_STATS_FILE)] if args.block_stats and disk else []
     subprocess.run([
-        sys.executable, str(ROOT / "tools/qemu_test.py"), *source, *drive, *tracing,
+        sys.executable, str(ROOT / "tools/qemu_test.py"), *source, *drive, *tracing, *counters,
         "--markers-file", str(manifest), "--workdir", str(folder),
         "--performance-record", str(metadata), "--qmp-transport", "stdio",
         "--accel", args.accel, "--cpus", str(args.cpus), "--boot-timeout", "150",
@@ -223,6 +271,8 @@ def main():
                         help="count VirtIO block reads across the read-ahead boot")
     parser.add_argument("--profile", action="store_true",
                         help="profile sequential I/O syscalls and controller lock wait and hold")
+    parser.add_argument("--block-stats", action="store_true",
+                        help="retain QMP scratch-disk counters for each workload boot")
     parser.add_argument("--resize", action="store_true", help="measure file shrink and zero extension")
     args = parser.parse_args()
     if args.trace_virtio_reads and (args.bus != "virtio" or not args.readahead_disk):
@@ -241,6 +291,8 @@ def main():
             shutil.copyfile(args.readahead_disk, disk)
             serial, metadata = run_phase(args, iso, output, readahead_contract(args.bus), disk, trace=trace)
         results = {"scenes": readahead_samples(serial), "metadata": metadata}
+        if args.block_stats:
+            results["block_stats"] = phase_block_stats(output, args.bus)
         if trace is not None:
             results["virtio_read_counts"] = virtio_read_counts(trace)
         (output / "results.json").write_text(json.dumps(results, indent=2) + "\n")
@@ -256,6 +308,8 @@ def main():
         if iso is None:
             iso = ROOT / "build/microkernel.iso"
         results[mode] = {"metadata": metadata}
+        if args.block_stats and mode != "setup":
+            results[mode]["block_stats"] = phase_block_stats(folder, args.bus)
         if args.resize:
             if mode == "write":
                 results[mode]["resize"] = resize_samples(serial)

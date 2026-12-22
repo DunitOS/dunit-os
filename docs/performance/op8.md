@@ -1170,6 +1170,40 @@ explicit `fsync` duration are medians of five timed trials in each boot.
 
 ### ATA command timing for 4 KiB writes
 
+To retain the aggregate QEMU controller accounting in a new comparison,
+use the existing benchmark runner with `--block-stats`:
+
+```sh
+python3 tools/dunitfs_bench.py --iso "$ISO" --bus ahci --accel tcg \
+  --cpus 4 --profile --block-stats --output "$OUT/ahci-qmp"
+python3 tools/dunitfs_bench.py --iso "$ISO" --bus ahci --accel tcg \
+  --cpus 4 --resize --block-stats --output "$OUT/ahci-resize-qmp"
+```
+
+Use a fresh output directory for each run. Keep `results.json` and the raw
+`block-stats.json` snapshots in each timed `write/` and `read/` boot directory
+(at the output root for `--readahead-disk`). The report subtracts the
+before-command counters from the after-command counters for exactly the
+scratch disk's QMP backend. It retains read/write bytes, read/write/flush
+operation counts and time in nanoseconds, and failed/invalid operations. It
+rejects missing counters, duplicate backend rows, changes in backend identity
+and backwards counters. Do not use a run reporting errors as clean evidence.
+
+The snapshots exclude boot I/O but include all terminal commands: fixture
+compilation, both transfer sizes, warmup and the persistence command for a
+sequential run. The controller accounting is not per-trial timing, wall time,
+ATA dispatch-to-completion timing, or guest `fsync` time. Keep that guest
+measurement and the optional lock/profile samples separately. The TCG recipe
+above is a functional check, not a result on the pinned KVM reference.
+Run the host checks with `python3 tools/test_dunitfs_bench_host.py`.
+
+On 22 December 2026 a disposable AHCI TCG resize smoke completed setup,
+write and reboot-read with six resize trials and no failed or invalid
+operations. The write command window recorded 434 writes and 434 flushes
+(285,777,116 ns aggregate QMP flush time); the reboot-read window recorded
+161 reads and no writes or flushes. These are aggregate controller counters,
+not evidence of an AHCI latency improvement or a hardware performance claim.
+
 One diagnostic boot reused the per-write-flush ISO and a fresh copy of the
 installer seed on Btrfs. The 4-vCPU KVM guest used host CPUs 0–5 and QEMU
 11.1.4 with its default writeback cache. The trace matched each 4 KiB

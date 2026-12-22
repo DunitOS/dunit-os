@@ -291,7 +291,10 @@ impl Profiler {
             self.record(Stage::Present, start, end);
             self.presentation(pixels);
             if let Some(trace) = &mut self.scanout {
-                trace.present(succeeded);
+                // Reuse the two existing opt-in monotonic samples. A failed
+                // stamp or a backwards clock does not count as a zero-time call.
+                let elapsed = start.zip(end).and_then(|(start, end)| end.checked_sub(start));
+                trace.present(succeeded, elapsed);
             }
             if succeeded {
                 self.sample.cadence.current = end;

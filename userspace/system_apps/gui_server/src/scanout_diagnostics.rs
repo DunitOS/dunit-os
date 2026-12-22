@@ -13,6 +13,8 @@ struct Counts {
     accepted: u64,
     direct_presents: u64,
     logical_pixels: u64,
+    timed_presents: u64,
+    present_ns: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,9 +52,9 @@ impl Display for Report {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         let c = self.counts;
         write!(out,
-            "seq={} event={} frames={} cursor={} paints={} presents={} accepted={} direct_presents={} logical_pixels={}",
+            "seq={} event={} frames={} cursor={} paints={} presents={} accepted={} direct_presents={} logical_pixels={} timed_presents={} present_ns={}",
             self.seq, self.event, c.frames, c.cursor, c.paints, c.presents,
-            c.accepted, c.direct_presents, c.logical_pixels)?;
+            c.accepted, c.direct_presents, c.logical_pixels, c.timed_presents, c.present_ns)?;
         if let Some(t) = self.transfer {
             let [x, y, w, h] = t.rect;
             write!(out, " rect={x},{y},{w},{h} full={} backing={}", u8::from(t.full), t.backing.label())?;
@@ -71,13 +73,19 @@ pub(super) struct Trace {
     // recording any overlay edge. The opening frame is not cursor-only work.
     presents: u64,
     accepted: u64,
+    timed_presents: u64,
+    present_ns: u64,
     transfer: Option<Transfer>,
 }
 
 impl Trace {
-    pub fn present(&mut self, succeeded: bool) {
+    pub fn present(&mut self, succeeded: bool, elapsed_ns: Option<u64>) {
         self.presents = self.presents.saturating_add(1);
         self.accepted = self.accepted.saturating_add(u64::from(succeeded));
+        if let (true, Some(ns)) = (succeeded, elapsed_ns) {
+            self.timed_presents = self.timed_presents.saturating_add(1);
+            self.present_ns = self.present_ns.saturating_add(ns);
+        }
     }
 
     pub fn direct_present(&mut self, damage: Option<[u32; 4]>, width: u32, height: u32, backing: Backing) {
@@ -133,6 +141,10 @@ impl Trace {
         self.counts.paints = self.counts.paints.saturating_add(u64::from(painted));
         self.counts.presents = self.counts.presents.saturating_add(core::mem::take(&mut self.presents));
         self.counts.accepted = self.counts.accepted.saturating_add(core::mem::take(&mut self.accepted));
+        self.counts.timed_presents = self.counts.timed_presents
+            .saturating_add(core::mem::take(&mut self.timed_presents));
+        self.counts.present_ns = self.counts.present_ns
+            .saturating_add(core::mem::take(&mut self.present_ns));
         if let Some(t) = transfer {
             self.counts.direct_presents = self.counts.direct_presents.saturating_add(1);
             let area = u64::from(t.rect[2]) * u64::from(t.rect[3]);
