@@ -50,8 +50,9 @@ and [contributor boundaries](.github/contributors/CLAUDE.md).
   [Static compatibility test](tools/test_previous_release_static.py) ·
   [Published prerelease](https://github.com/DunitOS/dunit-os/releases/tag/build-375-96402e16274a305132675ddd9b50768f41cb4c06)
 - [x] Inventory loader candidates in a hash-pinned release ISO before native
-  verification. The published DWM build #375 contains 26 ELF files but no
-  `PT_INTERP` executable or dynamic musl runtime.
+  verification. Historical DWM build #375 had no `PT_INTERP` executable or
+  dynamic musl runtime. Published build #657 had no `PT_INTERP` executable in
+  either ISO's root archive, even though its DWM image includes the runtime.
   [Release ELF preflight](docs/verification/previous-release-dynamic-elf.md)
 - [ ] Retain and run dynamically linked executables from a release that ships
   `PT_INTERP` payloads. Track upstream musl and broader release ABI work in
@@ -281,6 +282,12 @@ opt-in Installed Minimal session instead boots with a read-only DunitFS System.
   separate explicit Archive Recovery. This is not a current stock rebuild,
   a VirtIO result, or a change to any default.
   [Exact expanded UEFI/AHCI evidence](docs/verification/expanded-system-v3-uefi-ahci.md)
+- [x] Qualify the fresh opt-in 384 MiB expanded profile in **UEFI/VirtIO
+  QEMU TCG**. The matched historical donor passed both the installed
+  read-only Terminal with Calculator and the late asset, and explicit
+  Archive Recovery, on the same virtual disk. No stock rebuild, physical
+  host, BIOS/VirtIO, migration or default change is implied.
+  [Exact expanded UEFI/VirtIO evidence](docs/verification/expanded-system-v3-uefi-virtio.md)
 - [ ] Close [M5 installed root](DUNIT_OS_TECHNICAL_ROADMAP.md#m5--installed-root-provisioning-and-recoverable-storage).
   Produce a disk image where `/system/{bin,lib,share,services}` and `/apps/<id>`
   come from DunitFS. Qualify full boot into init and userspace without the ISO or

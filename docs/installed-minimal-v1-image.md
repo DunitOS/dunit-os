@@ -42,10 +42,10 @@ System, and existing v2/v3 options and Live defaults are unchanged.
 Run the installer/session host tests first. The separate acceptance driver
 `tools/test_expanded_system_preview.py --workdir /absolute/scratch/new-report`
 uses an already prepared ordinary Minimal build including installed init.
-It creates a fresh BIOS/AHCI TCG disk by default. To select the independent
-UEFI/AHCI lane, pass `--lane uefi-ahci`; the existing QEMU runner uses
-read-only OVMF CODE and a fresh private copy of the VARS template per boot.
-Both lanes read a sentinel beyond the former System end through the
+It creates a fresh BIOS/AHCI TCG disk by default. Use `--lane uefi-ahci`
+or `--lane uefi-virtio` for the separate UEFI lanes. Both use read-only OVMF
+CODE and a fresh private copy of the VARS template per boot. All three
+lanes read a sentinel beyond the former System end through the
 installed shell and check explicit Archive Recovery with protected
 GPT/System/ESP and Data after initial Terminal provisioning.
 
@@ -58,10 +58,11 @@ copies and read-only System stayed byte-identical; each boot preserved its
 ESP after the deliberate menu selection. Only Terminal provisioning changed
 Data.
 
-The separate [expanded UEFI/AHCI qualification](verification/expanded-system-v3-uefi-ahci.md)
-also passed both scenes with the exact matched historical donor. Expanded
-VirtIO, a current stock rebuild, migration, and real hardware remain
-unqualified. The older ordinary 32 MiB System v3/v3 firmware results below
+The separate [expanded UEFI/AHCI](verification/expanded-system-v3-uefi-ahci.md)
+and [expanded UEFI/VirtIO](verification/expanded-system-v3-uefi-virtio.md)
+runs each passed both scenes with byte-matched historical native inputs.
+Expanded BIOS/VirtIO, a current stock rebuild, migration, and real hardware
+remain unqualified. The older ordinary 32 MiB System v3/v3 results below
 are a different profile.
 
 ### Fresh-image ESP formatting

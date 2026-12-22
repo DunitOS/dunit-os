@@ -64,7 +64,8 @@ class ExpandedPreviewLanes(unittest.TestCase):
             return calls, json.loads((folder / "summary.json").read_text())
 
     def test_default_bios_and_explicit_uefi_keep_both_original_actions(self):
-        for lane, expected in ((None, preview.BIOSTCG), (preview.UEFITCG, preview.UEFITCG)):
+        for lane, expected in ((None, preview.BIOSTCG), (preview.UEFITCG, preview.UEFITCG),
+                               (preview.UEFI_VIRTIO_TCG, preview.UEFI_VIRTIO_TCG)):
             with self.subTest(lane=expected):
                 calls, summary = self.simulate(lane)
                 self.assertEqual(len(calls), 2)
@@ -89,7 +90,7 @@ class ExpandedPreviewLanes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             folder = Path(work) / "never-created"
             with self.assertRaisesRegex(ValueError, "unsupported expanded-preview lane"):
-                preview.verify(folder, "uefi-virtio")
+                preview.verify(folder, "bios-virtio")
             self.assertFalse(folder.exists())
 
 

@@ -32,7 +32,8 @@ EXACT_FLAGS = ("--disk-root", "--installed-system-v1", "--expanded-system-v1",
 EXPECTED_PARTS = {1: (2_048, 294_912), 2: (296_960, 327_680), 3: (624_640, 161_759)}
 BIOSTCG = "bios-ahci"
 UEFITCG = "uefi-ahci"
-BOOT_LANES = (BIOSTCG, UEFITCG)
+UEFI_VIRTIO_TCG = "uefi-virtio"
+BOOT_LANES = (BIOSTCG, UEFITCG, UEFI_VIRTIO_TCG)
 
 
 def fixture_witness(files):
@@ -138,7 +139,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workdir", type=Path, required=True, help="new absolute scratch output")
     parser.add_argument("--lane", choices=BOOT_LANES, default=BIOSTCG,
-                        help="firmware on AHCI (UEFI uses fresh OVMF VARS per scene)")
+                        help="firmware and storage bus (UEFI uses fresh OVMF VARS per scene)")
     args = parser.parse_args()
     folder = args.workdir.resolve()
     if not args.workdir.is_absolute() or args.workdir.is_symlink() or folder.exists() or folder.is_relative_to("/dev"):

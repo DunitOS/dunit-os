@@ -58,8 +58,34 @@ The archive SHA-256 was
 `06dcf63158507314fc2ceacd42fae58f9cc8b6a546080f467af30da54c81ac44`.
 Of its six files, four were ELF. None used `PT_INTERP`, and the archive
 contained neither the loader nor `libc.so`. The command exited 1.
-The public release list showed no newer published release on that date.
 Neither published #375 ISO is eligible for native dynamic retention.
+
+## Published DWM and Minimal build #657
+
+[Build #657](https://github.com/DunitOS/dunit-os/releases/tag/build-657-e7454f638f09bb386adedc77c7f75721d0abadbe)
+was published from commit `e7454f638f09bb386adedc77c7f75721d0abadbe` on
+22 December 2026. Both ISO files matched the size and SHA-256 in the
+[GitHub release metadata](https://api.github.com/repos/DunitOS/dunit-os/releases/tags/build-657-e7454f638f09bb386adedc77c7f75721d0abadbe).
+These images use `/boot/root-archive.bin`, not build #375's legacy path:
+
+```bash
+python3 tools/check_release_dynamic_elf.py dunit_dwm.iso \
+  --archive /boot/root-archive.bin --require-native \
+  --sha256 32dcffb8c2c13be25cff7e6026d8dc4a28a589d2a4e90e3fb823ad4d837a45f7
+python3 tools/check_release_dynamic_elf.py dunit_minimal.iso \
+  --archive /boot/root-archive.bin --require-native \
+  --sha256 14141582ac5228b7cbccad330f5bfd7f6d581e85e867d4662e5644b60ff3457a
+```
+
+| ISO (GitHub asset ID) | Bytes | Archive SHA-256 | Archive files / ELF | Native / foreign `PT_INTERP` | Native loader and `libc.so` |
+| --- | ---: | --- | ---: | ---: | --- |
+| DWM (`924408958`) | 295,997,440 | `5266a5d0bdeaf1c8452f70dd98eab240716650859abd16347b4369354b24b3aa` | 572 / 37 | 0 / 0 | Both present |
+| Minimal (`924408957`) | 75,954,176 | `206f6f3f49aa4780eb4268c87ae6b4110cf74d6c0e7198ea8da2dd88794b9857` | 6 / 4 | 0 / 0 | Both absent |
+
+Both inventories completed and returned 1 for the absence of a native
+`PT_INTERP` executable. Neither archive supplies a retained executable for
+P0.1. DWM's packaged loader and `libc.so` do not qualify on their own, and
+the separate development-image loader tests are not previous-release evidence.
 
 ## Runtime acceptance remains open
 
