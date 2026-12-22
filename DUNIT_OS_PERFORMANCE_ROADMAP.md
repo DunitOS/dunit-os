@@ -388,6 +388,10 @@ Public protocol changes require an approved contract first.
   [Native SDK raster workers](docs/performance/op7.md#fixed-game-and-native-raster-workers).
 - [x] Separate game simulation/rasterization cost from compositor cost.
   [Fixed-scene measurements](docs/performance/op7.md#fixed-game-and-native-raster-workers).
+- [x] Traverse wide table column prefixes once without changing scalar geometry.
+  Exact four-scene host buffers matched; fixed full and body-only 128-column
+  paint took 15.74% and 16.01% less time. Native wide-table validation remains
+  unmeasured. [Host evidence](docs/performance/op7-wide-table-host.md)
 
 Acceptance: scalar/optimized and serial/parallel paths agree on pixels, memory
 stays bounded and fixed scenes improve. Keep small jobs serial when coordination
