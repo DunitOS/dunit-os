@@ -37,8 +37,17 @@ struct Key {
     widgets: (bool, u64, u32, u64),
     notif_sig: u64,
 }
+#[derive(Default)]
+struct PlanningScratch {
+    surfaces: Vec<Surface>,
+    updates: Vec<Update>,
+    windows: Vec<usize>,
+    planner: plan::Planner,
+}
+
 pub struct Cache {
     previous: Option<Key>,
+    planning: PlanningScratch,
     present: Vec<u32>,
     announced: bool,
     pub(super) cursor_rect: Option<(i32, i32, usize, usize)>,
@@ -138,6 +147,7 @@ impl Cache {
     pub fn new() -> Self {
         Self {
             previous: None,
+            planning: PlanningScratch::default(),
             present: Vec::new(),
             announced: false,
             cursor_rect: None,
@@ -164,8 +174,10 @@ impl Cache {
         let mut stable =
             !c.blocked && c.shell.reusable(c.now) && !c.window_effects.animating(c.now);
         let mut wins = Vec::new();
-        let mut surfaces = Vec::new();
-        let mut updates = Vec::new();
+        let planning = &mut self.planning;
+        planning.surfaces.clear();
+        planning.updates.clear();
+        planning.windows.clear();
         let mut title_hover = None;
         for w in c.wins {
             let (v, t, fx) = c.window_effects.visual(w, c.now, c.theme, c.effects);
@@ -260,8 +272,8 @@ impl Cache {
                     stable = false;
                 }
                 if let Some(r) = client.dirty {
-                    updates.push(Update {
-                        surface: surfaces.len(),
+                    planning.updates.push(Update {
+                        surface: planning.surfaces.len(),
                         rect: Rect {
                             x: r.x,
                             y: r.y,
@@ -271,7 +283,9 @@ impl Cache {
                     });
                 }
             }
-            surfaces.push(surface);
+            planning.surfaces.push(surface);
+            // Keep each planner index tied to its source window in z order.
+            planning.windows.push(wi);
         }
         if stable && !self.announced {
             libdunit::println("[DAMAGE] scene reusable");
@@ -293,7 +307,7 @@ impl Cache {
             || c.cursor_visible != self.cursor_visible
             || (c.cursor_visible && c.mouse != self.cursor_pos);
 
-        if updates.is_empty() {
+        if planning.updates.is_empty() {
             if !cursor_changed {
                 return Composition::Idle;
             }
@@ -351,25 +365,22 @@ impl Cache {
 
         let mut blockers = c.shell.damage_blockers(c.now, c.effects);
         blockers.extend_from_slice(c.notif_blockers);
-        let Some(p) = plan::plan(&surfaces, &updates, &blockers, bw as u32, bh as u32) else {
+        let Some(p) = planning.planner.plan(
+            &planning.surfaces,
+            &planning.updates,
+            &blockers,
+            bw as u32,
+            bh as u32,
+        ) else {
             self.cursor_ready = false;
             return Composition::Full;
         };
-        let visible: Vec<_> = c
-            .z
-            .iter()
-            .copied()
-            .filter(|&wi| {
-                let w = &c.wins[wi];
-                w.alive && !w.minimized && w.ws == c.workspace
-            })
-            .collect();
         let old_cursor = self.cursor_rect;
         if let Some(old) = old_cursor {
             crate::cursor::restore_under(back, bw, old, &self.cursor_under);
         }
-        for copy in &p.copies {
-            let w = &c.wins[visible[copy.surface]];
+        for copy in p.copies {
+            let w = &c.wins[planning.windows[copy.surface]];
             let count = (w.surface_w as usize).saturating_mul(w.surface_h as usize);
             if w.buf_ptr.is_null() || count * 4 > w.buf_size {
                 self.cursor_ready = false;
@@ -407,7 +418,7 @@ impl Cache {
         } else {
             self.cursor_under.clear();
         }
-        for copy in &p.copies {
+        for copy in p.copies {
             if !present_rect(c.shared_back_handle, back, bw, bh, copy.destination, &mut self.present, performance) {
                 self.cursor_ready = false;
                 return Composition::Full;

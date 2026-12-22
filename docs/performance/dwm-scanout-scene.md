@@ -83,3 +83,28 @@ Earlier diagnostic receipts do not record backing relations. They remain
 usable with the original pixel oracle but cannot be used to infer which
 transfer branch ran. This fixture does not write an in-flight/direct front
 buffer or try to force a retained backing.
+
+## Software damage planner allocation check
+
+The compositor retains window-order, surface, update and copy scratch between
+frames. A complete plan borrows the copy buffer; a rejected update clears any
+copies accumulated before falling back to full composition. The scratch buffers
+retain capacity from the largest observed scene, including allocation growth
+rounding; the number of entries follows visible windows and updates. This
+removes repeated allocations for these buffers, not all compositor allocations.
+Clip, occlusion, opacity and cursor checks are unchanged.
+
+The host damage and cursor regression tests checked unchanged copy bounds,
+XRGB pixels, and fallback that cannot leave stale copies. In a separate counted
+audit of 10,000 identical warmed plans (12 uncovered 64×32 updates, 24,576
+pixels each), allocation and reallocation calls dropped from 30,000 to zero;
+the source and destination rectangles matched the baseline. This counts only
+planner calls, not the surrounding compositor.
+
+Seven alternating pairs of the existing release `raster_bench` on one cloud
+logical CPU measured the accepted workload at a pooled 0.264 → 0.181 µs per
+plan (five of seven paired medians improved). The rejected/occluded control
+stayed at 0.014 µs pooled. The accepted trial ranges overlap and the machine
+was shared; the allocation count is the stronger result. This is host planner
+time, not compositor frame time, guest copies, DMA bytes, or hardware display
+performance. [Raw pairs and provenance](damage-planning-2026-12-22.json)

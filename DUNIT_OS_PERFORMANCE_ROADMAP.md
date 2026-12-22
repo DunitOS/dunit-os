@@ -553,6 +553,10 @@ candidate must share guest work and correctness assertions.
   covers physical scanout and controller recovery. The
   [platform roadmap](DUNIT_OS_PLATFORM_ROADMAP.md) covers display backend development.
 
+The [vertical box-filter comparison](docs/performance/op7.md#vertical-box-filter)
+adds exact-pixel checks and paired host evidence for the software raster row.
+It does not replace the guest display comparison or close any OP9 budget.
+
 OP9 closes when the mandatory matrix passes its correctness and agreed numeric
 gates and demonstrates scaling of useful work. A missed gate leaves its row
 open with the failing run and measured bottleneck recorded. Physical hardware

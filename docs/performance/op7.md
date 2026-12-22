@@ -58,6 +58,22 @@ component fixture both partial commits composed, copied and presented exactly
 SSE2 and the HAL preserves its
 state through FXSAVE/FXRSTOR. AVX remains gated on XSAVE state management.
 
+## Vertical box filter
+
+The shared vertical filter emits and updates each interior column sum in one
+tile loop, using one reciprocal for the fixed-width window. Clipped edges,
+integer rounding, the large-divisor fallback and opacity are unchanged. The
+render test suite checks the result against a naive filter at the tile
+boundary, at overlapping edges and with a window larger than 4096 samples.
+
+On one pinned cloud logical CPU, the existing release raster benchmark
+measured a 1920×1080 radius-12 horizontal+vertical pass. The candidate median
+was lower in all seven alternating-order pairs. The pooled median was
+14.328 → 12.046 ms per operation (−15.9%); the ranges were 10.629–20.077 ms and
+9.317–61.542 ms, respectively. Raw trials retain the long outlier: concurrent
+cloud activity makes this a host microbenchmark, not a desktop frame-time,
+KVM or hardware result. [Paired trials and provenance](blur-vertical-2026-12-22.json)
+
 ## Fixed game and native raster workers
 
 The SDK fixture advances sixteen bouncing spheres and traces a 1024×576

@@ -226,7 +226,8 @@ mod tests {
                         image[y * 20 + x] = 0xff90a0b0;
                     }
                 }
-                let plan = damage_plan::plan(
+                let mut planner = damage_plan::Planner::default();
+                let plan = planner.plan(
                     &[surface],
                     &[Update {
                         surface: 0,
@@ -237,7 +238,7 @@ mod tests {
                     bh as u32,
                 )
                 .expect("cursor is repainted, not a blocker");
-                for copy in plan.copies {
+                for &copy in plan.copies {
                     assert!(damage_plan::apply(copy, &image, 20, 20, &mut back, bw, bh));
                 }
                 draw_cursor(

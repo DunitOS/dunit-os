@@ -1,0 +1,32 @@
+{
+  "captured_utc": "2026-12-22T15:09:51+00:00",
+  "baseline_commit": "e472598c4122ffef3a0ca10ba5db3334de29eca8",
+  "candidate_damage_plan_sha256": "a15718c90629c267a5706d189865878d2f3999fd972e6b0f5de8353d75c850aa",
+  "baseline_benchmark_sha256": "2990431adbbd0f954ddb6c5effbb0a89e9fdde7ed47aa0715959f01a9aceb8c3",
+  "candidate_benchmark_sha256": "100e31b54445276d2ae10ca33a9dd941f6b850ce641fb0f603245e60f98d8161",
+  "rustc": "rustc 1.103.0-nightly (bd0fb336e 2026-12-21)",
+  "host_cpu_model": "AMD EPYC 9V74 80-Core Processor",
+  "host_cpu_list": "0-8",
+  "affinity": "taskset -c 7, one cloud logical CPU per benchmark invocation",
+  "build": "cargo build --locked --release --manifest-path runtime/dunit-component/Cargo.toml --example raster_bench",
+  "benchmark": "taskset -c 7 ./raster-baseline (or ./raster-candidate)",
+  "warmup": "10000 unreported iterations per case before five batches of 10000 timed iterations",
+  "correctness": "damage planner host tests 5 passed; cursor host tests 7 passed; native gui_server cargo check passed",
+  "allocation_audit": {
+    "accepted_plans": 10000,
+    "baseline_alloc_and_realloc": 30000,
+    "candidate_alloc_and_realloc": 0,
+    "pixels_per_plan": 24576,
+    "exact_copy_rectangles_and_sources": true
+  },
+  "limits": "Concurrent cloud activity; host wall time inclusive of allocator. No guest or physical frame-time claim. Host quota unmeasured.",
+  "pairs": [
+    {"pair": 1, "runs_in_order": [{"mode": "baseline", "cases": [{"case": "damage-uncovered", "iterations": 10000, "samples_ns": [2607596, 10749004, 3137586, 4798392, 2617641]}, {"case": "damage-occluded", "iterations": 10000, "samples_ns": [162285, 149035, 148644, 163236, 173151]}]}, {"mode": "candidate", "cases": [{"case": "damage-uncovered", "iterations": 10000, "samples_ns": [1710512, 1628928, 1718564, 1666766, 1679886]}, {"case": "damage-occluded", "iterations": 10000, "samples_ns": [187923, 133892, 130848, 134022, 137989]}]}]},
+    {"pair": 2, "runs_in_order": [{"mode": "candidate", "cases": [{"case": "damage-uncovered", "iterations": 10000, "samples_ns": [1178859, 1156556, 1066370, 1034511, 1095384]}, {"case": "damage-occluded", "iterations": 10000, "samples_ns": [85499, 85449, 85219, 99890, 79760]}]}, {"mode": "baseline", "cases": [{"case": "damage-uncovered", "iterations": 10000, "samples_ns": [2669810, 2622838, 2649719, 2628207, 2662639]}, {"case": "damage-occluded", "iterations": 10000, "samples_ns": [139020, 158910, 137808, 137818, 137598]}]}]},
+    {"pair": 3, "runs_in_order": [{"mode": "baseline", "cases": [{"case": "damage-uncovered", "iterations": 10000, "samples_ns": [1936353, 1948501, 1821509, 1792356, 1894940]}, {"case": "damage-occluded", "iterations": 10000, "samples_ns": [91768, 169856, 136396, 92770, 175866]}]}, {"mode": "candidate", "cases": [{"case": "damage-uncovered", "iterations": 10000, "samples_ns": [1811063, 3612873, 2585562, 2430939, 1894389]}, {"case": "damage-occluded", "iterations": 10000, "samples_ns": [143146, 144238, 143486, 143126, 144609]}]}]},
+    {"pair": 4, "runs_in_order": [{"mode": "candidate", "cases": [{"case": "damage-uncovered", "iterations": 10000, "samples_ns": [1790953, 1955592, 5279619, 11144541, 1565904]}, {"case": "damage-occluded", "iterations": 10000, "samples_ns": [147783, 149336, 144488, 174453, 141865]}]}, {"mode": "baseline", "cases": [{"case": "damage-uncovered", "iterations": 10000, "samples_ns": [1804936, 2631365, 2919831, 2904728, 2847142]}, {"case": "damage-occluded", "iterations": 10000, "samples_ns": [267824, 167903, 134082, 157017, 146952]}]}]},
+    {"pair": 5, "runs_in_order": [{"mode": "baseline", "cases": [{"case": "damage-uncovered", "iterations": 10000, "samples_ns": [1653656, 1683551, 1643671, 1683111, 1653225]}, {"case": "damage-occluded", "iterations": 10000, "samples_ns": [91178, 91378, 91017, 91138, 91348]}]}, {"mode": "candidate", "cases": [{"case": "damage-uncovered", "iterations": 10000, "samples_ns": [1816752, 1828861, 1865435, 1947149, 1987349]}, {"case": "damage-occluded", "iterations": 10000, "samples_ns": [146481, 161333, 142115, 143577, 142425]}]}]},
+    {"pair": 6, "runs_in_order": [{"mode": "candidate", "cases": [{"case": "damage-uncovered", "iterations": 10000, "samples_ns": [1065789, 1268515, 1158999, 1111308, 1057286]}, {"case": "damage-occluded", "iterations": 10000, "samples_ns": [85429, 85459, 85409, 115054, 86721]}]}, {"mode": "baseline", "cases": [{"case": "damage-uncovered", "iterations": 10000, "samples_ns": [2668918, 2745355, 2612153, 2669640, 2639745]}, {"case": "damage-occluded", "iterations": 10000, "samples_ns": [139551, 141884, 138579, 139181, 137637]}]}]},
+    {"pair": 7, "runs_in_order": [{"mode": "baseline", "cases": [{"case": "damage-uncovered", "iterations": 10000, "samples_ns": [2922040, 7222222, 7008169, 7020777, 2893797]}, {"case": "damage-occluded", "iterations": 10000, "samples_ns": [148154, 144979, 144729, 152270, 150016]}]}, {"mode": "candidate", "cases": [{"case": "damage-uncovered", "iterations": 10000, "samples_ns": [1823352, 1845736, 1807308, 1928291, 1838956]}, {"case": "damage-occluded", "iterations": 10000, "samples_ns": [130777, 135294, 136977, 138829, 165069]}]}]}
+  ]
+}

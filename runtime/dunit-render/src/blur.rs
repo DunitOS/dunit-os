@@ -127,6 +127,11 @@ pub fn box_v(src: &[u32], dst: &mut [u32], w: usize, h: usize, r: usize) {
     }
     const TILE_W: usize = 256;
     let first_hi = r.min(h - 1);
+    // Interior rows have a fixed-size window and one entering/leaving row.
+    // Peel off the clipped edges so the reciprocal is computed once per pass.
+    let interior_end = h.saturating_sub(r + 1);
+    let interior_count = (2 * r + 1) as u32;
+    let interior_recip = recip_u32(interior_count);
     let mut sum_r = [0u32; TILE_W];
     let mut sum_g = [0u32; TILE_W];
     let mut sum_b = [0u32; TILE_W];
@@ -146,12 +151,35 @@ pub fn box_v(src: &[u32], dst: &mut [u32], w: usize, h: usize, r: usize) {
                 sum_b[k] += p & 0xFF;
             }
         }
-        let mut lo = 0usize;
-        let mut hi = first_hi;
         for y in 0..h {
+            let drow = &mut dst[y * w + x0..y * w + x0 + tw];
+            if y >= r && y < interior_end {
+                let add = (y + r + 1) * w + x0;
+                let remove = (y - r) * w + x0;
+                let entering = &src[add..add + tw];
+                let leaving = &src[remove..remove + tw];
+                for k in 0..tw {
+                    let red = sum_r[k];
+                    let green = sum_g[k];
+                    let blue = sum_b[k];
+                    drow[k] = 0xFF00_0000
+                        | (avg_div(red, interior_count, interior_recip) << 16)
+                        | (avg_div(green, interior_count, interior_recip) << 8)
+                        | avg_div(blue, interior_count, interior_recip);
+                    // Emit the old sum and slide the window in one traversal.
+                    // This keeps each channel's sum in a register for both.
+                    let (p, q) = (entering[k], leaving[k]);
+                    sum_r[k] = red + ((p >> 16) & 0xFF) - ((q >> 16) & 0xFF);
+                    sum_g[k] = green + ((p >> 8) & 0xFF) - ((q >> 8) & 0xFF);
+                    sum_b[k] = blue + (p & 0xFF) - (q & 0xFF);
+                }
+                continue;
+            }
+
+            let lo = y.saturating_sub(r);
+            let hi = (y + r).min(h - 1);
             let cnt = (hi - lo + 1) as u32;
             let mul = recip_u32(cnt);
-            let drow = &mut dst[y * w + x0..y * w + x0 + tw];
             for k in 0..tw {
                 drow[k] = 0xFF00_0000
                     | (avg_div(sum_r[k], cnt, mul) << 16)
@@ -167,7 +195,6 @@ pub fn box_v(src: &[u32], dst: &mut [u32], w: usize, h: usize, r: usize) {
                     sum_g[k] += (p >> 8) & 0xFF;
                     sum_b[k] += p & 0xFF;
                 }
-                hi = add;
             }
             if y >= r {
                 let rem = y - r;
@@ -178,7 +205,6 @@ pub fn box_v(src: &[u32], dst: &mut [u32], w: usize, h: usize, r: usize) {
                     sum_g[k] -= (p >> 8) & 0xFF;
                     sum_b[k] -= p & 0xFF;
                 }
-                lo = rem + 1;
             }
         }
         x0 += tw;
@@ -307,7 +333,16 @@ mod tests {
     }
     #[test]
     fn box_blur_matches_naive_across_tile_and_edge_boundaries() {
-        for (w, h, r) in [(1, 1, 3), (7, 5, 2), (257, 19, 5), (300, 12, 0)] {
+        for (w, h, r) in [
+            (1, 1, 3),
+            (7, 5, 2),           // one full window, no interior slide
+            (8, 6, 2),           // exactly one fused interior row
+            (257, 19, 5),        // full tile plus one-pixel tail
+            (257, 12, 6),        // top and bottom clipping overlap
+            (513, 4, 50),        // the radius covers the whole height
+            (300, 12, 0),
+            (1, 4101, 2048),      // interior uses integer division (count > 4096)
+        ] {
             let src: Vec<u32> = (0..w * h)
                 .map(|i| 0x8000_0000 | ((i as u32 * 37) & 0xFF) << 16 | ((i as u32 * 91) & 0xFF) << 8 | ((i as u32 * 13) & 0xFF))
                 .collect();

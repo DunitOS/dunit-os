@@ -40,19 +40,48 @@ pub struct Copy {
     pub y: u32,
     pub destination: Rect,
 }
-pub struct Plan {
-    pub copies: Vec<Copy>,
+pub struct Plan<'a> {
+    pub copies: &'a [Copy],
     pub pixels: u64,
 }
 
-pub fn plan(
+#[derive(Default)]
+pub struct Planner {
+    copies: Vec<Copy>,
+}
+
+impl Planner {
+    /// Retain the copy buffer between frames, but publish only a complete plan.
+    pub fn plan(
+        &mut self,
+        surfaces: &[Surface],
+        updates: &[Update],
+        blockers: &[Rect],
+        width: u32,
+        height: u32,
+    ) -> Option<Plan<'_>> {
+        self.copies.clear();
+        match plan_copies(&mut self.copies, surfaces, updates, blockers, width, height) {
+            Some(pixels) => Some(Plan {
+                copies: &self.copies,
+                pixels,
+            }),
+            None => {
+                self.copies.clear();
+                None
+            }
+        }
+    }
+}
+
+fn plan_copies(
+    copies: &mut Vec<Copy>,
     surfaces: &[Surface],
     updates: &[Update],
     blockers: &[Rect],
     width: u32,
     height: u32,
-) -> Option<Plan> {
-    let mut copies = Vec::new();
+) -> Option<u64> {
     let mut pixels = 0;
     for u in updates {
         let s = surfaces.get(u.surface)?;
@@ -99,7 +128,7 @@ pub fn plan(
         });
         pixels += d.w as u64 * d.h as u64;
     }
-    Some(Plan { copies, pixels })
+    Some(pixels)
 }
 
 pub fn apply(
@@ -181,7 +210,8 @@ mod tests {
         );
         let mut full = back.clone();
         image[40..60].fill(9);
-        let p = plan(
+        let mut planner = Planner::default();
+        let p = planner.plan(
             &[s],
             &[Update {
                 surface: 0,
@@ -219,6 +249,7 @@ mod tests {
                 h: 1,
             },
         }];
+        let mut planner = Planner::default();
         let mut upper = s;
         upper.cover = Rect {
             x: 20,
@@ -226,10 +257,10 @@ mod tests {
             w: 10,
             h: 10,
         };
-        assert!(plan(&[s, upper], &u, &[], 40, 40).is_none());
-        assert!(plan(&[s], &u, &[upper.cover], 40, 40).is_none());
-        assert!(plan(&[Surface { opaque: false, ..s }], &u, &[], 40, 40).is_none());
-        assert!(plan(&[Surface { width: 40, ..s }], &u, &[], 40, 40).is_none());
+        assert!(planner.plan(&[s, upper], &u, &[], 40, 40).is_none());
+        assert!(planner.plan(&[s], &u, &[upper.cover], 40, 40).is_none());
+        assert!(planner.plan(&[Surface { opaque: false, ..s }], &u, &[], 40, 40).is_none());
+        assert!(planner.plan(&[Surface { width: 40, ..s }], &u, &[], 40, 40).is_none());
     }
     #[test]
     fn offscreen_clipping_adjusts_source_coordinates() {
@@ -242,7 +273,8 @@ mod tests {
             },
             ..surface()
         };
-        let p = plan(
+        let mut planner = Planner::default();
+        let p = planner.plan(
             &[s],
             &[Update {
                 surface: 0,
@@ -267,8 +299,9 @@ mod tests {
     }
     #[test]
     fn malformed_source_or_damage_never_writes() {
+        let mut planner = Planner::default();
         let s = surface();
-        assert!(plan(
+        assert!(planner.plan(
             &[s],
             &[Update {
                 surface: 0,
@@ -301,4 +334,51 @@ mod tests {
         ));
         assert!(back.iter().all(|p| *p == 7));
     }
+
+    #[test]
+    fn warm_plans_reuse_storage_and_failed_frames_leave_no_stale_copies() {
+        let surface = surface();
+        let update = Update {
+            surface: 0,
+            rect: Rect {
+                x: 2,
+                y: 1,
+                w: 3,
+                h: 2,
+            },
+        };
+        let invalid = Update {
+            surface: 0,
+            rect: Rect { x: -1, ..update.rect },
+        };
+        let updates: [Update; 12] = core::array::from_fn(|_| Update {
+            surface: update.surface,
+            rect: update.rect,
+        });
+        let mut planner = Planner::default();
+        let first = planner.plan(&[surface], &updates, &[], 40, 40).unwrap();
+        assert_eq!(first.pixels, 72);
+        assert!(first.copies.iter().all(|copy| copy.destination == Rect {
+            x: 12, y: 11, w: 3, h: 2,
+        }));
+        let ptr = first.copies.as_ptr();
+        let capacity = planner.copies.capacity();
+        let first_and_rejected = [
+            Update { surface: update.surface, rect: update.rect },
+            invalid,
+        ];
+        for _ in 0..128 {
+            assert!(planner.plan(&[surface], &first_and_rejected, &[], 40, 40).is_none());
+            assert!(planner.copies.is_empty());
+            let empty = planner.plan(&[surface], &[], &[], 40, 40).unwrap();
+            assert!(empty.copies.is_empty());
+            assert_eq!(empty.pixels, 0);
+            let accepted = planner.plan(&[surface], &updates, &[], 40, 40).unwrap();
+            assert_eq!(accepted.copies.as_ptr(), ptr);
+            assert_eq!(accepted.copies.len(), 12);
+            assert_eq!(accepted.pixels, 72);
+            assert_eq!(planner.copies.capacity(), capacity);
+        }
+    }
+
 }

@@ -31,6 +31,7 @@ fn bench(name: &str, iterations: usize, mut f: impl FnMut()) {
 
 fn damage_planning() {
     use damage::{Rect, Surface, Update};
+    let mut planner = damage::Planner::default();
     let surfaces: Vec<_> = (0..12)
         .map(|n| {
             let content = Rect {
@@ -60,13 +61,13 @@ fn damage_planning() {
         })
         .collect();
     assert_eq!(
-        damage::plan(&surfaces, &updates, &[], 1920, 1080)
+        planner.plan(&surfaces, &updates, &[], 1920, 1080)
             .unwrap()
             .pixels,
         12 * 64 * 32
     );
     bench("damage-uncovered", 10_000, || {
-        black_box(damage::plan(
+        black_box(planner.plan(
             black_box(&surfaces),
             &updates,
             &[],
@@ -83,9 +84,9 @@ fn damage_planning() {
             h: 32,
         },
     }];
-    assert!(damage::plan(&surfaces, &covered, &[], 1920, 1080).is_none());
+    assert!(planner.plan(&surfaces, &covered, &[], 1920, 1080).is_none());
     bench("damage-occluded", 10_000, || {
-        black_box(damage::plan(
+        black_box(planner.plan(
             black_box(&surfaces),
             &covered,
             &[],

@@ -1,0 +1,222 @@
+{
+  "captured_utc": "2026-12-22T15:04:26+00:00",
+  "case": "blur-1080p-radius-12",
+  "baseline_commit": "e472598c4122ffef3a0ca10ba5db3334de29eca8",
+  "candidate_source_sha256": "3809b5385fa26d541bf30715b0366c166e5646de3a27850993a87318c929735d",
+  "baseline_benchmark_sha256": "2990431adbbd0f954ddb6c5effbb0a89e9fdde7ed47aa0715959f01a9aceb8c3",
+  "candidate_benchmark_sha256": "d65dc11088c22d669ffed8af237a826a99ecfaaf93265457ba41e768cd36bd5f",
+  "rustc": "rustc 1.103.0-nightly (bd0fb336e 2026-12-21)",
+  "host_cpu_model": "AMD EPYC 9V74 80-Core Processor",
+  "host_cpu_list": "0-8",
+  "affinity": "taskset -c 7, one cloud logical CPU per benchmark invocation",
+  "build": "cargo build --locked --release --manifest-path runtime/dunit-component/Cargo.toml --example raster_bench",
+  "benchmark": "taskset -c 7 ./raster-baseline (or ./raster-candidate)",
+  "warmup": "four unreported operations per invocation before five batches of four timed operations",
+  "correctness": "cargo test --locked --manifest-path runtime/dunit-render/Cargo.toml (70 passed)",
+  "limits": "Concurrent cloud activity; host wall time only. No guest or physical frame-time claim. Host quota unmeasured.",
+  "pairs": [
+    {
+      "pair": 1,
+      "runs_in_order": [
+        {
+          "mode": "baseline",
+          "samples_ns": [
+            49919008,
+            46539255,
+            58431728,
+            42516733,
+            47033301
+          ],
+          "iterations_per_sample": 4,
+          "median_ms_per_operation": 11.758
+        },
+        {
+          "mode": "candidate",
+          "samples_ns": [
+            42988385,
+            38467610,
+            39156982,
+            37268190,
+            46762983
+          ],
+          "iterations_per_sample": 4,
+          "median_ms_per_operation": 9.789
+        }
+      ]
+    },
+    {
+      "pair": 2,
+      "runs_in_order": [
+        {
+          "mode": "candidate",
+          "samples_ns": [
+            48887039,
+            48185361,
+            48557192,
+            55555246,
+            48004597
+          ],
+          "iterations_per_sample": 4,
+          "median_ms_per_operation": 12.139
+        },
+        {
+          "mode": "baseline",
+          "samples_ns": [
+            55104055,
+            55251597,
+            57313149,
+            57649076,
+            56047970
+          ],
+          "iterations_per_sample": 4,
+          "median_ms_per_operation": 14.012
+        }
+      ]
+    },
+    {
+      "pair": 3,
+      "runs_in_order": [
+        {
+          "mode": "baseline",
+          "samples_ns": [
+            57372558,
+            80307110,
+            63054055,
+            59965152,
+            61661303
+          ],
+          "iterations_per_sample": 4,
+          "median_ms_per_operation": 15.415
+        },
+        {
+          "mode": "candidate",
+          "samples_ns": [
+            43797936,
+            53032908,
+            56307271,
+            59566450,
+            63241238
+          ],
+          "iterations_per_sample": 4,
+          "median_ms_per_operation": 14.077
+        }
+      ]
+    },
+    {
+      "pair": 4,
+      "runs_in_order": [
+        {
+          "mode": "candidate",
+          "samples_ns": [
+            55804812,
+            55134951,
+            55667234,
+            57319659,
+            64227416
+          ],
+          "iterations_per_sample": 4,
+          "median_ms_per_operation": 13.951
+        },
+        {
+          "mode": "baseline",
+          "samples_ns": [
+            58727313,
+            64058241,
+            72992768,
+            67290401,
+            52058827
+          ],
+          "iterations_per_sample": 4,
+          "median_ms_per_operation": 16.015
+        }
+      ]
+    },
+    {
+      "pair": 5,
+      "runs_in_order": [
+        {
+          "mode": "baseline",
+          "samples_ns": [
+            54432461,
+            63583236,
+            64251885,
+            56935890,
+            66179845
+          ],
+          "iterations_per_sample": 4,
+          "median_ms_per_operation": 15.896
+        },
+        {
+          "mode": "candidate",
+          "samples_ns": [
+            41366777,
+            42534179,
+            40353336,
+            43497583,
+            44161365
+          ],
+          "iterations_per_sample": 4,
+          "median_ms_per_operation": 10.634
+        }
+      ]
+    },
+    {
+      "pair": 6,
+      "runs_in_order": [
+        {
+          "mode": "candidate",
+          "samples_ns": [
+            246166651,
+            52238788,
+            42394938,
+            65873882,
+            44430510
+          ],
+          "iterations_per_sample": 4,
+          "median_ms_per_operation": 13.06
+        },
+        {
+          "mode": "baseline",
+          "samples_ns": [
+            69665995,
+            59982748,
+            54322784,
+            43352964,
+            45542480
+          ],
+          "iterations_per_sample": 4,
+          "median_ms_per_operation": 13.581
+        }
+      ]
+    },
+    {
+      "pair": 7,
+      "runs_in_order": [
+        {
+          "mode": "baseline",
+          "samples_ns": [
+            52063593,
+            55217915,
+            63503759,
+            50541546,
+            54499511
+          ],
+          "iterations_per_sample": 4,
+          "median_ms_per_operation": 13.625
+        },
+        {
+          "mode": "candidate",
+          "samples_ns": [
+            44955388,
+            63783333,
+            47142388,
+            40738132,
+            50112967
+          ],
+          "iterations_per_sample": 4,
+          "median_ms_per_operation": 11.786
+        }
+      ]
+    }
+  ]
+}
