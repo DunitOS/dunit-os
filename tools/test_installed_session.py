@@ -32,6 +32,9 @@ TERMINAL_MANIFEST = "/system/services/terminal.toml"
 CALC_PATH = "/apps/calc/bin/calc"
 LAYOUT_PATH = "/system/share/dunit-layout.v1"
 LAYOUT = b"DUNIT-LAYOUT-V1\n"
+V3_ASSETS = "/system/share/p2-v3"
+V3_WITNESS = "immutable System v3 asset 069"
+V3_WITNESS_PATH = f"{V3_ASSETS}/asset-069.txt"
 SESSION = "[DUNIT-ROOT] session-v1 system=read-only data=/persist tmp=volatile"
 INIT_BOOT = f"[INSTALLED-SESSION] init path={INIT_PATH} pid="
 INIT = "[INIT] installed-system-v1: "
@@ -56,14 +59,14 @@ def compile_probe(folder):
     return elf
 
 
-def installed_options(version):
+def installed_options(version, system_version=2):
     options = ["--disk-root", "--installed-system-v1"]
-    if version == 3:
-        options.extend(["--data-fs-version", "3"])
-    elif version != 2:
-        raise ValueError(f"unsupported test Data version {version}")
-    # The installer selects v2 by omission; its explicit switch only opts in
-    # to v3. Do not broaden the production CLI for the acceptance harness.
+    for role, value in (("Data", version), ("System", system_version)):
+        if value == 3:
+            options.extend([f"--{role.lower()}-fs-version", "3"])
+        elif value != 2:
+            raise ValueError(f"unsupported test {role} version {value}")
+    # The installer selects v2 by omission for each partition.
     return options
 
 
@@ -131,7 +134,8 @@ def wait_for(text):
     return [{"wait_marker": text, "timeout": 40}]
 
 
-def boot(logdir, image, accel, lane, *, mode, provisioning=None, reset=False, reason=None):
+def boot(logdir, image, accel, lane, *, mode, provisioning=None, reset=False, reason=None,
+         v3_asset=False):
     logdir.mkdir()
     named_regular(image)
     firmware, bus = lane.split("-")
@@ -154,6 +158,9 @@ def boot(logdir, image, accel, lane, *, mode, provisioning=None, reset=False, re
             # userspace foreground shell's own PATH and keyboard handoff.
             actions["calc"] = calc_actions()
             actual_calc = True
+        if v3_asset:
+            actions[f"cat {V3_WITNESS_PATH}"] = wait_for(f"[STDOUT] {V3_WITNESS}")
+            required.append(f"[STDOUT] {V3_WITNESS}")
         if mode != "stock":
             witness = {"seed": "seed complete", "verify-reset": "first read-back complete",
                        "verify": "second read-back complete"}[mode]
@@ -222,10 +229,15 @@ def boot(logdir, image, accel, lane, *, mode, provisioning=None, reset=False, re
         for number in (413, 701):
             if not re.search(rf"(?m)^\[STDOUT\] {number}\r?$", output):
                 raise RuntimeError(f"calc did not print the exact foreground answer {number}")
+    if v3_asset:
+        output = next(item["serial_output"] for item in result["commands"]
+                      if item["command"] == f"cat {V3_WITNESS_PATH}")
+        if not re.search(rf"(?m)^\[STDOUT\] {re.escape(V3_WITNESS)}\r?$", output):
+            raise RuntimeError("System v3 asset read did not return exact witness bytes")
     print(f"[SESSION-V1] {lane}: {logdir.name} passed", flush=True)
 
 
-def system_overlay(image, part, session, overrides=None, probe=None):
+def system_overlay(image, part, session, overrides=None, probe=None, *, system_version=2):
     files = dict(session.system_files)
     executables = set(session.executables)
     for path, replacement in (overrides or {}).items():
@@ -241,7 +253,36 @@ def system_overlay(image, part, session, overrides=None, probe=None):
             raise RuntimeError("test probe unexpectedly packaged as a production app")
         files[GUEST_PATH] = probe.read_bytes()
         executables.add(GUEST_PATH)
-    format_dunitfs(image, *part, files, directories=session.system_directories, executables=executables)
+        if system_version == 3:
+            # This layout cannot fit a v2 System table, even without the probe.
+            for i in range(70):
+                files[f"{V3_ASSETS}/asset-{i:03}.txt"] = f"immutable System v3 asset {i:03}\n".encode()
+    format_dunitfs(image, *part, files, version=system_version,
+                   directories=session.system_directories, executables=executables)
+
+
+def require_system_version(image, part, version):
+    named_regular(image)
+    with image.open("rb") as disk:
+        disk.seek(part[0] * SECTOR_SIZE)
+        headers = [disk.read(SECTOR_SIZE), disk.read(SECTOR_SIZE)]
+    if not headers[0].startswith(f"DUNITFS{version}".encode()) or headers[0] != headers[1]:
+        raise RuntimeError("installer did not publish the requested mirrored System version")
+
+
+def corrupt_system_mirror(image, part):
+    """Change one checksum byte on a private copied fixture, never a device."""
+    named_regular(image)
+    with image.open("r+b", buffering=0) as disk:
+        offset = (part[0] + 1) * SECTOR_SIZE + SECTOR_SIZE - 4
+        disk.seek(offset)
+        byte = disk.read(1)
+        if len(byte) != 1:
+            raise RuntimeError("fixture System backup header outside image")
+        disk.seek(offset)
+        if disk.write(bytes([byte[0] ^ 1])) != 1:
+            raise RuntimeError("short fixture System backup checksum write")
+        os.fsync(disk.fileno())
 
 
 def unchanged(image, parts, expected_system, expected_data):
@@ -249,16 +290,17 @@ def unchanged(image, parts, expected_system, expected_data):
         raise RuntimeError("installed/recovery verification changed a protected fixture partition")
 
 
-def one_lane(dest, probe, accel, lane, version):
+def one_lane(dest, probe, accel, lane, version, system_version=2):
     from installed_system import load_installed_system
 
     dest.mkdir()
     with tempfile.TemporaryDirectory(prefix="private-", dir=dest) as private:
         folder = Path(private)
         stock = folder / "stock.img"
-        parts = install_new(stock, installed_options(version))
+        parts = install_new(stock, installed_options(version, system_version))
         if set(parts) != {1, 2, 3}:
             raise RuntimeError("expected the actual ESP, System and Data partitions")
+        require_system_version(stock, parts[2], system_version)
         session = load_installed_system(ROOT, parts[2][1] * SECTOR_SIZE)
         for path in (INIT_PATH, TERMINAL_PATH, CALC_PATH):
             if path not in session.executables:
@@ -271,18 +313,22 @@ def one_lane(dest, probe, accel, lane, version):
         with tempfile.TemporaryDirectory(prefix="overlay-", dir=folder) as temp:
             overlay = Path(temp) / "probe.img"
             copy_image(stock, overlay)
-            system_overlay(overlay, parts[2], session, probe=probe)
+            system_overlay(overlay, parts[2], session, probe=probe, system_version=system_version)
+            require_system_version(overlay, parts[2], system_version)
+            v3_asset = system_version == 3
             system = digest(overlay, parts[2])
             unchanged(overlay, parts, system, blank_data)
-            boot(dest / "seed-reset-1", overlay, accel, lane, mode="seed", provisioning="provisioning complete", reset=True)
+            boot(dest / "seed-reset-1", overlay, accel, lane, mode="seed",
+                 provisioning="provisioning complete", reset=True, v3_asset=v3_asset)
             durable_data = digest(overlay, parts[3])
             if durable_data == blank_data:
                 raise RuntimeError("no fsynced witness reached Data")
             unchanged(overlay, parts, system, durable_data)
             boot(dest / "readback-reset-2", overlay, accel, lane, mode="verify-reset",
-                 provisioning="provisioning already complete", reset=True)
+                 provisioning="provisioning already complete", reset=True, v3_asset=v3_asset)
             unchanged(overlay, parts, system, durable_data)
-            boot(dest / "readback-2", overlay, accel, lane, mode="verify", provisioning="provisioning already complete")
+            boot(dest / "readback-2", overlay, accel, lane, mode="verify",
+                 provisioning="provisioning already complete", v3_asset=v3_asset)
             unchanged(overlay, parts, system, durable_data)
 
         # Also prove stock production init/service/calc function without the
@@ -301,12 +347,21 @@ def one_lane(dest, probe, accel, lane, version):
                 disk = case_dir / "fixture.img"
                 copy_image(stock, disk)
                 if changes:
-                    system_overlay(disk, parts[2], session, overrides=changes)
+                    system_overlay(disk, parts[2], session, overrides=changes, system_version=system_version)
                 else:
                     select_actual_rescue_entry(disk, parts[1], case_dir)
                 expected_system = digest(disk, parts[2])
                 unchanged(disk, parts, expected_system, stock_data)
                 boot(dest / name, disk, accel, lane, mode="rescue", reason=reason)
+                unchanged(disk, parts, expected_system, stock_data)
+        if system_version == 3:
+            with tempfile.TemporaryDirectory(prefix="torn-system-", dir=folder) as temp:
+                disk = Path(temp) / "fixture.img"
+                copy_image(stock, disk)
+                corrupt_system_mirror(disk, parts[2])
+                expected_system = digest(disk, parts[2])
+                unchanged(disk, parts, expected_system, stock_data)
+                boot(dest / "torn-system", disk, accel, lane, mode="rescue", reason="system-filesystem")
                 unchanged(disk, parts, expected_system, stock_data)
         legacy = folder / "legacy.img"
         legacy_parts = install_new(legacy, [])
@@ -317,7 +372,8 @@ def one_lane(dest, probe, accel, lane, version):
         if digest(legacy, legacy_parts[2]) != legacy_data:
             raise RuntimeError("read-only legacy operation changed its Dunit partition")
     (dest / "summary.json").write_text(json.dumps({
-        "lane": lane, "accel": accel, "data_fs_version": version, "verified_host_emulator_resets": 2,
+        "lane": lane, "accel": accel, "system_fs_version": system_version,
+        "data_fs_version": version, "verified_host_emulator_resets": 2,
         "probe_system_sha256_unchanged": system.hex(), "stock_system_sha256_unchanged": stock_system.hex(),
         "durable_data_sha256_both_readbacks": durable_data.hex(),
     }, indent=2) + "\n", encoding="utf-8")
@@ -331,6 +387,7 @@ def parse_args(argv=None):
     lanes.add_argument("--lane", choices=BOOT_LANES, action="append",
                        help="repeat to select firmware/bus pairs (default: BIOS/AHCI)")
     lanes.add_argument("--matrix", action="store_true", help="run all four firmware/bus pairs")
+    parser.add_argument("--system-fs-version", type=int, choices=(2, 3), default=2)
     parser.add_argument("--data-fs-version", type=int, choices=(2, 3), default=3)
     parser.add_argument("--compile-only", action="store_true", help="validate the probe without image or VM")
     args = parser.parse_args(argv)
@@ -352,7 +409,7 @@ def main():
     probe = compile_probe(logs)
     if not args.compile_only:
         for lane in args.lanes:
-            one_lane(logs / lane, probe, args.accel, lane, args.data_fs_version)
+            one_lane(logs / lane, probe, args.accel, lane, args.data_fs_version, args.system_fs_version)
 
 
 if __name__ == "__main__":

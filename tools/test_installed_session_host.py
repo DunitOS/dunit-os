@@ -12,7 +12,10 @@ import unittest
 from unittest.mock import patch
 
 from install_disk import parse_args as parse_install_args
-from test_installed_session import BOOT_LANES, boot, installed_options, parse_args
+from test_installed_session import (
+    BOOT_LANES, V3_WITNESS, V3_WITNESS_PATH, boot, corrupt_system_mirror,
+    installed_options, parse_args, require_system_version,
+)
 
 
 class InstalledArguments(unittest.TestCase):
@@ -27,6 +30,26 @@ class InstalledArguments(unittest.TestCase):
                 self.assertTrue(parsed.disk_root)
                 self.assertTrue(parsed.installed_system_v1)
                 self.assertEqual(parsed.data_fs_version, version)
+
+    def test_system_and_data_versions_are_opted_in_independently(self):
+        required = ["--disk-root", "--installed-system-v1"]
+        for data in (2, 3):
+            for system in (2, 3):
+                with self.subTest(data=data, system=system):
+                    flags = [*required]
+                    if data == 3:
+                        flags.extend(["--data-fs-version", "3"])
+                    if system == 3:
+                        flags.extend(["--system-fs-version", "3"])
+                    self.assertEqual(installed_options(data, system), flags)
+                    with patch.object(sys, "argv", ["install_disk.py", "private.img", *flags]):
+                        parsed = parse_install_args()
+                    self.assertEqual(parsed.data_fs_version, data)
+                    self.assertEqual(parsed.system_fs_version, system)
+        self.assertEqual(parse_args([]).system_fs_version, 2)
+        self.assertEqual(parse_args(["--system-fs-version", "3"]).system_fs_version, 3)
+        with self.assertRaisesRegex(ValueError, "unsupported test System version"):
+            installed_options(2, 4)
 
     def test_unknown_data_version_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "unsupported test Data version"):
@@ -47,6 +70,48 @@ class BootMatrix(unittest.TestCase):
             with self.subTest(args=args), redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error:
                 parse_args(args)
             self.assertEqual(error.exception.code, 2)
+
+    def test_v3_readback_requires_exact_shell_output_line(self):
+        command = f"cat {V3_WITNESS_PATH}"
+        with tempfile.TemporaryDirectory() as workdir, redirect_stdout(StringIO()):
+            folder = Path(workdir)
+            image = folder / "private.img"
+            image.touch()
+            for name, output in (("good", f"[STDOUT] {V3_WITNESS}\n"),
+                                 ("bad", f"[STDOUT] {V3_WITNESS} unexpected\n")):
+                logdir = folder / name
+                result = {"commands": [{"command": command, "serial_output": output}]}
+                with patch("test_installed_session.subprocess.run",
+                           return_value=subprocess.CompletedProcess([], 0, json.dumps(result), "")):
+                    kwargs = dict(mode="verify", provisioning="provisioning already complete", v3_asset=True)
+                    if name == "good":
+                        boot(logdir, image, "tcg", "bios-ahci", **kwargs)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "exact witness bytes"):
+                            boot(logdir, image, "tcg", "bios-ahci", **kwargs)
+                markers = json.loads((logdir / "markers.json").read_text())
+                self.assertIn(f"[STDOUT] {V3_WITNESS}", markers["required"])
+                self.assertIn(command, markers["run"]["cmd"])
+
+    def test_mirror_fault_changes_one_checksum_byte_and_rejects_alias(self):
+        with tempfile.TemporaryDirectory() as workdir:
+            folder = Path(workdir)
+            image = folder / "private.img"
+            header = b"DUNITFS3" + bytes(512 - 8)
+            expected = bytes(512) + header * 2 + b"untouched"
+            image.write_bytes(expected)
+            require_system_version(image, (1, 2), 3)
+            alias = folder / "alias.img"
+            alias.symlink_to(image)
+            with self.assertRaisesRegex(RuntimeError, "not a fresh regular"):
+                corrupt_system_mirror(alias, (1, 2))
+            self.assertEqual(image.read_bytes(), expected)
+            corrupt_system_mirror(image, (1, 2))
+            actual = bytearray(expected)
+            actual[3 * 512 - 4] ^= 1
+            self.assertEqual(image.read_bytes(), actual)
+            with self.assertRaisesRegex(RuntimeError, "requested mirrored System version"):
+                require_system_version(image, (1, 2), 3)
 
     def test_actual_runner_argv_and_scene_parity_across_all_lanes(self):
         scenes = {

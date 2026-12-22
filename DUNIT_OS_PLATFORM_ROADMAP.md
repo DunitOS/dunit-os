@@ -232,6 +232,15 @@ opt-in Installed Minimal session instead boots with a read-only DunitFS System.
   behavior and continued use of the static shell. This qualifies C loading,
   not a C++/Rust port or demand paging of the main ELF.
   [Installed-System loader gate](tools/test_installed_system_ldso.py)
+- [x] Add an opt-in v3 read-only System table for fresh Installed Minimal
+  images. The original software matrix passed three qualified lanes and the
+  merged BIOS/AHCI repeat verified two resets and recovery from a torn mirror.
+  BIOS/VirtIO remains unqualified; the default is still v2.
+  [Image and test scope](docs/installed-minimal-v1-image.md)
+- [x] Inventory the stock DWM payload and its installed System requirements
+  without changing boot or privileges. The current 32 MiB System cannot fit
+  even the measured stock files, regardless of record-table version.
+  [Read-only preflight](docs/verification/installed-dwm-preflight.md)
 - [ ] Close [M5 installed root](DUNIT_OS_TECHNICAL_ROADMAP.md#m5--installed-root-provisioning-and-recoverable-storage).
   Produce a disk image where `/system/{bin,lib,share,services}` and `/apps/<id>`
   come from DunitFS. Qualify full boot into init and userspace without the ISO or

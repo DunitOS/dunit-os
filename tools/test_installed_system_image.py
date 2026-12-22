@@ -180,6 +180,49 @@ class InstalledSystemImageTest(unittest.TestCase):
                 self.assertNotIn("installer-bios.bin", cfg)
                 self.assert_clean_stage()
 
+    def test_opt_in_v3_system_formats_a_larger_read_only_inventory(self):
+        extra = {}
+        for i in range(70):
+            target = f"/system/share/checkpoint/asset-{i:03}.txt"
+            source = MANIFEST.with_suffix("") / f"asset-{i:03}.txt"
+            content = f"immutable System v3 asset {i:03}\n".encode()
+            self.write(source, content)
+            extra[target] = (str(source), content)
+        self.change_spec(lambda data: data["system_data"].update(
+            {target: source for target, (source, _) in extra.items()}))
+        with self.cli(), self.assertRaisesRegex(RuntimeError, "node limit"):
+            install_disk.main()
+        self.assertIsNone(self.staged)
+        self.assertFalse(self.output.exists())
+        with self.cli(["--system-fs-version", "3"]):
+            self.assertEqual(install_disk.main(), 0)
+        system, tree = read_partition(self.output, 2)
+        self.assertEqual(system, b"DUNITFS3")
+        self.assertEqual(read_partition(self.output, 3)[0], b"DUNITFS2")
+        self.assertGreater(len(tree), 64)
+        self.assertEqual(tree["/system/share/checkpoint"], (0o755, None))
+        self.assertEqual({name: tree[name] for name in extra},
+                         {name: (0o644, content) for name, (_, content) in extra.items()})
+        with self.output.open("rb") as disk:
+            disk.seek(PARTS[2][0] * 512)
+            primary, mirror = disk.read(512), disk.read(512)
+        self.assertEqual(primary, mirror)
+        self.assertEqual(struct.unpack_from("<QII", primary, 24), (1, 0, 1024))
+        rescue = read_archive(self.copy["::/boot/initrd.img"])
+        self.assertEqual(set(rescue), {"/app/dsh", "/assets/exec-path"})
+        self.assert_clean_stage()
+
+    def test_system_v3_does_not_change_legacy_or_existing_images(self):
+        with self.cli(["--system-fs-version", "3"], session=False), self.assertRaisesRegex(
+                RuntimeError, r"--system-fs-version 3 requires .*--installed-system-v1"):
+            install_disk.main()
+        self.assertIsNone(self.staged)
+        self.output.write_bytes(b"existing image")
+        with self.cli(["--system-fs-version", "3"]), self.assertRaisesRegex(RuntimeError, "new output path"):
+            install_disk.main()
+        self.assertEqual(self.output.read_bytes(), b"existing image")
+        self.assertIsNone(self.staged)
+
     def test_no_flag_keeps_legacy_configs_and_archive_bytes(self):
         for disk_root, expected in (
             (False, "eed2e2d04ab879db1965de234118273ba70b613d790325653990a75e97443e73"),

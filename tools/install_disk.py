@@ -619,7 +619,13 @@ def validate_installed_ranges(target: Path, ranges: dict[int, tuple[int, int]],
 
 def build_full_disk(target: Path, root: Path, config: Path, profile: str,
                     archive: Path, disk_root: bool, *, data_fs_version: int = DUNITFS_VERSION,
-                    session: InstalledSystem | None = None) -> None:
+                    session: InstalledSystem | None = None,
+                    system_fs_version: int = DUNITFS_VERSION) -> None:
+    if system_fs_version != DUNITFS_VERSION and (
+            system_fs_version != DUNITFS_V3_VERSION or session is None or not disk_root
+            or profile != "minimal" or target.is_symlink() or not target.is_file()
+            or target.resolve().is_relative_to("/dev")):
+        raise RuntimeError("DunitFS v3 System requires a regular installed Minimal session image")
     partition_disk(target, disk_root)
     ranges = partition_ranges(target)
     if session is not None or data_fs_version == DUNITFS_V3_VERSION:
@@ -630,7 +636,7 @@ def build_full_disk(target: Path, root: Path, config: Path, profile: str,
     fat_image = format_esp(target, *ranges[1])
     if session is not None:
         copy_boot_files(root, fat_image, config, profile, disk_root, rescue_archive=archive)
-        format_dunitfs(target, *ranges[2], session.system_files,
+        format_dunitfs(target, *ranges[2], session.system_files, version=system_fs_version,
                        directories=session.system_directories, executables=session.executables)
         format_dunitfs(target, *ranges[3], version=data_fs_version,
                        directories=session.data_directories)
@@ -657,6 +663,9 @@ def parse_args() -> argparse.Namespace:
                         help="opt in to a disk-backed Minimal session on a new --disk-root image")
     parser.add_argument("--installed-native-c-v1", action="store_true",
                         help="add pinned dynamic C fixtures to a new installed Minimal System image")
+    parser.add_argument("--system-fs-version", type=int, choices=(DUNITFS_V3_VERSION,),
+                        default=DUNITFS_VERSION,
+                        help="opt in to DunitFS v3 on read-only installed System; default is v2")
     parser.add_argument("--data-fs-version", type=int, choices=(DUNITFS_V3_VERSION,),
                         default=DUNITFS_VERSION,
                         help="opt in to DunitFS v3 on Data with --disk-root; default is v2")
@@ -681,6 +690,9 @@ def main() -> int:
     if args.installed_native_c_v1 and not (args.disk_root and args.installed_system_v1
                                           and args.profile == "minimal"):
         raise RuntimeError("--installed-native-c-v1 requires --profile minimal --disk-root --installed-system-v1")
+    if args.system_fs_version == DUNITFS_V3_VERSION and not (
+            args.disk_root and args.installed_system_v1 and args.profile == "minimal"):
+        raise RuntimeError("--system-fs-version 3 requires --profile minimal --disk-root --installed-system-v1")
     if args.data_fs_version == DUNITFS_V3_VERSION and not args.disk_root:
         raise RuntimeError("--data-fs-version 3 requires --disk-root")
     if args.installed_system_v1 and not args.disk_root:
@@ -723,7 +735,7 @@ def main() -> int:
     session = None
     if args.installed_system_v1:
         system_sectors = (SYSTEM_END_MIB - ESP_END_MIB) * MIB // SECTOR_SIZE
-        geom = _dunitfs_geometry(system_sectors)
+        geom = _dunitfs_geometry(system_sectors, args.system_fs_version)
         session = load_installed_system(root, (system_sectors - geom["data_start"]) * SECTOR_SIZE,
                                         native_c_v1=args.installed_native_c_v1)
         _dunitfs_payload_blocks(geom, system_nodes(session.system_files, session.system_directories))
@@ -747,7 +759,8 @@ def main() -> int:
                     write_all(rescue, session.rescue_archive)
             prepare_target(staged, args.image_size_mib, False)
             build_full_disk(staged, root, config, args.profile, archive, True,
-                            data_fs_version=args.data_fs_version, session=session)
+                            data_fs_version=args.data_fs_version, session=session,
+                            system_fs_version=args.system_fs_version)
             # Flush final boot-loader writes before publishing the staged file.
             with staged.open("rb") as complete:
                 os.fsync(complete.fileno())

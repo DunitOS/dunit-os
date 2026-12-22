@@ -214,14 +214,15 @@ impl InstalledVolumes {
                 if profile == InstalledProfile::SessionV1 => "system-degraded",
             _ => "system-filesystem",
         })?;
-        if system.read_only {
-            return Err("system-degraded");
-        }
         if profile == InstalledProfile::Legacy {
+            if system.read_only {
+                return Err("system-degraded");
+            }
             verify_legacy_system(&mut system)?;
+            system.read_only = true;
+            system.slot_image = Vec::new();
         }
-        system.read_only = true;
-        system.slot_image = Vec::new();
+        debug_assert!(system.read_only);
 
         let mut data = DunitFs::load_installed_data(selected.device, data.first_lba, data.blocks())
             .map_err(|error| match error {

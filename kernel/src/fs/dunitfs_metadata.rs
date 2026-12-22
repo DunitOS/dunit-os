@@ -214,8 +214,8 @@ impl DunitFs {
         Ok(fs)
     }
 
-    /// session-v1 is built as an immutable v2 System image. Require both
-    /// matching headers and the exact bitmap; do not fall back or write.
+    /// Session System is an immutable v2 or v3 image. Require matching
+    /// headers and exact metadata; do not fall back, repair, or publish.
     pub(super) fn load_session_system(
         device: BlockDeviceInfo,
         start: u64,
@@ -225,19 +225,41 @@ impl DunitFs {
         let [Some(a), Some(b)] = headers else {
             return Err(DunitFsError::InvalidSuperblock);
         };
-        if a.geom.version != Version::V2 || !a.same_publication(b) {
+        if !a.same_publication(b) {
             return Err(DunitFsError::CorruptMetadata);
         }
-        let fs = Self::load_v2(device, start, headers, true)?;
+        let mut fs = match a.geom.version {
+            Version::V2 => Self::load_v2(device, start, headers, true)?,
+            Version::V3 => {
+                // Unlike writable Data, System never needs an ordering
+                // barrier, retained slot buffer, or pending mirror repair.
+                let geom = a.geom;
+                let mut slot = Vec::new();
+                reserve_slot(&mut slot, &geom)?;
+                if !read_verified_slot(device, start, a, &mut slot) {
+                    return Err(DunitFsError::CorruptMetadata);
+                }
+                let mut nodes = reserve_nodes(&geom)?;
+                if !scan_nodes(&slot, &geom, &mut nodes)?.is_clean() {
+                    return Err(DunitFsError::CorruptMetadata);
+                }
+                if !exact_live_allocation(&slot[..geom.bitmap_len()], &geom, &nodes) {
+                    return Err(DunitFsError::InvalidAllocationBitmap);
+                }
+                Self::from_metadata(device, start, a, PRIMARY_SB, Vec::new(), nodes, true)
+            }
+        };
         for node in fs.nodes.iter().flatten() {
             if !super::canonical_path(&node.path) || !fs.parent_exists(&node.path) {
                 return Err(DunitFsError::CorruptMetadata);
             }
         }
+        fs.read_only = true;
+        fs.slot_image = Vec::new();
         Ok(fs)
     }
 
-    /// The legacy auto-mount and the installed System volume remain v2.
+    /// Legacy auto-mount and the legacy installed mirror stay v2.
     pub(super) fn load(
         device: BlockDeviceInfo,
         partition_start: u64,

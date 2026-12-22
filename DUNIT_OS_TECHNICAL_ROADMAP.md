@@ -255,12 +255,17 @@ kernel rebuild. Brightness UI eventually uses display/power service control.
   AHCI/VirtIO lanes start `calc` from the disk-only shell and check persistent
   Data and volatile mounts after two resets.
   [Installed-session fixture](tools/test_installed_session.py)
+- [x] Qualify a fresh Installed Minimal image with opt-in read-only System
+  v3 and explicit Data v3 in the named software lanes. Verify exact asset
+  persistence after two resets and reject a torn System mirror without
+  writes. BIOS/VirtIO is unqualified; regular images stay v2 by default.
+  [Named guest results](docs/installed-minimal-v1-image.md)
 - [ ] Extend disk-backed init, services, apps and assets beyond Installed Minimal.
 - [ ] Enforce a read-mostly system volume and complete system/user provisioning.
 - [ ] Implement ownership/groups/permissions, links and orphan cleanup.
 - [x] Scale metadata beyond 64 nodes and pass the 1,000-file acceptance scene.
-  Opt-in Data v3 keeps System and the default format at v2. BIOS/UEFI ×
-  AHCI/VirtIO verified 1,000 synced files through both listing interfaces,
+  Opting into Data v3 alone leaves System and the default format at v2.
+  BIOS/UEFI × AHCI/VirtIO verified 1,000 synced files through both listing interfaces,
   explicit node-limit errors, rename/unlink and reuse, and clean read-back
   after two resets per lane. This does not cover physical power loss.
   [Scale acceptance](tools/test_dunitfs_scale.py)

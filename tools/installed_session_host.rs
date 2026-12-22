@@ -12,8 +12,13 @@ use std::sync::Mutex;
 const SYSTEM: usize = 17;
 const DATA: usize = SYSTEM + SECTORS;
 const BITMAP: usize = SECTORS.div_ceil(SECTOR * 8);
-const SLOT_SECTORS: usize = BITMAP + 32;
-const CONTENT: usize = 2 + 2 * SLOT_SECTORS;
+fn slot_sectors(version: u32) -> usize {
+    BITMAP + if version == 3 { 512 } else { 32 }
+}
+
+fn content_start(version: u32) -> usize {
+    2 + 2 * slot_sectors(version)
+}
 const DEVICE: BlockDeviceInfo = BlockDeviceInfo {
     name: "session-system-fixture",
     driver: "host-image",
@@ -46,52 +51,62 @@ fn selection() -> SystemPartition {
     SystemPartition { device: DEVICE, partition: part(SYSTEM), data: Ok(part(DATA)) }
 }
 
-fn empty_slot() -> Vec<u8> {
-    let mut slot = vec![0; SLOT_SECTORS * SECTOR];
-    for block in 0..CONTENT {
+fn empty_slot(version: u32) -> Vec<u8> {
+    let mut slot = vec![0; slot_sectors(version) * SECTOR];
+    for block in 0..content_start(version) {
         slot[block / 8] |= 1 << (block % 8);
     }
     slot
 }
 
-fn publish(disk: &mut [u8], partition: usize, slot: &[u8]) {
-    let sb = header(2, 0, 1, crc32(slot));
+fn publish(disk: &mut [u8], partition: usize, version: u32, slot: &[u8]) {
+    let sb = header(version, 0, 1, crc32(slot));
     let first = partition * SECTOR;
     disk[first..first + SECTOR].copy_from_slice(&sb);
     disk[first + SECTOR..first + 2 * SECTOR].copy_from_slice(&sb);
     disk[first + 2 * SECTOR..first + 2 * SECTOR + slot.len()].copy_from_slice(slot);
 }
 
-fn fixture() -> (Vec<u8>, Vec<u8>) {
+fn fixture(system_version: u32, extra_assets: usize) -> (Vec<u8>, Vec<u8>) {
     let mut disk = vec![0; DEVICE.blocks as usize * SECTOR];
-    let mut system = empty_slot();
+    let mut system = empty_slot(system_version);
+    let content = content_start(system_version);
     for (index, directory) in DIRS.iter().enumerate() {
         node(&mut system, index, FileType::Directory, &directory[1..], &[]);
     }
     // Real v2 record checksums with non-sector-sized data at declared extents.
     for (i, (path, bytes)) in [(MARKER_PATH, MARKER), (INIT, b"example init".as_slice())].into_iter().enumerate() {
         let index = DIRS.len() + i;
-        node(&mut system, index, FileType::File, &path[1..], &[(CONTENT + i, 1)]);
+        node(&mut system, index, FileType::File, &path[1..], &[(content + i, 1)]);
         let first = BITMAP * SECTOR + index * 256;
         let record = &mut system[first..first + 256];
         record[8..16].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
         let hash = crc32(&record[..252]);
         record[252..].copy_from_slice(&hash.to_le_bytes());
-        let offset = (SYSTEM + CONTENT + i) * SECTOR;
+        let offset = (SYSTEM + content + i) * SECTOR;
         disk[offset..offset + bytes.len()].copy_from_slice(bytes);
     }
-    publish(&mut disk, SYSTEM, &system);
-    let mut data = empty_slot();
+    for i in 0..extra_assets {
+        node(
+            &mut system,
+            DIRS.len() + 2 + i,
+            FileType::File,
+            &format!("system/share/asset-{i:03}"),
+            &[],
+        );
+    }
+    publish(&mut disk, SYSTEM, system_version, &system);
+    let mut data = empty_slot(2);
     node(&mut data, 0, FileType::Directory, "users", &[]);
     node(&mut data, 1, FileType::Directory, "var", &[]);
-    publish(&mut disk, DATA, &data);
+    publish(&mut disk, DATA, 2, &data);
     (disk, system)
 }
 
 #[test]
 fn session_uses_strict_mirrored_v2_system_and_never_opens_it_for_writes() {
     let _kernel = crate::KERNEL.lock().unwrap();
-    let (disk, mut system) = fixture();
+    let (disk, mut system) = fixture(2, 0);
     *IMAGE.lock().unwrap() = disk;
     block::register_device(DEVICE, read, |_, _| unreachable!("read-only System probe must not write"));
     let load = || InstalledVolumes::load(selection(), InstalledProfile::SessionV1);
@@ -104,12 +119,78 @@ fn session_uses_strict_mirrored_v2_system_and_never_opens_it_for_writes() {
 
     // Check an inconsistent CRC-valid live bitmap independently of header CRCs.
     system[0] ^= 1;
-    publish(&mut IMAGE.lock().unwrap(), SYSTEM, &system);
+    publish(&mut IMAGE.lock().unwrap(), SYSTEM, 2, &system);
     assert_eq!(load().err(), Some("system-degraded"));
     system[0] ^= 1;
-    publish(&mut IMAGE.lock().unwrap(), SYSTEM, &system);
+    publish(&mut IMAGE.lock().unwrap(), SYSTEM, 2, &system);
     IMAGE.lock().unwrap()[(SYSTEM + 1) * SECTOR + 508] ^= 1;
     assert_eq!(load().err(), Some("system-filesystem"));
+}
+
+#[test]
+fn session_v3_system_accepts_more_than_64_nodes_but_never_writes_or_recovers() {
+    let _kernel = crate::KERNEL.lock().unwrap();
+    let (disk, system) = fixture(3, 70);
+    *IMAGE.lock().unwrap() = disk.clone();
+    // No write-barrier policy is supplied. Immutable System itself needs
+    // only reads, not the writable v3 Data admission contract.
+    block::register_device(DEVICE, read, |_, _| unreachable!("immutable System must not write"));
+    let load = || InstalledVolumes::load(selection(), InstalledProfile::SessionV1);
+    let mut volumes = load().unwrap();
+    let fs = &mut volumes.system;
+    assert_eq!(verified_init_bytes(fs).unwrap(), b"example init");
+    assert_eq!(fs.readdir("/system/share").unwrap().len(), 71);
+    assert!(fs.stat("/system/share/asset-069").is_ok());
+    assert_eq!(fs.open(INIT, OpenFlags::WRITE), Err(VfsError::PermissionDenied));
+    assert_eq!(fs.truncate(INIT), Err(VfsError::PermissionDenied));
+    assert_eq!(fs.mkdir("/system/share/new"), Err(VfsError::PermissionDenied));
+    let handle = fs.open(INIT, OpenFlags::READ).unwrap();
+    fs.fsync(handle).unwrap();
+    fs.close(handle).unwrap();
+    drop(volumes);
+    assert_eq!(*IMAGE.lock().unwrap(), disk);
+
+    {
+        // Both v3 checkpoints are valid, with adjacent generations in
+        // different slots. Data could recover this; System must not.
+        let mut image = IMAGE.lock().unwrap();
+        let header_at = (SYSTEM + 1) * SECTOR;
+        image[header_at..header_at + SECTOR].copy_from_slice(&header(3, 1, 2, crc32(&system)));
+        let slot_at = (SYSTEM + 2 + slot_sectors(3)) * SECTOR;
+        image[slot_at..slot_at + system.len()].copy_from_slice(&system);
+    }
+    assert_eq!(load().err(), Some("system-degraded"));
+
+    for corruption in 0..4 {
+        let mut changed = system.clone();
+        let expected = match corruption {
+            0 => {
+                // CRC-valid headers advertise an otherwise invalid bitmap.
+                changed[0] ^= 1;
+                "system-degraded"
+            }
+            1 => {
+                // Checksums are correct but a node lacks a real parent.
+                node(&mut changed, 140, FileType::File, "system/share/no-parent/asset", &[]);
+                "system-degraded"
+            }
+            2 => {
+                // Invalid record under a newly recomputed slot CRC.
+                changed[BITMAP * SECTOR + 252] ^= 1;
+                "system-degraded"
+            }
+            _ => "system-filesystem",
+        };
+        {
+            let mut image = IMAGE.lock().unwrap();
+            *image = disk.clone();
+            publish(&mut image, SYSTEM, 3, &changed);
+            if corruption == 3 {
+                image[(SYSTEM + 1) * SECTOR + 508] ^= 1;
+            }
+        }
+        assert_eq!(load().err(), Some(expected));
+    }
 }
 
 #[test]
