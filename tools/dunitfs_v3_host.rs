@@ -311,6 +311,86 @@ fn rejects_bad_paths_extents_and_allocation_even_with_valid_crcs() {
 }
 
 #[test]
+fn shrink_and_reallocate_keep_exact_bitmap_bytes_and_payloads() {
+    let _kernel = crate::KERNEL.lock().unwrap();
+    let mut slot = empty();
+    let original = [(DATA, 29), (4093, 35), (SECTORS - 19, 19)];
+    let neighbors = [(DATA + 29, 1), (4092, 1), (4128, 1), (SECTORS - 20, 1)];
+    node(&mut slot, 0, FileType::File, "file", &original);
+    node(&mut slot, 1, FileType::File, "neighbors", &neighbors);
+    node(&mut slot, 2, FileType::File, "probe", &[]);
+    // Padding adjacent to the last released sector must not be changed.
+    set_allocated(&mut slot, SECTORS);
+    init(&slot, None);
+
+    let size = 8 * SECTOR + 7;
+    let prefix: Vec<_> = (0..size).map(|i| (i % 251) as u8).collect();
+    let adjacent = [0x73; 4 * SECTOR];
+    {
+        let mut disk = DISK.lock().unwrap();
+        let start = (PART_START + DATA) * SECTOR;
+        disk.bytes[start..start + size].copy_from_slice(&prefix);
+        for (start, _) in neighbors {
+            let start = (PART_START + start) * SECTOR;
+            disk.bytes[start..start + SECTOR].fill(0x73);
+        }
+    }
+
+    let assert_bitmap = |expected: &[u8]| {
+        let disk = DISK.lock().unwrap();
+        let partition = &disk.bytes[PART_START * SECTOR..];
+        let header = partition[..2 * SECTOR]
+            .chunks_exact(SECTOR)
+            .max_by_key(|head| u64::from_le_bytes(head[24..32].try_into().unwrap()))
+            .unwrap();
+        let active = u32::from_le_bytes(header[32..36].try_into().unwrap()) as usize;
+        let start = (2 + active * SLOT_SECTORS) * SECTOR;
+        let image = &partition[start..start + SLOT_SECTORS * SECTOR];
+        assert_eq!(
+            crc32(image),
+            u32::from_le_bytes(header[88..92].try_into().unwrap())
+        );
+        assert_eq!(&image[..BITMAP * SECTOR], expected);
+    };
+    let mut expected = slot[..BITMAP * SECTOR].to_vec();
+    let mut fs = load().unwrap();
+    let file = fs.open("file", F::READ_WRITE).unwrap();
+    assert_eq!(fs.ftruncate_handle(file, size as u64), Ok(()));
+    for (start, len) in [(DATA + 9, 20), original[1], original[2]] {
+        for bit in start..start + len {
+            expected[bit / 8] &= !(1 << (bit % 8));
+        }
+    }
+    assert_bitmap(&expected);
+
+    let payload: Vec<_> = (0..20 * SECTOR).map(|i| (i % 239) as u8).collect();
+    let probe = fs.open("probe", F::READ_WRITE).unwrap();
+    assert_eq!(fs.write(probe, &payload), Ok(payload.len()));
+    fs.close(probe).unwrap();
+    fs.close(file).unwrap();
+    for bit in DATA + 9..DATA + 29 {
+        set_allocated(&mut expected, bit);
+    }
+    assert_bitmap(&expected);
+    drop(fs);
+    assert!(fsck() == FsckVerdict::Clean);
+
+    let mut fs = load().unwrap();
+    for (path, expected) in [
+        ("file", prefix.as_slice()),
+        ("probe", &payload),
+        ("neighbors", &adjacent),
+    ] {
+        let f = fs.open(path, F::READ).unwrap();
+        let mut actual = vec![0x51; expected.len() + 1];
+        assert_eq!(fs.read(f, &mut actual), Ok(expected.len()), "{path}");
+        assert_eq!(&actual[..expected.len()], expected, "{path}");
+        assert_eq!(actual[expected.len()], 0x51);
+        fs.close(f).unwrap();
+    }
+}
+
+#[test]
 fn failed_publication_fences_freed_blocks_through_repeated_write_faults() {
     let _kernel = crate::KERNEL.lock().unwrap();
     for short_lba in [PART_START, PART_START + 1, PART_START + 2 + SLOT_SECTORS] {

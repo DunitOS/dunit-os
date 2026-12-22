@@ -487,6 +487,10 @@ native two-lane raster benchmark met the fixed-work goals. [Verification](docs/p
   identity, monotonicity and the fixed six trials per transfer size in host
   tests. These diagnostics do not establish an AHCI timing improvement.
   [Command-window accounting](docs/performance/op8.md#ata-command-timing-for-4-kib-writes)
+- [x] Batch DunitFS allocation bitmap updates without changing first-fit,
+  the on-disk bytes, or publication order. Verify fragmented shrink, freed
+  sector reuse, and CRC-valid remount in the host filesystem fixture.
+  [Bitmap update scope](docs/performance/op8.md#dunitfs-allocation-bitmap-updates)
 - [ ] Resolve the 4 KiB AHCI write slowdown and remaining shrink latency on the
   Btrfs-backed reference. Keep the controller wait and fsync measurements
   alongside the checksum comparison. The ATA trace attributes 96.44% of
@@ -561,6 +565,11 @@ candidate must share guest work and correctness assertions.
 The [vertical box-filter comparison](docs/performance/op7.md#vertical-box-filter)
 adds exact-pixel checks and paired host evidence for the software raster row.
 It does not replace the guest display comparison or close any OP9 budget.
+
+The [rounded vertical-gradient comparison](docs/performance/rounded-gradient.md)
+retains byte-identical host pixels and improves the fixed vertical paints.
+The SDK effects smoke passed in QEMU TCG. These results cover the software
+raster path, not desktop frame-time or an OP9 timing budget.
 
 The [CPU summary](docs/performance/op9-cpu.md) retains between-boot medians,
 ranges, median absolute deviations and sample counts alongside the original

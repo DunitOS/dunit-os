@@ -1,7 +1,8 @@
 //! DunitFS slot I/O, generation selection and integrity checks.
 
+use super::bitmap::{bit_get, mark_used};
 use super::{
-    bit_get, crc32, extents_overlap, io, is_mounted, mark_used, read_partition_block,
+    crc32, extents_overlap, io, is_mounted, read_partition_block,
     validate_geometry, validate_partition, write_partition_block, BlockDeviceInfo, DunitFs,
     DunitFsError, FrozenPublication, Geometry, Node, Version, BACKUP_SB, BLOCK_SIZE, MAX_EXTENTS, NODE_CRC_OFFSET,
     NODE_SIZE, PRIMARY_SB,

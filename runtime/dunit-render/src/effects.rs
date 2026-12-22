@@ -58,6 +58,14 @@ pub(crate) fn coverage(px: i32, py: i32, rect: (i32, i32, i32, i32), radius: i32
         RR_ALL,
     )
 }
+#[inline]
+fn gradient_color(gradient: Gradient, position: i32, span: i32) -> Color {
+    let t = position.max(0) as u32 * 255 / span.max(1) as u32;
+    let rgb = lerp_color(crate::pack_argb(gradient.start), crate::pack_argb(gradient.end), t);
+    let alpha = (gradient.start.a as u32 * (255 - t) + gradient.end.a as u32 * t) / 255;
+    Color::rgba((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, alpha as u8)
+}
+
 impl Surface<'_> {
     /// A rounded fill; gradient replaces the flat background when supplied.
     /// Inside border coverage is the outer mask minus the inset mask, so each
@@ -111,9 +119,17 @@ impl Surface<'_> {
         let inner_x1 = (x + w - thickness.max(radius)).max(0) as usize;
         let inner_y0 = (y + thickness.max(radius)).max(0) as usize;
         let inner_y1 = (y + h - thickness.max(radius)).max(0) as usize;
+        let horizontal_gradient = gradient.filter(|g| g.horizontal);
+        let vertical_gradient = gradient.filter(|g| !g.horizontal);
         for py in y0..y1 {
+            // A vertical gradient has one color per geometry row, even when
+            // painting through a narrow clip. The inset interior has no border
+            // or corner coverage, so use the same span as a flat background.
+            let row_fill = vertical_gradient
+                .map(|gradient| gradient_color(gradient, py as i32 - y, h - 1))
+                .or(fill);
             let row_solid = !group
-                && gradient.is_none()
+                && horizontal_gradient.is_none()
                 && py >= inner_y0
                 && py < inner_y1
                 && inner_x0 < inner_x1;
@@ -121,7 +137,7 @@ impl Surface<'_> {
             while px < x1 {
                 if row_solid && px >= inner_x0 && px < inner_x1 {
                     let span_end = inner_x1.min(x1);
-                    if let Some(color) = fill {
+                    if let Some(color) = row_fill {
                         if color.a == 255 {
                             let row_off = py * self.stride;
                             self.pixels[row_off + px..row_off + span_end]
@@ -136,19 +152,9 @@ impl Surface<'_> {
                     continue;
                 }
                 let cov = coverage(px as i32, py as i32, outer, radius);
-                let color = gradient
-                    .map(|g| {
-                        let (position, span) = if g.horizontal {
-                            (px as i32 - x, w - 1)
-                        } else {
-                            (py as i32 - y, h - 1)
-                        };
-                        let t = position.max(0) as u32 * 255 / span.max(1) as u32;
-                        let rgb = lerp_color(crate::pack_argb(g.start), crate::pack_argb(g.end), t);
-                        let alpha = (g.start.a as u32 * (255 - t) + g.end.a as u32 * t) / 255;
-                        Color::rgba((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, alpha as u8)
-                    })
-                    .or(fill);
+                let color = horizontal_gradient
+                    .map(|gradient| gradient_color(gradient, px as i32 - x, w - 1))
+                    .or(row_fill);
                 if let Some(color) = color {
                     self.blend(px, py, color, if group { 255 } else { cov as u8 });
                 }

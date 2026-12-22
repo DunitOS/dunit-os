@@ -127,3 +127,59 @@ fn low_alpha_shadow_does_not_multiply_opacity_by_spread() {
     );
     assert!(pixels.iter().all(|p| p & 255 >= 254));
 }
+
+#[test]
+fn clipped_vertical_gradient_matches_transposed_horizontal_scalar_path() {
+    fn transpose(rect: Rect) -> Rect {
+        Rect { x: rect.y, y: rect.x, w: rect.h, h: rect.w }
+    }
+
+    let (width, height) = (37, 29);
+    for (rect, radius, border) in [
+        (Rect { x: -2.75, y: 1.25, w: 36.5, h: 26.75 }, 8.5, 2.5),
+        (Rect { x: 4.25, y: -3.25, w: 28.5, h: 21.75 }, 17.5, 6.5),
+        (Rect { x: 0., y: 8., w: 39., h: 1. }, 2., 0.),
+    ] {
+        for (start_a, end_a) in [(255, 255), (0, 0), (0, 218), (255, 41)] {
+            let gradient = Gradient {
+                horizontal: false,
+                start: Color::rgba(48, 73, 110, start_a),
+                end: Color::rgba(129, 93, 162, end_a),
+            };
+            let clip = Rect { x: 1., y: 2., w: 33., h: 24.7 };
+            let fill = Some(Color::rgba(223, 35, 44, 217));
+            let ink = Color::rgba(215, 173, 151, 190);
+            let mut vertical: Vec<_> = (0..width as u32 * height as u32)
+                .map(|n| n.wrapping_mul(0x5d1b_82e7))
+                .collect();
+            let mut horizontal = vec![0; vertical.len()];
+            for y in 0..height {
+                for x in 0..width {
+                    horizontal[x * height + y] = vertical[y * width + x];
+                }
+            }
+
+            Surface::new(&mut vertical, width, height).with_clip(clip, |surface| {
+                surface.rounded_box(rect, radius, fill, Some(gradient), border, ink);
+            });
+            Surface::new(&mut horizontal, height, width).with_clip(transpose(clip), |surface| {
+                surface.rounded_box(
+                    transpose(rect),
+                    radius,
+                    fill,
+                    Some(Gradient { horizontal: true, ..gradient }),
+                    border,
+                    ink,
+                );
+            });
+            for y in 0..height {
+                for x in 0..width {
+                    assert_eq!(
+                        vertical[y * width + x], horizontal[x * height + y],
+                        "rect={rect:?} radius={radius} border={border} alpha={start_a}..{end_a} x={x} y={y}",
+                    );
+                }
+            }
+        }
+    }
+}

@@ -933,6 +933,33 @@ for version in baseline candidate; do
 done
 ```
 
+## DunitFS allocation bitmap updates
+
+Shrink and growth rollback clear each released extent in the existing
+allocation bitmap with masked endpoint bytes and one fill of the complete
+bytes between them. Growth and format use the same path to set bits. The
+operation adds no allocation or scratch buffer; first-fit, read-ahead
+invalidation, metadata publication and device flushes are unchanged.
+
+The host file-capabilities suite compares each update against a one-bit
+oracle. A separate DunitFS v3 test shrinks fragmented data across bitmap
+sector boundaries, reuses the first freed sectors, and compares every
+persisted bitmap byte with an independent fixture, including the padding.
+It checks the published slot CRC, clean fsck, and exact file and adjacent
+payloads after remount. Existing v2 resize tests cover short-I/O rollback
+and metadata-only shrink. Run the `Storage correctness` host checks in
+[Build.yml](../../.github/workflows/Build.yml).
+
+A separate full-profile QEMU TCG build of the bitmap change passed the
+existing AHCI scratch-disk resize sequence. All six trials verified the
+retained prefix and zero-filled growth; the reboot checked persisted bytes
+and a read-only descriptor, and both disk boots reported clean fsck. The
+observed kernel SHA-256 was
+`bf4f0c2b0c2473a874bf088083b1f49dfed8bd1b824d38b43c84a716db683792`.
+
+These checks cover correctness and the in-memory bitmap work. They do not
+resolve or measure the remaining Btrfs-backed AHCI shrink and flush latency.
+
 ## DunitFS metadata checksum
 
 DunitFS v2 uses a compile-time 1 KiB table to advance the reflected IEEE

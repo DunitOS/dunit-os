@@ -8,6 +8,9 @@ use crate::fs::vfs::{
     VirtualFileSystem,
 };
 
+#[path = "dunitfs_bitmap.rs"]
+mod bitmap;
+use bitmap::bit_get;
 #[path = "dunitfs_crc.rs"]
 mod checksum;
 use checksum::crc32;
@@ -970,33 +973,6 @@ impl FileSystem for DunitFs {
             file_type: node.file_type,
             size: node.size as usize,
         })
-    }
-}
-
-/// Сериализует узел в 256-байтовую запись (включая CRC в `[252..256)`).
-// --- allocation bitmap (1 бит на блок раздела, LSB-first) -----------
-fn bit_get(bitmap: &[u8], index: u64) -> bool {
-    let byte = (index / 8) as usize;
-    byte < bitmap.len() && (bitmap[byte] >> (index % 8)) & 1 == 1
-}
-
-fn bit_set(bitmap: &mut [u8], index: u64) {
-    let byte = (index / 8) as usize;
-    if byte < bitmap.len() {
-        bitmap[byte] |= 1 << (index % 8);
-    }
-}
-
-fn bit_clear(bitmap: &mut [u8], index: u64) {
-    let byte = (index / 8) as usize;
-    if byte < bitmap.len() {
-        bitmap[byte] &= !(1 << (index % 8));
-    }
-}
-
-fn mark_used(bitmap: &mut [u8], start: u64, len: u64) {
-    for block in start..start + len {
-        bit_set(bitmap, block);
     }
 }
 

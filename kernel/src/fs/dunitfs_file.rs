@@ -1,7 +1,7 @@
 //! Extent allocation and data updates under the mounted filesystem lock.
+use super::bitmap::{bit_get, mark_free, mark_used};
 use super::{
-    alloc_run, bit_clear, bit_get, clock, extent_run, fresh_cache_id, io, mark_used, DunitFs, Result, VfsError,
-    BLOCK_SIZE, MAX_EXTENTS,
+    alloc_run, clock, extent_run, fresh_cache_id, io, DunitFs, Result, VfsError, BLOCK_SIZE, MAX_EXTENTS,
 };
 
 impl DunitFs {
@@ -16,9 +16,7 @@ impl DunitFs {
             if released != 0 {
                 let first = *start + retained;
                 self.readahead.invalidate(first, released);
-                for block in first..first + released {
-                    bit_clear(bitmap, block);
-                }
+                mark_free(bitmap, first, released);
             }
             remaining -= retained;
             *len = retained;
