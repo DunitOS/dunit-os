@@ -15,6 +15,22 @@ converts the input sample rate and channel layout to 48 kHz stereo signed
 16-bit PCM. An Ogg container must carry Vorbis. AAC/M4A and Opus need additional
 decoders.
 
+Use `play --mix FIRST SECOND` to start two local files together in one player:
+
+```text
+play --mix /assets/audio/demo.ogg "/persist/Music/Example.flac"
+```
+
+Both decoders output 48 kHz stereo S16. The player adds matching samples with
+saturation at the signed 16-bit range; the longer track continues at its own
+level. Decoding uses two bounded 1024-frame buffers and playback still owns one
+exclusive `/dev/audio` session. This is local two-file mixing, not a way for
+independent processes to share the device.
+
+`python3 tools/test_play_mix_host.py` checks the real decoding and exact overlap,
+clipping, tail and short-write behavior against an independent PCM reference.
+The host fixture writes to a disposable file, not an audio device.
+
 The live root includes files from the initrd. A custom image can include a
 track by placing it under `overlay/music/` and building a DWM image with
 `--initrd-overlay overlay`. The track then appears under `/music/`. Use

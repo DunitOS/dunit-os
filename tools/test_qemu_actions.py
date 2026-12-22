@@ -1,3 +1,4 @@
+import json
 import time
 import unittest
 import tempfile
@@ -16,6 +17,43 @@ class MarkerWaitTests(unittest.TestCase):
         run_command_actions(None,Serial('ready'),[{'wait_marker':'ready'}],0,time.monotonic()+1)
         for count in [0,-1,1025,'2']:
             with self.assertRaises(ValueError):run_command_actions(None,Serial('ready'),[{'wait_marker':'ready','occurrences':count}],0,time.monotonic()+1)
+class ManifestCaptureTests(unittest.TestCase):
+    def test_native_clipboard_dump_uses_writable_checkout_and_publishes_image(self):
+        manifest = qemu_test.REPO_ROOT / "tools/sdk_clipboard_markers.json"
+        actions = json.loads(manifest.read_text())["run"]["command_actions"]["exec /app/gui_server"]
+        captures = [action for action in actions if action.get("execute") == "screendump"]
+        self.assertEqual(len(captures), 1)
+        action = captures[0]
+        self.assertEqual(actions[actions.index(action) - 1]["wait_marker"],
+                         "[CLIP] text drop reached controlled model")
+        relative = Path(action["arguments"]["filename"])
+        self.assertEqual(relative, Path("build/m77-sdk-text-drop.ppm"))
+        pixels = b"P6\n1 1\n255\n\xff\x40\x00"
+        with tempfile.TemporaryDirectory(prefix="Dunit checkout with spaces ") as folder:
+            root = Path(folder)
+            target = root / relative
+            qmp = qemu_test.Qmp(root / "unused.qmp")
+
+            def capture(command, arguments):
+                self.assertEqual(command, "screendump")
+                temporary = Path(arguments["filename"])
+                self.assertEqual(temporary.parent, target.parent)
+                self.assertNotEqual(temporary, target)
+                temporary.write_bytes(pixels)
+                return {"return": {}}
+
+            with patch.object(qemu_test, "REPO_ROOT", root):
+                with patch.object(qmp, "execute", side_effect=capture) as execute:
+                    run_command_actions(qmp, Serial(""), [action], 0, time.monotonic() + 1)
+                execute.assert_called_once()
+                self.assertEqual(target.read_bytes(), pixels)
+                self.assertEqual(list(target.parent.iterdir()), [target])
+                target.unlink()
+                with patch.object(qmp, "execute", return_value={"return": {}}):
+                    with self.assertRaisesRegex(RuntimeError, "produced no image"):
+                        run_command_actions(qmp, Serial(""), [action], 0, time.monotonic() + 1)
+                self.assertEqual(list(target.parent.iterdir()), [])
+
 class DeveloperImageBuildTests(unittest.TestCase):
     def test_profile_and_overlay_reach_the_existing_make_build(self):
         with tempfile.TemporaryDirectory() as folder:

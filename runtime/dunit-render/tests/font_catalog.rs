@@ -121,3 +121,85 @@ fn explicit_face_order_controls_primary_advance_and_input_is_bounded() {
     assert!(sans_first.layout_line("i", 0.).is_none());
     assert!(sans_first.layout_line(&"a".repeat(MAX_INPUT_BYTES + 1), size).is_none());
 }
+
+#[test]
+fn wrapped_fallback_geometry_and_pixels_match_individually_resolved_faces() {
+    use dunit_render::CaretAffinity;
+
+    let (mono, sans) = fonts();
+    let catalog = FontCatalog::from_faces(vec![mono.clone(), sans.clone()]).unwrap();
+    let text = "i e\u{0342}😀\n\nЯ\n";
+    let size = 21.;
+    let wrap = mono.layout_line("i ", size).1;
+    let layout = catalog.layout_wrapped(text, size, wrap).unwrap();
+    let visual = layout.visual();
+    let expected = ["i ", "e\u{0342}", "😀", "", "Я", ""];
+    assert_eq!(
+        visual.lines.iter().map(|row| &text[row.start..row.end]).collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(
+        visual.lines.iter().map(|row| row.soft_break).collect::<Vec<_>>(),
+        [true, true, false, false, false, false]
+    );
+    let upstream = visual.hit(0, wrap);
+    let downstream = visual.hit(1, 0.);
+    assert_eq!(upstream.index, downstream.index);
+    assert_eq!(upstream.affinity, CaretAffinity::Upstream);
+    assert_eq!(downstream.affinity, CaretAffinity::Downstream);
+    assert_eq!(visual.position(upstream), (wrap, 0));
+    assert_eq!(visual.position(downstream), (0., 1));
+    let cluster = &visual.lines[1];
+    assert_eq!(cluster.x(cluster.start + 1), 0.);
+    let mut editor = TextEditor::new_multiline(text);
+    editor.place(visual.hit(1, 0.).index, false);
+    editor.place(visual.hit(1, cluster.width).index, true);
+    assert_eq!(&text[editor.selection()], "e\u{0342}");
+
+    let (w, h) = (82, 155);
+    let ink = Color::rgb(20, 90, 177);
+    let mut pixels = vec![0xffaabbcc; w * h];
+    let mut reference = pixels.clone();
+    let mut actual_surface = Surface::new(&mut pixels, w, h);
+    let mut expected_surface = Surface::new(&mut reference, w, h);
+    for (row, value) in expected.iter().enumerate() {
+        let baseline = 22 + 24 * row as i32;
+        let font = if row == 1 || row == 2 { &sans } else { &mono };
+        let (glyphs, advance) = font.layout_line(value, size);
+        assert_eq!(visual.lines[row].width, advance);
+        assert!(layout.draw_row_baseline(row, &mut actual_surface, 7, baseline, ink));
+        for glyph in glyphs {
+            if let Some(bitmap) = font.rasterize(glyph.glyph, size) {
+                expected_surface.blit_glyph(
+                    &bitmap, 7 + (glyph.x + 0.5) as i32 + bitmap.left, baseline - bitmap.top, ink,
+                );
+            }
+        }
+    }
+    assert!(!layout.draw_row_baseline(expected.len(), &mut actual_surface, 7, 29, ink));
+    assert_eq!(pixels, reference);
+    assert!(pixels.iter().any(|pixel| *pixel != 0xffaabbcc));
+}
+
+#[test]
+fn wrapped_fallback_preserves_hard_breaks_and_wide_graphemes() {
+    let (mono, sans) = fonts();
+    let catalog = FontCatalog::from_faces(vec![mono, sans]).unwrap();
+    let sample = "😀e\u{0342}\n";
+    let narrow = catalog.layout_wrapped(sample, 21., 0.).unwrap();
+    let rows = &narrow.visual().lines;
+    assert_eq!(rows.iter().map(|r| &sample[r.start..r.end]).collect::<Vec<_>>(),
+               ["😀", "e\u{0342}", ""]);
+    assert!(rows[0].width > 0. && rows[0].soft_break);
+    assert!(rows[1].width > 0. && !rows[1].soft_break);
+    let wide = catalog.layout_wrapped(sample, 21., 1000.).unwrap();
+    assert_eq!(wide.visual().lines.iter().map(|r| &sample[r.start..r.end]).collect::<Vec<_>>(),
+               ["😀e\u{0342}", ""]);
+    let empty = catalog.layout_wrapped("", 21., 1.).unwrap();
+    assert_eq!(empty.visual().lines[0].start, empty.visual().lines[0].end);
+    assert!(catalog.layout_wrapped("x\ry", 21., 5.).is_none());
+    assert!(catalog.layout_wrapped("x", 21., f32::INFINITY).is_none());
+    assert!(catalog.layout_wrapped("x", f32::NAN, 4.).is_none());
+    assert!(catalog.layout_wrapped("x", 21., -1.).is_none());
+    assert!(catalog.layout_wrapped(&"x".repeat(MAX_INPUT_BYTES + 1), 21., 4.).is_none());
+}

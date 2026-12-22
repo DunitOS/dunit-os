@@ -4,7 +4,7 @@ use crate::{Error, Result};
 use alloc::{string::String, sync::Arc, vec::Vec};
 use core::{cell::RefCell, ops::Deref};
 pub use dunit_component::Color;
-pub use dunit_render::{CatalogLine, FontCatalog, Surface, MAX_FONT_CATALOG_FACES};
+pub use dunit_render::{CatalogLine, CatalogLines, FontCatalog, Surface, MAX_FONT_CATALOG_FACES};
 use dunit_text::{GlyphBitmap, GlyphCache, GlyphId};
 
 /// Load an ordered catalog from explicit, caller-configured native paths.

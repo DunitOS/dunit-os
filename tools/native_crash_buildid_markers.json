@@ -1,0 +1,55 @@
+{
+  "description": "Capture build IDs for a fixture PIE and DSO before two isolated, expected user-mode invalid opcodes.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": [
+      "exec /app/dunit_crash_buildid pie",
+      "exec /app/dunit_crash_buildid dso",
+      "exec /app/exit_test"
+    ],
+    "command_actions": {
+      "exec /app/dunit_crash_buildid pie": [
+        {
+          "wait_marker": " mode=pie pie="
+        },
+        {
+          "wait_marker": "[EXEC] /app/dunit_crash_buildid killed by invalid opcode"
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean"
+        }
+      ],
+      "exec /app/dunit_crash_buildid dso": [
+        {
+          "wait_marker": " mode=dso pie="
+        },
+        {
+          "wait_marker": "[EXEC] /app/dunit_crash_buildid killed by invalid opcode"
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean"
+        }
+      ],
+      "exec /app/exit_test": [
+        {
+          "wait_marker": "[EXEC] /app/exit_test returned code=7"
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean"
+        }
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    " mode=pie pie=",
+    " mode=dso pie=",
+    "[EXEC] /app/dunit_crash_buildid killed by invalid opcode",
+    "[PROCESS-RUN] VFS handles clean",
+    "[EXEC] /app/exit_test returned code=7"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[PROCESS-RUN] VFS handles leaked"
+  ]
+}

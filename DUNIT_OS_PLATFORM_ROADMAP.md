@@ -307,11 +307,19 @@ GPU qualification belongs to the [bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMA
   fallback for single-line canvases. Verify native font loading, fallback
   pixels and matching caret/selection stops in QEMU TCG.
   [Font catalog](docs/sdk/font-catalog.md)
+- [x] Add opt-in wrapping to ordered whole-grapheme font fallback. Verify
+  visual rows, mixed-font pixels and caret affinities at line boundaries in
+  the native QEMU TCG fixture. This does not qualify shaping or bidi.
+  [Native verification](docs/verification/p4-native-services.md)
 - [ ] **Text shaping and font discovery.** Define the SDK font catalog and a
   portable lookup adapter. Run fixed Arabic or Indic, bidirectional and emoji
   samples through shaping, font fallback, wrapping and selection. Verify
   deterministic glyph positions and that cursor movement and selection follow
   cluster boundaries. [SDK scope](DUNIT_OS_TECHNICAL_ROADMAP.md#images-release-and-remaining-engineering-work)
+- [x] Mix two local files into one exclusive PCM output with opt-in `play --mix`.
+  Verify the clipped overlap and unchanged longer tail against the exact
+  default virtual HDA waveform in QEMU TCG. Multi-client mixing is separate.
+  [Native verification](docs/verification/p4-native-services.md)
 - [ ] **Audio service.** Build on the
   [exclusive PCM output](docs/architecture/audio.md#pcm-device) and scope the
   capabilities for a userspace mixer. Verify two bounded streams,
@@ -328,6 +336,10 @@ GPU qualification belongs to the [bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMA
   needed by a port and test round trips between native and C++ apps, mediation
   of file access, cancel and revoke. [Transfer contract](docs/sdk/desktop-transfers.md#clipboard-and-dragdrop) ·
   [File dialog](docs/sdk/widgets.md)
+- [x] Resolve one native PIE fault and one native DSO fault against their exact
+  executable build IDs, then run a stock program with its expected exit status
+  and clean VFS handles in QEMU TCG. This is a bounded offline witness.
+  [Build-ID fixture](docs/sdk/native-crash-buildid.md)
 - [ ] **Developer diagnostics.** In the
   [release engineering track](DUNIT_OS_TECHNICAL_ROADMAP.md#images-release-and-remaining-engineering-work),
   retain a bounded reproducible crash record that resolves against build IDs for

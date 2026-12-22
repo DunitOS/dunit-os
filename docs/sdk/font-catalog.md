@@ -29,6 +29,18 @@ An extended grapheme uses the first face that covers every scalar. If none
 does, the primary face is used for the whole grapheme and its missing glyphs
 become `.notdef`. Drawing and hit testing use the same positions and UTF-8 byte
 boundaries. Selection can use the existing `TextEditor` and map its offsets with
-`VisualLine::x`. Only a single logical left-to-right line is supported with
-the editor's input limits. This is coverage fallback, not OpenType shaping,
-kerning, bidi, colour emoji, wrapping or IME; those remain separate work.
+`VisualLine::x`. `layout_line` handles a single logical left-to-right line.
+
+For a wrapped canvas value, use `catalog.layout_wrapped(text, px, width)`.
+Its `visual()` map and `draw_row_baseline` share the resolved fallback
+advances. Explicit LF boundaries, empty rows and trailing blank rows are
+preserved. The common text wrapping policy prefers whitespace boundaries
+and keeps an oversized grapheme intact on a row by itself. A soft break
+has two positions at the same UTF-8 byte offset: the end of one row and
+the start of the next. Use the complete `TextPosition` returned by
+`visual().hit(row, x)` rather than its index alone when preserving that
+choice. The caller still sets vertical spacing and viewport policy.
+
+This is ordered font coverage fallback and left-to-right wrap, not
+OpenType shaping, kerning, Unicode bidi, colour emoji or IME. It does not
+change standard text fields or desktop font selection.

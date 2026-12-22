@@ -26,7 +26,9 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { RATE = 48000, CHANNELS = 2, BLOCK_FRAMES = 1024 };
+#include "pcm_mix.h"
+
+enum { RATE = 48000, CHANNELS = PCM_CHANNELS, BLOCK_FRAMES = 1024 };
 
 static int wait_for_audio(void)
 {
@@ -102,28 +104,119 @@ static int play(const char *path, int fd, ma_decoder *decoder)
     return 0;
 }
 
+struct mix_input {
+    const char *path;
+    ma_decoder *decoder;
+    int ended;
+};
+
+static int read_mix_block(struct mix_input *input, int16_t *pcm, size_t *frames)
+{
+    *frames = 0;
+    while (!input->ended && *frames < BLOCK_FRAMES) {
+        ma_uint64 count = 0;
+        const size_t room = BLOCK_FRAMES - *frames;
+        const ma_result result = ma_decoder_read_pcm_frames(
+            input->decoder, pcm + *frames * CHANNELS, room, &count);
+        if (result != MA_SUCCESS && result != MA_AT_END) {
+            fprintf(stderr, "play: %s: %s\n", input->path, ma_result_description(result));
+            return -1;
+        }
+        if (count > room) {
+            fprintf(stderr, "play: %s: invalid decoded frame count\n", input->path);
+            return -1;
+        }
+        *frames += (size_t)count;
+        input->ended = result == MA_AT_END || count == 0;
+    }
+    return 0;
+}
+
+static int play_mix(int fd, struct mix_input first, struct mix_input second)
+{
+    int16_t a[BLOCK_FRAMES * CHANNELS], b[BLOCK_FRAMES * CHANNELS];
+    uint64_t total = 0;
+    for (;;) {
+        size_t a_frames, b_frames;
+        if (read_mix_block(&first, a, &a_frames) < 0 ||
+            read_mix_block(&second, b, &b_frames) < 0)
+            return 1;
+        if (total == 0 && (a_frames == 0 || b_frames == 0)) {
+            fprintf(stderr, "play: %s: no decodable audio frames\n",
+                    a_frames == 0 ? first.path : second.path);
+            return 1;
+        }
+        const size_t frames = pcm_mix_stereo(a, a_frames, b, b_frames);
+        if (frames == 0)
+            break;
+        if (write_frames(fd, a, frames, &total) < 0) {
+            fprintf(stderr, "play: PCM write after %" PRIu64 " submitted frames: %s\n",
+                    total, pcm_error());
+            return 1;
+        }
+    }
+    if (drain(fd) < 0) {
+        fprintf(stderr, "play: PCM drain after %" PRIu64 " submitted frames: %s\n",
+                total, pcm_error());
+        return 1;
+    }
+    // Emit one native stdout record; libc's formatted stream writes can be
+    // split into separate records by the terminal service.
+    char record[96];
+    const int len = snprintf(record, sizeof(record),
+                             "play: mix: completed %" PRIu64 " frames at %d Hz\n", total, RATE);
+    if (len < 0 || (size_t)len >= sizeof(record) || write(STDOUT_FILENO, record, (size_t)len) != len) {
+        fputs("play: could not report mix completion\n", stderr);
+        return 1;
+    }
+    return 0;
+}
+
+static int init_decoder(const char *path, const ma_decoder_config *config, ma_decoder *decoder)
+{
+    const ma_result result = ma_decoder_init_file(path, config, decoder);
+    if (result != MA_SUCCESS) {
+        fprintf(stderr, "play: %s: cannot open or decode audio (%s)\n",
+                path, ma_result_description(result));
+        return -1;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc != 2) {
-        fprintf(stderr, "usage: play FILE\nformats: WAV, MP3, FLAC, Ogg Vorbis\n");
+    const int mix = argc == 4 && strcmp(argv[1], "--mix") == 0;
+    if (argc != 2 && !mix) {
+        fprintf(stderr, "usage: play FILE | play --mix FIRST SECOND\n"
+                        "formats: WAV, MP3, FLAC, Ogg Vorbis\n");
         return 2;
     }
     ma_decoder_config config = ma_decoder_config_init(ma_format_s16, CHANNELS, RATE);
-    ma_decoder decoder;
-    ma_result result = ma_decoder_init_file(argv[1], &config, &decoder);
-    if (result != MA_SUCCESS) {
-        fprintf(stderr, "play: %s: cannot open or decode audio (%s)\n",
-                argv[1], ma_result_description(result));
+    ma_decoder first, second;
+    const char *first_path = argv[mix ? 2 : 1];
+    if (init_decoder(first_path, &config, &first) < 0)
+        return 1;
+    if (mix && init_decoder(argv[3], &config, &second) < 0) {
+        ma_decoder_uninit(&first);
         return 1;
     }
     int fd = open("/dev/audio", O_WRONLY | O_CLOEXEC | O_NONBLOCK);
+    int status;
     if (fd < 0) {
         perror("play: /dev/audio");
-        ma_decoder_uninit(&decoder);
-        return 1;
+        status = 1;
+    } else {
+        if (mix) {
+            const struct mix_input a = { first_path, &first, 0 };
+            const struct mix_input b = { argv[3], &second, 0 };
+            status = play_mix(fd, a, b);
+        } else {
+            status = play(first_path, fd, &first);
+        }
+        close(fd);
     }
-    int status = play(argv[1], fd, &decoder);
-    close(fd);
-    ma_decoder_uninit(&decoder);
+    if (mix)
+        ma_decoder_uninit(&second);
+    ma_decoder_uninit(&first);
     return status;
 }

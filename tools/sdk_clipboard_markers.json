@@ -63,7 +63,7 @@
         {"delay_ms": 250},
         {"execute": "input-send-event", "arguments": {"events": [{"type": "btn", "data": {"down": false, "button": "left"}}]}},
         {"wait_marker": "[CLIP] text drop reached controlled model", "timeout": 45},
-        {"execute": "screendump", "arguments": {"filename": "/workspace/scratch/m77-sdk-text-drop.ppm"}},
+        {"execute": "screendump", "arguments": {"filename": "build/m77-sdk-text-drop.ppm"}},
         {"relative_motion": {"x": -127, "y": -127, "repeat": 24, "interval": 0.02}},
         {"relative_motion": {"x": 127, "y": 84, "repeat": 1, "interval": 0.03}},
         {"relative_motion": {"x": 127, "y": 0, "repeat": 1, "interval": 0.03}},

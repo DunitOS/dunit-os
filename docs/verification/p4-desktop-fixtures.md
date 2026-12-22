@@ -87,6 +87,31 @@ recipe creates an equivalent dependency manifest/lock at a caller-selected
 location; it does not promise identical Rust ELF bytes after relocation or a
 change to source, package paths, image inputs, or toolchain.
 
+### Wrapped fallback canvas
+
+The separate native sample checks exact LF and soft-break rows, two caret
+positions at a soft boundary, whole combining-grapheme selection, and off-screen
+pixel equality against individually chosen Mono/Sans faces. Use the same
+DejaVu assets from the stock development image; do not stage replacement fonts.
+
+```sh
+stage_rust_probe "$work/wrap-project" "$fixtures/font/wrapped.rs" p4_font_wrap_smoke
+CARGO_TARGET_DIR="$work/wrap-target" cargo +nightly build --locked --release \
+  --manifest-path "$work/wrap-project/Cargo.toml" \
+  --target "$repo/userspace/x86_64-unknown-none.json" \
+  -Z build-std=core,alloc,compiler_builtins \
+  -Z build-std-features=compiler-builtins-mem -Z json-target-spec
+mkdir -p "$work/wrap-overlay/app"
+install -m 755 "$work/wrap-target/x86_64-unknown-none/release/p4_font_wrap_smoke" \
+  "$work/wrap-overlay/app/p4_font_wrap_smoke"
+python3 tools/check_userspace_elf.py "$work/wrap-overlay/app/p4_font_wrap_smoke"
+python3 tools/qemu_test.py --build --image-profile full --accel tcg \
+  --qmp-transport stdio --initrd-overlay "$work/wrap-overlay" \
+  --markers-file "$fixtures/font/wrap-markers.json"
+```
+
+This sample does not qualify complex-script shaping or bidi cursor motion.
+
 ## C++20 Save picker
 
 Use the static C++20 bootstrap profile with the rebuilt Rust C UI archive: the

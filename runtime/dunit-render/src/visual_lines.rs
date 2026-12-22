@@ -32,6 +32,10 @@ impl VisualLine {
         Self { start, end, width, soft_break: false, stops: Arc::new(stops) }
     }
 
+    pub(crate) fn wrapped(stops: Vec<(usize, f32)>, soft_break: bool) -> Self {
+        Self { soft_break, ..Self::unwrapped(stops) }
+    }
+
     pub fn x(&self, index: usize) -> f32 {
         let end = self.stops.partition_point(|(byte, _)| *byte <= index);
         if end == 0 { 0. } else { self.stops[end - 1].1 }
@@ -59,6 +63,43 @@ impl VisualLine {
 pub struct VisualLines {
     pub lines: Vec<VisualLine>,
 }
+/// Shared unshaped line-break policy. Keep whitespace on the preceding
+/// row, and retain an oversized first grapheme so every row progresses.
+pub(crate) fn wrap_ranges<'a, T>(
+    clusters: &'a [T],
+    width: f32,
+    measure: impl Fn(&T) -> (f32, bool) + 'a,
+) -> impl Iterator<Item = core::ops::Range<usize>> + 'a {
+    let mut start = 0;
+    core::iter::from_fn(move || {
+        if start == clusters.len() {
+            return None;
+        }
+        let mut end = start;
+        let mut used = 0.;
+        let mut word_break = None;
+        while end < clusters.len() {
+            let (advance, whitespace) = measure(&clusters[end]);
+            if end > start && used + advance > width {
+                break;
+            }
+            used += advance;
+            end += 1;
+            if whitespace {
+                word_break = Some(end);
+            }
+        }
+        if end < clusters.len() {
+            if let Some(at) = word_break.filter(|at| *at > start) {
+                end = at;
+            }
+        }
+        let row = start..end;
+        start = end;
+        Some(row)
+    })
+}
+
 struct Cluster {
     start: usize,
     end: usize,
@@ -167,41 +208,14 @@ impl VisualLines {
                     stops: Arc::new(alloc::vec![(logical_start, 0.)]),
                 });
             }
-            let mut start = 0;
-            while start < clusters.len() {
-                let mut end = start;
-                let mut used = 0.;
-                let mut word_break = None;
-                while end < clusters.len() {
-                    let cluster = &clusters[end];
-                    if end > start && used + cluster.width > width {
-                        break;
-                    }
-                    used += cluster.width;
-                    end += 1;
-                    if cluster.whitespace {
-                        word_break = Some(end);
-                    }
-                }
-                if end < clusters.len() {
-                    if let Some(at) = word_break.filter(|at| *at > start) {
-                        end = at;
-                    }
-                }
-                let mut stops = alloc::vec![(clusters[start].start, 0.)];
+            for row in wrap_ranges(&clusters, width, |c| (c.width, c.whitespace)) {
+                let mut stops = alloc::vec![(clusters[row.start].start, 0.)];
                 let mut x = 0.;
-                for cluster in &clusters[start..end] {
+                for cluster in &clusters[row.clone()] {
                     x += cluster.width;
                     stops.push((cluster.end, x));
                 }
-                lines.push(VisualLine {
-                    start: clusters[start].start,
-                    end: clusters[end - 1].end,
-                    width: x,
-                    soft_break: end < clusters.len(),
-                    stops: Arc::new(stops),
-                });
-                start = end;
+                lines.push(VisualLine::wrapped(stops, row.end < clusters.len()));
             }
             logical_start += logical.len() + 1;
         }

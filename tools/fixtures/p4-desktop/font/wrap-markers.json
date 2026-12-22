@@ -1,0 +1,19 @@
+{
+  "description": "Use installed native DejaVu faces to wrap whole UTF-8 fallback graphemes and check row bytes, caret affinities and exact pixels.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": ["exec /app/p4_font_wrap_smoke"],
+    "command_actions": {
+      "exec /app/p4_font_wrap_smoke": [
+        {"wait_marker": "[EXEC] /app/p4_font_wrap_smoke returned code=0"},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[P4-FONT-WRAP] exact fallback rows, pixels and caret affinities passed",
+    "[EXEC] /app/p4_font_wrap_smoke returned code=0"
+  ],
+  "forbidden": ["[PANIC]", "[P4-FONT-WRAP] FAIL", {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}]
+}
