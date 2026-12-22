@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -70,6 +71,19 @@ class OvmfTests(unittest.TestCase):
         self.assertEqual(template.read_bytes(), b"variables")
         qemu_test.uefi_drive_arguments((code, template), workdir)
         self.assertEqual(copy.read_bytes(), b"variables")
+
+
+class BootMarkerManifestTests(unittest.TestCase):
+    def test_heap_ready_marker_matches_kernel_output(self):
+        root = qemu_test.REPO_ROOT
+        allocator = (root / "kernel/src/allocator.rs").read_text()
+        markers = re.findall(r'serial_write\("(\[HEAP\] OK [^"\\]+)\\r\\n"\)', allocator)
+        self.assertEqual(len(markers), 1)
+        for stem in ("boot", "net_irq", "net_n0"):
+            with self.subTest(manifest=stem):
+                manifest = root / "tools" / f"{stem}_markers.json"
+                required, _, _ = qemu_test.load_markers(str(manifest), None, None)
+                self.assertEqual([marker for marker in required if marker.startswith("[HEAP] OK")], markers)
 
 
 class BootActionBudgetTests(unittest.TestCase):

@@ -23,7 +23,7 @@ Verify that your serial log contains the standard operational markers in chronol
 1. `[BOOT] START` & `[KERNEL] START` (Limine handoff)
 2. `[KERNEL] HHDM setup` & `[KERNEL] framebuffer ready`
 3. `[HAL] OK` & `GDT loaded` & `IDT loaded with 256 entries`
-4. `[PMM] OK` & `[VMM] OK` & `[HEAP] OK (PMM-backed, growable)`
+4. `[PMM] OK` & `[VMM] OK` & `[HEAP] OK (PMM-backed, per-CPU slab, growable)`
 5. `[SCHED] UP round-robin init: timer-preemption=on`
 6. `[INITRD] Initrd: 1126 file(s) loaded`
 7. `[VFS] Root MemFS mounted at /`

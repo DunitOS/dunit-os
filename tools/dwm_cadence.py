@@ -13,6 +13,7 @@ import tomllib
 
 from check_image_profile import check_iso
 from deadline_bench import APIC_MODES
+from qemu_test import forbidden_marker_hits
 from test_dwm_window_actions import ROOT, actions
 
 BINS = 65
@@ -23,6 +24,7 @@ PIXEL_REGION = (90, 180, 750, 500)
 DRAG_PATCH = (106, 150, 166, 190)
 DRAG_OFFSET_X = 288
 IDLE_WARMUP_SECONDS = 5
+REFERENCE_FRAME_INTERVAL_MS = 16
 
 
 def contract(folder, resolution):
@@ -162,8 +164,20 @@ def read_windows(serial):
     return windows
 
 
+def check_reference_counters(win):
+    """The fixed-period drag fixture has strict thresholds at whole milliseconds."""
+    period = REFERENCE_FRAME_INTERVAL_MS
+    # The producer rounds each duration up into one-ms bins, with overflow at 64.
+    # Both cuts (16 and 32) are below overflow, so this is exact, not an estimate.
+    if (win["work_late"] != sum(win["work_bins"][period + 1:])
+            or win["gaps_over_two_periods"] != sum(win["gap_bins"][2 * period + 1:])):
+        raise ValueError(f"cadence window {win['seq']}: late counters disagree with fixed-period histograms")
+
+
 def parse_windows(serial):
     windows = read_windows(serial)
+    for win in windows:
+        check_reference_counters(win)
     if len(windows) < 3:
         raise ValueError("missing idle or drag profile windows")
     idle = windows[1]
@@ -196,7 +210,7 @@ def run_boot(folder, iso, overlay, args):
         command += ["--qemu-arg=-cpu", "--qemu-arg=host,x2apic=off"]
     with (folder / "run.log").open("w") as log:
         subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
-    metadata = json.loads((folder / "metadata.json").read_text())
+    metadata = load_drag_json((folder / "metadata.json").read_text())
     guest = metadata["guest"]
     if (guest["machine"] != f"q35,accel={args.accel}"
             or any(guest[key] != args.cpus for key in (
@@ -210,24 +224,75 @@ def run_boot(folder, iso, overlay, args):
         if (guest.get("vcpu_host_cpus") != args.pin_vcpus
                 or [(row["index"], row["host_affinity"]) for row in idle_vcpus] != expected):
             raise ValueError(f"{folder}: unexpected vCPU affinity")
+    return drag_result(folder, args.resolution, metadata,
+                       late_work=args.max_late_work_percent, long_gap=args.max_long_gap_percent)
+
+
+def load_drag_json(text):
+    def unique_keys(items):
+        data = dict(items)
+        if len(data) != len(items):
+            raise ValueError("duplicate key in drag evidence")
+        return data
+
+    def reject_constant(token):
+        raise ValueError(f"nonfinite number in drag evidence: {token}")
+
+    return json.loads(text, object_pairs_hook=unique_keys, parse_constant=reject_constant)
+
+
+def minimum_drag_input_ns(steps):
+    start = steps.index({"measure_start": "window-drag"}) + 1
+    stop = steps.index({"measure_end": "window-drag"}, start)
+    if start == stop:
+        raise ValueError("drag phase has no scheduled input")
+    moves = (step["relative_motion"] for step in steps[start:stop])
+    # The harness sleeps after each motion, including the last. A clipped
+    # sleep at the command deadline cannot reach a successful measure_end.
+    return sum(move["repeat"] * round(move["interval"] * 1_000_000_000) for move in moves)
+
+
+def drag_result(folder, resolution, metadata, *, late_work=None, long_gap=None):
+    """Replay the existing fixed-period drag oracle against one boot's raw files."""
     serial = (folder / "qemu-serial.full.log").read_text()
+    suite = contract(folder, resolution)
+    missing = [marker for marker in suite["required"] if marker not in serial]
+    forbidden = forbidden_marker_hits(serial, suite["forbidden"])
+    if missing or forbidden:
+        raise ValueError(f"{folder}: raw drag marker contract failed: missing={missing}, forbidden={forbidden}")
     windows, idle, drag = parse_windows(serial)
-    pixels = verify_drag(folder, args.resolution)
+    pixels = verify_drag(folder, resolution)
     timing = re.findall(r"^\[INPUT-TIMING\] (.+)$", (folder / "run.log").read_text(), re.M)
-    if len(timing) != 1 or (event := json.loads(timing[0]))["phase"] != "window-drag":
-        raise ValueError(f"{folder}: missing drag input timing")
+    if len(timing) != 1:
+        raise ValueError(f"{folder}: missing or duplicate drag input timing")
+    event = load_drag_json(timing[0])
+    if (not isinstance(event, dict) or event.get("phase") != "window-drag"
+            or type(event.get("wall_ns")) is not int or event["wall_ns"] <= 0):
+        raise ValueError(f"{folder}: invalid drag input timing")
+    if event["wall_ns"] < minimum_drag_input_ns(suite["run"]["actions"]):
+        raise ValueError(f"{folder}: drag input timing is shorter than its scheduled motion")
     rates = {
         "late_work_percent": 100 * drag["work_late"] / drag["work"]["samples"],
         "long_gap_percent": 100 * drag["gaps_over_two_periods"] / drag["gap"]["samples"],
     }
-    limits = {"late_work_percent": args.max_late_work_percent,
-              "long_gap_percent": args.max_long_gap_percent}
+    limits = {"late_work_percent": late_work, "long_gap_percent": long_gap}
     violations = [name for name, rate in rates.items()
                   if limits[name] is not None and rate > limits[name]]
-    return {"metadata": metadata, "resolution": args.resolution, "windows": windows,
+    return {"metadata": metadata, "resolution": resolution, "windows": windows,
             "startup": windows[0], "idle": idle, "drag": {**drag, **rates},
             "drag_input_wall_ns": event["wall_ns"], "limits": limits,
             "limit_violations": violations, **pixels}
+
+
+def compare_drag_boots(first, boot):
+    baseline, current = first["metadata"], boot["metadata"]
+    if (baseline["image"]["sha256"] != current["image"]["sha256"]
+            or any(baseline[key] != current[key] for key in ("host", "clock", "tools"))
+            or baseline["guest"].get("apic_mode") != current["guest"].get("apic_mode")):
+        raise ValueError("reference host, image or clock changed between boots")
+    if (first["calculator_patch_sha256"] != boot["calculator_patch_sha256"]
+            or first["pixel_patches_sha256"] != boot["pixel_patches_sha256"]):
+        raise ValueError("sampled client stack pixels changed between boots")
 
 
 def fixture_config(resolution):
@@ -302,14 +367,7 @@ def main():
         result["verified_image_profile"] = "dwm"
         (folder / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         if runs:
-            first, current = runs[0]["metadata"], result["metadata"]
-            if (first["image"]["sha256"] != current["image"]["sha256"]
-                    or any(first[key] != current[key] for key in ("host", "clock", "tools"))
-                    or first["guest"].get("apic_mode") != current["guest"].get("apic_mode")):
-                raise ValueError("reference host, image or clock changed between boots")
-            if (runs[0]["calculator_patch_sha256"] != result["calculator_patch_sha256"]
-                    or runs[0]["pixel_patches_sha256"] != result["pixel_patches_sha256"]):
-                raise ValueError("sampled client stack pixels changed between boots")
+            compare_drag_boots(runs[0], result)
         runs.append(result)
         print(f"  idle published {result['idle']['presented']}/{WINDOW_FRAMES}, "
               f"drag gap p95 upper {result['drag']['gap']['p95_upper_ms']} ms", flush=True)

@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import performance_reference as reference
-from dwm_cadence import BINS
+from dwm_cadence import BINS, DRAG_OFFSET_X, DRAG_PATCH, RESOLUTIONS, contract as drag_contract, drag_result
 from scheduler_gui_profile import (
     PEER_DONE, PEER_FRAMES, PEER_READY, peer_publications, primary_publications, summarize,
 )
@@ -498,21 +498,143 @@ class PerformanceReference(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             reference.scene_metrics(scene, desktop_clients=2)
 
-    def test_dwm_p95_gate_checks_each_boot_and_bounds_overflow_bucket(self):
-        scene = self.scene("dwm-1440")
+    @staticmethod
+    def drag_ppm(path, resolution, displaced):
+        width, height = resolution
+        header = f"P6\n{width} {height}\n255\n".encode()
+        left, top, right, bottom = DRAG_PATCH
+        pixels = bytes((255, 0, 0, 0, 255, 0, 0, 0, 255, 85, 68, 51)) * ((right - left) // 4)
+        with path.open("wb") as file:
+            file.write(header)
+            file.truncate(len(header) + 3 * width * height)
+            for y in range(top, bottom):
+                file.seek(len(header) + 3 * (y * width + left + displaced))
+                file.write(pixels)
+
+    @staticmethod
+    def drag_serial(folder, resolution, work_ns):
+        lines = [marker for marker in drag_contract(folder, resolution)["required"]
+                 if not marker.startswith("[PERF-CADENCE]")]
+        for seq in range(3):
+            active = seq == 2
+            duration = work_ns if active else 1_000_000
+            work, gaps = [0] * BINS, [0] * BINS
+            work[min((duration + 999_999) // 1_000_000, BINS - 1)] = 128
+            gaps[16] = 64 if active else 0
+            lines.append(f"[PERF-SERVER] seq={seq} frames=128 pointer={128 if active else 0} "
+                         "present_pixels=0 lost=0 clock_failures=0")
+            lines.append(f"[PERF-CADENCE] seq={seq} frames=128 presented={65 if active else 0} "
+                         f"work_late={128 if duration > 16_000_000 else 0} gaps_over_two_periods=0 "
+                         f"work_max_ns={duration} gap_max_ns={16_000_000 if active else 0} "
+                         f"work_bins={','.join(map(str, work))} gap_bins={','.join(map(str, gaps))}")
+        return "\n".join(lines) + "\n"
+
+    def record_drag(self, *, name="dwm-1080", durations=(16_000_000,)):
+        image = self.output / "dwm-fixture.iso"
+        image.write_bytes(b"synthetic pinned DWM image")
+        scene = self.scene(name, image, "dwm")
+        resolution = RESOLUTIONS["1920x1080" if name == "dwm-1080" else "2560x1440"]
+        runs = []
+        for index, work_ns in enumerate(durations, 1):
+            folder = f"boot-{index:02}"
+            scene.boot(folder, 4, pins=self.args.pin_vcpus)
+            scene.report(f"{folder}/result.json", f"{folder}/before-drag.ppm", f"{folder}/after-drag.ppm")
+            boot = scene.boots[-1]
+            metadata = self.metadata(scene, boot, image)
+            self.record_boot(boot, metadata)
+            (boot.path / "qemu-serial.full.log").write_text(self.drag_serial(boot.path, resolution, work_ns))
+            (boot.path / "run.log").write_text('[INPUT-TIMING] {"phase":"window-drag","wall_ns":9200000000}\n')
+            self.drag_ppm(boot.path / "before-drag.ppm", resolution, 0)
+            self.drag_ppm(boot.path / "after-drag.ppm", resolution, DRAG_OFFSET_X)
+            row = drag_result(boot.path, resolution, metadata)
+            row["verified_image_profile"] = "dwm"
+            (boot.path / "result.json").write_text(json.dumps(row))
+            runs.append(row)
+        scene.report("series.json")
+        (scene.folder / "series.json").write_text(json.dumps(runs))
+        return scene
+
+    def test_dwm_p95_gate_checks_each_boot_and_bounds_raw_overflow_bucket(self):
+        scene = self.record_drag(name="dwm-1440", durations=(20_000_000, 70_100_000))
         self.args.max_work_p95_ms = 21
-        scene.boot("boot-01", 4)
-        scene.boot("boot-02", 4)
-        for boot, p95, maximum in zip(scene.boots, (20, None), (23_000_000, 70_100_000), strict=True):
-            boot.path.mkdir(parents=True)
-            (boot.path / "result.json").write_text(json.dumps({"drag": {
-                "late_work_percent": 99,
-                "long_gap_percent": 0,
-                "work": {"p95_upper_ms": p95, "max_ns": maximum},
-            }}))
+        self.args.max_long_gap_percent = 2
         metrics = reference.scene_metrics(scene)
         self.assertEqual(metrics["work_p95_upper_ms"]["per_boot"], [20, 71])
         self.assertEqual(reference.gates(scene, self.args, {}, metrics)["status"], "fail")
+
+    def test_dwm_reference_rejects_replaced_passing_rates_and_typed_fields(self):
+        scene = self.record_drag(durations=(17_000_001,))
+        self.args.max_late_work_percent = 40
+        self.args.max_long_gap_percent = 15
+        pinned = {scene.iso: reference.artifact(scene.iso, self.output)}
+        chosen, _ = reference.verify_scene(scene, self.args, {}, None, pinned)
+        self.assertEqual(chosen["numeric_gates"]["status"], "fail")
+        path = scene.boots[0].path / "result.json"
+        original = path.read_text()
+        for field in ("rate", "type"):
+            with self.subTest(field=field):
+                stored = json.loads(original)
+                if field == "rate":
+                    stored["drag"]["late_work_percent"] = 0.0
+                else:
+                    stored["drag"]["work"]["samples"] = 128.0
+                path.write_text(json.dumps(stored))
+                (scene.folder / "series.json").write_text(json.dumps([stored]))
+                with self.assertRaisesRegex(ValueError, "stored drag evidence does not match replay"):
+                    reference.verify_scene(scene, self.args, {}, None, pinned)
+
+    def test_dwm_reference_rejects_bad_series_or_duplicate_keys(self):
+        scene = self.record_drag()
+        path = scene.folder / "series.json"
+        original = path.read_text()
+        self.args.max_late_work_percent = 40
+        self.args.max_long_gap_percent = 15
+        self.assertEqual(reference.gates(scene, self.args, {}, reference.scene_metrics(scene))["status"], "pass")
+        path.write_text('[]')
+        with self.assertRaisesRegex(ValueError, "stored drag evidence does not match replay"):
+            reference.scene_metrics(scene)
+        path.write_text(original.replace('"resolution":', '"resolution": null, "resolution":', 1))
+        with self.assertRaisesRegex(ValueError, "duplicate key in drag evidence"):
+            reference.scene_metrics(scene)
+
+    def test_dwm_reference_rejects_malformed_or_unmoved_capture_with_intact_json(self):
+        scene = self.record_drag()
+        before = scene.boots[0].path / "before-drag.ppm"
+        after = scene.boots[0].path / "after-drag.ppm"
+        after.write_text("incorrect nonempty file")
+        with self.assertRaisesRegex(ValueError, "expected 1920x1080 QEMU capture"):
+            reference.scene_metrics(scene)
+        after.write_bytes(before.read_bytes())
+        with self.assertRaisesRegex(ValueError, "did not move by the expected 288 pixels"):
+            reference.scene_metrics(scene)
+
+    def test_dwm_reference_rejects_raw_panic_missing_backend_and_bad_input_timing(self):
+        scene = self.record_drag()
+        serial = scene.boots[0].path / "qemu-serial.full.log"
+        run_log = scene.boots[0].path / "run.log"
+        original = serial.read_text()
+        for changed in (original + "[PANIC] raw-only contradiction\n",
+                        original.replace("[DISPLAY] backend: bochs-vbe", "")):
+            serial.write_text(changed)
+            with self.assertRaisesRegex(ValueError, "raw drag marker contract failed"):
+                reference.scene_metrics(scene)
+        serial.write_text(original)
+        for raw in ('[INPUT-TIMING] {"phase":"window-drag","wall_ns":true}\n',
+                    '[INPUT-TIMING] {"phase":"window-drag","wall_ns":1,"wall_ns":2}\n'):
+            run_log.write_text(raw)
+            with self.assertRaisesRegex(ValueError, "drag input timing|duplicate key in drag evidence"):
+                reference.scene_metrics(scene)
+
+    def test_dwm_reference_rejects_impossibly_short_aligned_input_duration(self):
+        scene = self.record_drag()
+        boot = scene.boots[0]
+        (boot.path / "run.log").write_text('[INPUT-TIMING] {"phase":"window-drag","wall_ns":1}\n')
+        result = reference.load_json(boot.path / "result.json")
+        result["drag_input_wall_ns"] = 1
+        (boot.path / "result.json").write_text(json.dumps(result))
+        (scene.folder / "series.json").write_text(json.dumps([result]))
+        with self.assertRaisesRegex(ValueError, "drag input timing is shorter than its scheduled motion"):
+            reference.scene_metrics(scene)
 
     def test_raster_production_source_reproduces_golden_on_host(self):
         src = Path(__file__).with_name("test_sdk_raster_scene_host.rs")

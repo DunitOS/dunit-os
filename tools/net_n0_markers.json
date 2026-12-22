@@ -140,7 +140,7 @@
       "source": "kernel/src/memory/vmm.rs"
     },
     {
-      "marker": "[HEAP] OK (PMM-backed, growable)",
+      "marker": "[HEAP] OK (PMM-backed, per-CPU slab, growable)",
       "claim": "kernel heap",
       "source": "kernel/src/allocator.rs"
     },

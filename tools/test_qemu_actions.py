@@ -54,6 +54,18 @@ class ManifestCaptureTests(unittest.TestCase):
                         run_command_actions(qmp, Serial(""), [action], 0, time.monotonic() + 1)
                 self.assertEqual(list(target.parent.iterdir()), [])
 
+class DwmReleaseMarkerTests(unittest.TestCase):
+    def test_desktop_ready_cannot_hide_boot_shell_rejection(self):
+        manifest = qemu_test.REPO_ROOT / "tools/dwm_release_markers.json"
+        required, forbidden, _ = qemu_test.load_markers(str(manifest), None, None)
+        healthy = "\n".join(required) + "\n"
+        self.assertEqual(qemu_test.forbidden_marker_hits(healthy, forbidden), [])
+        marker = "gui_server: boot shell rejected"
+        fallback = f"{marker} invalid layout; recovering packaged desktop\n"
+        serial = healthy.replace("gui_server: shell font loaded", fallback + "gui_server: shell font loaded")
+        self.assertTrue(all(text in serial for text in required))
+        self.assertEqual(qemu_test.forbidden_marker_hits(serial, forbidden), [marker])
+
 class DeveloperImageBuildTests(unittest.TestCase):
     def test_profile_and_overlay_reach_the_existing_make_build(self):
         with tempfile.TemporaryDirectory() as folder:

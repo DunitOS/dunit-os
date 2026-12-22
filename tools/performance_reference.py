@@ -16,6 +16,7 @@ import subprocess
 import sys
 
 from dunit_cli import ROOT
+from dwm_cadence import NS_PER_MS, RESOLUTIONS, compare_drag_boots, drag_result, load_drag_json
 from ipc_contention_bench import CASES
 from performance_baseline import boot_spread
 from performance_metadata import digest, read
@@ -326,20 +327,45 @@ def cpu_dispatch_metrics(scene, boots, accel):
     return {str(n): row for n, row in summary.items()}
 
 
+def drag_metrics(scene):
+    resolution = {"dwm-1080": RESOLUTIONS["1920x1080"], "dwm-1440": RESOLUTIONS["2560x1440"]}[scene.name]
+    if not scene.boots or len({boot.path for boot in scene.boots}) != len(scene.boots):
+        raise ValueError("missing or duplicate DWM drag boots")
+
+    def require_match(path, replayed):
+        stored = load_drag_json(path.read_text())
+        # Compare JSON types too: Python considers True == 1 and 1.0 == 1.
+        if (json.dumps(stored, sort_keys=True, allow_nan=False)
+                != json.dumps(replayed, sort_keys=True, allow_nan=False)):
+            raise ValueError(f"{path}: stored drag evidence does not match replay")
+
+    replayed = []
+    for boot in scene.boots:
+        metadata = load_drag_json((boot.path / "metadata.json").read_text())
+        # The integrated runner applies its budgets after replay, not in run_boot.
+        result = drag_result(boot.path, resolution, metadata)
+        result["verified_image_profile"] = "dwm"
+        require_match(boot.path / "result.json", result)
+        if replayed:
+            compare_drag_boots(replayed[0], result)
+        replayed.append(result)
+    require_match(scene.folder / "series.json", replayed)
+    drag = [row["drag"] for row in replayed]
+    stats = {metric: boot_spread([row[metric] for row in drag])
+             for metric in ("late_work_percent", "long_gap_percent")}
+    work_p95 = []
+    for row in drag:
+        work = row["work"]
+        upper = work["p95_upper_ms"]
+        # In the overflow bucket the exact maximum is a conservative upper bound.
+        work_p95.append(upper if upper is not None else (work["max_ns"] + NS_PER_MS - 1) // NS_PER_MS)
+    stats["work_p95_upper_ms"] = boot_spread(work_p95)
+    return stats
+
+
 def scene_metrics(scene, *, desktop_clients=1):
-    if scene.name.startswith("dwm-"):
-        drag = [load_json(boot.path / "result.json")["drag"] for boot in scene.boots]
-        stats = {metric: boot_spread([row[metric] for row in drag])
-                 for metric in ("late_work_percent", "long_gap_percent")}
-        work_p95 = []
-        for row in drag:
-            work = row["work"]
-            upper = work["p95_upper_ms"]
-            # If the percentile is in the overflow bucket, use its exact
-            # observed maximum as a conservative upper bound.
-            work_p95.append(upper if upper is not None else math.ceil(work["max_ns"] / 1e6))
-        stats["work_p95_upper_ms"] = boot_spread(work_p95)
-        return stats
+    if scene.name in ("dwm-1080", "dwm-1440"):
+        return drag_metrics(scene)
     if scene.name == "raster":
         return raster_metrics(scene)
     if scene.name != "desktop-loaded":
