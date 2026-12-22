@@ -392,6 +392,11 @@ Public protocol changes require an approved contract first.
   Exact four-scene host buffers matched; fixed full and body-only 128-column
   paint took 15.74% and 16.01% less time. Native wide-table validation remains
   unmeasured. [Host evidence](docs/performance/op7-wide-table-host.md)
+- [x] Clip straight-alpha RGBA sprite blits before walking pixels. The two
+  fixed host blit scenes matched byte-for-byte; the full 16-icon grid and
+  nested 5px damage took 32.49% and 96.35% less paired median time. Files UI
+  and native guest performance were not measured.
+  [Host evidence](docs/performance/op7-rgba-blit-host.md)
 
 Acceptance: scalar/optimized and serial/parallel paths agree on pixels, memory
 stays bounded and fixed scenes improve. Keep small jobs serial when coordination

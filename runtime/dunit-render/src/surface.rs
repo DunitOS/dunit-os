@@ -221,28 +221,57 @@ impl<'a> Surface<'a> {
     }
 
     /// Blit a straight-alpha RGBA image over the surface, its top-left at pixel
-    /// `(ox, oy)`, alpha-blended (src-over) per pixel. `rgba` is row-major,
-    /// 4 bytes/pixel in `R, G, B, A` byte order — the raw `.rgba` asset format
-    /// the compositor already loads. Out-of-bounds pixels are skipped; a slice
-    /// shorter than `w * h * 4` clips the trailing rows rather than panicking.
+    /// `(ox, oy)`, alpha-blended (src-over) per pixel. The raw `.rgba` asset is
+    /// tightly packed in `R, G, B, A` order. A short slice still draws the complete
+    /// pixels in its prefix, including those in a final partial row.
     pub fn blit_image(&mut self, ox: i32, oy: i32, rgba: &[u8], w: usize, h: usize) {
-        for iy in 0..h {
-            let py = oy + iy as i32;
-            for ix in 0..w {
-                let o = (iy * w + ix) * 4;
-                if o + 4 > rgba.len() {
-                    return; // ran off the end of the data: nothing more to draw.
+        let available = rgba.len() / 4;
+        if w == 0 || h == 0 || available == 0 {
+            return;
+        }
+
+        let (left, top, right, bottom) = self.clip;
+        let (dst_x, src_x, columns) = image_span(ox, w, left, right.min(self.width));
+        let (dst_y, src_y, rows) = image_span(oy, h, top, bottom.min(self.height));
+        if columns == 0 || rows == 0 {
+            return;
+        }
+
+        // Skip the length division for ordinary, fully backed visible rows.
+        // On a truncated image, bound the loop by its complete-pixel prefix.
+        let rows = if (src_y + rows).checked_mul(w).is_some_and(|end| end <= available) {
+            rows
+        } else {
+            rows.min(available.div_ceil(w).saturating_sub(src_y))
+        };
+        for row in 0..rows {
+            // src_y + row < ceil(available / w), so source_row is < available.
+            let source_row = (src_y + row) * w;
+            let source_columns = (available - source_row).min(w);
+            let count = columns.min(source_columns.saturating_sub(src_x));
+            if count == 0 {
+                continue;
+            }
+
+            // The surface's public dimensions/stride need not describe the
+            // entire destination slice. Never wrap the backing-store offset.
+            let Some(offset) = (dst_y + row)
+                .checked_mul(self.stride)
+                .and_then(|offset| offset.checked_add(dst_x))
+            else {
+                return;
+            };
+            let Some(dest) = self.pixels.get_mut(offset..) else {
+                return;
+            };
+            let count = count.min(dest.len());
+            let source = (source_row + src_x) * 4;
+            let rgba = &rgba[source..source + count * 4];
+            for (pixel, rgba) in dest[..count].iter_mut().zip(rgba.chunks_exact(4)) {
+                let a = rgba[3];
+                if a != 0 {
+                    blend_pixel(pixel, Color::rgba(rgba[0], rgba[1], rgba[2], a), u32::from(a));
                 }
-                let px = ox + ix as i32;
-                if px < 0 || py < 0 || px as usize >= self.width || py as usize >= self.height {
-                    continue;
-                }
-                let a = rgba[o + 3];
-                if a == 0 {
-                    continue;
-                }
-                let color = Color::rgba(rgba[o], rgba[o + 1], rgba[o + 2], a);
-                self.blend(px as usize, py as usize, color, 255);
             }
         }
     }
@@ -255,6 +284,18 @@ impl<'a> Surface<'a> {
         let y1 = clamp_usize(round_i32(y + h), self.height).min(self.clip.3);
         (x0, y0, x1, y1)
     }
+}
+
+/// Return the destination start, source start, and span length for one image
+/// axis. Keep the signed origin out of row/column index arithmetic.
+#[inline]
+fn image_span(origin: i32, extent: usize, clip_start: usize, clip_end: usize) -> (usize, usize, usize) {
+    let dst_origin = origin.max(0) as usize;
+    let src_origin = origin.min(0).unsigned_abs() as usize;
+    let dst = dst_origin.max(clip_start);
+    let src = src_origin.saturating_add(dst - dst_origin);
+    let count = extent.saturating_sub(src).min(clip_end.saturating_sub(dst));
+    (dst, src, count)
 }
 
 /// Blend the red/blue and alpha/green pairs in independent 16-bit lanes.
@@ -313,5 +354,149 @@ fn fmin(a: f32, b: f32) -> f32 {
         a
     } else {
         b
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+
+    const W: usize = 9;
+    const H: usize = 7;
+    const STRIDE: usize = 13;
+    const LEN: usize = STRIDE * H + 3;
+    const OUTER: Rect = Rect { x: 1.0, y: 1.0, w: 7.0, h: 5.0 };
+    const INNER: Rect = Rect { x: 3.25, y: 0.75, w: 5.5, h: 3.75 };
+    const EMPTY: Rect = Rect { x: 8.0, y: 0.0, w: 1.0, h: 6.0 };
+
+    // Old scalar traversal, on the bounded non-overflowing domain where all
+    // of its original signed and usize arithmetic is defined.
+    fn scalar(s: &mut Surface<'_>, ox: i32, oy: i32, rgba: &[u8], w: usize, h: usize) {
+        for iy in 0..h {
+            let py = oy + iy as i32;
+            for ix in 0..w {
+                let o = (iy * w + ix) * 4;
+                if o + 4 > rgba.len() {
+                    return; // ran off the end of the data: nothing more to draw.
+                }
+                let px = ox + ix as i32;
+                if px < 0 || py < 0 || px as usize >= s.width || py as usize >= s.height {
+                    continue;
+                }
+                let a = rgba[o + 3];
+                if a == 0 {
+                    continue;
+                }
+                let color = Color::rgba(rgba[o], rgba[o + 1], rgba[o + 2], a);
+                s.blend(px as usize, py as usize, color, 255);
+            }
+        }
+    }
+
+    fn initial() -> [u32; LEN] {
+        core::array::from_fn(|i| (i as u32).wrapping_mul(0x9e37_79b9) ^ 0x7d32_5487)
+    }
+
+    fn source() -> [u8; 16 * 9 * 4 + 8] {
+        core::array::from_fn(|i| {
+            if i % 4 == 3 {
+                [0, 1, 63, 128, 254, 255][(i / 4) % 6]
+            } else {
+                (i as u8).wrapping_mul(73)
+            }
+        })
+    }
+
+    #[test]
+    fn rgba_spans_match_old_scalar_on_the_whole_strided_buffer() {
+        let rgba = source();
+        for (w, h) in [(0usize, 5usize), (6, 0), (1, 1), (3, 2), (4, 5), (16, 9)] {
+            let row = w * 4;
+            let total = row * h;
+            for len in [
+                0, 1, 3, 4, 5, row.saturating_sub(1), row, row + 1, row + 3, row + 4,
+                total.saturating_sub(3), total.saturating_sub(1), total, total + 5,
+            ] {
+                for (ox, oy) in [
+                    (-19, 1), (-3, -2), (-2, 1), (0, 0), (2, -3), (3, 2),
+                    (6, 4), (8, 6), (9, 2), (1, 7), (14, 12),
+                ] {
+                    for mode in 0..4 {
+                        let mut actual = initial();
+                        let mut expected = actual;
+                        for (pixels, reference) in [(&mut actual, false), (&mut expected, true)] {
+                            let mut s = Surface::new(pixels, W, H);
+                            s.stride = STRIDE;
+                            let draw = |s: &mut Surface<'_>| {
+                                if reference {
+                                    scalar(s, ox, oy, &rgba[..len], w, h);
+                                } else {
+                                    s.blit_image(ox, oy, &rgba[..len], w, h);
+                                }
+                            };
+                            match mode {
+                                0 => draw(&mut s),
+                                1 => s.with_clip(OUTER, draw),
+                                2 => s.with_clip(OUTER, |s| s.with_clip(INNER, draw)),
+                                _ => s.with_clip(OUTER, |s| {
+                                    s.with_clip(EMPTY, |_| panic!("empty nested clip called"));
+                                    s.with_clip(INNER, draw);
+                                }),
+                            }
+                        }
+                        assert_eq!(actual, expected, "size {w}x{h}, len {len}, at {ox},{oy}, clip {mode}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rgba_spans_do_not_wrap_extreme_origins_or_dimensions() {
+        let rgba = &source()[..31];
+        for (ox, oy, w, h) in [
+            (i32::MIN, 1, usize::MAX, usize::MAX),
+            (i32::MAX, 1, 3, 2),
+            (1, i32::MIN, 1, usize::MAX),
+            (1, i32::MAX, 1, usize::MAX),
+            (-2, 1, usize::MAX, usize::MAX),
+            (-1, 0, 3, usize::MAX),
+            (0, 0, 0, usize::MAX),
+        ] {
+            let mut actual = initial();
+            let mut expected = actual;
+            let mut a = Surface::new(&mut actual, W, H);
+            let mut e = Surface::new(&mut expected, W, H);
+            a.stride = STRIDE;
+            e.stride = STRIDE;
+            a.blit_image(ox, oy, rgba, w, h);
+
+            // A mathematical per-pixel reference for the domain the old
+            // implementation could panic or wrap in. It never uses w*h.
+            if w != 0 {
+                for (i, p) in rgba.chunks_exact(4).enumerate() {
+                    let row = i / w;
+                    if row >= h {
+                        break;
+                    }
+                    let x = i128::from(ox) + (i % w) as i128;
+                    let y = i128::from(oy) + row as i128;
+                    if (0..W as i128).contains(&x) && (0..H as i128).contains(&y) {
+                        e.blend(x as usize, y as usize, Color::rgba(p[0], p[1], p[2], p[3]), 255);
+                    }
+                }
+            }
+            assert_eq!(actual, expected, "extreme at {ox},{oy}, size {w}x{h}");
+        }
+    }
+
+    #[test]
+    fn rgba_spans_do_not_wrap_destination_stride() {
+        let mut pixels = initial();
+        let before = pixels;
+        let mut s = Surface::new(&mut pixels, W, H);
+        s.stride = usize::MAX;
+        s.blit_image(1, 2, &[1, 2, 3, 255], 1, 1);
+        assert_eq!(pixels, before);
     }
 }
