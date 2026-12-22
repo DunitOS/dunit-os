@@ -39,13 +39,15 @@ Compact, the native-C add-on, custom payload, existing paths and devices.
 Nothing is resized or migrated. Ordinary installed images remain at 32 MiB
 System, and existing v2/v3 options and Live defaults are unchanged.
 
-Run the existing installer/session host tests first. The separate
+Run the installer/session host tests first. The separate acceptance driver
 `tools/test_expanded_system_preview.py --workdir /absolute/scratch/new-report`
-acceptance driver uses an already prepared ordinary Minimal build including
-installed init. It uses a fresh BIOS/AHCI TCG disk, reads a sentinel beyond
-the former System end through the installed shell, and checks explicit
-Archive Recovery with unchanged protected GPT/System/ESP and Data after
-initial Terminal provisioning.
+uses an already prepared ordinary Minimal build including installed init.
+It creates a fresh BIOS/AHCI TCG disk by default. To select the independent
+UEFI/AHCI lane, pass `--lane uefi-ahci`; the existing QEMU runner uses
+read-only OVMF CODE and a fresh private copy of the VARS template per boot.
+Both lanes read a sentinel beyond the former System end through the
+installed shell and check explicit Archive Recovery with protected
+GPT/System/ESP and Data after initial Terminal provisioning.
 
 The corrected expanded candidate on `cd92b4d` passed both BIOS/AHCI QEMU TCG
 scenes. The disk-backed Terminal read exact asset 069 at LBA 366370, beyond
@@ -54,7 +56,13 @@ using Calculator. The explicit Recovery entry kept Data and System intact
 and did not launch installed init or expose installed programs. Both GPT
 copies and read-only System stayed byte-identical; each boot preserved its
 ESP after the deliberate menu selection. Only Terminal provisioning changed
-Data. Neither UEFI nor VirtIO was qualified for this expanded profile.
+Data.
+
+The separate [expanded UEFI/AHCI qualification](verification/expanded-system-v3-uefi-ahci.md)
+also passed both scenes with the exact matched historical donor. Expanded
+VirtIO, a current stock rebuild, migration, and real hardware remain
+unqualified. The older ordinary 32 MiB System v3/v3 firmware results below
+are a different profile.
 
 ### Fresh-image ESP formatting
 

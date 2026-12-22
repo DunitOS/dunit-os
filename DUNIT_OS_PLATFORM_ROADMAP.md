@@ -275,6 +275,12 @@ opt-in Installed Minimal session instead boots with a read-only DunitFS System.
   preserved System and Data. System defaults are unchanged; other firmware
   and buses, migration, and real hardware remain outside this check.
   [Expanded image and verification scope](docs/installed-minimal-v1-image.md)
+- [x] Qualify the same fresh opt-in 384 MiB image with 160 MiB read-only
+  System v3 and Data v2 in **UEFI/AHCI QEMU TCG**. The matched historical
+  donor passed disk-backed Terminal with Calculator and the late asset, then
+  separate explicit Archive Recovery. This is not a current stock rebuild,
+  a VirtIO result, or a change to any default.
+  [Exact expanded UEFI/AHCI evidence](docs/verification/expanded-system-v3-uefi-ahci.md)
 - [ ] Close [M5 installed root](DUNIT_OS_TECHNICAL_ROADMAP.md#m5--installed-root-provisioning-and-recoverable-storage).
   Produce a disk image where `/system/{bin,lib,share,services}` and `/apps/<id>`
   come from DunitFS. Qualify full boot into init and userspace without the ISO or

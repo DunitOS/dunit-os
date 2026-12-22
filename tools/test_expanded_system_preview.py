@@ -31,6 +31,8 @@ EXACT_FLAGS = ("--disk-root", "--installed-system-v1", "--expanded-system-v1",
                "--image-size-mib", "384", "--system-fs-version", "3")
 EXPECTED_PARTS = {1: (2_048, 294_912), 2: (296_960, 327_680), 3: (624_640, 161_759)}
 BIOSTCG = "bios-ahci"
+UEFITCG = "uefi-ahci"
+BOOT_LANES = (BIOSTCG, UEFITCG)
 
 
 def fixture_witness(files):
@@ -81,7 +83,12 @@ def gpt_digest(image):
     return hashlib.sha256(primary + backup).hexdigest()
 
 
-def verify(folder):
+def verify(folder, lane=BIOSTCG, *, scene_runner=None):
+    if lane not in BOOT_LANES:
+        raise ValueError(f"unsupported expanded-preview lane: {lane}")
+    # Reuse the official strict scene runner; a matched-donor lab wrapper can
+    # attach independent read-back and provenance without modifying the guest.
+    scene_runner = boot if scene_runner is None else scene_runner
     folder.mkdir()
     with tempfile.TemporaryDirectory(prefix="private-", dir=folder) as temp:
         private = Path(temp)
@@ -103,8 +110,8 @@ def verify(folder):
 
         esp, system, blank_data = (digest(image, parts[index]) for index in (1, 2, 3))
         gpt = gpt_digest(image)
-        boot(folder / "terminal", image, "tcg", BIOSTCG, mode="stock",
-             provisioning="provisioning complete", v3_asset=True)
+        scene_runner(folder / "terminal", image, "tcg", lane, mode="stock",
+                     provisioning="provisioning complete", v3_asset=True)
         installed_data = digest(image, parts[3])
         if installed_data == blank_data or digest(image, parts[1]) != esp or gpt_digest(image) != gpt:
             raise RuntimeError("expected Data-only Terminal provisioning")
@@ -112,14 +119,14 @@ def verify(folder):
 
         select_actual_rescue_entry(image, parts[1], private)
         rescue_esp = digest(image, parts[1])  # baseline after deliberate menu selection
-        boot(folder / "explicit-recovery", image, "tcg", BIOSTCG, mode="rescue",
-             reason="explicit-recovery")
+        scene_runner(folder / "explicit-recovery", image, "tcg", lane, mode="rescue",
+                     reason="explicit-recovery")
         if digest(image, parts[1]) != rescue_esp or gpt_digest(image) != gpt:
             raise RuntimeError("explicit recovery changed its ESP or GPT")
         unchanged(image, parts, system, installed_data)
 
     (folder / "summary.json").write_text(json.dumps({
-        "accel": "tcg", "lane": BIOSTCG, "image_mib": 384, "ranges": parts,
+        "accel": "tcg", "lane": lane, "image_mib": 384, "ranges": parts,
         "system_fs_version": 3, "data_fs_version": 2, "witness_lba": witness_lba,
         "both_gpt_headers_and_tables_sha256_unchanged": gpt,
         "terminal_esp_sha256_unchanged": esp.hex(), "recovery_esp_sha256_unchanged": rescue_esp.hex(),
@@ -130,11 +137,13 @@ def verify(folder):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workdir", type=Path, required=True, help="new absolute scratch output")
+    parser.add_argument("--lane", choices=BOOT_LANES, default=BIOSTCG,
+                        help="firmware on AHCI (UEFI uses fresh OVMF VARS per scene)")
     args = parser.parse_args()
     folder = args.workdir.resolve()
     if not args.workdir.is_absolute() or args.workdir.is_symlink() or folder.exists() or folder.is_relative_to("/dev"):
         parser.error("--workdir must be a new absolute scratch directory, never a device")
-    verify(folder)
+    verify(folder, args.lane)
 
 
 if __name__ == "__main__":
