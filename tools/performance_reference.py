@@ -28,9 +28,11 @@ BOOT_FILES = ("metadata.json", "qemu-serial.full.log", "qemu-stderr.log")
 CPU_TARGETS = {2: 1.5, 4: 2.5}
 LATENCY_TARGETS = {"p95_ms": 33, "p99_ms": 50, "compositor_max_work_ms": 1000 / 60}
 IMAGE_OPTIONS = ("terminal", "parked", "production", "dwm", "dwm_1440", "baseline", "loaded", "raster")
+RASTER_FIXED_CHECKSUM = 3_693_560_208_944_190_779
 RASTER_RECORD = re.compile(
     r"\[RASTER\] lanes=(\d+) trial=(\d+) frames=(\d+) sim_ns=(\d+) raster_ns=(\d+)"
-    r" publish_ns=(\d+) frame_done_ns=(\d+) checksum=(\d+) submissions=(\d+)(?:\r?\n|$)"
+    r" publish_ns=(\d+) frame_done_ns=(\d+) checksum=(\d+) submissions=(\d+)"
+    r" worker_frames=(\d+)(?:\r?\n|$)"
 )
 
 
@@ -271,7 +273,6 @@ def percent(value):
 
 
 def raster_metrics(scene):
-    checksums = set()
     results = {}
     for boot in scene.boots:
         serial = (boot.path / "qemu-serial.full.log").read_text()
@@ -280,10 +281,13 @@ def raster_metrics(scene):
                 or [(trial, lanes) for lanes, trial, *_ in trials] != list(product(range(6), (1, 2)))):
             raise ValueError(f"{boot.path}: missing or duplicate raster trials")
         timings = {1: [], 2: []}
-        for lanes, trial, frames, sim, raster, publish, frame_done, checksum, submissions in trials:
+        for lanes, trial, frames, sim, raster, publish, frame_done, checksum, submissions, worker_frames in trials:
             if frames != 16 or (trial and submissions != frames) or not 0 < frame_done <= publish:
                 raise ValueError(f"{boot.path}: invalid raster workload or frame completion")
-            checksums.add(checksum)
+            if checksum != RASTER_FIXED_CHECKSUM:
+                raise ValueError(f"{boot.path}: raster fixed scene checksum mismatch")
+            if worker_frames != (frames if lanes == 2 else 0):
+                raise ValueError(f"{boot.path}: missing or unexpected raster worker completions")
             if trial:
                 timings[lanes].append((sim, raster, publish, frame_done))
         metrics = ("simulation_ns", "raster_ns", "publication_ns", "frame_done_ns")
@@ -295,9 +299,8 @@ def raster_metrics(scene):
                 spread["per_trial"] = spread.pop("per_boot")
                 by_stage[stage] = spread
             results[boot.group][f"{lanes}lane"] = by_stage
-    if len(checksums) != 1:
-        raise ValueError("raster pixel checksum changed across trials, lane counts or guest topologies")
-    return {"checksum": checksums.pop(), "frames_per_trial": 16, "warmup_trials": 1, "timings": results}
+    return {"checksum": RASTER_FIXED_CHECKSUM, "frames_per_trial": 16, "warmup_trials": 1,
+            "worker_frames_per_trial": {"1lane": 0, "2lane": 16}, "timings": results}
 
 
 def scene_metrics(scene, *, desktop_clients=1):

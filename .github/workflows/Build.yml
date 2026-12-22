@@ -151,6 +151,7 @@ jobs:
           python3 tools/test_c_sdk_headers.py
           python3 tools/test_native_c_sdk_failure_host.py
           python3 tools/test_native_crash_buildid_host.py
+          python3 tools/test_text_shaping_kit_host.py
           python3 tools/test_cpp20_sdk_profile_host.py
           python3 tools/test_cpp20_runtime_static_host.py
           python3 tools/test_cpp20_runtime_project_host.py

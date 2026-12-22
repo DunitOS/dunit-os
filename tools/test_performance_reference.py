@@ -1,8 +1,9 @@
 import contextlib
 from io import StringIO
 import json
+import os
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, run
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -337,23 +338,51 @@ class PerformanceReference(unittest.TestCase):
         self.assertEqual(metrics["work_p95_upper_ms"]["per_boot"], [20, 71])
         self.assertEqual(reference.gates(scene, self.args, {}, metrics)["status"], "fail")
 
-    def test_raster_reports_time_per_stage_and_requires_pixel_parity(self):
+    def test_raster_production_source_reproduces_golden_on_host(self):
+        src = Path(__file__).with_name("test_sdk_raster_scene_host.rs")
+        binary = self.output / "raster-scene-oracle"
+        run([os.environ.get("RUSTC", "rustc"), "--edition=2021", "--test",
+             "-Dwarnings", "-O", str(src), "-o", str(binary)], check=True)
+        run([str(binary)], check=True, timeout=30)
+
+    def raster_scene(self, *, checksum=reference.RASTER_FIXED_CHECKSUM, parallel_frames=16,
+                     report_workers=True):
         scene = self.scene("raster")
         for n in (4, 1):
             scene.boot(f"{n}cpu", n)
-        serial = "".join(
-            f"[RASTER] lanes={lane} trial={trial} frames=16 sim_ns=100 raster_ns={1000 + trial} "
-            "publish_ns=500 frame_done_ns=100 checksum=123 submissions=16\n"
-            for trial in range(6) for lane in (1, 2)
-        )
+        serial = ""
+        for trial in range(6):
+            for lane in (1, 2):
+                worker_field = f" worker_frames={parallel_frames if lane == 2 else 0}" if report_workers else ""
+                serial += (
+                    f"[RASTER] lanes={lane} trial={trial} frames=16 sim_ns=100 raster_ns={1000 + trial} "
+                    f"publish_ns=500 frame_done_ns=100 checksum={checksum} submissions=16{worker_field}\n"
+                )
         for boot in scene.boots:
             boot.path.mkdir(parents=True)
             (boot.path / "qemu-serial.full.log").write_text(serial)
+        return scene
+
+    def test_raster_reports_time_per_stage_and_actual_worker_frames(self):
+        scene = self.raster_scene()
         metrics = reference.raster_metrics(scene)
-        self.assertEqual(metrics["checksum"], 123)
+        self.assertEqual(metrics["checksum"], reference.RASTER_FIXED_CHECKSUM)
+        self.assertEqual(metrics["worker_frames_per_trial"], {"1lane": 0, "2lane": 16})
         self.assertEqual(metrics["timings"]["1cpu"]["1lane"]["raster_ns"]["per_trial"], list(range(1001, 1006)))
-        (scene.boots[1].path / "qemu-serial.full.log").write_text(serial.replace("checksum=123", "checksum=456"))
-        with self.assertRaisesRegex(ValueError, "pixel checksum changed"):
+
+    def test_raster_agreement_on_wrong_pixels_fails_even_for_all_boots(self):
+        scene = self.raster_scene(checksum=123)
+        with self.assertRaisesRegex(ValueError, "fixed scene checksum mismatch"):
+            reference.raster_metrics(scene)
+
+    def test_raster_serial_work_cannot_pass_as_parallel(self):
+        scene = self.raster_scene(parallel_frames=0)
+        with self.assertRaisesRegex(ValueError, "raster worker completions"):
+            reference.raster_metrics(scene)
+
+    def test_older_raster_records_are_missing_new_worker_evidence(self):
+        scene = self.raster_scene(report_workers=False)
+        with self.assertRaisesRegex(ValueError, "missing or duplicate raster trials"):
             reference.raster_metrics(scene)
 
     def run_selected_loaded(self, *, clients, elapsed_ns, fail_last=False):

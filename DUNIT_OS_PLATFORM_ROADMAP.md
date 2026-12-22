@@ -336,6 +336,10 @@ GPU qualification belongs to the [bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMA
   visual rows, mixed-font pixels and caret affinities at line boundaries in
   the native QEMU TCG fixture. This does not qualify shaping or bidi.
   [Native verification](docs/verification/p4-native-services.md)
+- [x] Qualify the standalone opt-in Latin/Arabic line shaping kit against the
+  stock face: Arabic OpenType glyph/mark pixels, a ligature cluster, mixed
+  bidi digits, two caret affinities and bounded input rejection in QEMU TCG.
+  [Native verification](docs/verification/p4-text-shaping.md)
 - [ ] **Text shaping and font discovery.** Define the SDK font catalog and a
   portable lookup adapter. Run fixed Arabic or Indic, bidirectional and emoji
   samples through shaping, font fallback, wrapping and selection. Verify

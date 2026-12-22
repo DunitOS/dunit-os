@@ -146,6 +146,8 @@ def main(fixture=None):
                             '\n[profile.release]\nlto = "fat"\nopt-level = "z"\ncodegen-units = 1\n'
                         )
                 (app_folder / "src/main.rs").write_text(source_text)
+                if fixture == "raster":
+                    shutil.copyfile(ROOT / "tools/fixtures/sdk_raster_scene.rs", app_folder / "src/raster_scene.rs")
                 manifest, package, app = project(app_folder)
                 artifact = build(manifest, package, app)
                 executable = overlay / "app" / app.binary

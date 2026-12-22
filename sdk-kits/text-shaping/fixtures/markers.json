@@ -1,0 +1,21 @@
+{
+  "description": "Use the independent offline shaping kit in a no_std Dunit program and compare real Arabic glyphs, marks, pixels, bidi cursor boundaries and bounded input rejection.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": ["exec /app/p4_text_shaping_kit_smoke"],
+    "command_actions": {
+      "exec /app/p4_text_shaping_kit_smoke": [
+        {"wait_marker": "[EXEC] /app/p4_text_shaping_kit_smoke returned code=0"},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[P4-TEXT-KIT] Arabic GSUB/GPOS pixels and ligature cluster passed",
+    "[P4-TEXT-KIT] bidi digits and two caret affinities passed",
+    "[P4-TEXT-KIT] invalid input and resource limits passed",
+    "[EXEC] /app/p4_text_shaping_kit_smoke returned code=0"
+  ],
+  "forbidden": ["[PANIC]", "[P4-TEXT-KIT] FAIL", {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}]
+}

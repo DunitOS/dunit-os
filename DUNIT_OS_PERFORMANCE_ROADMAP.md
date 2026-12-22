@@ -582,6 +582,12 @@ retains exact pixels and reduces the fixed mixed-alpha host paint work.
 The separate QEMU TCG canvas smoke verified stale snapshot deferral and
 complete maximize/restore publications. It does not close an OP9 budget.
 
+The [rounded group mask](docs/performance/rounded-group-mask.md) preserves
+exact pixels and reduces host work for large masks. Separate QEMU TCG boots
+verified the backdrop goldens and the [pinned raster workload and worker
+completion](docs/performance/op9-raster-fixed-work.md). The guest checks do
+not establish timings or close an OP9 budget.
+
 The [CPU summary](docs/performance/op9-cpu.md) retains between-boot medians,
 ranges, median absolute deviations and sample counts alongside the original
 pooled acceptance gates. Host replay of the archived measurements preserves

@@ -1,0 +1,715 @@
+{
+  "date_utc": "2026-12-22",
+  "baseline_sha": "99da7b70910b07ac385082109a9ac694cedab684",
+  "toolchain": [
+    "rustc 1.103.0-nightly (bd0fb336e 2026-12-21)",
+    "binary: rustc",
+    "commit-hash: bd0fb336e8ff18611c2743d68fd5ae792664e3d8",
+    "commit-date: 2026-12-21",
+    "host: x86_64-unknown-linux-gnu",
+    "release: 1.103.0-nightly",
+    "LLVM version: 23.1.8"
+  ],
+  "build": "cargo build --locked --release --manifest-path runtime/dunit-render/Cargo.toml --example rounded_group_mask_bench",
+  "runner": "taskset -c 7 <variant_binary>",
+  "host": "shared cloud Linux x86_64, logical CPU 7",
+  "baseline_binary_sha256": "f8058b24430a6088ef9056ba5aac466ea6ebb4f3a48fc7b93dd58ae8eb839248",
+  "candidate_binary_sha256": "48574439b904a38c35528321cb05d7015302a40a5ee4c48830780a42676cf852",
+  "argb_sha256": "ab3fb5cd9bb77ccd2a4aa99b09a4ed923a5399d312c1fda91ec900e6fa9d4d20",
+  "argb_bytes": 12668928,
+  "pairs": [
+    {
+      "id": 1,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "baseline": [
+        {
+          "case": "opaque-large-mask",
+          "iterations": 20,
+          "samples_ns": [
+            14942065,
+            13904703,
+            14226629,
+            13686846,
+            13310594
+          ]
+        },
+        {
+          "case": "opaque-small-mask",
+          "iterations": 64,
+          "samples_ns": [
+            3362318,
+            3322036,
+            3119878,
+            3034534,
+            3310864
+          ]
+        },
+        {
+          "case": "equal-translucent-mask",
+          "iterations": 20,
+          "samples_ns": [
+            14262152,
+            13630757,
+            14478790,
+            14587546,
+            14077703
+          ]
+        },
+        {
+          "case": "different-alpha-mask",
+          "iterations": 20,
+          "samples_ns": [
+            13966876,
+            16465628,
+            14994074,
+            14772994,
+            14079965
+          ]
+        }
+      ],
+      "candidate": [
+        {
+          "case": "opaque-large-mask",
+          "iterations": 20,
+          "samples_ns": [
+            8165987,
+            7563068,
+            7404648,
+            7739774,
+            7194341
+          ]
+        },
+        {
+          "case": "opaque-small-mask",
+          "iterations": 64,
+          "samples_ns": [
+            3254147,
+            3049920,
+            3057658,
+            3401011,
+            3648784
+          ]
+        },
+        {
+          "case": "equal-translucent-mask",
+          "iterations": 20,
+          "samples_ns": [
+            7897596,
+            7033519,
+            7183744,
+            6863781,
+            7934427
+          ]
+        },
+        {
+          "case": "different-alpha-mask",
+          "iterations": 20,
+          "samples_ns": [
+            9886526,
+            8072124,
+            12250053,
+            11217925,
+            11293430
+          ]
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "baseline": [
+        {
+          "case": "opaque-large-mask",
+          "iterations": 20,
+          "samples_ns": [
+            13836859,
+            13672254,
+            14877222,
+            13883093,
+            13790381
+          ]
+        },
+        {
+          "case": "opaque-small-mask",
+          "iterations": 64,
+          "samples_ns": [
+            3226920,
+            3231415,
+            5196253,
+            5409275,
+            5388500
+          ]
+        },
+        {
+          "case": "equal-translucent-mask",
+          "iterations": 20,
+          "samples_ns": [
+            24119208,
+            13864593,
+            13554368,
+            13607889,
+            16909411
+          ]
+        },
+        {
+          "case": "different-alpha-mask",
+          "iterations": 20,
+          "samples_ns": [
+            13667307,
+            13619107,
+            13425111,
+            13517410,
+            13541165
+          ]
+        }
+      ],
+      "candidate": [
+        {
+          "case": "opaque-large-mask",
+          "iterations": 20,
+          "samples_ns": [
+            10651533,
+            10649675,
+            10316805,
+            16313857,
+            17978442
+          ]
+        },
+        {
+          "case": "opaque-small-mask",
+          "iterations": 64,
+          "samples_ns": [
+            8939789,
+            8818467,
+            27212303,
+            6251609,
+            10105196
+          ]
+        },
+        {
+          "case": "equal-translucent-mask",
+          "iterations": 20,
+          "samples_ns": [
+            7858360,
+            7126254,
+            7681113,
+            9018221,
+            8551385
+          ]
+        },
+        {
+          "case": "different-alpha-mask",
+          "iterations": 20,
+          "samples_ns": [
+            7599351,
+            8019332,
+            8004192,
+            7067137,
+            7328410
+          ]
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "baseline": [
+        {
+          "case": "opaque-large-mask",
+          "iterations": 20,
+          "samples_ns": [
+            25084929,
+            21330633,
+            14348614,
+            15042201,
+            16075470
+          ]
+        },
+        {
+          "case": "opaque-small-mask",
+          "iterations": 64,
+          "samples_ns": [
+            3078478,
+            3132600,
+            3393280,
+            3215026,
+            3519966
+          ]
+        },
+        {
+          "case": "equal-translucent-mask",
+          "iterations": 20,
+          "samples_ns": [
+            13496561,
+            13757662,
+            13365502,
+            13515928,
+            14194333
+          ]
+        },
+        {
+          "case": "different-alpha-mask",
+          "iterations": 20,
+          "samples_ns": [
+            13970746,
+            14402033,
+            13694378,
+            13527746,
+            13742662
+          ]
+        }
+      ],
+      "candidate": [
+        {
+          "case": "opaque-large-mask",
+          "iterations": 20,
+          "samples_ns": [
+            6813841,
+            6745600,
+            6902987,
+            7306027,
+            6818892
+          ]
+        },
+        {
+          "case": "opaque-small-mask",
+          "iterations": 64,
+          "samples_ns": [
+            3370946,
+            3125396,
+            4139761,
+            3943396,
+            4838813
+          ]
+        },
+        {
+          "case": "equal-translucent-mask",
+          "iterations": 20,
+          "samples_ns": [
+            7307728,
+            7405804,
+            7563146,
+            7410250,
+            7928804
+          ]
+        },
+        {
+          "case": "different-alpha-mask",
+          "iterations": 20,
+          "samples_ns": [
+            7958104,
+            7933595,
+            8522421,
+            8510544,
+            8948526
+          ]
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "baseline": [
+        {
+          "case": "opaque-large-mask",
+          "iterations": 20,
+          "samples_ns": [
+            15884624,
+            15699665,
+            14396280,
+            14752051,
+            14931676
+          ]
+        },
+        {
+          "case": "opaque-small-mask",
+          "iterations": 64,
+          "samples_ns": [
+            3956861,
+            3592419,
+            4801018,
+            5413672,
+            5535740
+          ]
+        },
+        {
+          "case": "equal-translucent-mask",
+          "iterations": 20,
+          "samples_ns": [
+            25262619,
+            25515670,
+            15461167,
+            14891075,
+            13772224
+          ]
+        },
+        {
+          "case": "different-alpha-mask",
+          "iterations": 20,
+          "samples_ns": [
+            13972701,
+            14029675,
+            13724854,
+            13589319,
+            13663863
+          ]
+        }
+      ],
+      "candidate": [
+        {
+          "case": "opaque-large-mask",
+          "iterations": 20,
+          "samples_ns": [
+            7239284,
+            10432827,
+            10066821,
+            7811889,
+            8047766
+          ]
+        },
+        {
+          "case": "opaque-small-mask",
+          "iterations": 64,
+          "samples_ns": [
+            3502971,
+            4602394,
+            4259227,
+            3036730,
+            3857299
+          ]
+        },
+        {
+          "case": "equal-translucent-mask",
+          "iterations": 20,
+          "samples_ns": [
+            7166685,
+            6982777,
+            6879923,
+            7448635,
+            7264654
+          ]
+        },
+        {
+          "case": "different-alpha-mask",
+          "iterations": 20,
+          "samples_ns": [
+            7224814,
+            8751138,
+            7087098,
+            7846637,
+            7785298
+          ]
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "baseline": [
+        {
+          "case": "opaque-large-mask",
+          "iterations": 20,
+          "samples_ns": [
+            13507453,
+            14241904,
+            13583421,
+            13896905,
+            14065366
+          ]
+        },
+        {
+          "case": "opaque-small-mask",
+          "iterations": 64,
+          "samples_ns": [
+            3305546,
+            3314981,
+            3433590,
+            3266289,
+            3278857
+          ]
+        },
+        {
+          "case": "equal-translucent-mask",
+          "iterations": 20,
+          "samples_ns": [
+            13875480,
+            14179432,
+            14502546,
+            63597204,
+            162238415
+          ]
+        },
+        {
+          "case": "different-alpha-mask",
+          "iterations": 20,
+          "samples_ns": [
+            14027251,
+            16236904,
+            14275466,
+            14920979,
+            14603861
+          ]
+        }
+      ],
+      "candidate": [
+        {
+          "case": "opaque-large-mask",
+          "iterations": 20,
+          "samples_ns": [
+            8411812,
+            7305487,
+            7467678,
+            7184696,
+            7146035
+          ]
+        },
+        {
+          "case": "opaque-small-mask",
+          "iterations": 64,
+          "samples_ns": [
+            4177881,
+            3127650,
+            3116429,
+            3297232,
+            3244819
+          ]
+        },
+        {
+          "case": "equal-translucent-mask",
+          "iterations": 20,
+          "samples_ns": [
+            12891830,
+            7082982,
+            7926253,
+            7321693,
+            7745649
+          ]
+        },
+        {
+          "case": "different-alpha-mask",
+          "iterations": 20,
+          "samples_ns": [
+            7119626,
+            7125194,
+            7038726,
+            7127947,
+            9465283
+          ]
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "baseline": [
+        {
+          "case": "opaque-large-mask",
+          "iterations": 20,
+          "samples_ns": [
+            14183949,
+            17601683,
+            14439755,
+            13687398,
+            14008374
+          ]
+        },
+        {
+          "case": "opaque-small-mask",
+          "iterations": 64,
+          "samples_ns": [
+            3372073,
+            3203334,
+            3357132,
+            3372697,
+            3234191
+          ]
+        },
+        {
+          "case": "equal-translucent-mask",
+          "iterations": 20,
+          "samples_ns": [
+            13860710,
+            24551587,
+            24887911,
+            16010402,
+            15122744
+          ]
+        },
+        {
+          "case": "different-alpha-mask",
+          "iterations": 20,
+          "samples_ns": [
+            14965188,
+            15724559,
+            15132645,
+            15247884,
+            14360029
+          ]
+        }
+      ],
+      "candidate": [
+        {
+          "case": "opaque-large-mask",
+          "iterations": 20,
+          "samples_ns": [
+            11431263,
+            11366722,
+            11391813,
+            11490010,
+            11604231
+          ]
+        },
+        {
+          "case": "opaque-small-mask",
+          "iterations": 64,
+          "samples_ns": [
+            4550860,
+            4607083,
+            4138085,
+            3116631,
+            3144225
+          ]
+        },
+        {
+          "case": "equal-translucent-mask",
+          "iterations": 20,
+          "samples_ns": [
+            7669026,
+            9344685,
+            11427338,
+            11307015,
+            9517534
+          ]
+        },
+        {
+          "case": "different-alpha-mask",
+          "iterations": 20,
+          "samples_ns": [
+            7558447,
+            8784177,
+            7267146,
+            7514491,
+            6899634
+          ]
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "baseline": [
+        {
+          "case": "opaque-large-mask",
+          "iterations": 20,
+          "samples_ns": [
+            14481164,
+            15949000,
+            14732540,
+            14427282,
+            15437381
+          ]
+        },
+        {
+          "case": "opaque-small-mask",
+          "iterations": 64,
+          "samples_ns": [
+            3977351,
+            3834397,
+            4495465,
+            3063163,
+            3148849
+          ]
+        },
+        {
+          "case": "equal-translucent-mask",
+          "iterations": 20,
+          "samples_ns": [
+            14353594,
+            13820858,
+            16515732,
+            14022119,
+            14841824
+          ]
+        },
+        {
+          "case": "different-alpha-mask",
+          "iterations": 20,
+          "samples_ns": [
+            13659221,
+            14051472,
+            14532309,
+            14036508,
+            13859856
+          ]
+        }
+      ],
+      "candidate": [
+        {
+          "case": "opaque-large-mask",
+          "iterations": 20,
+          "samples_ns": [
+            11387436,
+            8034939,
+            7974865,
+            7101892,
+            7298045
+          ]
+        },
+        {
+          "case": "opaque-small-mask",
+          "iterations": 64,
+          "samples_ns": [
+            3036963,
+            3133678,
+            4316839,
+            3433994,
+            4760894
+          ]
+        },
+        {
+          "case": "equal-translucent-mask",
+          "iterations": 20,
+          "samples_ns": [
+            7614064,
+            10269279,
+            10134337,
+            8167761,
+            7238637
+          ]
+        },
+        {
+          "case": "different-alpha-mask",
+          "iterations": 20,
+          "samples_ns": [
+            7313381,
+            7326471,
+            7143786,
+            7112526,
+            7355935
+          ]
+        }
+      ]
+    }
+  ]
+}
