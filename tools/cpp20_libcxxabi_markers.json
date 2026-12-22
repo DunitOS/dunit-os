@@ -1,0 +1,20 @@
+{
+  "description": "Use the full developer test terminal to qualify a static libc++abi and LLVM libunwind exception fixture.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": ["exec /app/cpp20_cxxabi"],
+    "command_actions": {
+      "exec /app/cpp20_cxxabi": [
+        {"wait_marker": "[EXEC] /app/cpp20_cxxabi returned code=0"},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[CXXABI] static exception dispatch, cleanup, and rethrow passed",
+    "[EXEC] /app/cpp20_cxxabi returned code=0",
+    "[PROCESS-RUN] VFS handles clean"
+  ],
+  "forbidden": ["[PANIC]", {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}]
+}

@@ -78,6 +78,14 @@ and [contributor boundaries](.github/contributors/CLAUDE.md).
   over Dunit musl. Explicitly link and run 128-bit quotient and remainder
   helpers from the archive in native static and PIE programs under QEMU TCG.
   [Build and verification](docs/sdk/compiler-rt-builtins.md)
+- [x] Bootstrap static LLVM `libunwind`, `libc++abi` and `libc++` over the
+  pinned Dunit musl and builtins packages. In QEMU TCG, verify three ordered
+  DWARF return PCs across a frameless CFI bridge, C++ exceptions and RAII
+  cleanup across application translation units, and a standard library
+  vector/string/sort/conversion fixture. These are isolated static tests,
+  not a qualified shared runtime or complete standard library.
+  [Unwind](docs/sdk/libunwind-bootstrap.md) · [C++ ABI](docs/sdk/libcxxabi-static.md) ·
+  [Standard library](docs/sdk/libcxx-bootstrap.md)
 - [ ] Port `compiler-rt` builtins, `libunwind`, `libc++abi` and `libc++` over
   Dunit musl. Verify DWARF unwinding across executable/DSO boundaries and stage
   the required static and shared libraries with declared loader paths.

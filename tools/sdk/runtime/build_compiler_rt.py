@@ -25,13 +25,13 @@ ARCHIVE = "libclang_rt.builtins-x86_64.a"
 SMOKE_SYMBOLS = {"__udivti3", "__umodti3"}
 
 
-def extract_source(archive, directory):
+def extract_source(archive, directory, source_trees=SOURCE_TREES):
     with archive.open("rb") as stream:
         actual = hashlib.file_digest(stream, "sha256").hexdigest()
         if actual != SOURCE_SHA256:
             raise ValueError(f"LLVM source SHA-256 mismatch: got {actual}, need {SOURCE_SHA256}")
         stream.seek(0)
-        prefixes = tuple(f"{SOURCE_ROOT}/{tree}/" for tree in SOURCE_TREES)
+        prefixes = tuple(f"{SOURCE_ROOT}/{tree}/" for tree in source_trees)
         with tarfile.open(fileobj=stream, mode="r|xz") as sources:
             members = (member for member in sources if member.name.startswith(prefixes))
             sources.extractall(directory, members=members, filter="data")

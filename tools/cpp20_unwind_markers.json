@@ -1,0 +1,23 @@
+{
+  "description": "Walk native x86-64 DWARF frames through pinned static LLVM libunwind and Dunit musl. Stage the verified fixture as app/cpp20_unwind_static in a full developer image overlay.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": ["exec /app/cpp20_unwind_static"],
+    "command_actions": {
+      "exec /app/cpp20_unwind_static": [
+        {"wait_marker": "[EXEC] /app/cpp20_unwind_static returned code=0"},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[CPP20-UNWIND] static DWARF walk passed (3 ordered PCs)",
+    "[EXEC] /app/cpp20_unwind_static returned code=0"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[CPP20-UNWIND] FAIL",
+    {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}
+  ]
+}
