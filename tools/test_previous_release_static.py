@@ -13,6 +13,7 @@ from check_image_profile import read_archive
 from check_userspace_elf import check as check_elf
 from m6_suite import ROOT
 from qemu_test import DEFAULT_READY_MARKER
+from release_archive import DEFAULT_ARCHIVE, load_release_archive
 
 
 LUA_SOURCE = "/system/bin/lua"
@@ -33,18 +34,8 @@ print("[RELEASE-ABI] previous Lua file I/O PASS")
 
 
 def release_lua(iso: Path, sha256: str, archive: str) -> bytes:
-    with iso.open("rb") as image:
-        actual = hashlib.file_digest(image, "sha256").hexdigest()
-    if actual != sha256.lower():
-        raise ValueError(f"release ISO SHA-256 mismatch: got {actual}")
-
-    with tempfile.TemporaryDirectory(prefix="release-initrd-") as scratch:
-        initrd = Path(scratch) / "initrd.img"
-        subprocess.run([
-            "xorriso", "-osirrox", "on", "-indev", str(iso),
-            "-extract", archive, str(initrd),
-        ], check=True)
-        binary = read_archive(initrd.read_bytes())[LUA_SOURCE]
+    entries, _ = load_release_archive(iso, sha256, archive)
+    binary = entries[LUA_SOURCE]
     check_elf(binary)
     return binary
 
@@ -53,7 +44,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("release_iso", type=Path)
     parser.add_argument("--sha256", required=True, help="recorded SHA-256 of the published ISO")
-    parser.add_argument("--archive", default="/boot/root-archive.bin", help="initrd path in the ISO")
+    parser.add_argument("--archive", default=DEFAULT_ARCHIVE, help="initrd path in the ISO")
     parser.add_argument("--workdir", type=Path, default=ROOT / "build/previous-release-static")
     args = parser.parse_args()
 

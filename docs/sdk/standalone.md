@@ -191,10 +191,52 @@ python3 tools/qemu_test.py --build --image-profile full --accel tcg \
 
 Keep the existing native C loader lane alongside this fixture.
 
-`python3 tools/test_cpp20_sdk_profile_host.py` runs the real CLI and Make entry
-points with fake compiler outputs; it does not qualify native ELF executables.
-CMake/Meson C++ detection and configuration, standard-library headers/runtimes,
-exceptions, RTTI, and C++ shared-library/unwind support remain separate work.
+`python3 tools/test_cpp20_sdk_profile_host.py` exercises the CLI, external Make
+project and generated CMake compiler launchers with fake tools. It does not
+qualify native ELF executables.
+
+### CMake for the C++20 bootstrap
+
+The same [fixture](../../tests/fixtures/cpp20-sdk-project/CMakeLists.txt) also
+builds with CMake and Ninja. Use the installed SDK's generator, a prepared
+musl sysroot and the pinned LLVM installation from above. In place of
+`--cxx-bootstrap`, select `--cxx-cmake` to generate the JSON profile **and**
+the matching C/C++ compiler launchers and CMake toolchain. This opt-in path
+does not change the default C, Meson or Autoconf files.
+
+```sh
+export DUNIT_LLVM_BIN="$LLVM_BIN"
+for mode in static pie; do
+  python3 "$SDK/tools/dunit_sdk.py" --sysroot "$SDK/sysroot" \
+    --output "$CXX_PROFILE_DIR" --cxx-cmake "$mode"
+done
+
+# These profiles and the SDK can move together before configuration.
+# From a copy of the fixture outside the SDK:
+for mode in static pie; do
+  cmake -G Ninja -S . -B "build/cmake-$mode" \
+    -DCMAKE_TOOLCHAIN_FILE="$CXX_PROFILE_DIR/toolchain-cxx-$mode.cmake" \
+    -DCMAKE_BUILD_TYPE=Release
+  cmake --build "build/cmake-$mode" --verbose
+done
+```
+
+Use absolute paths to the installed SDK, LLVM and profile directory. CMake
+detects the real compilers. Configure probes build static archives without
+running target programs. The C wrapper uses the SDK's native C driver
+(set `DUNIT_HOST_CC` to select its host C compiler); the C++ wrapper uses the
+same Clang/LLD profile as the split Make build. The mixed archive and executable
+use target object files and musl, not host C++ headers or libraries. To qualify
+the results in Dunit, use the ELF and guest checks above on
+`build/cmake-{static,pie}/cpp20_sdk`. Reconfigure in a fresh build directory
+after relocating or regenerating the SDK or toolchain.
+
+This is a bootstrap adapter, not general Clang flag passthrough. It supports
+project-local quoted headers, musl headers, definitions, common optimization
+and warning options, dependency files, static archives and executable links.
+Extra include/library search paths, response files, C++ shared-library links,
+modules and Meson C++ integration are outside this profile. The C++ standard
+libraries, exceptions, RTTI and unwinding are still separate roadmap work.
 
 ## Native execution
 

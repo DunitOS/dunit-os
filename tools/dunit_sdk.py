@@ -85,15 +85,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sysroot", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--cxx-bootstrap", choices=("static", "pie"),
-                        help="generate only a separate opt-in C++20 bootstrap profile")
+    cxx = parser.add_mutually_exclusive_group()
+    cxx.add_argument("--cxx-bootstrap", choices=("static", "pie"),
+                     help="generate only a separate opt-in C++20 bootstrap profile")
+    cxx.add_argument("--cxx-cmake", choices=("static", "pie"),
+                     help="generate an opt-in C++20 bootstrap profile and matching CMake toolchain")
     args = parser.parse_args()
     try:
-        if args.cxx_bootstrap:
+        if args.cxx_bootstrap or args.cxx_cmake:
             from runpy import run_path
             driver = Path(__file__).resolve().with_name("sdk") / "dunit_cxx.py"
-            emit_profile = run_path(str(driver))["emit_profile"]
-            path = emit_profile(args.sysroot, args.output, args.cxx_bootstrap)
+            sdk = run_path(str(driver))
+            mode = args.cxx_bootstrap or args.cxx_cmake
+            path = sdk["emit_profile"](args.sysroot, args.output, mode)
+            if args.cxx_cmake:
+                path = sdk["emit_cmake_toolchain"](path, driver, mode)
             print(f"[SDK] generated {path.name}")
             return
         metadata = generate(args.sysroot, args.output)

@@ -680,7 +680,8 @@ fn can_prefetch(pending_repaint: bool, batch: usize, mode: &Mode, controls: &Mod
     }
 }
 
-#[cfg_attr(not(test), dunit::main)]
+#[cfg(not(test))]
+#[dunit::main]
 fn main() -> dunit::Result<()> {
     let (font, icons) = canvas_resources()?;
     let (mut window, mut files) = open_browser()?;

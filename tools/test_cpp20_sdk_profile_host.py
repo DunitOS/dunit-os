@@ -279,6 +279,69 @@ class CppSdkProfile(unittest.TestCase):
         self.assertTrue((self.project / "build/static/cpp20_sdk").exists())
         self.assertEqual(self.verify_bundle(), verified)
 
+    def cmake_profiles(self, mode):
+        self.run_command([sys.executable, self.sdk / "tools/dunit_sdk.py",
+                          "--sysroot", self.sysroot, "--output", self.profiles,
+                          "--cxx-cmake", mode], contains=f"generated toolchain-cxx-{mode}.cmake")
+
+    def test_cmake_compiler_wrappers_after_relocation(self):
+        original = self.kit
+        self.seal_bundle()
+        verified = self.verify_bundle()
+        for mode in ("static", "pie"):
+            self.cmake_profiles(mode)
+        self.kit = self.root / "relocated SDK and cross files"
+        original.rename(self.kit)
+        self.sdk = self.kit / "installed SDK"
+        env = {"DUNIT_LLVM_BIN": str(self.llvm)}
+        for mode, kind in (("static", 2), ("pie", 3)):
+            with self.subTest(mode=mode):
+                cc = self.profiles / f"dunit-cc-{mode}"
+                cxx = self.profiles / f"dunit-cxx-{mode}"
+                cross = (self.profiles / f"toolchain-cxx-{mode}.cmake").read_text()
+                self.assertIn(cxx.name, cross)
+                self.assertIn(cc.name, cross)
+                self.assertNotIn(str(original), cross)
+                self.run_command([cc, "-c", "bridge.c", "-o", "bridge.c.obj"], extra_env=env)
+                c = self.events()[-1]
+                self.assertEqual(c["program"], "x86_64-dunit-cc")
+                self.assertEqual("-dynamic" in c["args"], mode == "pie")
+                self.run_command([cxx, f"--target={TARGET}", "-O3", "-DNDEBUG", "-MD",
+                                  "-MT", "main.cpp.obj", "-MF", "main.cpp.obj.d",
+                                  "-c", "main.cpp", "-o", "main.cpp.obj"], extra_env=env)
+                compiler = self.events()[-1]
+                self.assertEqual(compiler["program"], "clang++")
+                self.assertEqual(compiler["search"], [])
+                for flag in (f"--sysroot={self.sysroot}", "-O3", "-DNDEBUG", "-MD",
+                             "-fPIE" if mode == "pie" else "-fno-pic"):
+                    self.assertIn(flag, compiler["args"])
+                self.run_command([cxx, "-O3", "-DNDEBUG", "-Wall", "main.cpp.obj",
+                                  "bridge.c.obj", "-o", "fixture"], extra_env=env)
+                linker = self.events()[-1]
+                self.assertEqual(linker["program"], "ld.lld")
+                self.assertEqual(linker["cwd"], str(self.sysroot / "lib"))
+                self.assertNotIn("-O3", linker["args"])
+                self.assert_link_metadata(self.project / "fixture", kind)
+        self.assertNotIn(str(original), self.record.read_text())
+        self.assertEqual(self.verify_bundle(), verified)
+
+    def test_cmake_wrapper_refuses_unsupported_options(self):
+        self.cmake_profiles("static")
+        cxx = self.profiles / "dunit-cxx-static"
+        self.put(self.project / "existing.obj", b"unchanged")
+        env = {"DUNIT_LLVM_BIN": str(self.llvm)}
+        for option in ("--target=x86_64-unknown-linux-gnu", "--sysroot=/usr", "-I/usr/include",
+                       "-std=c++23", "-shared", "@flags"):
+            with self.subTest(option=option):
+                self.run_command([cxx, option, "-c", "main.cpp", "-o", "existing.obj"],
+                                 extra_env=env, status=1, contains="unsupported CMake bootstrap argument")
+        self.run_command([cxx, "-MD", "-MF", "main.cpp", "-c", "main.cpp", "-o", "existing.obj"],
+                         extra_env=env, status=1, contains="dependency output aliases")
+        self.run_command([cxx, "-MD", "-MF", "-c", "main.cpp", "-o", "existing.obj"],
+                         extra_env=env, status=1, contains="requires an explicit dependency path")
+        self.assertEqual((self.project / "existing.obj").read_bytes(), b"unchanged")
+        self.assertEqual(self.events(), [])
+
     def test_default_c_cross_files_and_legacy_source_build(self):
         self.generate()
         directory = self.profiles

@@ -243,6 +243,31 @@ def emit_profile(sysroot, output, mode):
     return path
 
 
+def emit_cmake_toolchain(profile, driver, mode):
+    """Emit the optional CMake entry points alongside a validated JSON profile."""
+    directory = profile.parent
+    templates = driver.parent / "templates"
+    wrapper = directory / f"dunit-cxx-{mode}"
+    c_wrapper = directory / f"dunit-cc-{mode}"
+    toolchain = directory / f"toolchain-cxx-{mode}.cmake"
+    with tempfile.TemporaryDirectory(prefix=".dunit-cmake-", dir=directory) as tmp:
+        staged = Path(tmp)
+        # repr quotes a relative path as a Python literal; no shell expansion.
+        values = {"DRIVER": repr(os.path.relpath(driver, directory)), "PROFILE": repr(profile.name)}
+        launcher = re.sub(r"@(DRIVER|PROFILE)@", lambda m: values[m[1]],
+                          (templates / "cxx-cmake-driver.py.in").read_text())
+        for name in (wrapper.name, c_wrapper.name):
+            (staged / name).write_text(launcher)
+            (staged / name).chmod(0o755)
+        body = (templates / "toolchain-cxx.cmake.in").read_text().replace(
+            "@MODE@", mode).replace("@TARGET@", TARGET)
+        (staged / toolchain.name).write_text(body)
+        (staged / c_wrapper.name).replace(c_wrapper)
+        (staged / wrapper.name).replace(wrapper)
+        (staged / toolchain.name).replace(toolchain)
+    return toolchain
+
+
 def load_profile(path):
     path = path.resolve(strict=True)
     data = json.loads(path.read_text())
@@ -260,7 +285,7 @@ def load_profile(path):
     return sysroot, pie
 
 
-def profile_step(profile, llvm_bin, inputs, output, *, compile_only, trace):
+def profile_step(profile, llvm_bin, inputs, output, *, compile_only, trace, compile_flags=()):
     sysroot, pie = load_profile(profile)
     inputs = [path.resolve(strict=True) for path in inputs]
     output = output.absolute()
@@ -271,19 +296,19 @@ def profile_step(profile, llvm_bin, inputs, output, *, compile_only, trace):
         raise ValueError("-c requires exactly one C++ source")
     if not compile_only:
         for path in inputs:
-            if path.suffix == ".o":
+            if path.suffix in (".o", ".obj"):
                 require_elf(path, 1)
             elif path.suffix == ".a":
                 require_archive(path)
             else:
-                raise ValueError(f"--link-only accepts .o and ordinary .a inputs: {path}")
+                raise ValueError(f"--link-only accepts ELF .o/.obj and ordinary .a inputs: {path}")
     environment = safe_environment()
     clang, lld = llvm_tools(llvm_bin, environment, exact_token=True)
     with tempfile.TemporaryDirectory(prefix=".dunit-cxx-", dir=output.parent) as temp:
         staged = Path(temp) / "artifact"
         if compile_only:
             command = compile_command(clang, sysroot, pie, trace)
-            subprocess.run([*command, "-c", *inputs, "-o", staged], env=environment, check=True)
+            subprocess.run([*command, *compile_flags, "-c", *inputs, "-o", staged], env=environment, check=True)
             require_elf(staged, 1)
         else:
             start, libc = startup(pie)

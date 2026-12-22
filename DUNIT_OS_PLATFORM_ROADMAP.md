@@ -49,6 +49,10 @@ and [contributor boundaries](.github/contributors/CLAUDE.md).
   bytes, then exercises file creation, write, read and unlink.
   [Static compatibility test](tools/test_previous_release_static.py) ·
   [Published prerelease](https://github.com/DunitOS/dunit-os/releases/tag/build-375-96402e16274a305132675ddd9b50768f41cb4c06)
+- [x] Inventory loader candidates in a hash-pinned release ISO before native
+  verification. The published DWM build #375 contains 26 ELF files but no
+  `PT_INTERP` executable or dynamic musl runtime.
+  [Release ELF preflight](docs/verification/previous-release-dynamic-elf.md)
 - [ ] Retain and run dynamically linked executables from a release that ships
   `PT_INTERP` payloads. Track upstream musl and broader release ABI work in
   [M6](DUNIT_OS_TECHNICAL_ROADMAP.md#m6--native-static-musl-and-c-toolchain).
@@ -60,9 +64,12 @@ and [contributor boundaries](.github/contributors/CLAUDE.md).
   with the native interpreter. Both modes ran concepts, `consteval` and a
   global constructor in QEMU.
   [SDK driver](tools/sdk/dunit_cxx.py) · [Guest checks](tools/cpp20_bootstrap_markers.json)
+- [x] Generate relocatable CMake cross files for the static and PIE bootstrap
+  profiles; build a mixed C/C++ project with an internal static archive.
+  [SDK generator](tools/dunit_sdk.py) · [Fixture](tests/fixtures/cpp20-sdk-project)
 - [ ] Integrate the pinned LLVM tools with the generated SDK cross files for
-  `x86_64-dunit` C++. Audit include and link search paths with the complete
-  C++ runtime in both static and dynamic builds.
+  `x86_64-dunit` C++ with the complete runtime. Audit include and link search
+  paths in both static and dynamic builds.
 - [ ] Port `compiler-rt` builtins, `libunwind`, `libc++abi` and `libc++` over
   Dunit musl. Verify DWARF unwinding across executable/DSO boundaries and stage
   the required static and shared libraries with declared loader paths.
