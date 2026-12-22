@@ -63,19 +63,24 @@ def symbols(nm, file, env, *, undefined=False):
     return {parts[0] for line in output.splitlines() if (parts := line.split()) and len(parts) >= 2}
 
 
-def build_archive(tree, scratch, sysroot, tools, env, jobs):
+def configure_upstream(tree, scratch, sysroot, tools, env, *, shared=False):
     # The monorepo's libunwind subproject expects ASM to be enabled by its
     # parent; configuring it directly silently leaves out register save/restore.
     wrapper = scratch / "configure"
     wrapper.mkdir()
-    (wrapper / "CMakeLists.txt").write_text(
-        'cmake_minimum_required(VERSION 3.20)\n'
-        'project(DunitUnwind LANGUAGES C CXX ASM)\n'
-        'add_subdirectory("${LLVM_SOURCE_ROOT}/libunwind" upstream)\n')
+    lines = ["cmake_minimum_required(VERSION 3.20)", "project(DunitUnwind LANGUAGES C CXX ASM)"]
+    if shared:
+        # Teach Generic CMake to generate the upstream PIC object target.
+        # Only Dunit's explicit ELF linker creates the shipped DSO.
+        lines.append("set_property(GLOBAL PROPERTY TARGET_SUPPORTS_SHARED_LIBS TRUE)")
+    lines.append('add_subdirectory("${LLVM_SOURCE_ROOT}/libunwind" upstream)')
+    (wrapper / "CMakeLists.txt").write_text("\n".join(lines) + "\n")
     flags = ("--no-default-config", "-march=x86-64", "-nostdinc",
              "-isystem", str(sysroot / "include"),
              f"-ffile-prefix-map={scratch}=/dunit/libunwind-build",
              f"-ffile-prefix-map={sysroot}=/dunit/sysroot")
+    if shared:
+        flags = (*flags, "-fPIC")
     ordinary = shlex.join((*flags, "-D_GNU_SOURCE", "-fno-stack-protector", "-fasynchronous-unwind-tables"))
     config = {
         "LLVM_SOURCE_ROOT": tree,
@@ -96,8 +101,8 @@ def build_archive(tree, scratch, sysroot, tools, env, jobs):
         "CMAKE_ASM_FLAGS": shlex.join(flags),
         "CMAKE_TRY_COMPILE_TARGET_TYPE": "STATIC_LIBRARY",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
-        "LIBUNWIND_ENABLE_STATIC": "ON",
-        "LIBUNWIND_ENABLE_SHARED": "OFF",
+        "LIBUNWIND_ENABLE_STATIC": "OFF" if shared else "ON",
+        "LIBUNWIND_ENABLE_SHARED": "ON" if shared else "OFF",
         "LIBUNWIND_ENABLE_THREADS": "ON",
         "LIBUNWIND_USE_COMPILER_RT": "ON",
         "LIBUNWIND_USE_FRAME_HEADER_CACHE": "OFF",
@@ -111,6 +116,11 @@ def build_archive(tree, scratch, sysroot, tools, env, jobs):
     build = scratch / "build"
     subprocess.run(["cmake", "-S", wrapper, "-B", build, "-G", "Ninja",
                     *(f"-D{key}={value}" for key, value in config.items())], env=env, check=True)
+    return build
+
+
+def build_archive(tree, scratch, sysroot, tools, env, jobs):
+    build = configure_upstream(tree, scratch, sysroot, tools, env)
     count = audit_compiles(build / "compile_commands.json", sysroot)
     subprocess.run(["cmake", "--build", build, "--target", "unwind_static",
                     "--parallel", str(jobs)], env=env, check=True)

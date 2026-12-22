@@ -86,6 +86,11 @@ and [contributor boundaries](.github/contributors/CLAUDE.md).
   not a qualified shared runtime or complete standard library.
   [Unwind](docs/sdk/libunwind-bootstrap.md) · [C++ ABI](docs/sdk/libcxxabi-static.md) ·
   [Standard library](docs/sdk/libcxx-bootstrap.md)
+- [x] Build pinned shared `libunwind.so.1` and a native PIE/DSO callback
+  fixture. In QEMU TCG, verify three indexed modules and three ordered
+  DWARF return PCs across a frameless DSO bridge, with explicit SONAME,
+  dependencies, RELRO and immediate binding. Cross-DSO exceptions remain open.
+  [Shared unwind](docs/sdk/libunwind-shared-bootstrap.md)
 - [ ] Port `compiler-rt` builtins, `libunwind`, `libc++abi` and `libc++` over
   Dunit musl. Verify DWARF unwinding across executable/DSO boundaries and stage
   the required static and shared libraries with declared loader paths.
@@ -110,6 +115,11 @@ and [contributor boundaries](.github/contributors/CLAUDE.md).
   support for `epoll` including edge/one-shot modes. Keep the signal, descriptor
   transfer and epoll suites in the native CI matrix.
   [CI](.github/workflows/Build.yml)
+- [x] Exercise `getrandom`, signal masking and descriptor transfer together
+  in an isolated mixed C/C++ SDK transaction, with authenticated native IPC,
+  payload equality, EOF and child cleanup. Both bootstrap link modes passed
+  in QEMU TCG. Full P0.2 runtime integration remains open.
+  [POSIX-chain smoke](docs/sdk/posix-chain-smoke.md)
 - [ ] Exercise `getrandom`, signals and cross-process descriptor passing in the
   P0.2 runtime integration fixture. Track broader POSIX coverage, including
   process-image `exec`/`fork`, cancellation and socket adaptation, in

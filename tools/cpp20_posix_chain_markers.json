@@ -1,0 +1,30 @@
+{
+  "description": "Exercise a getrandom payload, cross-process fd transfer, blocked-signal delivery and cleanup in one native C/C++ SDK transaction.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": ["exec /app/cpp20_posix_static static", "exec /app/cpp20_posix_pie pie"],
+    "command_actions": {
+      "exec /app/cpp20_posix_static static": [
+        {"wait_marker": "[EXEC] /app/cpp20_posix_static returned code=0"},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+      ],
+      "exec /app/cpp20_posix_pie pie": [
+        {"wait_marker": "[EXEC] /app/cpp20_posix_pie returned code=0"},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[POSIX-CHAIN] static signal-gated descriptor payload passed",
+    "[EXEC] /app/cpp20_posix_static returned code=0",
+    "[POSIX-CHAIN] pie signal-gated descriptor payload passed",
+    "[EXEC] /app/cpp20_posix_pie returned code=0",
+    "[PROCESS-RUN] VFS handles clean"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[POSIX-CHAIN] FAIL",
+    {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}
+  ]
+}

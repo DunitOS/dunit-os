@@ -141,6 +141,7 @@ jobs:
           python3 tools/test_cpp20_sdk_profile_host.py
           python3 tools/test_cpp20_compiler_rt_host.py
           python3 tools/test_libunwind_bootstrap_host.py
+          python3 tools/test_shared_libunwind_host.py
           python3 tools/test_cpp20_libcxxabi_host.py
           python3 tools/test_libcxx_bootstrap_host.py
           python3 tools/test_dunit_native_isa_host.py

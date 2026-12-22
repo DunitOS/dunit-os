@@ -1,0 +1,24 @@
+{
+  "description": "Use native musl to walk from a PIE through an indexed DSO frame using upstream shared LLVM libunwind.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": ["exec /app/cpp20_unwind_shared"],
+    "command_actions": {
+      "exec /app/cpp20_unwind_shared": [
+        {"wait_marker": "[EXEC] /app/cpp20_unwind_shared returned code=0"},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[CPP20-UNWIND-DSO] PIE and DSO DWARF walk passed",
+    "[CPP20-UNWIND-DSO] 3 indexed modules, 3 ordered PCs",
+    "[EXEC] /app/cpp20_unwind_shared returned code=0"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[CPP20-UNWIND-DSO] FAIL",
+    {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}
+  ]
+}
