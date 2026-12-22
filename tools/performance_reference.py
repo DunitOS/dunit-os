@@ -20,7 +20,8 @@ from ipc_contention_bench import CASES
 from performance_baseline import boot_spread
 from performance_metadata import digest, read
 from scheduler_gui_profile import EVENTS, PEER_READY, WARMUP, parse_evidence
-from smp_scaling_bench import TOPOLOGIES
+from smp_scaling_bench import TOPOLOGIES, load_scaling_json
+from smp_scaling_bench import summarize as summarize_cpu, verify as verify_cpu
 
 
 SHARED_ISO = ROOT / "build/microkernel.iso"
@@ -303,6 +304,28 @@ def raster_metrics(scene):
             "worker_frames_per_trial": {"1lane": 0, "2lane": 16}, "timings": results}
 
 
+def cpu_dispatch_metrics(scene, boots, accel):
+    """Rebuild the CPU gate inputs from the same raw files as the live benchmark."""
+    if not boots or len({boot.path for boot, _ in boots}) != len(boots):
+        raise ValueError("missing or duplicate CPU dispatch boots")
+    results = {}
+    for boot, metadata in boots:
+        serial = (boot.path / "qemu-serial.full.log").read_text()
+        try:
+            boot_result = verify_cpu(serial, metadata, boot.cpus, "dispatch", list(boot.pins), accel)
+        except (ValueError, KeyError, TypeError) as error:
+            raise ValueError(f"{boot.path}: invalid raw CPU evidence: {error}") from error
+        results.setdefault(boot.cpus, []).append(boot_result)
+    summary = summarize_cpu(results, accel, "dispatch")
+    for name, replayed in (("results.json", results), ("summary.json", summary)):
+        stored = load_scaling_json((scene.folder / name).read_text())
+        replayed = {str(n): row for n, row in replayed.items()}
+        # Compare JSON types too: Python considers True == 1 and 1.0 == 1.
+        if json.dumps(stored, sort_keys=True) != json.dumps(replayed, sort_keys=True):
+            raise ValueError(f"stored CPU {name} does not match replayed boot evidence")
+    return {str(n): row for n, row in summary.items()}
+
+
 def scene_metrics(scene, *, desktop_clients=1):
     if scene.name.startswith("dwm-"):
         drag = [load_json(boot.path / "result.json")["drag"] for boot in scene.boots]
@@ -380,9 +403,8 @@ def gates(scene, args, topology, metrics):
         if (tuple(sorted(args.topologies)) != TOPOLOGIES or not all(physical)
                 or len(set(physical)) != len(physical)):
             return {"status": "unavailable", "reason": "requires 1/2/4/8 vCPUs and four distinct host cores"}
-        summary = load_json(scene.folder / "summary.json")
         for n, target in CPU_TARGETS.items():
-            speedup = summary[str(n)]["speedup"]
+            speedup = metrics[str(n)]["speedup"]
             if type(speedup) not in (int, float) or not math.isfinite(speedup) or speedup <= 0:
                 raise ValueError(f"invalid fixed-work speedup at {n} vCPUs")
             checks.append({"vcpus": n, "minimum_speedup": target, "speedup": speedup,
@@ -433,13 +455,16 @@ def verify_scene(scene, args, topology, identity, pinned):
     if scene.iso and any(observed[key] != pinned[scene.iso][key] for key in ("sha256", "bytes")):
         raise ValueError(f"{scene.name}: pinned ISO changed during the scene")
     boots = []
+    cpu_boots = []
     for boot in scene.boots:
         for name in BOOT_FILES:
             if not (boot.path / name).is_file():
                 raise ValueError(f"missing {boot.path / name}")
         raw = boot.path / "metadata.json"
-        metadata = load_json(raw)
+        metadata = load_scaling_json(raw.read_text()) if scene.name == "cpu-dispatch" else load_json(raw)
         check_boot(boot, metadata, args, observed)
+        if scene.name == "cpu-dispatch":
+            cpu_boots.append((boot, metadata))
         reference = {"git": metadata["git"], "host": metadata["host"], "qemu": metadata["tools"]["qemu"]}
         if identity and identity != reference:
             raise ValueError(f"{raw}: source, host or QEMU changed during the reference run")
@@ -450,7 +475,7 @@ def verify_scene(scene, args, topology, identity, pinned):
     for report in scene.reports:
         if not report.is_file() or not report.stat().st_size:
             raise ValueError(f"missing or empty {report}")
-        if report.suffix == ".json":
+        if report.suffix == ".json" and scene.name != "cpu-dispatch":
             load_json(report)
     retained = image
     if scene.iso is None:
@@ -464,7 +489,8 @@ def verify_scene(scene, args, topology, identity, pinned):
     groups = {}
     for boot in boots:
         groups.setdefault(boot["group"], []).append(boot["launch_to_ready_wall_ms"])
-    metrics = scene_metrics(scene, desktop_clients=args.desktop_clients)
+    metrics = (cpu_dispatch_metrics(scene, cpu_boots, args.accel) if scene.name == "cpu-dispatch"
+               else scene_metrics(scene, desktop_clients=args.desktop_clients))
     return {
         "image": {"source_path": str(image), "path": str(retained.relative_to(args.output)),
                   **observed},

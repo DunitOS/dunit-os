@@ -93,6 +93,7 @@ def main(fixture=None):
             "--performance-record",
             str(args.run_dir / "metadata.json"),
         ]
+    matrix_diagnostics = args.run_dir / "matrix-widget-diagnostics" if args.run_dir else None
     if fixture=='transfer':
         command[command.index('--timeout')+1]='600'
         command[command.index('--cmd-timeout')+1]='480'
@@ -178,7 +179,7 @@ def main(fixture=None):
                 install_fixture('sdk_lifecycle_peer', 'sdk_lifecycle_peer', 'Legacy input peer')
             if fixture=='matrix':
                 from dnd_matrix import prepare
-                markers=prepare(overlay)
+                markers=prepare(overlay, diagnostics_dir=matrix_diagnostics)
                 command[command.index('--markers-file')+1]=str(markers)
                 command[command.index('--timeout')+1]='1800'
                 command[command.index('--cmd-timeout')+1]='1500'
@@ -220,7 +221,7 @@ def main(fixture=None):
         if reuse_image and fixture=='matrix':
             from dnd_matrix import prepare
             overlay=Path(folder)/'overlay';overlay.mkdir()
-            markers=prepare(overlay)
+            markers=prepare(overlay, diagnostics_dir=matrix_diagnostics)
             command[command.index('--markers-file')+1]=str(markers)
             command[command.index('--timeout')+1]='1800'
             command[command.index('--cmd-timeout')+1]='1500'

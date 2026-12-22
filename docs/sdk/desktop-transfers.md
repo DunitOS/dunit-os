@@ -435,7 +435,20 @@ For a Files text target it proves the real Rename field before the drag, then
 requires a fresh exact readback after the attempt, including the unchanged
 sentinel for an unsupported source. These filename cases use a separate Files
 identity and directory so an earlier Files-to-Files copy cannot change the
-selection used by Rename. The `transfer` fixture covers lazy delivery, Escape, bad
+selection used by Rename.
+
+For an intermittent native matrix failure, set
+`DUNIT_MATRIX_WIDGET_DIAGNOSTICS=1` and pass a fresh `--run-dir` to the same
+matrix runner. It retains menu, selected row, post-Space and pre-copy frames
+under `matrix-widget-diagnostics/` beside the raw serial log. These frames are
+diagnostic only: the exact field and drop assertions still apply. The normal
+matrix adds no captures or delay. For a known source PID, target PID and
+transfer ID, `python3 tools/dnd_matrix_trace.py SERIAL --transfer ID --source-pid PID
+--target-pid PID` distinguishes a broker-acknowledged rejection from a positive
+format selection and a stale late response. It reports observed decisions,
+not a new readiness gate, exact action, button-up time or passing matrix.
+
+The `transfer` fixture covers lazy delivery, Escape, bad
 targets, RGBA/custom MIME, Link, workspace changes, file identity and dock. The
 `clipboard` fixture covers controlled text paste/cut/drop/undo, UTF-8, read-only,
 password and source-exit lifetime. `tools/m6_handle_markers.json` verifies rights,

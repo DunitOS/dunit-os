@@ -197,3 +197,10 @@ duration, both excluding trial zero. It records the sample counts, ordered
 per-boot values, median, range and median absolute deviation. One boot
 does not estimate between-boot variation. These are diagnostics alongside
 the existing KVM speedup gates, not new thresholds or TCG scaling claims.
+
+The integrated `cpu-dispatch` reference replays each boot's full serial log and
+metadata using the same marker and trial contracts as the live benchmark. It
+recomputes the CPU summary and rejects differences from retained `results.json`
+or `summary.json` before applying the unchanged KVM speedup targets. The replay
+does not witness an accelerator or physical hardware independently, and cannot
+requalify historical summaries without their original boot files.

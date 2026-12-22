@@ -5,6 +5,7 @@ import argparse
 from collections import Counter
 from itertools import pairwise
 import json
+from math import isfinite
 import os
 from pathlib import Path
 import re
@@ -12,8 +13,9 @@ from statistics import median
 import subprocess
 import sys
 
-from deadline_bench import READY, WAKE_LIMIT_NS
+from deadline_bench import READY, WAKE_LIMIT_NS, counters, uint
 from performance_baseline import boot_spread
+from qemu_test import forbidden_marker_hits
 from test_smp_dispatch import read_manifest
 from test_smp_boot import verify_hardware
 from dunit_cli import ROOT
@@ -24,6 +26,24 @@ ITERATIONS = 1 << 24
 TRIALS = 6
 IDLE_SECONDS = 5
 COMPILE = "exec /system/bin/tcc /assets/tcc/smp_scaling.c -o /tmp/scale"
+
+
+def load_scaling_json(text):
+    """Decode CPU measurements without ambiguous keys or nonfinite numbers."""
+    def unique_keys(items):
+        data = dict(items)
+        if len(data) != len(items):
+            raise ValueError("duplicate key in CPU evidence")
+        return data
+
+    def finite_number(token):
+        number = float(token)
+        if not isfinite(number):
+            raise ValueError("nonfinite number in CPU evidence")
+        return number
+
+    return json.loads(text, object_pairs_hook=unique_keys,
+                      parse_float=finite_number, parse_constant=finite_number)
 
 
 def manifest(cpus, mode, clock="hpet"):
@@ -82,12 +102,14 @@ def scaling_trials(serial, dispatch, trace, clock="hpet"):
     records = re.split(r"^\[STDOUT\] \[SMP-SCALING\] scene=", serial, flags=re.M)
     if len(records) != TRIALS * 2 + 1:
         raise ValueError("wrong number of scaling trials")
+    if re.search(r"^\[STDOUT\] \[SMP-LANE\] ", records[0], re.M):
+        raise ValueError("worker lane appeared before any scaling trial")
     trials = []
     seen = {"fixed": set(), "jobs": set()}
     for part, expected in zip(records[1:], ((s, i) for i in range(TRIALS)
                                             for s in ("fixed", "jobs")), strict=True):
         header = re.fullmatch(r"(\w+) trial=(\d+) workers=(\d+) work=(\d+) begin=(\d+) end=(\d+)",
-                              part.splitlines()[0])
+                              part.partition("\n")[0])
         if not header:
             raise ValueError("malformed scaling trial")
         scene = header[1]
@@ -97,8 +119,9 @@ def scaling_trials(serial, dispatch, trace, clock="hpet"):
             raise ValueError("scaling trial does not match the requested work")
         rows = re.findall(r"^\[STDOUT\] \[SMP-LANE\] lane=(\d+) sum=(\d+) "
                           r"a=([\d,-]+) b=([\d,-]+)$", part, flags=re.M)
-        if [int(row[0]) for row in rows] != list(range(workers)):
-            raise ValueError("missing or duplicate worker lanes")
+        lane_count = len(re.findall(r"^\[STDOUT\] \[SMP-LANE\] ", part, re.M))
+        if lane_count != len(rows) or [int(row[0]) for row in rows] != list(range(workers)):
+            raise ValueError("missing, malformed or duplicate worker lanes")
         lanes = []
         migrations = 0
         for lane, checksum, first, second in rows:
@@ -142,16 +165,17 @@ def scaling_trials(serial, dispatch, trace, clock="hpet"):
 
 
 def guest_idle(serial, online):
-    rows = re.findall(r"^\[STDOUT\] \[DEADLINE\] (\{[^\n]+\})$", serial, re.M)
+    rows = re.findall(r"^\[STDOUT\] \[DEADLINE\] (\{[^\n]*)$", serial, re.M)
     if len(rows) != 1:
         raise ValueError("missing isolated guest idle trial")
-    row = json.loads(rows[0])
-    if ((row["scene"], row["trial"]) != ("idle", 0)
-            or row["pit"] <= 0 or row["span_ns"] < 1_003_000_000
-            or len(row["lapic"]) != online or row["lapic"][0] != 0
+    row = load_scaling_json(rows[0])
+    if (row.get("scene") != "idle" or not uint(row.get("trial")) or row["trial"] != 0
+            or not uint(row.get("pit")) or row["pit"] == 0
+            or not uint(row.get("span_ns")) or row["span_ns"] < 1_003_000_000
+            or not counters(row.get("lapic"), online) or row["lapic"][0] != 0
             or any(count > 1 for count in row["lapic"])
-            or len(row["overshoot_ns"]) != 1 or not 0 <= row["overshoot_ns"][0] < WAKE_LIMIT_NS
-            or any(row["worker_chunks"])):
+            or not counters(row.get("overshoot_ns"), 1) or row["overshoot_ns"][0] >= WAKE_LIMIT_NS
+            or not counters(row.get("worker_chunks"), 4) or any(row["worker_chunks"])):
         raise ValueError(f"unexpected guest idle IRQ or wake counts: {row}")
     return row
 
@@ -161,28 +185,46 @@ def verify(serial, metadata, online, mode, host_cpus, accel, clock="hpet"):
     guest = metadata["guest"]
     measurement = metadata["measurements"]
     idle = measurement["idle_vcpus"]
-    if (not metadata["result"]["ok"]
-            or any(guest.get(field) != online for field in (
+    ready = measurement["launch_to_ready_wall_ms"]
+    result = metadata["result"]
+    if (result["ok"] is not True or result["missing"] != [] or result["forbidden"] != []
+            or any(not uint(guest.get(field)) or guest[field] != online for field in (
                 "requested_vcpus", "emulator_vcpus", "kernel_online_cpus"))
             or f"accel={accel}" not in guest["machine"].split(",")
-            or guest.get("dispatch_cpus") != dispatch
+            or not uint(guest.get("dispatch_cpus")) or guest["dispatch_cpus"] != dispatch
             or metadata["clock"]["guest_source"] != clock
             or metadata["clock"]["guest_resolution_ns"] != {"hpet": 10, "pit": 10_000_000}[clock]
-            or guest["vcpu_host_cpus"] != host_cpus
-            or [(cpu["index"], cpu["host_affinity"]) for cpu in idle["vcpus"]]
-                != [(i, [cpu]) for i, cpu in enumerate(host_cpus)]
-            or idle["wall_ns"] < IDLE_SECONDS * 1_000_000_000
-            or not measurement["launch_to_ready_wall_ms"] > 0):
+            or not counters(guest["vcpu_host_cpus"], online) or guest["vcpu_host_cpus"] != host_cpus
+            or len(idle["vcpus"]) != online
+            or any(not uint(sample.get("index")) or sample["index"] != i
+                   or not counters(sample.get("host_affinity"), 1) or sample["host_affinity"] != [cpu]
+                   or not uint(sample.get("runtime_ns"))
+                   for i, (sample, cpu) in enumerate(zip(idle["vcpus"], host_cpus, strict=True)))
+            or not uint(idle["wall_ns"]) or idle["wall_ns"] < IDLE_SECONDS * 1_000_000_000
+            or not (uint(ready) or (type(ready) is float and isfinite(ready))) or ready <= 0):
         raise ValueError("boot, clock, topology or idle metadata mismatch")
+    suite = manifest(online, mode, clock)
+    missing = [marker for marker in suite["required"] if marker not in serial]
+    forbidden = forbidden_marker_hits(serial, suite["forbidden"])
+    if missing or forbidden:
+        raise ValueError(f"raw CPU marker contract failed: missing={missing}, forbidden={forbidden}")
     verify_hardware(serial, online)
-    after_exit = serial.split("[EXEC] /tmp/scale returned code=0", 1)[1]
-    if "[PROCESS-RUN] VFS handles clean" not in after_exit:
+    lines = serial.splitlines()
+    exit_line = "[EXEC] /tmp/scale returned code=0"
+    if lines.count(exit_line) != 1:
+        raise ValueError("missing or duplicate scaling process exit")
+    end = lines.index(exit_line)
+    if "[PROCESS-RUN] VFS handles clean" not in lines[end + 1:]:
         raise ValueError("missing scaling process retirement")
+    evidence = ("[STDOUT] [SMP-SCALING] scene=", "[STDOUT] [SMP-LANE] ", "[STDOUT] [DEADLINE] {")
+    if any(line.startswith(evidence) for line in lines[end + 1:]):
+        raise ValueError("unexpected CPU evidence after scaling process exit")
+    before_exit = "\n".join(lines[:end])
     trace = mode != "production"
     return {
         "metadata": metadata,
-        "guest_idle": guest_idle(serial, online) if trace else None,
-        "trials": scaling_trials(serial, dispatch, trace, clock),
+        "guest_idle": guest_idle(before_exit, online) if trace else None,
+        "trials": scaling_trials(before_exit, dispatch, trace, clock),
     }
 
 
@@ -283,7 +325,7 @@ def main():
                 subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
             if iso is None:
                 iso = ROOT / "build/microkernel.iso"
-            metadata = json.loads(metadata_path.read_text())
+            metadata = load_scaling_json(metadata_path.read_text())
             sha = metadata["image"]["sha256"]
             if image_hash is None:
                 image_hash = sha

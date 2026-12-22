@@ -7,6 +7,7 @@ import unittest
 import zlib
 from unittest.mock import patch
 import dnd_matrix
+from dnd_matrix_trace import diagnose
 from dunit_manifest import parse_manifest
 
 class MatrixTests(unittest.TestCase):
@@ -206,4 +207,132 @@ class MatrixTests(unittest.TestCase):
                     parsed=parse_manifest(path.read_text(),path,[app],dnd_matrix.ROOT/'abi/rights.abi')
                     self.assertEqual(parsed.binary,app)
 
-if __name__=='__main__':unittest.main()
+
+class MatrixDiagnosticsTests(unittest.TestCase):
+    def test_opt_in_retains_pre_copy_files_frames_without_changing_gates(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            run = root / 'run'
+            run.mkdir()
+            capture = run / 'matrix-widget-diagnostics'
+            settings = {'DUNIT_MATRIX_CASES': 'gui_terminal->gui_files'}
+            for observed in (False, True):
+                with tempfile.TemporaryDirectory(dir=root) as temp:
+                    overlay = Path(temp) / 'overlay'
+                    overlay.mkdir()
+                    if observed:
+                        settings['DUNIT_MATRIX_WIDGET_DIAGNOSTICS'] = '1'
+                    with patch.dict('os.environ', settings, clear=True):
+                        markers = json.loads(dnd_matrix.prepare(overlay, diagnostics_dir=capture).read_text())
+                        if observed:
+                            with self.assertRaises(FileExistsError):
+                                dnd_matrix.prepare(overlay, diagnostics_dir=capture)
+                        else:
+                            normal = markers
+                            self.assertFalse(capture.exists())
+            self.assertTrue(capture.is_dir())
+            for key in ('required', 'forbidden'):
+                self.assertEqual(normal[key], markers[key])
+            normal_actions = normal['run']['command_actions']['exec /app/gui_server']
+            actions = markers['run']['command_actions']['exec /app/gui_server']
+            self.assertEqual([a for a in actions if a.get('execute') != 'screendump'],
+                             [a for a in normal_actions if a.get('execute') != 'screendump'])
+            frames = [(i, Path(a['arguments']['filename'])) for i, a in enumerate(actions)
+                      if a.get('execute') == 'screendump']
+            self.assertTrue(all(path.parent == capture for _, path in frames))
+            files = [(i, path.name) for i, path in frames if '-40-files-' in path.name]
+            self.assertEqual([name for _, name in files],
+                             [f'm77-matrix-40-files-{step}.ppm'
+                              for step in ('menu', 'menu-choice', 'rename', 'before-copy')])
+            def first_key(code):
+                return next(i for i, a in enumerate(actions)
+                            if any(e['type'] == 'key' and e['data']['down']
+                                   and e['data']['key']['data'] == code
+                                   for e in a.get('arguments', {}).get('events', [])))
+            self.assertLess(files[1][0], first_key('spc'))
+            self.assertLess(first_key('spc'), files[2][0])
+            self.assertLess(first_key('a'), files[3][0])
+            self.assertLess(files[3][0], first_key('c'))
+
+
+class DragTraceTests(unittest.TestCase):
+    def events(self, *body):
+        return "\n".join((
+            "[XFR] rx pid=204 kind=DragOffer transfer=0 captured=true",
+            "[XFR] tx pid=204 kind=Result transfer=329 arg0=0",
+            "[XFR] tx pid=205 kind=DragEnter transfer=329 arg0=0",
+            *body,
+        ))
+
+    def test_reject_result_zero_and_late_stale_are_not_positive_acceptance(self):
+        report = diagnose(self.events(
+            "[XFR] rx pid=205 kind=DragAccept transfer=329 captured=false",
+            "[XFR] tx pid=205 kind=Result transfer=329 arg0=0",
+            "[XFR] tx pid=204 kind=DragAction transfer=329 arg0=4294967295",
+            "[XFR] tx pid=205 kind=DragMotion transfer=329 arg0=95",
+            "[XFR] tx pid=204 kind=Cancelled transfer=329 arg0=5",
+            "[XFR] tx pid=205 kind=Cancelled transfer=329 arg0=5",
+            "[XFR] rx pid=205 kind=DragAccept transfer=329 captured=false",
+            "[XFR] tx pid=205 kind=Result transfer=329 arg0=3",
+        ), 329, 204, 205)
+        self.assertEqual([d['outcome'] for d in report['target_decisions']], ['reject', 'stale'])
+        self.assertEqual([d['after_cancel'] for d in report['target_decisions']], [False, True])
+        self.assertEqual([d['meaning'] for d in report['cancellations']], ['unsupported'] * 2)
+        self.assertEqual(report['target_complete_lines'], [])
+
+    def test_accept_requires_matching_peer_transfer_and_ordered_action(self):
+        report = diagnose(self.events(
+            "[XFR] rx pid=206 kind=DragAccept transfer=329 captured=false",
+            "[XFR] tx pid=206 kind=Result transfer=329 arg0=0",
+            "[XFR] tx pid=204 kind=DragAction transfer=329 arg0=1",
+            "[XFR] rx pid=205 kind=DragAccept transfer=329 captured=false",
+            "[XFR] tx pid=205 kind=Result transfer=329 arg0=0",
+            "[XFR] tx pid=204 kind=DragAction transfer=1329 arg0=1",
+            "[XFR] rx pid=205 kind=DragAccept transfer=329 captured=false",
+            "[XFR] tx pid=205 kind=Result transfer=329 arg0=0",
+            "ordinary text mentions [XFR] tx pid=204 kind=DragAction transfer=329 arg0=1",
+            "[XFR] tx pid=204 kind=DragAction transfer=329 arg0=17",
+            "[XFR] rx pid=205 kind=DragAccept transfer=329 captured=false",
+            "[XFR] tx pid=205 kind=Result transfer=329 arg0=0",
+            "[STDOUT] [XFR] tx pid=204 kind=DragAction transfer=329 arg0=0",
+            "[XFR] tx pid=205 kind=DragDrop transfer=329 arg0=0",
+            "[XFR] rx pid=205 kind=Complete transfer=329 captured=false",
+            "[XFR] tx pid=205 kind=Result transfer=329 arg0=0",
+        ), 329, 204, 205)
+        self.assertEqual([d['outcome'] for d in report['target_decisions']],
+                         ['unconfirmed', 'unconfirmed', 'accept'])
+        self.assertEqual(report['target_decisions'][-1]['format_index'], 0)
+        self.assertEqual(len(report['target_complete_lines']), 1)
+        self.assertEqual(len(report['target_drop_lines']), 1)
+
+    def test_truncated_trace_is_an_adjacency_barrier(self):
+        report = diagnose(self.events(
+            "[XFR] rx pid=205 kind=DragAccept transfer=329 captured=false",
+            "[XFR] tx pid=205 kind=Result transfer=329 arg0=0",
+            "[XFR] rx pid=205 kind=DragAccept transfer=329 capt",
+            "[XFR] tx pid=204 kind=DragAction transfer=329 arg0=0",
+            "[XFR] rx pid=205 kind=Complete transfer=329 captured=false",
+            "[XFR] tx pid=205 kind=Result transfer=329 arg0=0",
+        ), 329, 204, 205)
+        self.assertEqual(report['target_decisions'][0]['outcome'], 'unconfirmed')
+        self.assertEqual(report['target_complete_lines'], [])
+
+    def test_no_positive_accept_after_leave_or_missing_source_offer(self):
+        serial = self.events(
+            "[XFR] tx pid=205 kind=DragLeave transfer=329 arg0=0",
+            "[XFR] rx pid=205 kind=DragAccept transfer=329 captured=false",
+            "[XFR] tx pid=205 kind=Result transfer=329 arg0=0",
+            "[XFR] tx pid=204 kind=DragAction transfer=329 arg0=0",
+        )
+        self.assertEqual(diagnose(serial, 329, 204, 205)['target_decisions'][0]['outcome'],
+                         'unconfirmed')
+        with self.assertRaisesRegex(ValueError, 'unique captured source offer'):
+            diagnose(serial.replace('captured=true', 'captured=false'), 329, 204, 205)
+        with self.assertRaisesRegex(ValueError, 'unique captured source offer'):
+            diagnose(serial + "\n" + serial, 329, 204, 205)
+        with self.assertRaisesRegex(ValueError, 'two distinct'):
+            diagnose(serial, 329, 204, 204)
+
+
+if __name__ == '__main__':
+    unittest.main()

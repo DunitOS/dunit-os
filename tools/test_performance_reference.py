@@ -14,6 +14,8 @@ from dwm_cadence import BINS
 from scheduler_gui_profile import (
     PEER_DONE, PEER_FRAMES, PEER_READY, peer_publications, primary_publications, summarize,
 )
+from smp_scaling_bench import ITERATIONS, LANES, TRIALS, manifest as cpu_manifest
+from smp_scaling_bench import summarize as summarize_cpu, verify as verify_cpu
 
 
 class PerformanceReference(unittest.TestCase):
@@ -121,14 +123,188 @@ class PerformanceReference(unittest.TestCase):
 
     def test_scaling_budget_requires_four_distinct_host_cores(self):
         scene = self.scene("cpu-dispatch")
-        scene.folder.mkdir(parents=True)
-        (scene.folder / "summary.json").write_text('{"2": {"speedup": 1.6}, "4": {"speedup": 2.4}}')
+        metrics = {"2": {"speedup": 1.6}, "4": {"speedup": 2.4}}
         topology = {i: {"siblings": f"{i},{i + 6}"} for i in range(4)}
-        checks = reference.gates(scene, self.args, topology, None)
+        checks = reference.gates(scene, self.args, topology, metrics)
         self.assertEqual(checks["status"], "fail")
         self.assertEqual([check["ok"] for check in checks["checks"]], [True, False])
         topology[3] = topology[0]
-        self.assertEqual(reference.gates(scene, self.args, topology, None)["status"], "unavailable")
+        self.assertEqual(reference.gates(scene, self.args, topology, metrics)["status"], "unavailable")
+
+    @staticmethod
+    def cpu_serial(n, elapsed):
+        done = "[SMP-SCALING] all checks passed"
+        exit_line = "[EXEC] /tmp/scale returned code=0"
+        cleanup = "[PROCESS-RUN] VFS handles clean"
+        lines = [marker for marker in dict.fromkeys(cpu_manifest(n, "dispatch")["required"])
+                 if marker not in (done, exit_line, cleanup)]
+        lines += [f"[SMP] cpu={i} apic={i} ready=1 ipi={n - 1 if i == 0 else 1} timer=2 "
+                  f"work={0 if i == 0 else 2147450880 * (i + 1)}" for i in range(n)]
+        idle = {"scene": "idle", "trial": 0, "span_ns": 1_005_000_000, "pit": 101,
+                "lapic": [0] * n, "worker_chunks": [0] * 4, "overshoot_ns": [500_000]}
+        lines.append("[STDOUT] [DEADLINE] " + json.dumps(idle))
+        for trial in range(TRIALS):
+            for scene, workers in (("fixed", LANES), ("jobs", n)):
+                begin = 100_000 * (1 + trial * 2 + (scene == "jobs"))
+                duration = (10 * elapsed if trial == 0 else elapsed) if scene == "fixed" else 100
+                mid = begin + duration // 2
+                end = begin + duration
+                lines.append(f"[STDOUT] [SMP-SCALING] scene={scene} trial={trial} workers={workers} "
+                             f"work={workers * ITERATIONS} begin={begin} end={end}")
+                for lane in range(workers):
+                    checksum = ITERATIONS * (2 * lane * ITERATIONS + ITERATIONS - 1 + 255) // 2
+                    cpu = lane % n
+                    lines.append(f"[STDOUT] [SMP-LANE] lane={lane} sum={checksum} "
+                                 f"a={begin},{mid},{cpu},{cpu} b={mid},{end},{cpu},{cpu}")
+        lines.extend((done, exit_line, cleanup))
+        return "\n".join(lines) + "\n"
+
+    def record_cpu_dispatch(self, *, elapsed_at_four=300):
+        iso = self.output / "cpu-input.iso"
+        iso.write_bytes(b"synthetic CPU image")
+        scene = self.scene("cpu-dispatch", iso)
+        results = {}
+        for n in self.args.topologies:
+            scene.boot(f"{n}cpu-01", n, pins=self.args.host_cpus[:n])
+            boot = scene.boots[-1]
+            metadata = self.metadata(scene, boot, iso)
+            metadata["guest"]["machine"] = f"q35,accel={self.args.accel}"
+            metadata["clock"]["guest_resolution_ns"] = 10
+            metadata["measurements"]["idle_vcpus"] = {"wall_ns": 5_000_000_000, "vcpus": [
+                {"index": i, "host_affinity": [pin], "runtime_ns": int(i == 0)}
+                for i, pin in enumerate(boot.pins)]}
+            self.record_boot(boot, metadata)
+            elapsed = {1: 1200, 2: 600, 4: elapsed_at_four, 8: 200}[n]
+            serial = self.cpu_serial(n, elapsed)
+            (boot.path / "qemu-serial.full.log").write_text(serial)
+            results[n] = [verify_cpu(serial, metadata, n, "dispatch", list(boot.pins), self.args.accel)]
+        scene.report("results.json", "summary.json")
+        scene.reports[0].write_text(json.dumps(results))
+        scene.reports[1].write_text(json.dumps(summarize_cpu(results, self.args.accel, "dispatch")))
+        return scene
+
+    def verify_cpu_dispatch(self, scene):
+        topology = {i: {"siblings": str(i)} for i in self.args.host_cpus}
+        pinned = {scene.iso: reference.artifact(scene.iso, self.output)}
+        result, _ = reference.verify_scene(scene, self.args, topology, None, pinned)
+        return result
+
+    def test_cpu_dispatch_gates_apply_to_replayed_measurements(self):
+        result = self.verify_cpu_dispatch(self.record_cpu_dispatch(elapsed_at_four=600))
+        self.assertEqual(result["metrics"]["1"]["fixed_median_ns"], 1200)
+        self.assertEqual(result["numeric_gates"]["status"], "fail")
+        self.assertEqual([row["speedup"] for row in result["numeric_gates"]["checks"]], [2, 2])
+
+    def test_cpu_dispatch_valid_replay_passes_selected_limits(self):
+        result = self.verify_cpu_dispatch(self.record_cpu_dispatch())
+        self.assertEqual(result["numeric_gates"]["status"], "pass")
+        self.assertEqual(result["metrics"]["4"]["fixed_median_ns"], 300)
+
+    def test_cpu_dispatch_rejects_forged_speedup(self):
+        scene = self.record_cpu_dispatch(elapsed_at_four=600)
+        summary = reference.load_json(scene.reports[1])
+        summary["4"]["speedup"] = 4
+        scene.reports[1].write_text(json.dumps(summary))
+        with self.assertRaisesRegex(ValueError, "stored CPU summary.json does not match replay"):
+            self.verify_cpu_dispatch(scene)
+
+    def test_cpu_dispatch_rejects_forged_trial_and_metadata_type(self):
+        scene = self.record_cpu_dispatch()
+        original = scene.reports[0].read_text()
+        for field in ("trial", "metadata"):
+            with self.subTest(field=field):
+                result = json.loads(original)
+                boot = result["1"][0]
+                if field == "trial":
+                    boot["trials"][2]["elapsed_ns"] -= 1
+                else:
+                    boot["metadata"]["result"]["ok"] = 1  # Numerically equal, different JSON type.
+                scene.reports[0].write_text(json.dumps(result))
+                with self.assertRaisesRegex(ValueError, "stored CPU results.json does not match replay"):
+                    self.verify_cpu_dispatch(scene)
+
+    def test_cpu_dispatch_rejects_missing_malformed_duplicate_and_late_trials(self):
+        scene = self.record_cpu_dispatch()
+        serial = scene.boots[0].path / "qemu-serial.full.log"
+        original = serial.read_text()
+        rows = original.splitlines(keepends=True)
+        index = next(i for i, row in enumerate(rows) if "scene=fixed trial=1 " in row)
+        for label, changed in (
+                ("missing", rows[:index] + rows[index + 1:]),
+                ("duplicate", rows[:index] + [rows[index]] + rows[index:]),
+                ("malformed", rows[:index] + ["[STDOUT] [SMP-SCALING] scene=\n"] + rows[index + 1:]),
+                ("malformed lane", rows[:index + 1] + ["[STDOUT] [SMP-LANE] malformed\n"] + rows[index + 1:]),
+                ("after exit", rows + [rows[index]]),
+        ):
+            with self.subTest(label=label):
+                serial.write_text("".join(changed))
+                with self.assertRaisesRegex(ValueError, "invalid raw CPU evidence"):
+                    self.verify_cpu_dispatch(scene)
+
+    def test_cpu_dispatch_replays_required_and_phase_scoped_forbidden_markers(self):
+        scene = self.record_cpu_dispatch()
+        path = scene.boots[0].path / "qemu-serial.full.log"
+        original = path.read_text()
+        path.write_text("[USER-FAULT] before readiness\n" + original)
+        self.assertEqual(self.verify_cpu_dispatch(scene)["numeric_gates"]["status"], "pass")
+        for marker in ("[TERM-007] Starting main loop", "[CLOCK] source=hpet",
+                       "[SMP-SCALING] all checks passed"):
+            with self.subTest(missing=marker):
+                path.write_text(original.replace(marker, ""))
+                with self.assertRaisesRegex(ValueError, "raw CPU marker contract failed: missing"):
+                    self.verify_cpu_dispatch(scene)
+        for marker in ("[PANIC] raw-only contradiction", "[USER-FAULT] after readiness"):
+            with self.subTest(forbidden=marker):
+                path.write_text(original + marker + "\n")
+                with self.assertRaisesRegex(ValueError, "raw CPU marker contract failed:.*forbidden"):
+                    self.verify_cpu_dispatch(scene)
+
+    def test_cpu_dispatch_rejects_ambiguous_and_nonfinite_records(self):
+        scene = self.record_cpu_dispatch()
+        metadata = scene.boots[0].path / "metadata.json"
+        serial = scene.boots[0].path / "qemu-serial.full.log"
+        for path, before, after, issue in (
+                (metadata, '"launch_to_ready_wall_ms": 12', '"launch_to_ready_wall_ms": 1e309', "nonfinite"),
+                (metadata, '"clock":', '"clock": {}, "clock":', "duplicate"),
+                (serial, '"pit": 101', '"pit": NaN', "nonfinite"),
+                (serial, '"pit": 101', '"pit": 100, "pit": 101', "duplicate"),
+                (scene.reports[0], '"elapsed_ns": 1200', '"elapsed_ns": true, "elapsed_ns": 1200', "duplicate"),
+                (scene.reports[1], '"speedup": 1.0', '"speedup": Infinity', "nonfinite"),
+        ):
+            with self.subTest(path=path.name, issue=issue):
+                original = path.read_text()
+                self.assertIn(before, original)
+                path.write_text(original.replace(before, after, 1))
+                with self.assertRaisesRegex(ValueError, f"{issue} .*CPU evidence"):
+                    self.verify_cpu_dispatch(scene)
+                path.write_text(original)
+
+    def test_cpu_dispatch_rejects_malformed_or_missing_idle_metadata(self):
+        scene = self.record_cpu_dispatch()
+        path = scene.boots[0].path / "metadata.json"
+        original = path.read_text()
+        for field, mode in (("runtime_ns", "negative runtime"), ("wall_ns", "missing wall clock")):
+            with self.subTest(mode=mode):
+                data = json.loads(original)
+                idle = data["measurements"]["idle_vcpus"]
+                if field == "runtime_ns":
+                    idle["vcpus"][0][field] = -1
+                else:
+                    del idle[field]
+                path.write_text(json.dumps(data))
+                with self.assertRaisesRegex(ValueError, "invalid raw CPU evidence"):
+                    self.verify_cpu_dispatch(scene)
+
+    def test_cpu_dispatch_correctness_replay_does_not_expand_partial_kvm_or_tcg_scope(self):
+        self.args.topologies = (1, 2)
+        scene = self.record_cpu_dispatch()
+        result = self.verify_cpu_dispatch(scene)
+        self.assertEqual(result["numeric_gates"]["status"], "unavailable")
+        self.assertEqual(result["metrics"]["2"]["speedup"], 2)
+        self.args.accel = "tcg"
+        result = self.verify_cpu_dispatch(self.record_cpu_dispatch())
+        self.assertIsNone(result["numeric_gates"])
+        self.assertNotIn("speedup", result["metrics"]["2"])
 
     @staticmethod
     def loaded_serial(with_peer):

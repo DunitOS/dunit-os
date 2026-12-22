@@ -52,13 +52,17 @@ def load():
         if cell['expected']!=expected:raise ValueError(f'Contradictory matrix cell: {cell}')
     return data
 
-def prepare(overlay):
+def prepare(overlay, *, diagnostics_dir=None):
     data=load();apps=list(data['applications']);cases=data['cells']
     selected=os.environ.get('DUNIT_MATRIX_CASES')
     if selected:
         wanted=set(selected.split(','));cases=[c for c in cases if f"{c['source']}->{c['target']}" in wanted]
         if len(cases)!=len(wanted):raise ValueError('Unknown selected matrix cell')
     widget_diagnostics=os.environ.get('DUNIT_MATRIX_WIDGET_DIAGNOSTICS')=='1'
+    capture_dir = overlay.parent
+    if widget_diagnostics and diagnostics_dir is not None:
+        capture_dir = Path(diagnostics_dir)
+        capture_dir.mkdir(exist_ok=False)
     quoted_files=os.environ.get('DUNIT_MATRIX_QUOTED')=='1'
     if quoted_files and (len(cases)!=1 or cases[0]['source']!='gui_files' or cases[0]['target']!='gui_terminal'):raise ValueError('Quoted path proof requires Files to Terminal')
     source_leaf="файл 'quoted'.txt" if quoted_files else 'item'
@@ -142,7 +146,7 @@ def prepare(overlay):
             else:raise ValueError('Widget seed requires supported plain QCodes')
             key(code,spacing=100)
     def type_text(text,submit=False):actions.append({'type_text':text,'submit':submit,'key_interval_ms':50});delay()
-    def screenshot(name):actions.append({'execute':'screendump','arguments':{'filename':str(overlay.parent/f'm77-matrix-{name}.ppm')}})
+    def screenshot(name):actions.append({'execute':'screendump','arguments':{'filename':str(capture_dir/f'm77-matrix-{name}.ppm')}})
     def focus(identity):click(26+44*ids.index(identity),22)
     def choose_case(index):
         focus('sdk_matrix_fixture');key('g')
@@ -192,7 +196,9 @@ def prepare(overlay):
                 key('ctrl','a');type_widget_seed('m77-empty')
             # A fresh copy of the exact field (not a file capability export)
             # proves the dialog is ready before any drag is attempted.
-            key('ctrl','a');key('ctrl','c');published+=1
+            key('ctrl','a')
+            if widget_diagnostics:screenshot(f'{case_index}-files-before-copy')
+            key('ctrl','c');published+=1
             wait('[XFR] clipboard transfer=',published)
             choose_case(case_index);key('r')
             wait(f'[MATRIX] Files rename field ready for case {case_index}')
