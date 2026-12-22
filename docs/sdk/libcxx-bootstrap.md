@@ -37,7 +37,9 @@ also requires actual selected libc++, libc++abi and LLVM libunwind archive
 members, not just header-only template instantiations.
 
 Filesystem, localization, wide characters, random-device and timezone
-database support are excluded from this bootstrap. Threaded algorithms,
+database support are excluded from this default bootstrap. For disposable
+file operations, see the [opt-in filesystem profile](libcxx-filesystem.md).
+Threaded algorithms,
 exceptions, RTTI, and DSO behavior are not qualified by this fixture.
 Use a full developer test image for the static smoke:
 

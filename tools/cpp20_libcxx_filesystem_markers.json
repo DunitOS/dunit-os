@@ -1,0 +1,24 @@
+{
+  "description": "Use LLVM std::filesystem over Dunit musl for native lexical paths, file status and size, directory iteration, rename and removal in disposable guest storage.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": ["exec /app/cpp20_libcxx_filesystem"],
+    "command_actions": {
+      "exec /app/cpp20_libcxx_filesystem": [
+        {"wait_marker": "[EXEC] /app/cpp20_libcxx_filesystem returned code=0"},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[CPP20-LIBCXX-FS] path and directory iteration passed",
+    "[CPP20-LIBCXX-FS] renamed 15 bytes; scratch removed",
+    "[EXEC] /app/cpp20_libcxx_filesystem returned code=0"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[CPP20-LIBCXX-FS] FAIL",
+    {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}
+  ]
+}

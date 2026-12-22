@@ -61,6 +61,27 @@ class LibcxxRecipe(unittest.TestCase):
             recipe.extract_source(bogus, self.root / "extract")
         self.assertFalse((self.root / "extract").exists())
 
+    def test_filesystem_profile_requires_its_out_of_line_sources(self):
+        sysroot = self.root / "target sysroot"
+        manifest = self.root / "compile_commands.json"
+        flags = ["clang++", "--target=x86_64-unknown-dunit", f"--sysroot={sysroot}",
+                 "-nostdinc", "--no-default-config", "-march=x86-64"]
+        core = ("string.cpp", "charconv.cpp", "vector.cpp", "algorithm.cpp")
+        fs = ("directory_iterator.cpp", "operations.cpp", "path.cpp")
+
+        def write_sources(sources):
+            manifest.write_text(json.dumps([
+                {"file": source, "output": f"cxx_static.dir/{source}.o",
+                 "command": shlex.join(flags)} for source in sources
+            ]))
+
+        write_sources(core)
+        self.assertEqual(recipe.audit_compiles(manifest, sysroot), len(core))
+        with self.assertRaisesRegex(ValueError, "omitted required filesystem sources"):
+            recipe.audit_compiles(manifest, sysroot, filesystem=True)
+        write_sources(core + fs)
+        self.assertEqual(recipe.audit_compiles(manifest, sysroot, filesystem=True), len(core + fs))
+
     def test_audit_requires_native_target_and_out_of_line_sources(self):
         sysroot = self.root / "target sysroot"
         manifest = self.root / "compile_commands.json"

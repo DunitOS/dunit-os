@@ -89,8 +89,22 @@ and [contributor boundaries](.github/contributors/CLAUDE.md).
 - [x] Build pinned shared `libunwind.so.1` and a native PIE/DSO callback
   fixture. In QEMU TCG, verify three indexed modules and three ordered
   DWARF return PCs across a frameless DSO bridge, with explicit SONAME,
-  dependencies, RELRO and immediate binding. Cross-DSO exceptions remain open.
+  dependencies, RELRO and immediate binding. This fixture does not test
+  exception propagation.
   [Shared unwind](docs/sdk/libunwind-shared-bootstrap.md)
+- [x] Build shared `libc++abi.so.1` against the verified native shared
+  unwinder. In QEMU TCG, exercise a PIE throwing through a DSO, RTTI,
+  cleanup and rethrow with an exact ELF dependency closure.
+  [Shared C++ ABI](docs/sdk/libcxxabi-shared.md)
+- [x] Qualify a static standard-library synchronization fixture in QEMU TCG:
+  two `std::thread` workers, condition variable signal/timeout, atomic
+  wait/notify and isolated primitive TLS. Nontrivial TLS destructors remain
+  unqualified.
+  [Threading smoke](docs/sdk/libcxx-threading-smoke.md)
+- [x] Build an opt-in static `std::filesystem` profile and exercise path,
+  status, size, directory iteration, rename/readback and removal of owned
+  temporary files in QEMU TCG.
+  [Filesystem bootstrap](docs/sdk/libcxx-filesystem.md)
 - [ ] Port `compiler-rt` builtins, `libunwind`, `libc++abi` and `libc++` over
   Dunit musl. Verify DWARF unwinding across executable/DSO boundaries and stage
   the required static and shared libraries with declared loader paths.

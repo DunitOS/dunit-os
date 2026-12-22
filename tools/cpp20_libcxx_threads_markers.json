@@ -1,0 +1,25 @@
+{
+  "description": "Exercise native static libc++ std::thread, condition_variable wake and timeout, atomic wait/notify, and per-thread primitive TLS isolation on Dunit musl.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": ["exec /app/cpp20_libcxx_threads"],
+    "command_actions": {
+      "exec /app/cpp20_libcxx_threads": [
+        {"wait_marker": "[EXEC] /app/cpp20_libcxx_threads returned code=0"},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[CPP20-LIBCXX-THREADS] two threads joined",
+    "[CPP20-LIBCXX-THREADS] CV and atomic wait passed",
+    "[CPP20-LIBCXX-THREADS] three isolated TLS slots passed",
+    "[EXEC] /app/cpp20_libcxx_threads returned code=0"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[CPP20-LIBCXX-THREADS] FAIL",
+    {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}
+  ]
+}

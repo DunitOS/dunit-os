@@ -19,6 +19,8 @@ from build_compiler_rt import llvm_programs, sdk
 
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURE = ROOT / "tests/fixtures/cpp20-libcxx/standard_library.cpp"
+FILESYSTEM_FIXTURE = ROOT / "tests/fixtures/cpp20-libcxx-filesystem/filesystem.cpp"
+FILESYSTEM_OBJECTS = {"directory_iterator.cpp", "operations.cpp", "path.cpp"}
 SOURCE_TREES = ("cmake", "llvm/cmake", "runtimes", "third-party",
                 "libc", "libcxx", "libcxxabi", "libunwind")
 LIBCXX = "libc++.a"
@@ -57,7 +59,7 @@ def load_package(directory, relative_archive, **identity):
     return library, expected["archive_sha256"]
 
 
-def audit_compiles(manifest, sysroot):
+def audit_compiles(manifest, sysroot, *, filesystem=False):
     commands = json.loads(manifest.read_text())
     selected = [cmd for cmd in commands if "cxx_static.dir" in cmd.get("output", "")]
     required = {f"--target={sdk.TARGET}", f"--sysroot={sysroot}", "-nostdinc", "--no-default-config",
@@ -67,10 +69,12 @@ def audit_compiles(manifest, sysroot):
     sources = {Path(cmd["file"]).name for cmd in selected}
     if not {"string.cpp", "charconv.cpp", "vector.cpp", "algorithm.cpp"} <= sources:
         raise ValueError("libc++ archive build omitted required standard-library sources")
+    if filesystem and not FILESYSTEM_OBJECTS <= sources:
+        raise ValueError("libc++ filesystem archive omitted required filesystem sources")
     return len(selected)
 
 
-def build_archive(tree, scratch, sysroot, resource, tools, env, jobs):
+def build_archive(tree, scratch, sysroot, resource, tools, env, jobs, *, filesystem=False):
     # LLVM libc's shared source utilities are used by libc++ charconv.
     # Do not enable LLVM libc itself: headers/ABI/linkage are Dunit musl.
     paths = (f"-ffile-prefix-map={scratch}=/dunit/libcxx-build",
@@ -109,7 +113,7 @@ def build_archive(tree, scratch, sysroot, resource, tools, env, jobs):
         "LIBCXX_HAS_PTHREAD_API": "ON",
         "LIBCXX_ENABLE_LOCALIZATION": "OFF",
         "LIBCXX_ENABLE_WIDE_CHARACTERS": "OFF",
-        "LIBCXX_ENABLE_FILESYSTEM": "OFF",
+        "LIBCXX_ENABLE_FILESYSTEM": "ON" if filesystem else "OFF",
         "LIBCXX_ENABLE_TIME_ZONE_DATABASE": "OFF",
         "LIBCXX_ENABLE_RANDOM_DEVICE": "OFF",
         "LIBCXX_INSTALL_MODULES": "OFF",
@@ -131,23 +135,28 @@ def build_archive(tree, scratch, sysroot, resource, tools, env, jobs):
     build = scratch / "build"
     subprocess.run(["cmake", "-S", tree / "runtimes", "-B", build, "-G", "Ninja",
                     *(f"-D{key}={value}" for key, value in config.items())], env=env, check=True)
-    count = audit_compiles(build / "compile_commands.json", sysroot)
+    count = audit_compiles(build / "compile_commands.json", sysroot, filesystem=filesystem)
     subprocess.run(["cmake", "--build", build, "--target", "cxx_static",
                     "--parallel", str(jobs)], env=env, check=True)
     archive, headers = build / "lib" / LIBCXX, build / "include/c++/v1"
     sdk.require_archive(archive)
-    if "#define _LIBCPP_HAS_MUSL_LIBC 1" not in (headers / "__config_site").read_text():
+    config_site = (headers / "__config_site").read_text()
+    if "#define _LIBCPP_HAS_MUSL_LIBC 1" not in config_site:
         raise ValueError("generated libc++ headers do not describe the musl profile")
+    if f"#define _LIBCPP_HAS_FILESYSTEM {int(filesystem)}\n" not in config_site:
+        raise ValueError("generated libc++ headers do not match the selected filesystem profile")
     return archive, headers, count
 
 
-def build_smoke(package, scratch, sysroot, llvm_bin, resource, stack, env):
+def build_smoke(package, scratch, sysroot, llvm_bin, resource, stack, env, *, filesystem=False):
     profile = sdk.emit_profile(sysroot, scratch / "profiles", "static")
     _, lld = sdk.llvm_tools(llvm_bin, env, exact_token=True)
-    obj, binary = scratch / "smoke.o", package / "overlay/app/cpp20_libcxx_static"
+    fixture = FILESYSTEM_FIXTURE if filesystem else FIXTURE
+    name = "cpp20_libcxx_filesystem" if filesystem else "cpp20_libcxx_static"
+    obj, binary = scratch / "smoke.o", package / "overlay/app" / name
     binary.parent.mkdir(parents=True)
     # Pinned libc++'s C wrappers must precede musl for include_next.
-    sdk.profile_step(profile, llvm_bin, [FIXTURE], obj, compile_only=True, trace=True,
+    sdk.profile_step(profile, llvm_bin, [fixture], obj, compile_only=True, trace=True,
                      compile_flags=["-D_GNU_SOURCE", "-I", str(package / "include/c++/v1"),
                                     "-isystem", str(resource / "include"), "-fasynchronous-unwind-tables"])
     start, libc = sdk.startup(False)
@@ -157,17 +166,23 @@ def build_smoke(package, scratch, sysroot, llvm_bin, resource, stack, env):
     linked = subprocess.check_output([*link, "--eh-frame-hdr", "-o", binary, start, "crti.o",
                                       obj, library, abi, unwind, builtins, libc, "crtn.o"],
                                      cwd=sysroot / "lib", env=env, text=True)
-    used = ((library, "string.cpp"), (library, "charconv.cpp"),
-            (abi, "stdlib_new_delete.cpp"), (unwind, "UnwindLevel1.c"))
+    sources = FILESYSTEM_OBJECTS if filesystem else ("string.cpp", "charconv.cpp")
+    used = [(library, member) for member in sorted(sources)]
+    used.extend(((abi, "stdlib_new_delete.cpp"), (unwind, "UnwindLevel1.c")))
     for link_archive, member in used:
         if not re.search(rf"{re.escape(str(link_archive))}\({re.escape(member)}\.(?:o|obj)\)", linked):
             raise ValueError(f"smoke did not select {member} from {link_archive.name}")
+    if filesystem:
+        for member in ("mkdir", "readdir", "rename", "remove"):
+            if f"libc.a({member}.lo)" not in linked:
+                raise ValueError(f"filesystem smoke did not select {member} from Dunit musl")
     sdk.require_profile_image(binary, False)
     subprocess.run([sys.executable, ROOT / "tools/check_userspace_elf.py", binary], env=env, check=True)
     return binary
 
 
-def build(source, sysroot, llvm_bin, output, builtins_package, unwind_package, abi_package, jobs):
+def build(source, sysroot, llvm_bin, output, builtins_package, unwind_package, abi_package, jobs,
+          *, filesystem=False):
     if output.is_symlink() or output.exists():
         raise ValueError(f"output directory already exists: {output}")
     sysroot = sysroot.resolve(strict=True)
@@ -196,19 +211,23 @@ def build(source, sysroot, llvm_bin, output, builtins_package, unwind_package, a
     with tempfile.TemporaryDirectory(prefix=".dunit-libcxx-", dir=output.parent) as temp:
         scratch = Path(temp)
         tree = extract_source(source, scratch)
-        archive, headers, count = build_archive(tree, scratch, sysroot, resource, tools, env, jobs)
+        archive, headers, count = build_archive(tree, scratch, sysroot, resource, tools, env, jobs,
+                                                filesystem=filesystem)
         package = scratch / "package"
         (package / "lib").mkdir(parents=True)
         shutil.copyfile(archive, package / "lib" / LIBCXX)
         shutil.copytree(headers, package / "include/c++/v1")
         shutil.copyfile(tree / "libcxx/LICENSE.TXT", package / "LICENSE.TXT")
-        binary = build_smoke(package, scratch, sysroot, llvm_bin, resource, (abi, unwind, builtins), env)
+        binary = build_smoke(package, scratch, sysroot, llvm_bin, resource, (abi, unwind, builtins), env,
+                             filesystem=filesystem)
         metadata = {
             "target": sdk.TARGET, "llvm_version": SOURCE_VERSION, "source_sha256": SOURCE_SHA256,
             "sysroot_inputs": inputs, "builtins_sha256": builtins_sha, "unwind_sha256": unwind_sha,
             "cxxabi_sha256": abi_sha, "archive_sha256": sdk.digest(archive), "smoke_sha256": sdk.digest(binary),
             "compile_commands": count, "profile": "static libc++ for Dunit musl core STL bootstrap",
         }
+        if filesystem:
+            metadata.update(profile="static libc++ for Dunit musl filesystem bootstrap", filesystem=True)
         (package / "build.json").write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
         package.rename(output)
     print(f"[LIBCXX] {output / 'lib' / LIBCXX} sha256={metadata['archive_sha256']}")
@@ -225,13 +244,15 @@ def main():
     parser.add_argument("--unwind-package", required=True, type=Path)
     parser.add_argument("--cxxabi-package", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path, help="new directory for static package and overlay")
+    parser.add_argument("--filesystem", action="store_true",
+                        help="build the opt-in filesystem variant and its native smoke instead of the default profile")
     parser.add_argument("--jobs", type=int, default=4)
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     try:
         build(args.source_archive, args.sysroot, args.llvm_bin, args.output, args.builtins_package,
-              args.unwind_package, args.cxxabi_package, args.jobs)
+              args.unwind_package, args.cxxabi_package, args.jobs, filesystem=args.filesystem)
     except (OSError, ValueError, tarfile.TarError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
 

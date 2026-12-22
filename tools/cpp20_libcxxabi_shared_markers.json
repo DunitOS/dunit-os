@@ -1,0 +1,20 @@
+{
+  "description": "Run a native PIE with shared libc++abi, shared libunwind and a native DSO that catches and rethrows across the executable/DSO boundary.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": ["exec /app/cpp20_cxxabi_shared"],
+    "command_actions": {
+      "exec /app/cpp20_cxxabi_shared": [
+        {"wait_marker": "[EXEC] /app/cpp20_cxxabi_shared returned code=0"},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[CXXABI-DSO] PIE throw, DSO RTTI, cleanup and rethrow passed",
+    "[EXEC] /app/cpp20_cxxabi_shared returned code=0",
+    "[PROCESS-RUN] VFS handles clean"
+  ],
+  "forbidden": ["[PANIC]", {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}]
+}

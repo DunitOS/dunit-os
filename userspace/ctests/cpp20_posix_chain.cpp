@@ -108,8 +108,11 @@ int receiver(const char *parent_text) {
         count = 1;
         return chain_receive_fd(expected, sizeof(expected), &sender, &descriptor, &count);
     });
-    CHECK(received == sizeof(expected) && sender == parent && count == 1 && descriptor <= INT_MAX);
-    File pipe(static_cast<int>(descriptor));
+    // A successful receive can install the fd even when the message fails
+    // the sender or payload-length checks below. Own it before rejecting it.
+    const bool installed = received >= 0 && count == 1 && descriptor <= INT_MAX;
+    File pipe(installed ? static_cast<int>(descriptor) : -1);
+    CHECK(received == sizeof(expected) && sender == parent && pipe.fd >= 0);
     const int fd_flags = fcntl(pipe.fd, F_GETFD);
     CHECK(fd_flags >= 0 && (fd_flags & FD_CLOEXEC) != 0);
 

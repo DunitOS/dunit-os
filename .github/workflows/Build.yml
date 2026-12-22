@@ -147,7 +147,9 @@ jobs:
           python3 tools/test_libunwind_bootstrap_host.py
           python3 tools/test_shared_libunwind_host.py
           python3 tools/test_cpp20_libcxxabi_host.py
+          python3 tools/test_cpp20_libcxxabi_shared_host.py
           python3 tools/test_libcxx_bootstrap_host.py
+          python3 tools/test_libcxx_threads_host.py
           python3 tools/test_dunit_native_isa_host.py
           gcc -std=c11 -Wall -Wextra -Werror -Iruntime/dunit-posix-sockets tools/test_posix_ipv6_scope_host.c -o /tmp/dunit-posix-ipv6-scope-host
           /tmp/dunit-posix-ipv6-scope-host
