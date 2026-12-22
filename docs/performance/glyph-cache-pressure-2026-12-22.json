@@ -1,0 +1,435 @@
+{
+  "date_utc": "2026-12-22",
+  "baseline_sha": "ff1f08df40f7d654f07148550bef8aeb47d82326",
+  "toolchain": [
+    "rustc 1.103.0-nightly (bd0fb336e 2026-12-21)",
+    "binary: rustc",
+    "commit-hash: bd0fb336e8ff18611c2743d68fd5ae792664e3d8",
+    "commit-date: 2026-12-21",
+    "host: x86_64-unknown-linux-gnu",
+    "release: 1.103.0-nightly",
+    "LLVM version: 23.1.8"
+  ],
+  "release_command": "cargo build --locked --release --manifest-path runtime/dunit-text/Cargo.toml --example glyph_cache_bench",
+  "runner_command": "taskset -c 7 <variant_binary>",
+  "host": "shared cloud Linux x86_64, logical CPU 7",
+  "baseline_binary_sha256": "2da7df1ce743be980f529919c9d0a34defaf32b8f3453a5df9651645ff61da06",
+  "candidate_binary_sha256": "2a25f1e344e1696a63bfce7110404771b5f72d2a985f9d4493f7a045c490a90c",
+  "glyph_dump_sha256": "0d30145ef1baefa7cc2029c889b8be7874059a8ce6525f73da589500e1a1d997",
+  "glyph_dump_bytes": 140847,
+  "pairs": [
+    {
+      "id": 1,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "baseline": [
+        {
+          "case": "warm",
+          "iterations": 8192,
+          "glyphs": 36,
+          "samples_ns": [
+            2348343,
+            2341984,
+            2361001,
+            2378788,
+            2322784
+          ]
+        },
+        {
+          "case": "churn",
+          "iterations": 16,
+          "glyphs": 640,
+          "samples_ns": [
+            55642472,
+            58099510,
+            54502423,
+            59145843,
+            59828437
+          ]
+        }
+      ],
+      "candidate": [
+        {
+          "case": "warm",
+          "iterations": 8192,
+          "glyphs": 36,
+          "samples_ns": [
+            2522376,
+            2710589,
+            2967617,
+            2833425,
+            2662266
+          ]
+        },
+        {
+          "case": "churn",
+          "iterations": 16,
+          "glyphs": 640,
+          "samples_ns": [
+            49947606,
+            51919834,
+            51194418,
+            55722814,
+            48555546
+          ]
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "baseline": [
+        {
+          "case": "warm",
+          "iterations": 8192,
+          "glyphs": 36,
+          "samples_ns": [
+            2526273,
+            2586074,
+            2690741,
+            2499402,
+            2374504
+          ]
+        },
+        {
+          "case": "churn",
+          "iterations": 16,
+          "glyphs": 640,
+          "samples_ns": [
+            61619944,
+            80171865,
+            109688625,
+            54882756,
+            54840932
+          ]
+        }
+      ],
+      "candidate": [
+        {
+          "case": "warm",
+          "iterations": 8192,
+          "glyphs": 36,
+          "samples_ns": [
+            2417308,
+            2305640,
+            2307473,
+            2318900,
+            2267322
+          ]
+        },
+        {
+          "case": "churn",
+          "iterations": 16,
+          "glyphs": 640,
+          "samples_ns": [
+            58247844,
+            48531510,
+            48014920,
+            46744532,
+            48467162
+          ]
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "baseline": [
+        {
+          "case": "warm",
+          "iterations": 8192,
+          "glyphs": 36,
+          "samples_ns": [
+            2416126,
+            2295344,
+            2370918,
+            2372161,
+            2344178
+          ]
+        },
+        {
+          "case": "churn",
+          "iterations": 16,
+          "glyphs": 640,
+          "samples_ns": [
+            54121026,
+            55035045,
+            53551146,
+            55070799,
+            58980431
+          ]
+        }
+      ],
+      "candidate": [
+        {
+          "case": "warm",
+          "iterations": 8192,
+          "glyphs": 36,
+          "samples_ns": [
+            3146279,
+            2389757,
+            2378560,
+            2279090,
+            2352561
+          ]
+        },
+        {
+          "case": "churn",
+          "iterations": 16,
+          "glyphs": 640,
+          "samples_ns": [
+            77450753,
+            59575313,
+            46138568,
+            46112108,
+            51826612
+          ]
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "baseline": [
+        {
+          "case": "warm",
+          "iterations": 8192,
+          "glyphs": 36,
+          "samples_ns": [
+            2388144,
+            2344819,
+            2704272,
+            2369627,
+            2531090
+          ]
+        },
+        {
+          "case": "churn",
+          "iterations": 16,
+          "glyphs": 640,
+          "samples_ns": [
+            56452585,
+            55951649,
+            58026100,
+            56645526,
+            57604033
+          ]
+        }
+      ],
+      "candidate": [
+        {
+          "case": "warm",
+          "iterations": 8192,
+          "glyphs": 36,
+          "samples_ns": [
+            2963604,
+            2629579,
+            2624741,
+            2454956,
+            2360703
+          ]
+        },
+        {
+          "case": "churn",
+          "iterations": 16,
+          "glyphs": 640,
+          "samples_ns": [
+            61826836,
+            55324552,
+            54797897,
+            51493014,
+            49518799
+          ]
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "baseline": [
+        {
+          "case": "warm",
+          "iterations": 8192,
+          "glyphs": 36,
+          "samples_ns": [
+            2364559,
+            2600966,
+            2304708,
+            2286351,
+            2407283
+          ]
+        },
+        {
+          "case": "churn",
+          "iterations": 16,
+          "glyphs": 640,
+          "samples_ns": [
+            55660339,
+            57958468,
+            58642030,
+            64480787,
+            59379062
+          ]
+        }
+      ],
+      "candidate": [
+        {
+          "case": "warm",
+          "iterations": 8192,
+          "glyphs": 36,
+          "samples_ns": [
+            2516989,
+            2304559,
+            2357859,
+            2341143,
+            2345651
+          ]
+        },
+        {
+          "case": "churn",
+          "iterations": 16,
+          "glyphs": 640,
+          "samples_ns": [
+            109539280,
+            70008605,
+            50244926,
+            46225229,
+            45123165
+          ]
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "baseline": [
+        {
+          "case": "warm",
+          "iterations": 8192,
+          "glyphs": 36,
+          "samples_ns": [
+            2509928,
+            2519012,
+            2455036,
+            2405541,
+            2337097
+          ]
+        },
+        {
+          "case": "churn",
+          "iterations": 16,
+          "glyphs": 640,
+          "samples_ns": [
+            57230849,
+            64179978,
+            87360345,
+            76405120,
+            58298681
+          ]
+        }
+      ],
+      "candidate": [
+        {
+          "case": "warm",
+          "iterations": 8192,
+          "glyphs": 36,
+          "samples_ns": [
+            2317708,
+            2399060,
+            2344107,
+            2339150,
+            2418040
+          ]
+        },
+        {
+          "case": "churn",
+          "iterations": 16,
+          "glyphs": 640,
+          "samples_ns": [
+            65807935,
+            46498221,
+            45993118,
+            45946368,
+            47268493
+          ]
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "baseline": [
+        {
+          "case": "warm",
+          "iterations": 8192,
+          "glyphs": 36,
+          "samples_ns": [
+            2345570,
+            2413503,
+            2531481,
+            2271789,
+            2620815
+          ]
+        },
+        {
+          "case": "churn",
+          "iterations": 16,
+          "glyphs": 640,
+          "samples_ns": [
+            55714110,
+            55446006,
+            55719368,
+            65171725,
+            66167713
+          ]
+        }
+      ],
+      "candidate": [
+        {
+          "case": "warm",
+          "iterations": 8192,
+          "glyphs": 36,
+          "samples_ns": [
+            2255675,
+            2285029,
+            2235344,
+            2348104,
+            2342235
+          ]
+        },
+        {
+          "case": "churn",
+          "iterations": 16,
+          "glyphs": 640,
+          "samples_ns": [
+            52606210,
+            60094977,
+            55144601,
+            54098522,
+            47618491
+          ]
+        }
+      ]
+    }
+  ]
+}

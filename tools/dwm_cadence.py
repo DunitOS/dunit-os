@@ -20,6 +20,8 @@ NS_PER_MS = 1_000_000
 WINDOW_FRAMES = 128
 RESOLUTIONS = {"1920x1080": (1920, 1080), "2560x1440": (2560, 1440)}
 PIXEL_REGION = (90, 180, 750, 500)
+DRAG_PATCH = (106, 150, 166, 190)
+DRAG_OFFSET_X = 288
 IDLE_WARMUP_SECONDS = 5
 
 
@@ -57,11 +59,15 @@ def verify_drag(folder, resolution):
                         for row in range(top, bottom))
 
     captures = {name: image(folder / f"{name}.ppm") for name in ("before-drag", "after-drag")}
-    before = patch(captures["before-drag"], 106, 150, 166, 190)
-    after = patch(captures["after-drag"], 106 + 288, 150, 166 + 288, 190)
-    old = patch(captures["after-drag"], 106, 150, 166, 190)
-    if len({before[p:p + 3] for p in range(0, len(before), 3)}) < 4 or after != before or old == before:
-        raise ValueError(f"{folder}: Calculator pixels did not move by the expected 288 pixels")
+    left, top, right, bottom = DRAG_PATCH
+    destination = (left + DRAG_OFFSET_X, top, right + DRAG_OFFSET_X, bottom)
+    before = patch(captures["before-drag"], *DRAG_PATCH)
+    before_destination = patch(captures["before-drag"], *destination)
+    after = patch(captures["after-drag"], *destination)
+    old = patch(captures["after-drag"], *DRAG_PATCH)
+    if (len({before[p:p + 3] for p in range(0, len(before), 3)}) < 4 or after != before
+            or old == before or before_destination == after):
+        raise ValueError(f"{folder}: Calculator pixels did not move by the expected {DRAG_OFFSET_X} pixels")
     return {
         "calculator_patch_sha256": hashlib.sha256(before).hexdigest(),
         "pixel_comparison_xyxy": PIXEL_REGION,

@@ -83,3 +83,63 @@ fn oversized_masks_bypass_cache_and_empty_glyphs_remain_bounded() {
     assert!(off.rasterize(&f, gid, 16.).is_some());
     assert!(off.is_empty());
 }
+
+#[test]
+fn churn_retains_exact_lru_with_stale_candidates_and_both_limits() {
+    use std::collections::{BTreeMap, VecDeque};
+
+    let f = font();
+    let glyphs: Vec<_> = "Warm cache Ж中Γä öxyz!?123"
+        .chars()
+        .map(|ch| f.glyph_index(ch))
+        .collect();
+    let sizes = [12.0f32, 16., 21., 79.];
+    for (entry_cap, byte_cap) in [(7, 10_000), (13, 850), (3, 0)] {
+        let mut cache = GlyphCache::new(entry_cap, byte_cap);
+        let mut order = VecDeque::new();
+        let mut history: BTreeMap<_, Arc<GlyphBitmap>> = BTreeMap::new();
+        let mut used = 0;
+        let mut seed = 0x7d36_5f13u32;
+        for step in 0..2048 {
+            if step == 1024 {
+                order.clear();
+                used = 0;
+                cache.clear();
+            }
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let idx = if step % 11 < 7 {
+                ((seed >> 17) as usize) % 4
+            } else {
+                ((seed >> 17) as usize) % glyphs.len()
+            };
+            let size = sizes[(seed >> 11) as usize % sizes.len()];
+            let id = glyphs[idx];
+            let key = (id, size.to_bits());
+            let actual = cache.rasterize(&f, id, size);
+            let bytes = actual.as_ref().map_or(0, |mask| mask.coverage.len());
+            if let Some(i) = order.iter().position(|&(k, _)| k == key) {
+                let item = order.remove(i).unwrap();
+                assert_eq!(item.1, bytes);
+                if let Some(ref actual) = actual {
+                    assert!(Arc::ptr_eq(actual, &history[&key]), "lost hit at step {step}");
+                }
+                order.push_back(item);
+            } else {
+                if let Some(ref actual) = actual {
+                    if let Some(old) = history.insert(key, actual.clone()) {
+                        assert!(!Arc::ptr_eq(actual, &old), "retained eviction at step {step}");
+                    }
+                }
+                if bytes <= byte_cap {
+                    while order.len() == entry_cap || used > byte_cap - bytes {
+                        used -= order.pop_front().unwrap().1;
+                    }
+                    order.push_back((key, bytes));
+                    used += bytes;
+                }
+            }
+            assert_eq!(cache.len(), order.len(), "entry count at step {step}");
+            assert_eq!(cache.coverage_bytes(), used, "coverage budget at step {step}");
+        }
+    }
+}
