@@ -34,7 +34,7 @@ manifest=(--extern "dunit_app_manifest=${artifacts[2]}")
 if [ -n "${artifacts[1]}" ]; then native+=(--extern "native=${artifacts[1]}"); fi
 if [ -n "${artifacts[3]}" ]; then manifest+=(--extern "dunit_app_manifest=${artifacts[3]}"); fi
 cat > "$test_dir/libdunit.rs" <<'RS'
-pub use native::{DirEntry, FileStat, FILE_TYPE_FILE, FILE_TYPE_DIRECTORY,
+pub use native::{getenv, DirEntry, FileStat, FILE_TYPE_FILE, FILE_TYPE_DIRECTORY,
     ENOENT, EFBIG, EINVAL, OPEN_READ,
     KEYMOD_SHIFT, KEYMOD_CTRL, KEYMOD_ALT, KEYMOD_SUPER};
 pub fn mkdir(_: &str)->isize {panic!("unexpected I/O")}
@@ -56,6 +56,32 @@ rustc --edition=2021 --crate-type rlib --crate-name dwm_settings userspace/dwm_s
     --extern libdunit="$test_dir/liblibdunit.rlib" --extern term_theme="$test_dir/libterm_theme.rlib" \
     "${protocol[@]}" "${manifest[@]}" \
     -L dependency="$test_dir" "${links[@]}" -o "$test_dir/libdwm_settings.rlib"
+# Exercise the real read-only Dunit startup environment, not the host process
+# environment. Keep runtime globals confined to this single-thread binary.
+cat > "$test_dir/compact-env.rs" <<'RS'
+fn main() {
+    use std::{ffi::CString, ptr};
+    use dwm_settings::compact_desktop::client_selected;
+
+    assert!(!client_selected(), "inherited host environment is not Dunit startup state");
+    for (entry, expected) in [
+        ("UNRELATED=compact-v1", false),
+        ("DUNIT_DESKTOP_RESOURCES=live", false),
+        ("DUNIT_DESKTOP_RESOURCES=compact-v1-extra", false),
+        ("DUNIT_DESKTOP_RESOURCES=compact-v1", true),
+    ] {
+        let entry = CString::new(entry).unwrap();
+        let envp = [entry.as_ptr().cast(), ptr::null()];
+        native::init_runtime(0, ptr::null(), envp.as_ptr());
+        let selected = client_selected();
+        native::init_runtime(0, ptr::null(), ptr::null());
+        assert_eq!(selected, expected, "{entry:?}");
+    }
+}
+RS
+rustc --edition=2021 "$test_dir/compact-env.rs" --extern dwm_settings="$test_dir/libdwm_settings.rlib" \
+    "${native[@]}" -L dependency="$test_dir" "${links[@]}" -o "$test_dir/compact-env"
+DUNIT_DESKTOP_RESOURCES=compact-v1 "$test_dir/compact-env"
 DUNIT_ROOT="$PWD" rustc --edition=2021 --test --crate-name dwm_settings userspace/dwm_settings/src/lib.rs \
     --extern libdunit="$test_dir/liblibdunit.rlib" --extern term_theme="$test_dir/libterm_theme.rlib" \
     "${protocol[@]}" "${manifest[@]}" -L dependency="$test_dir" \
