@@ -86,6 +86,11 @@ and [contributor boundaries](.github/contributors/CLAUDE.md).
   not a qualified shared runtime or complete standard library.
   [Unwind](docs/sdk/libunwind-bootstrap.md) · [C++ ABI](docs/sdk/libcxxabi-static.md) ·
   [Standard library](docs/sdk/libcxx-bootstrap.md)
+- [x] Generate a relocatable opt-in profile in the installed SDK for the
+  qualified static LLVM runtime packages. Move SDK, packages and profile
+  together, then compile and link an external C++20 program and run STL,
+  compiler helpers and exception cleanup in QEMU TCG.
+  [Installed static profile](docs/sdk/cxx-runtime-static.md)
 - [x] Build pinned shared `libunwind.so.1` and a native PIE/DSO callback
   fixture. In QEMU TCG, verify three indexed modules and three ordered
   DWARF return PCs across a frameless DSO bridge, with explicit SONAME,
@@ -115,6 +120,10 @@ and [contributor boundaries](.github/contributors/CLAUDE.md).
   status, size, directory iteration, rename/readback and removal of owned
   temporary files in QEMU TCG.
   [Filesystem bootstrap](docs/sdk/libcxx-filesystem.md)
+- [x] Exercise static `std::chrono` clocks against native realtime and
+  monotonic reads, a monotonic sleep interval, Gregorian leap-day arithmetic
+  and negative Unix time in QEMU TCG. This does not qualify time zones or tzdb.
+  [Chrono smoke](docs/sdk/libcxx-chrono-smoke.md)
 - [ ] Port `compiler-rt` builtins, `libunwind`, `libc++abi` and `libc++` over
   Dunit musl. Verify DWARF unwinding across executable/DSO boundaries and stage
   the required static and shared libraries with declared loader paths.

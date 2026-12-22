@@ -1,0 +1,24 @@
+{
+  "description": "Use native static libc++ chrono clocks against Dunit musl, verify a monotonic sleep interval and C++20 Gregorian/pre-epoch arithmetic.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": ["exec /app/cpp20_libcxx_chrono"],
+    "command_actions": {
+      "exec /app/cpp20_libcxx_chrono": [
+        {"wait_marker": "[EXEC] /app/cpp20_libcxx_chrono returned code=0"},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[CPP20-CHRONO] both clocks match POSIX; monotonic sleep passed",
+    "[CPP20-CHRONO] leap day and negative Unix time passed",
+    "[EXEC] /app/cpp20_libcxx_chrono returned code=0"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[CPP20-CHRONO] FAIL",
+    {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}
+  ]
+}

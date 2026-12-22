@@ -1,0 +1,20 @@
+{
+  "description": "Run a native C++20 program built through the installed opt-in SDK static runtime profile.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": ["exec /app/cpp20_runtime_static 37 0.125"],
+    "command_actions": {
+      "exec /app/cpp20_runtime_static 37 0.125": [
+        {"wait_marker": "[EXEC] /app/cpp20_runtime_static returned code=0"},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[SDK-RUNTIME] static STL, compiler helpers and unwind cleanup passed",
+    "[EXEC] /app/cpp20_runtime_static returned code=0",
+    "[PROCESS-RUN] VFS handles clean"
+  ],
+  "forbidden": ["[PANIC]", {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}]
+}

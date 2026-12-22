@@ -152,7 +152,7 @@ def create(output, sysroot, cargo_home, rust_source, repository=ROOT):
             copy_tree(repository / name, staging / name)
         for name in ('userspace/x86_64-unknown-none.json', 'tools/cargo-dunit',
                      'tools/dunit_cli.py', 'tools/dunit_manifest.py', 'tools/dunit_sdk.py',
-                     'tools/sdk/bundle.py', 'tools/sdk/dunit_cxx.py'):
+                     'tools/sdk/bundle.py', 'tools/sdk/dunit_cxx.py', 'tools/sdk/dunit_cxx_runtime.py'):
             source = repository / name
             target = staging / name
             target.parent.mkdir(parents=True, exist_ok=True)
