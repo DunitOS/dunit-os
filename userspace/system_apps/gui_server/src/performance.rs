@@ -286,6 +286,16 @@ impl Profiler {
         }
     }
     pub fn present(&mut self, start: Option<u64>, pixels: u64, succeeded: bool) {
+        self.record_present(start, pixels, succeeded, None);
+    }
+    pub fn present_legacy(
+        &mut self, start: Option<u64>, pixels: u64, succeeded: bool, payload_bytes: usize, repacked: bool,
+    ) {
+        self.record_present(start, pixels, succeeded, Some((payload_bytes, repacked)));
+    }
+    fn record_present(
+        &mut self, start: Option<u64>, pixels: u64, succeeded: bool, legacy: Option<(usize, bool)>,
+    ) {
         if self.enabled {
             let end = self.stamp();
             self.record(Stage::Present, start, end);
@@ -295,6 +305,9 @@ impl Profiler {
                 // stamp or a backwards clock does not count as a zero-time call.
                 let elapsed = start.zip(end).and_then(|(start, end)| end.checked_sub(start));
                 trace.present(succeeded, elapsed);
+                if let Some((bytes, repacked)) = legacy {
+                    trace.legacy_present(bytes, repacked, succeeded);
+                }
             }
             if succeeded {
                 self.sample.cadence.current = end;

@@ -62,6 +62,7 @@ fn main() {
     for _ in 0..10_000 {
         assert_eq!(profiler.stamp(), None);
         profiler.present(None, 42, true);
+        profiler.present_legacy(None, 42, true, 168, true);
         profiler.scanout_present(Some([1, 2, 6, 7]), 10, 10, scanout_diagnostics::Backing::Same);
         profiler.scanout_frame(false, true, true, true);
         profiler.frame();

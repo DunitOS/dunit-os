@@ -287,15 +287,24 @@ P2 closes when the installed-root matrix and disk-backed workload both pass.
   and the Limine framebuffer for fallback.
   [Frame lifecycle](docs/performance/op6.md#frame-backpressure-and-resize) ·
   [Compositor path](userspace/system_apps/gui_server/src/gpu_scanout.rs)
-- [ ] Qualify a 1920×1080 DWM scene through the native harness with fullscreen
-  promotion, overlay demotion, resize, scrolling, steady pointer motion and
-  client close. Capture deterministic frame pixels and compare with the
-  software path on Bochs. Verify zero compositor repaint on pure cursor motion
-  while `cursorq` is active. Record guest copies, host transfers and completion
-  times separately. Retain the low-level scanout and last-DMA-reader checks.
-  The [diagnostic replay](docs/performance/dwm-scanout-scene.md#optional-compositor-work-evidence)
-  checks ordered client exit and reap on the captured emulator scene. It does
-  not supply last-reader retirement or copy accounting.
+- [x] Compare eight exact 1920×1080 frames outside the fixed cursor masks on
+  Bochs and VirtIO-GPU in a private QEMU TCG DWM scene. Check promotion and
+  overlay/restore paths, zero compositor repaint or present during 21 cursor
+  updates, and exit/reap of the same client with no clients left.
+  [Native scene](docs/performance/g2-qemu-host-trace.md#22-december-2026-native-capture)
+- [x] Separately account for the compositor's legacy scratch copies, payload
+  requested and payload from accepted calls. Bracket QEMU host command
+  dispatch between successful capture anchors. The observed desktop scroll
+  used a replacement backing; QEMU dispatch is not a completion or byte count.
+  [Guest reports](docs/performance/scanout-present-timing.md) ·
+  [Native trace](docs/performance/g2-qemu-host-trace.md#22-december-2026-native-capture)
+- [x] In a separate low-level VirtIO-GPU 2D boot, verify a changed-pixel
+  same-active-backing partial flush and unchanged pixels outside the rectangle,
+  without a new scanout selection. Retain the last-reader retirement probe.
+  [Low-level verification](docs/performance/gpu-same-backing.md#22-december-2026-native-capture)
+- [ ] Qualify changed-pixel retained-direct backing in the DWM scene. Measure
+  total guest copies, host transfer volume and completion separately; neither
+  guest call elapsed time nor a QEMU flush rectangle establishes those measures.
 
 P3 2D acceptance closes with the compositor matrix. Physical framebuffer and
 GPU qualification belongs to the [bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMAP.md).

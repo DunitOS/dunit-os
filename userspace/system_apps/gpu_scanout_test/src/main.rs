@@ -4,6 +4,8 @@
 use core::panic::PanicInfo;
 use libdunit::wait_set::{self, Event, Interest, INFINITE, READ};
 
+mod same_backing;
+
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
     fail("panic")
@@ -51,9 +53,26 @@ fn wait_fence(fence_fd: u32, token: u64) {
     require(libdunit::close(fence_fd as usize) == 0, "close fence_fd");
 }
 
+fn release_last_reader(handle: u32, address: usize, bytes: usize, display: u32, gpu: bool) {
+    let before_release = free_frame_bytes();
+    require(libdunit::shared_buffer::release(handle, address, bytes) == 0, "release active slot");
+    let before_close = free_frame_bytes();
+    require(libdunit::handle_close(display) == 0, "close display lease");
+    if gpu {
+        let backing_bytes = (bytes.div_ceil(4096) * 4096) as u64;
+        require(before_close.saturating_sub(before_release) < backing_bytes, "backing freed while scanned out");
+        require(free_frame_bytes().saturating_sub(before_close) >= backing_bytes, "scanout never freed");
+        libdunit::println("[GPU-SCANOUT] last DMA reader retained and released backing OK");
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn _start(argc: usize, argv: *const *const u8, envp: *const *const u8) -> ! {
     libdunit::init_runtime(argc, argv, envp);
+    if libdunit::arg(1) == Some("same-backing") {
+        require(argc == 2, "same-backing arguments");
+        same_backing::run();
+    }
 
     let disp = libdunit::handle_display_acquire();
     require(disp > 0, "handle_display_acquire");
@@ -178,17 +197,7 @@ pub extern "C" fn _start(argc: usize, argv: *const *const u8, envp: *const *cons
     }
 
     require(libdunit::shared_buffer::release(h_a, addr_a, bytes) == 0, "release A");
-    let before_release = free_frame_bytes();
-    require(libdunit::shared_buffer::release(h_b, addr_b, bytes) == 0, "release B");
-    let before_close = free_frame_bytes();
-    require(libdunit::handle_close(disp_handle) == 0, "close display lease");
-
-    if gpu_expected {
-        let backing_bytes = (bytes.div_ceil(4096) * 4096) as u64;
-        require(before_close.saturating_sub(before_release) < backing_bytes, "backing freed while scanned out");
-        require(free_frame_bytes().saturating_sub(before_close) >= backing_bytes, "scanout never freed");
-        libdunit::println("[GPU-SCANOUT] last DMA reader retained and released backing OK");
-    }
+    release_last_reader(h_b, addr_b, bytes, disp_handle, gpu_expected);
 
     libdunit::println("[GPU-SCANOUT] OK");
     libdunit::exit(0)

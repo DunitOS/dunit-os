@@ -140,6 +140,8 @@ jobs:
           python3 tools/test_dwm_drag_pixels_host.py
           python3 tools/test_dwm_scanout_scene_host.py
           python3 tools/test_scanout_scene_work_host.py
+          python3 tools/test_scanout_host_trace.py
+          python3 tools/test_gpu_same_backing_host.py
           rustc --edition=2021 --test tools/test_scanout_diagnostics_host.rs -o /tmp/dunit-scanout-diagnostics-host
           /tmp/dunit-scanout-diagnostics-host
           cargo test --manifest-path userspace/dwm_settings/Cargo.toml --locked --test diagnostics

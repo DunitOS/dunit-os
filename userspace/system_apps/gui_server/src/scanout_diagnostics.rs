@@ -15,6 +15,24 @@ struct Counts {
     logical_pixels: u64,
     timed_presents: u64,
     present_ns: u64,
+    legacy: LegacyCopies,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LegacyCopies {
+    repacked: u64,
+    requested: u64,
+    accepted: u64,
+}
+
+impl LegacyCopies {
+    fn add(self, other: Self) -> Option<Self> {
+        Some(Self {
+            repacked: self.repacked.checked_add(other.repacked)?,
+            requested: self.requested.checked_add(other.requested)?,
+            accepted: self.accepted.checked_add(other.accepted)?,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,9 +70,10 @@ impl Display for Report {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         let c = self.counts;
         write!(out,
-            "seq={} event={} frames={} cursor={} paints={} presents={} accepted={} direct_presents={} logical_pixels={} timed_presents={} present_ns={}",
+            "seq={} event={} frames={} cursor={} paints={} presents={} accepted={} direct_presents={} logical_pixels={} timed_presents={} present_ns={} repack_bytes={} legacy_requested_bytes={} legacy_accepted_bytes={}",
             self.seq, self.event, c.frames, c.cursor, c.paints, c.presents,
-            c.accepted, c.direct_presents, c.logical_pixels, c.timed_presents, c.present_ns)?;
+            c.accepted, c.direct_presents, c.logical_pixels, c.timed_presents, c.present_ns,
+            c.legacy.repacked, c.legacy.requested, c.legacy.accepted)?;
         if let Some(t) = self.transfer {
             let [x, y, w, h] = t.rect;
             write!(out, " rect={x},{y},{w},{h} full={} backing={}", u8::from(t.full), t.backing.label())?;
@@ -75,6 +94,7 @@ pub(super) struct Trace {
     accepted: u64,
     timed_presents: u64,
     present_ns: u64,
+    legacy: LegacyCopies,
     transfer: Option<Transfer>,
 }
 
@@ -85,6 +105,20 @@ impl Trace {
         if let (true, Some(ns)) = (succeeded, elapsed_ns) {
             self.timed_presents = self.timed_presents.saturating_add(1);
             self.present_ns = self.present_ns.saturating_add(ns);
+        }
+    }
+
+    pub fn legacy_present(&mut self, payload_bytes: usize, repacked: bool, accepted: bool) {
+        let bytes = payload_bytes as u64;
+        let delta = LegacyCopies {
+            repacked: if repacked { bytes } else { 0 },
+            requested: bytes,
+            accepted: if accepted { bytes } else { 0 },
+        };
+        if let Some(total) = self.legacy.add(delta) {
+            self.legacy = total;
+        } else {
+            self.overflow();
         }
     }
 
@@ -145,6 +179,11 @@ impl Trace {
             .saturating_add(core::mem::take(&mut self.timed_presents));
         self.counts.present_ns = self.counts.present_ns
             .saturating_add(core::mem::take(&mut self.present_ns));
+        if let Some(total) = self.counts.legacy.add(core::mem::take(&mut self.legacy)) {
+            self.counts.legacy = total;
+        } else {
+            self.overflow();
+        }
         if let Some(t) = transfer {
             self.counts.direct_presents = self.counts.direct_presents.saturating_add(1);
             let area = u64::from(t.rect[2]) * u64::from(t.rect[3]);

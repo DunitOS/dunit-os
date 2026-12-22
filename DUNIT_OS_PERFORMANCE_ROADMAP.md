@@ -581,6 +581,12 @@ ranges, median absolute deviations and sample counts alongside the original
 pooled acceptance gates. Host replay of the archived measurements preserves
 the original summaries; no new CPU scaling measurement is implied.
 
+The [private G2 TCG run](docs/performance/g2-qemu-host-trace.md#22-december-2026-native-capture)
+adds an exact-pixel and process-retirement witness, with guest legacy copy/request
+accounting separated from QEMU command dispatch. The low-level same-active
+backing result is separate from the desktop replacement scroll. Neither changes
+any calibrated OP9 numeric budget.
+
 OP9 closes when the mandatory matrix passes its correctness and agreed numeric
 gates and demonstrates scaling of useful work. A missed gate leaves its row
 open with the failing run and measured bottleneck recorded. Physical hardware

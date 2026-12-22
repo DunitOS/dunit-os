@@ -16,6 +16,7 @@ from check_userspace_elf import check
 from dunit_cli import ROOT, TEST_ATTRIBUTES, build, create, project
 from dunit_manifest import installed_manifest
 from qemu_test import build_iso
+import scanout_host_trace
 from scanout_scene_work import evidence as work_evidence, platform as work_platform
 
 APP = "sdk_scanout_scene_fixture"
@@ -307,7 +308,7 @@ def prepare(logs, scanout_diagnostics=False):
     return overlay
 
 
-def run_trial(folder, iso, lane, accel, characterize):
+def run_trial(folder, iso, lane, accel, characterize, host_gpu_trace=False):
     folder.mkdir()
     manifest = folder / "markers.json"
     contract = marker_contract(folder, lane, not characterize)
@@ -322,13 +323,14 @@ def run_trial(folder, iso, lane, accel, characterize):
         launch: contract["run"].pop("actions"),
     }
     manifest.write_text(json.dumps(contract, indent=2) + "\n", encoding="utf-8")
+    trace = scanout_host_trace.qemu_args(folder) if host_gpu_trace else []
     subprocess.run([
         sys.executable, "tools/qemu_test.py", "--iso", str(iso), "--image-profile", "dwm",
         "--markers-file", str(manifest), "--workdir", str(folder), "--performance-record", str(folder / "qemu.json"),
         "--accel", accel, "--cpus", "4", "--mem", "768M", "--uefi", "--vga", VIDEO[lane][0],
         "--qmp-transport", "stdio", "--qemu-arg=-device", "--qemu-arg=qemu-xhci",
         "--qemu-arg=-device", "--qemu-arg=usb-tablet", "--qemu-arg=-nic", "--qemu-arg=none",
-        "--boot-timeout", "180", "--cmd-timeout", "300", "--timeout", "510",
+        "--boot-timeout", "180", "--cmd-timeout", "300", "--timeout", "510", *trace,
     ], cwd=ROOT, check=True, timeout=540)
 
 
@@ -337,14 +339,21 @@ def main():
     parser.add_argument("--accel", choices=("kvm", "tcg"), default="tcg")
     parser.add_argument("--scanout-diagnostics", action="store_true",
                         help="check actual compositor work and distinguish rotated-full from retained-partial transfers")
+    parser.add_argument("--host-gpu-trace", action="store_true",
+                        help="also check QEMU GPU dispatches between the scene's screenshot captures")
     parser.add_argument("--characterize", action="store_true", help="allow missing direct promotion; do not claim qualification")
     parser.add_argument("--prepare-only", action="store_true", help="build the private SDK app and overlay; no ISO or VM")
     parser.add_argument("--iso", type=Path, help="reuse the single prepared fixture ISO")
     parser.add_argument("--verify-only", type=Path, help="check the two existing capture sets without rebuilding")
     parser.add_argument("--workdir", type=Path, default=ROOT / "build/dwm-scanout-scene")
     args = parser.parse_args()
+    if args.host_gpu_trace and not args.scanout_diagnostics:
+        parser.error("--host-gpu-trace requires --scanout-diagnostics")
     if args.verify_only:
-        print(json.dumps(verify_dual(args.verify_only, args.characterize, args.scanout_diagnostics), indent=2))
+        report = verify_dual(args.verify_only, args.characterize, args.scanout_diagnostics)
+        if args.host_gpu_trace:
+            report["qemu_host_gpu_trace"] = scanout_host_trace.evidence(args.verify_only, report, args.characterize)
+        print(json.dumps(report, indent=2))
         return
     workdir = args.workdir.resolve()
     need(not workdir.is_relative_to("/dev"), "workdir must not refer to a host device directory")
@@ -363,8 +372,10 @@ def main():
         iso = logs / "scene.iso"
         shutil.copyfile(generated, iso)
     for lane in VIDEO:
-        run_trial(logs / lane, iso, lane, args.accel, args.characterize)
+        run_trial(logs / lane, iso, lane, args.accel, args.characterize, args.host_gpu_trace)
     report = verify_dual(logs, args.characterize, args.scanout_diagnostics)
+    if args.host_gpu_trace:
+        report["qemu_host_gpu_trace"] = scanout_host_trace.evidence(logs, report, args.characterize)
     report["mode"] = "characterization" if args.characterize else "pixel/observed-promotion qualification"
     (logs / "scene.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 

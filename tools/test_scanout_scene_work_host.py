@@ -49,6 +49,15 @@ def timed(trace, missed_at=None):
                   add_timing, trace)
 
 
+def with_legacy(trace, counts):
+    """Inject cumulative legacy byte observations, leaving old receipts unchanged."""
+    def add_legacy(match):
+        repack, requested, accepted = next(counts)
+        return (f"{match[0]} repack_bytes={repack} legacy_requested_bytes={requested} "
+                f"legacy_accepted_bytes={accepted}")
+    return re.sub(r"timed_presents=[0-9]+ present_ns=[0-9]+", add_legacy, trace)
+
+
 class WorkEvidence(unittest.TestCase):
     def test_guest_trace_uses_production_source(self):
         src = Path(__file__).with_name("test_scanout_diagnostics_host.rs")
@@ -101,6 +110,59 @@ class WorkEvidence(unittest.TestCase):
         self.assertEqual(timing["scroll_submission"], {
             "status": "measured", "accepted_calls": 1, "measured_calls": 1, "measured_elapsed_ns": 10,
         })
+
+    def test_legacy_bytes_distinguish_repack_attempt_and_accepted_payload(self):
+        previous = evidence(timed(virtio()), "virtio", PATCH, GEOMETRY)["guest_legacy_present_copy"]
+        self.assertEqual(previous["recorded_window"], {"status": "unmeasured"})
+
+        # First overlay frame makes one failed legacy call and one successful
+        # non-repacked legacy call. Other phases issue no legacy calls.
+        rows = timed(virtio()).splitlines()
+        for i, row in enumerate(rows):
+            if any(f"seq={n} " in row for n in range(3, 8)):
+                rows[i] = re.sub(r"(?<![a-z_])presents=([0-9]+)", lambda m: f"presents={int(m[1]) + 1}", row)
+        trace = with_legacy("\n".join(rows), iter([(0, 0, 0)] * 3 + [(32, 112, 80)] * 5))
+        observed = evidence(trace, "virtio", PATCH, GEOMETRY)["guest_legacy_present_copy"]
+        self.assertEqual(observed["overlay"], {
+            "status": "measured", "compositor_repack_copy_bytes": 32,
+            "legacy_requested_payload_bytes": 112, "legacy_accepted_requested_payload_bytes": 80,
+        })
+        for phase in ("cursor_only", "scroll_submission"):
+            self.assertEqual(observed[phase], {
+                "status": "measured", "compositor_repack_copy_bytes": 0,
+                "legacy_requested_payload_bytes": 0, "legacy_accepted_requested_payload_bytes": 0,
+            })
+
+    def test_instrumented_bochs_overlay_requires_a_positive_accepted_legacy_payload(self):
+        trace = timed("\n".join((line(0, "start", 0, 0, 0, 0, 0, 0, 0),
+                                 line(1, "overlay-open", 1, 0, 0, 0, 0, 0, 0),
+                                 line(2, "overlay-close", 2, 0, 1, 1, 1, 0, 0))))
+        with self.assertRaisesRegex(ValueError, "without accepted legacy framebuffer payload"):
+            evidence(with_legacy(trace, iter([(0, 0, 0)] * 3)), "bochs", PATCH, GEOMETRY, True)
+        checked = evidence(with_legacy(trace, iter([(0, 0, 0)] * 2 + [(0, 48, 48)])),
+                           "bochs", PATCH, GEOMETRY)
+        self.assertEqual(checked["guest_legacy_present_copy"]["overlay"]["legacy_accepted_requested_payload_bytes"], 48)
+
+    def test_legacy_bytes_reject_mixed_monotonic_and_phantom_copies(self):
+        fields = " repack_bytes=0 legacy_requested_bytes=0 legacy_accepted_bytes=0"
+        trace = with_legacy(timed(virtio()), iter([(0, 0, 0)] * 8))
+        for broken, reason in (
+            (trace.replace(fields, "", 1), "mixed guest legacy"),
+            (trace.replace(fields, fields.replace("repack_bytes=0", "repack_bytes=4"), 1), "nonzero initial"),
+            (trace.replace("present_ns=40" + fields, "present_ns=40" + fields.replace("repack_bytes=0", "repack_bytes=4")), "inconsistent guest legacy"),
+            (trace.replace("present_ns=40" + fields, "present_ns=40" + fields.replace("legacy_requested_bytes=0", "legacy_requested_bytes=4")), "inconsistent guest legacy"),
+            (trace.replace("present_ns=40" + fields, "present_ns=40" + fields.replace("legacy_accepted_bytes=0", "legacy_accepted_bytes=18446744073709551616")), "invalid guest legacy"),
+        ):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                parse(broken, GEOMETRY)
+        backwards = with_legacy(timed(virtio()), iter([(0, 0, 0), (0, 4, 4)] + [(0, 0, 0)] * 6))
+        with self.assertRaisesRegex(ValueError, "inconsistent guest legacy"):
+            parse(backwards, GEOMETRY)
+        # A purely direct submission cannot claim even 4 bytes of accepted
+        # legacy payload despite an increased overall accepted-call count.
+        scoped = with_legacy(timed(virtio()), iter([(0, 0, 0)] * 6 + [(0, 4, 4)] * 2))
+        with self.assertRaisesRegex(ValueError, "inconsistent guest legacy"):
+            parse(scoped, GEOMETRY)
 
     def test_missing_successful_timing_is_incomplete_not_a_zero_cost_call(self):
         accepted = evidence(timed(virtio(), missed_at=4), "virtio", PATCH, GEOMETRY)

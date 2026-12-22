@@ -135,7 +135,7 @@ fn present_rect(
     };
     let perf_present = performance.stamp();
     let res = libdunit::fb_present(bytes, r.w, r.h, r.x as u32, r.y as u32);
-    performance.present(perf_present, (r.w as u64) * (r.h as u64), res == 0);
+    performance.present_legacy(perf_present, u64::from(r.w) * u64::from(r.h), res == 0, bytes.len(), true);
     res == 0
 }
 
