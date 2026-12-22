@@ -197,3 +197,75 @@ fn c_file_options_copy_into_the_real_filtered_sdk_dialog() {
     config.labels = core::ptr::null();
     assert!(unsafe { file_dialog::options(&config) }.is_err());
 }
+
+#[test]
+fn c_file_picker_counts_all_filter_records_against_one_budget() {
+    let labels = labels();
+    let extensions = vec![
+        DunitUiStringV1 {
+            data: b"c".as_ptr(),
+            length: 1,
+        };
+        MAX_VIEW_NODES
+    ];
+    let extensions_per_filter = (MAX_VIEW_NODES - 2) / 2;
+    let mut filters = [
+        DunitUiFileFilterV1 {
+            key: b"source".as_ptr(),
+            key_len: 6,
+            label: b"C sources".as_ptr(),
+            label_len: 9,
+            extensions: extensions.as_ptr(),
+            extensions_len: extensions_per_filter,
+        },
+        DunitUiFileFilterV1 {
+            key: b"other".as_ptr(),
+            key_len: 5,
+            label: b"Other".as_ptr(),
+            label_len: 5,
+            extensions: extensions.as_ptr(),
+            extensions_len: extensions_per_filter,
+        },
+    ];
+    let mut config = DunitUiFileDialogV1 {
+        abi_version: DUNIT_UI_ABI_VERSION,
+        struct_size: core::mem::size_of::<DunitUiFileDialogV1>() as u32,
+        mode: DUNIT_UI_FILE_OPEN,
+        reserved: 0,
+        key: b"picker".as_ptr(),
+        key_len: 6,
+        title: b"Open".as_ptr(),
+        title_len: 4,
+        directory: b"/".as_ptr(),
+        directory_len: 1,
+        filename: core::ptr::null(),
+        filename_len: 0,
+        filters: filters.as_ptr(),
+        filters_len: filters.len(),
+        labels: &labels,
+    };
+    let options = unsafe { file_dialog::options(&config) }.unwrap();
+    assert_eq!(options.filters.len(), 2);
+    assert_eq!(
+        options
+            .filters
+            .iter()
+            .map(|f| f.extensions.len())
+            .sum::<usize>()
+            + options.filters.len(),
+        MAX_VIEW_NODES
+    );
+    filters[1].extensions_len += 1;
+    config.filters = filters.as_ptr();
+    assert!(matches!(unsafe { file_dialog::options(&config) }, Err(e) if e == invalid()));
+
+    filters[0].extensions = core::ptr::null();
+    filters[0].extensions_len = 0;
+    filters[1].extensions_len = 0;
+    config.filters = filters.as_ptr();
+    let options = unsafe { file_dialog::options(&config) }.unwrap();
+    assert!(options.filters.iter().all(|f| f.extensions.is_empty()));
+    filters[0].extensions_len = 1;
+    config.filters = filters.as_ptr();
+    assert!(matches!(unsafe { file_dialog::options(&config) }, Err(e) if e == invalid()));
+}

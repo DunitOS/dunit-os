@@ -408,6 +408,8 @@ operations through capabilities rather than restoring authority from display pat
 `Window` has one authenticated IPC pump, including while awaiting FrameDone.
 Transfer packets are dispatched through the shared typed client/session API.
 Input paste proposals bind to exact editor/focus/revision and form one undo action.
+If a newer paste supersedes a pending one, the SDK discards the old payload and
+completes that read as cancelled, freeing its broker budget without editing.
 Read-only fields can export text; password fields cannot. Collections export
 selected labels or TSV. Starting a text drag inside an existing selection differs
 from beginning a new pointer selection.

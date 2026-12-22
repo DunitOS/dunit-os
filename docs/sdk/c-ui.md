@@ -427,8 +427,10 @@ single-window process. `DunitUiFileDialogV1` supplies mode OPEN/SAVE/DIRECTORY,
 key/title/directory/filename, filters and a required `DunitUiFileLabelsV1`.
 Labels, filter labels and extension spans are application data; the adapter
 provides no hidden language or filesystem policy. Options and spans are copied.
-Filter/extension arrays share the 4096-entry bound. The SDK supplies the native
-directory source, history, filtering, overwrite confirmation, focus and renderer.
+Filter records plus all nested extension records share one 4096-entry bound.
+The adapter checks that total before copying the options. The SDK supplies the
+native directory source, history, filtering, overwrite confirmation, focus and
+renderer.
 
 Return 0 means the selected path was copied into the caller's buffer without a
 NUL terminator, with byte count in `written`. Return 1 means cancellation and

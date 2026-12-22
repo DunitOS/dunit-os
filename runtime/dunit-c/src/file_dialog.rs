@@ -21,6 +21,24 @@ pub(super) unsafe fn options(
         DUNIT_UI_FILE_DIRECTORY => FileDialogMode::Directory,
         _ => return Err(invalid()),
     };
+    let filters = if c.filters_len == 0 {
+        &[][..]
+    } else {
+        if c.filters.is_null() {
+            return Err(invalid());
+        }
+        core::slice::from_raw_parts(c.filters, c.filters_len)
+    };
+    // Filters and their extension records consume one aggregate budget.
+    // Check it before copying labels or following nested extension pointers.
+    let mut remaining = MAX_VIEW_NODES - filters.len();
+    for f in filters {
+        if f.extensions_len > remaining || (f.extensions_len > 0 && f.extensions.is_null()) {
+            return Err(invalid());
+        }
+        remaining -= f.extensions_len;
+    }
+
     let l = &*c.labels;
     let labels = FileDialogLabels {
         location: tree::text(l.location, l.location_len)?,
@@ -50,19 +68,8 @@ pub(super) unsafe fn options(
         not_directory: tree::text(l.not_directory, l.not_directory_len)?,
         invalid_entries: tree::text(l.invalid_entries, l.invalid_entries_len)?,
     };
-    if c.filters_len > 0 && c.filters.is_null() {
-        return Err(invalid());
-    }
-    let filters = if c.filters_len == 0 {
-        &[][..]
-    } else {
-        core::slice::from_raw_parts(c.filters, c.filters_len)
-    };
-    let mut owned = Vec::new();
+    let mut owned = Vec::with_capacity(filters.len());
     for f in filters {
-        if f.extensions_len > MAX_VIEW_NODES || (f.extensions_len > 0 && f.extensions.is_null()) {
-            return Err(invalid());
-        }
         let ext = if f.extensions_len == 0 {
             &[][..]
         } else {

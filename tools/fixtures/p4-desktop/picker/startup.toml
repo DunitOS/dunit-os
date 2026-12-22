@@ -1,0 +1,27 @@
+[meta]
+schema_version = 2
+[application.p4_cpppicker]
+name = "C++20 SDK file picker"
+exec = "/app/p4_cpppicker"
+[startup]
+entries = ["p4_cpppicker"]
+self_test = false
+[widgets]
+enabled = false
+[notifications]
+enabled = false
+[effects]
+anim = false
+[panels.header]
+edge = "top"
+size = 28
+children = ["caption"]
+[components.caption]
+kind = "title"
+[rules.picker]
+app = "p4_cpppicker"
+x = 100
+y = 100
+width = 640
+height = 500
+floating = true

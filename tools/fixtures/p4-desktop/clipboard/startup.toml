@@ -1,0 +1,41 @@
+[meta]
+schema_version = 2
+[application.p4_rust_clipboard]
+name = "P4 native Rust clipboard"
+exec = "/app/p4_rust_clipboard"
+[application.p4_cxx_clipboard]
+name = "P4 native C++ clipboard"
+exec = "/app/p4_cxx_clipboard"
+[startup]
+entries = ["p4_rust_clipboard", "p4_cxx_clipboard"]
+self_test = false
+[session]
+restore = false
+[widgets]
+enabled = false
+[notifications]
+enabled = false
+[effects]
+anim = false
+[panels.header]
+edge = "top"
+size = 28
+children = ["caption"]
+[components.caption]
+kind = "title"
+[rules.rust]
+app = "p4_rust_clipboard"
+x = 100
+y = 100
+width = 430
+height = 175
+floating = true
+[rules.cpp]
+app = "p4_cxx_clipboard"
+x = 550
+y = 100
+width = 430
+height = 175
+floating = true
+[transfers]
+trace = true
