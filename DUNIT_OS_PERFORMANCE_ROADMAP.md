@@ -441,6 +441,12 @@ native two-lane raster benchmark met the fixed-work goals. [Verification](docs/p
   ranges before writes and extent reuse. Verify native interleaved reads,
   coherence and VirtIO block traffic.
   [Interleaved DunitFS reads](docs/performance/op8.md#interleaved-dunitfs-reads)
+- [x] Keep untouched sectors in read-ahead windows after writes and extent
+  release. Verify mixed reads and writes, short I/O, and extent boundary
+  handling. The fixed host workload reduced post-warmup read bytes with
+  identical block request counts and payloads. The stock VirtIO-blk TCG
+  fixture separately passed stream, patch, `fsync` and extent-reuse checks.
+  [Sector-granular read-ahead](docs/performance/op8.md#sector-granular-read-ahead)
 - [x] Repeat the sequential/interleaved DunitFS, VFS-under-write-load and
   multipage IPC fixtures on the KVM reference runner. Keep AHCI and VirtIO-blk
   results separate and record throughput, overlap tails, `fsync`, copied bytes

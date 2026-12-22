@@ -19,7 +19,7 @@ from dunit_cli import ROOT
 from ipc_contention_bench import CASES
 from performance_baseline import boot_spread
 from performance_metadata import digest, read
-from scheduler_gui_profile import EVENTS, PEER_READY, WARMUP, peer_publications, primary_publications
+from scheduler_gui_profile import EVENTS, PEER_READY, WARMUP, parse_evidence
 from smp_scaling_bench import TOPOLOGIES
 
 
@@ -333,10 +333,14 @@ def scene_metrics(scene, *, desktop_clients=1):
         if (profiled and (type(work) is not int or work <= 0)) or (not profiled and work is not None):
             raise ValueError(f"{boot.path}: missing or unexpected profiled compositor work")
         serial = (boot.path / "qemu-serial.full.log").read_text()
-        publications = primary_publications(serial)
+        replayed = parse_evidence((boot.path / "run.log").read_text(), serial,
+                                  profiled=profiled, clients=desktop_clients)
+        if samples != replayed["samples_ns"]:
+            raise ValueError(f"{boot.path}: stored input timing does not match raw measurements")
+        if work != replayed["compositor_max_work_ns"]:
+            raise ValueError(f"{boot.path}: stored compositor work does not match guest counters")
         if desktop_clients == 2:
-            expected_peer = peer_publications(serial, publications)
-            if row.get("peer") != expected_peer:
+            if row.get("peer") != replayed["peer"]:
                 raise ValueError(f"{boot.path}: stored peer progress does not match guest acknowledgements")
             verified_peer_boots += 1
         elif row.get("peer") is not None or PEER_READY in serial:

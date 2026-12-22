@@ -9,7 +9,10 @@ import unittest
 from unittest.mock import patch
 
 import performance_reference as reference
-from scheduler_gui_profile import PEER_DONE, PEER_FRAMES, PEER_READY
+from dwm_cadence import BINS
+from scheduler_gui_profile import (
+    PEER_DONE, PEER_FRAMES, PEER_READY, peer_publications, primary_publications, summarize,
+)
 
 
 class PerformanceReference(unittest.TestCase):
@@ -139,18 +142,38 @@ class PerformanceReference(unittest.TestCase):
             lines.append(PEER_DONE)
         return "\n".join(lines) + "\n"
 
+    @staticmethod
+    def loaded_work(work_ns=8_000_000):
+        work = [0] * BINS
+        work[min((work_ns + 999_999) // 1_000_000, BINS - 1)] = 128
+        work_bins = ",".join(map(str, work))
+        gap_bins = ",".join(["0"] * BINS)
+        return (
+            f"[PERF-SERVER] seq=0 frames=128 keys=125 pointer=0 lost=0 present_pixels=0 "
+            f"clock_failures=0 max_work_ms={work_ns // 1_000_000}\n"
+            f"[PERF-CADENCE] seq=0 frames=128 presented=0 work_late={128 if work_ns > 16_000_000 else 0} "
+            f"gaps_over_two_periods=0 work_max_ns={work_ns} gap_max_ns=0 "
+            f"work_bins={work_bins} gap_bins={gap_bins}\n"
+        )
+
     def record_loaded(self, scene, name, profile, samples, *, peer=True, work_ns=8_000_000):
         scene.boot(name, 4, group=profile)
         folder = scene.folder / name
         folder.mkdir(parents=True)
         serial = self.loaded_serial(peer)
+        if profile == "on":
+            serial += self.loaded_work(work_ns)
+        timing = [1_000_000] * reference.WARMUP + samples
+        (folder / "run.log").write_text("".join(
+            "[INPUT-TIMING] " + json.dumps({"phase": f"key-{index:03}", "wall_ns": ns}) + "\n"
+            for index, ns in enumerate(timing, 1)))
         row = {
             "profiled": profile == "on", "samples": len(samples), "samples_ns": samples,
             "p95_ms": -1,  # Deliberately stale; the reference must use raw samples.
             "compositor_max_work_ns": work_ns if profile == "on" else None,
         }
         if peer:
-            row["peer"] = reference.peer_publications(serial, reference.primary_publications(serial))
+            row["peer"] = peer_publications(serial, primary_publications(serial))
         (folder / "qemu-serial.full.log").write_text(serial)
         (folder / "latency.json").write_text(json.dumps(row))
         return folder
@@ -213,7 +236,7 @@ class PerformanceReference(unittest.TestCase):
         row_path.write_text(json.dumps(row))
         with self.assertRaisesRegex(ValueError, "stored peer progress"):
             reference.scene_metrics(scene, desktop_clients=2)
-        (folder / "qemu-serial.full.log").write_text(self.loaded_serial(False))
+        (folder / "qemu-serial.full.log").write_text(self.loaded_serial(False) + self.loaded_work())
         with self.assertRaisesRegex(ValueError, "peer frame progress"):
             reference.scene_metrics(scene, desktop_clients=2)
 
@@ -229,7 +252,7 @@ class PerformanceReference(unittest.TestCase):
             self.loaded_serial(False),
             PEER_DONE,
         ]
-        (folder / "qemu-serial.full.log").write_text("\n".join(serial) + "\n")
+        (folder / "qemu-serial.full.log").write_text("\n".join(serial) + "\n" + self.loaded_work())
         with self.assertRaisesRegex(ValueError, "throughout the measured inputs"):
             reference.scene_metrics(scene, desktop_clients=2)
 
@@ -245,6 +268,57 @@ class PerformanceReference(unittest.TestCase):
         row["compositor_max_work_ns"] = None
         row_path.write_text(json.dumps(row))
         with self.assertRaisesRegex(ValueError, "profiled compositor work"):
+            reference.scene_metrics(scene, desktop_clients=2)
+
+    def test_saved_loaded_samples_and_work_must_match_raw_records(self):
+        scene = self.scene("desktop-loaded")
+        n = reference.EVENTS - reference.WARMUP
+        self.record_loaded(scene, "boot-off", "off", [25_000_000] * n)
+        on = self.record_loaded(scene, "boot-on", "on", [51_000_000] * n, work_ns=23_000_000)
+        raw = summarize(on, profiled=True, clients=2)
+        self.assertEqual(raw["samples_ns"], [51_000_000] * n)
+        self.assertEqual(raw["compositor_max_work_ns"], 23_000_000)
+        output = on / "latency.json"
+        for fields, hint in (({"samples_ns": [1_000_000] * n}, "input timing"),
+                             ({"compositor_max_work_ns": 1_000_000}, "compositor work")):
+            with self.subTest(hint=hint):
+                forged = json.dumps({**raw, **fields})
+                output.write_text(forged)
+                with self.assertRaisesRegex(ValueError, hint):
+                    reference.scene_metrics(scene, desktop_clients=2)
+                self.assertEqual(output.read_text(), forged)
+
+    def test_loaded_collector_and_verifier_agree_without_rewriting_reports(self):
+        scene = self.scene("desktop-loaded")
+        n = reference.EVENTS - reference.WARMUP
+        summaries = {}
+        for profile in ("off", "on"):
+            folder = self.record_loaded(scene, f"boot-{profile}", profile,
+                                        list(range(20_000_000, 20_000_000 + n)))
+            stored = folder / "latency.json"
+            summarize(folder, profiled=profile == "on", clients=2)
+            summaries[stored] = stored.read_bytes()
+        self.args.desktop_clients = 2
+        metrics = reference.scene_metrics(scene, desktop_clients=2)
+        self.assertEqual(reference.gates(scene, self.args, {}, metrics)["status"], "pass")
+        self.assertEqual(metrics["verified_peer_boots"], 2)
+        self.assertTrue(all(path.read_bytes() == data for path, data in summaries.items()))
+
+    def test_missing_or_wrong_raw_event_records_cannot_qualify(self):
+        scene = self.scene("desktop-loaded")
+        n = reference.EVENTS - reference.WARMUP
+        off = self.record_loaded(scene, "boot-off", "off", [25_000_000] * n)
+        self.record_loaded(scene, "boot-on", "on", [25_000_000] * n)
+        timing = off / "run.log"
+        original = timing.read_text()
+        for broken, hint in ((original.replace('"key-125"', '"key-124"'), "timing markers"),
+                             (original.replace('25000000', 'true', 1), "wall time")):
+            with self.subTest(hint=hint):
+                timing.write_text(broken)
+                with self.assertRaisesRegex(ValueError, hint):
+                    reference.scene_metrics(scene, desktop_clients=2)
+        timing.unlink()
+        with self.assertRaises(FileNotFoundError):
             reference.scene_metrics(scene, desktop_clients=2)
 
     def test_dwm_p95_gate_checks_each_boot_and_bounds_overflow_bucket(self):

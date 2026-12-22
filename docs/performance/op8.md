@@ -752,6 +752,40 @@ f347d5b7020219b660e5d36f6eb700c6e87a013e145819e0c390f37c54598158  common initrd
 8186e366b5ee491b7d9885f738c10c051b5ad6cab6ff3a6b77a105642f24b1bd  C fixture
 ```
 
+### Sector-granular read-ahead
+
+An overlapping write or extent release now clears validity only for the
+sectors it touches. A subsequent small read repairs the contiguous missing
+run within its current extent, then exposes those bytes only after a full
+block read. Untouched sectors and the second stream stay eligible, and large
+aligned reads still take the direct path. Each existing window retains one
+64-bit validity mask; the two 32 KiB buffers and their allocation policy are
+unchanged.
+
+The host storage suite warms both windows, then repeats one sector overwrite
+and four checked interleaved byte reads 32 times. Against `08954a4`, the
+workload transferred 1,048,576 to 16,384 read bytes after warmup, with 32 block
+callbacks and payload checksum 8720 in both cases. This counts bytes at the
+existing host memory-device callback, not VM or controller latency. Tests
+also verify short-write and short-read retry, a cache hit stopping before an
+invalid sector, and repair bounded by the current extent and window end.
+
+A separate stock Full Terminal QEMU TCG boot on VirtIO-blk completed six
+alternating serial/interleaved pairs, each trial reading 524,288 bytes in
+1,024 calls. It verified the streams, an in-place patch, `fsync` and extent
+reuse before the client exited cleanly. Boot `fsck` was clean and VFS handles
+were retired. The runner used a private copy of a reboot-verified sequential
+seed and left the original seed hash unchanged. The copy was not rebooted
+after the patch. The QMP command window counted 223 reads and 12 writes with
+zero failed or invalid operations. The whole-boot trace counted 298 read
+requests and 14,286 sectors. Neither counter isolates sector repairs or
+establishes a paired speedup, Btrfs result or physical-storage behavior.
+
+```sh
+rustc --edition=2021 --test tools/test_storage_host.rs -o /tmp/dunit-storage-test
+/tmp/dunit-storage-test readahead:: --nocapture
+```
+
 ## XFR1 shared attachments
 
 The clipboard and drag-and-drop transport now writes the `XBD1` header and

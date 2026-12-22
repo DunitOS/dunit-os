@@ -137,12 +137,14 @@ def peer_publications(serial, publications):
     return {"frames": PEER_FRAMES, "checkpoints": checkpoints}
 
 
-def summarize(folder, profiled=True, clients=1):
-    timing = (folder / "run.log").read_text()
-    serial = (folder / "qemu-serial.full.log").read_text()
+def parse_evidence(timing, serial, *, profiled, clients):
+    """Derive loaded input and work observations from the retained raw streams."""
     events = [json.loads(line) for line in re.findall(r"^\[INPUT-TIMING\] (.+)", timing, re.M)]
-    if [event["phase"] for event in events] != [f"key-{i:03}" for i in range(1, EVENTS + 1)]:
+    if (any(not isinstance(event, dict) for event in events)
+            or [event.get("phase") for event in events] != [f"key-{i:03}" for i in range(1, EVENTS + 1)]):
         raise ValueError("missing, extra or out-of-order timing markers")
+    if any(type(event.get("wall_ns")) is not int or event["wall_ns"] <= 0 for event in events):
+        raise ValueError("invalid input timing wall time")
     publications = primary_publications(serial)
     windows = read_windows(serial)
     compositor = [window["server"] for window in windows]
@@ -169,6 +171,13 @@ def summarize(folder, profiled=True, clients=1):
     }
     if clients == 2:
         result["peer"] = peer_publications(serial, publications)
+    return result
+
+
+def summarize(folder, profiled=True, clients=1):
+    result = parse_evidence((folder / "run.log").read_text(),
+                            (folder / "qemu-serial.full.log").read_text(),
+                            profiled=profiled, clients=clients)
     (folder / "latency.json").write_text(json.dumps(result, indent=2) + "\n")
     return result
 

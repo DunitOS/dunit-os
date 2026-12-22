@@ -1070,33 +1070,41 @@ mod readahead {
 
     struct Disk {
         reads: Vec<(u64, usize)>,
-        modified: Option<(u64, u8)>,
+        modified: Option<(u64, u8, usize)>,
         short_read: Option<u64>,
+        short_write: Option<usize>,
     }
-    static DISK: Mutex<Disk> = Mutex::new(Disk { reads: Vec::new(), modified: None, short_read: None });
+    static DISK: Mutex<Disk> = Mutex::new(Disk {
+        reads: Vec::new(), modified: None, short_read: None, short_write: None,
+    });
 
     fn read(lba: u64, buffer: &mut [u8]) -> Result<usize, BlockError> {
         let mut disk = DISK.lock().unwrap();
         disk.reads.push((lba - START, buffer.len()));
         for (index, sector) in buffer.chunks_exact_mut(BLOCK_SIZE).enumerate() {
             let block = lba + index as u64;
-            let byte = match disk.modified {
-                Some((modified, byte)) if modified == block => byte,
-                _ => block as u8,
-            };
-            sector.fill(byte);
+            sector.fill(block as u8);
+            if let Some((modified, byte, len)) = disk.modified {
+                if modified == block {
+                    sector[..len].fill(byte);
+                }
+            }
         }
         Ok(if disk.short_read == Some(lba) { buffer.len() - BLOCK_SIZE } else { buffer.len() })
     }
 
     fn write(lba: u64, buffer: &[u8]) -> Result<usize, BlockError> {
         assert_eq!(buffer.len(), BLOCK_SIZE);
-        DISK.lock().unwrap().modified = Some((lba, buffer[0]));
-        Ok(buffer.len())
+        let mut disk = DISK.lock().unwrap();
+        let len = disk.short_write.take().unwrap_or(buffer.len());
+        disk.modified = Some((lba, buffer[0], len));
+        Ok(len)
     }
 
     fn fixture() -> ReadAheadCache {
-        *DISK.lock().unwrap() = Disk { reads: Vec::new(), modified: None, short_read: None };
+        *DISK.lock().unwrap() = Disk {
+            reads: Vec::new(), modified: None, short_read: None, short_write: None,
+        };
         block::register_device(DEVICE, read, write);
         ReadAheadCache::new()
     }
@@ -1126,7 +1134,106 @@ mod readahead {
         assert_eq!(byte(&mut cache, FIRST + 1), Ok(0xed));
         assert_eq!(byte(&mut cache, SECOND + 1), Ok((START + SECOND + 1) as u8));
         assert_eq!(DISK.lock().unwrap().reads.as_slice(),
-                   &[(FIRST, 32768), (SECOND, 32768), (FIRST + 1, 32768)]);
+                   &[(FIRST, 32768), (SECOND, 32768), (FIRST + 1, BLOCK_SIZE)]);
+    }
+
+    #[test]
+    fn mixed_reads_and_overwrites_reload_only_the_changed_sector() {
+        let _test = TEST_LOCK.lock().unwrap();
+        let mut cache = fixture();
+        assert_eq!(byte(&mut cache, FIRST), Ok((START + FIRST) as u8));
+        assert_eq!(byte(&mut cache, SECOND), Ok((START + SECOND) as u8));
+        let target = FIRST + 12;
+        let mut checksum = 0u32;
+        for trial in 0..32u8 {
+            let modified = 0x80 + trial;
+            cache.invalidate(target, 1);
+            dunitfs_io::write_partition_blocks(DEVICE, START, BLOCKS, target, &[modified; BLOCK_SIZE]).unwrap();
+            for (sector, expected) in [(FIRST + 10, 50), (target, modified), (FIRST + 30, 70), (SECOND + 1, 9)] {
+                let observed = byte(&mut cache, sector).unwrap();
+                assert_eq!(observed, expected);
+                checksum += u32::from(observed);
+            }
+        }
+        assert_eq!(checksum, 8720);
+        let reads = &DISK.lock().unwrap().reads;
+        let workload = &reads[2..];
+        println!("{} callback reads, {} bytes, exact payload checksum {checksum}", workload.len(), workload.iter().map(|(_, size)| size).sum::<usize>());
+        assert_eq!(workload, vec![(target, BLOCK_SIZE); 32]);
+    }
+
+    #[test]
+    fn short_write_and_short_repair_never_publish_changed_or_partial_sectors() {
+        let _test = TEST_LOCK.lock().unwrap();
+        let mut cache = fixture();
+        let changed = FIRST + 1;
+        let old = (START + changed) as u8;
+        assert_eq!(byte(&mut cache, FIRST), Ok((START + FIRST) as u8));
+        assert_eq!(byte(&mut cache, SECOND), Ok((START + SECOND) as u8));
+        cache.invalidate(changed, 1);
+        DISK.lock().unwrap().short_write = Some(19);
+        let write = dunitfs_io::write_partition_blocks(DEVICE, START, BLOCKS, changed, &[0xd0; BLOCK_SIZE]);
+        assert_eq!(write, Err(DunitFsError::Io));
+
+        let mut across = [0x62; 40];
+        assert_eq!(cache.read_from_run(DEVICE, START, BLOCKS, FIRST, 64, BLOCK_SIZE - 17, &mut across), Ok(17));
+        assert_eq!(&across[..17], &[(START + FIRST) as u8; 17]);
+        assert_eq!(&across[17..], &[0x62; 23]);
+        DISK.lock().unwrap().short_read = Some(START + changed);
+        for _ in 0..2 {
+            assert_eq!(byte(&mut cache, changed), Err(DunitFsError::Io));
+        }
+        assert_eq!(byte(&mut cache, changed + 1), Ok(old + 1));
+        assert_eq!(byte(&mut cache, SECOND + 1), Ok((START + SECOND + 1) as u8));
+        DISK.lock().unwrap().short_read = None;
+
+        let mut actual = [0; 31];
+        assert_eq!(cache.read_from_run(DEVICE, START, BLOCKS, changed, 63, 0, &mut actual), Ok(actual.len()));
+        assert_eq!(&actual[..19], &[0xd0; 19]);
+        assert_eq!(&actual[19..], &[old; 12]);
+        assert_eq!(byte(&mut cache, changed), Ok(0xd0));
+        assert_eq!(DISK.lock().unwrap().reads.as_slice(),
+                   &[(FIRST, 32768), (SECOND, 32768), (changed, BLOCK_SIZE),
+                     (changed, BLOCK_SIZE), (changed, BLOCK_SIZE)]);
+    }
+
+    #[test]
+    fn repair_is_limited_to_the_current_extent_at_window_end() {
+        let _test = TEST_LOCK.lock().unwrap();
+        let mut cache = fixture();
+        assert!(byte(&mut cache, FIRST).is_ok());
+        assert!(byte(&mut cache, SECOND).is_ok());
+        cache.invalidate(FIRST + 61, 9); // reaches past this window's final bit
+        let mut out = [0x57; 2 * BLOCK_SIZE];
+        assert_eq!(cache.read_from_run(DEVICE, START, BLOCKS, FIRST + 61, 1, 0, &mut out), Ok(BLOCK_SIZE));
+        assert_eq!(&out[..BLOCK_SIZE], &[(START + FIRST + 61) as u8; BLOCK_SIZE]);
+        assert_eq!(&out[BLOCK_SIZE..], &[0x57; BLOCK_SIZE]);
+        assert_eq!(byte(&mut cache, FIRST + 62), Ok((START + FIRST + 62) as u8));
+        assert_eq!(byte(&mut cache, FIRST + 63), Ok((START + FIRST + 63) as u8));
+        assert_eq!(byte(&mut cache, FIRST + 60), Ok((START + FIRST + 60) as u8));
+        assert_eq!(byte(&mut cache, SECOND + 1), Ok((START + SECOND + 1) as u8));
+        assert_eq!(DISK.lock().unwrap().reads.as_slice(),
+                   &[(FIRST, 32768), (SECOND, 32768), (FIRST + 61, BLOCK_SIZE),
+                     (FIRST + 62, 2 * BLOCK_SIZE)]);
+    }
+
+    #[test]
+    fn aligned_bulk_read_still_bypasses_the_window_on_a_miss() {
+        let _test = TEST_LOCK.lock().unwrap();
+        let mut cache = fixture();
+        assert!(byte(&mut cache, FIRST).is_ok());
+        assert!(byte(&mut cache, SECOND).is_ok());
+        let target = FIRST + 2;
+        cache.invalidate(target, 1);
+        dunitfs_io::write_partition_blocks(DEVICE, START, BLOCKS, target, &[0xc9; BLOCK_SIZE]).unwrap();
+        let mut actual = [0; 2 * BLOCK_SIZE];
+        assert_eq!(cache.read_from_run(DEVICE, START, BLOCKS, target, 64, 0, &mut actual), Ok(actual.len()));
+        assert_eq!(&actual[..BLOCK_SIZE], &[0xc9; BLOCK_SIZE]);
+        assert_eq!(&actual[BLOCK_SIZE..], &[(START + target + 1) as u8; BLOCK_SIZE]);
+        assert_eq!(byte(&mut cache, FIRST), Ok((START + FIRST) as u8));
+        assert_eq!(byte(&mut cache, SECOND), Ok((START + SECOND) as u8));
+        assert_eq!(DISK.lock().unwrap().reads.as_slice(),
+                   &[(FIRST, 32768), (SECOND, 32768), (target, 2 * BLOCK_SIZE)]);
     }
 
     #[test]

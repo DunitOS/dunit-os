@@ -6,7 +6,11 @@ use super::{DunitFsError, BLOCK_SIZE};
 use crate::drivers::block::{self, BlockDeviceInfo, BLOCK_DMA_BUFFER_BYTES};
 
 pub(super) const MAX_IO_BATCH_BLOCKS: usize = BLOCK_DMA_BUFFER_BYTES / BLOCK_SIZE;
-const READAHEAD_BLOCKS: u64 = 64;
+const READAHEAD_BLOCKS: u64 = u64::BITS as u64;
+
+fn prefix_mask(blocks: u64) -> u64 {
+    u64::MAX.checked_shr((READAHEAD_BLOCKS - blocks) as u32).unwrap_or(0)
+}
 
 /// Two lazily allocated 32 KiB windows per mounted filesystem, most recent first.
 pub(super) struct ReadAheadCache {
@@ -15,7 +19,8 @@ pub(super) struct ReadAheadCache {
 
 struct ReadAheadWindow {
     start_block: u64,
-    valid_blocks: u64,
+    loaded_blocks: u64,
+    valid: u64, // Bit i marks sector start_block + i as safe to serve.
     buf: Vec<u8>,
 }
 
@@ -30,13 +35,9 @@ impl ReadAheadCache {
         }
         let end = start.saturating_add(blocks);
         for window in &mut self.windows {
-            if window.valid_blocks != 0 && window.start_block < end
-                && start < window.start_block.saturating_add(window.valid_blocks)
-            {
-                window.valid_blocks = 0;
-            }
+            window.invalidate(start, end);
         }
-        if self.windows[0].valid_blocks == 0 && self.windows[1].valid_blocks != 0 {
+        if self.windows[0].valid == 0 && self.windows[1].valid != 0 {
             self.windows.swap(0, 1);
         }
     }
@@ -82,8 +83,27 @@ impl ReadAheadCache {
             }
         }
 
+        // Repair only the missing run in a warm window, bounded by the
+        // current extent. A short read never publishes the affected bytes.
+        for (index, window) in self.windows.iter_mut().enumerate() {
+            if let Some(block) = window.block_index(physical_block) {
+                let missing = ((!window.valid >> block).trailing_ones() as u64)
+                    .min(window.loaded_blocks - block as u64)
+                    .min(run_blocks);
+                let begin = block * BLOCK_SIZE;
+                let end = begin + missing as usize * BLOCK_SIZE;
+                read_partition_blocks(
+                    device, part_start, part_blocks, physical_block, &mut window.buf[begin..end],
+                )?;
+                window.valid |= prefix_mask(missing) << block;
+                let copied = window.copy_hit(physical_block, within, &mut dst[..want]).unwrap_or(0);
+                self.windows.swap(0, index);
+                return Ok(copied);
+            }
+        }
+
         // Fill the least recently used window, retaining the other stream.
-        let index = usize::from(self.windows[0].valid_blocks != 0);
+        let index = usize::from(self.windows[0].valid != 0);
         let window = &mut self.windows[index];
         let fetch_blocks = run_blocks.min(READAHEAD_BLOCKS).max(1);
         let fetch_bytes = fetch_blocks as usize * BLOCK_SIZE;
@@ -98,7 +118,8 @@ impl ReadAheadCache {
             }
             window.buf.resize(fetch_bytes, 0);
         }
-        window.valid_blocks = 0;
+        window.loaded_blocks = 0;
+        window.valid = 0;
         read_partition_blocks(
             device,
             part_start,
@@ -107,7 +128,8 @@ impl ReadAheadCache {
             &mut window.buf[..fetch_bytes],
         )?;
         window.start_block = physical_block;
-        window.valid_blocks = fetch_blocks;
+        window.loaded_blocks = fetch_blocks;
+        window.valid = prefix_mask(fetch_blocks);
         let copied = window.copy_hit(physical_block, within, &mut dst[..want]).unwrap_or(0);
         self.windows.swap(0, index);
         Ok(copied)
@@ -116,17 +138,31 @@ impl ReadAheadCache {
 
 impl ReadAheadWindow {
     const fn new() -> Self {
-        Self { start_block: 0, valid_blocks: 0, buf: Vec::new() }
+        Self { start_block: 0, loaded_blocks: 0, valid: 0, buf: Vec::new() }
+    }
+
+    fn block_index(&self, physical_block: u64) -> Option<usize> {
+        let block = physical_block.checked_sub(self.start_block)?;
+        (block < self.loaded_blocks).then_some(block as usize)
+    }
+
+    fn invalidate(&mut self, start: u64, end: u64) {
+        let first = start.saturating_sub(self.start_block);
+        if first >= self.loaded_blocks || end <= self.start_block {
+            return;
+        }
+        let last = end.saturating_sub(self.start_block).min(self.loaded_blocks);
+        self.valid &= !(prefix_mask(last) & !prefix_mask(first));
+        if self.valid == 0 {
+            self.loaded_blocks = 0;
+        }
     }
 
     fn copy_hit(&self, physical_block: u64, within: usize, dst: &mut [u8]) -> Option<usize> {
-        let end_block = self.start_block.checked_add(self.valid_blocks)?;
-        if physical_block < self.start_block || physical_block >= end_block {
-            return None;
-        }
-        let rel_blocks = (physical_block - self.start_block) as usize;
-        let buf_off = rel_blocks * BLOCK_SIZE + within;
-        let avail = (self.valid_blocks as usize * BLOCK_SIZE).saturating_sub(buf_off);
+        let start = self.block_index(physical_block)?;
+        let valid_blocks = (self.valid >> start).trailing_ones() as usize;
+        let buf_off = start * BLOCK_SIZE + within;
+        let avail = (valid_blocks * BLOCK_SIZE).saturating_sub(within);
         let count = dst.len().min(avail);
         if count == 0 {
             return None;

@@ -11,9 +11,12 @@ primary client's 125 sequential acknowledgements and reconstructs the
 peer's 240-frame progress from the raw serial log. It requires peer
 publications across early, middle and late measured inputs, completion after
 the measured interval, and exact agreement with the saved peer report.
-Profiling-on boots also require positive compositor work evidence. A missing
-peer report or incomplete peer is a workload verification failure, not a
-timing sample.
+The verifier also replays the raw `run.log` timing records and guest
+compositor counters, using the same parser as the collector. The saved
+post-warmup samples and exact maximum compositor work must match that
+replay. A missing raw log, missing peer or inconsistent report is a
+verification failure. Older summary-only results retain their original
+scope and are not requalified by this check.
 
 Select the reference workload with
 `--scene desktop-loaded --desktop-clients 2 --vcpus 4 --boots 5`.
