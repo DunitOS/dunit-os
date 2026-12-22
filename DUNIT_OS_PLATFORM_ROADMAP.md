@@ -394,6 +394,11 @@ GPU qualification belongs to the [bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMA
   the native C++ chooser's Save/Replace path and exact dialog pixels in
   QEMU TCG with disposable input whose bytes remain unchanged.
   [File dialog](docs/sdk/widgets.md)
+- [x] Qualify an opt-in native Rust and C++ clipboard round trip for
+  `text/uri-list` and an explicit READ|TRANSFER file capability in QEMU TCG.
+  Verify exact URI bytes, original inode contents after path replacement,
+  cancellation, denial and final handle/clipboard cleanup.
+  [Native verification](docs/verification/p4-typed-files.md)
 - [ ] **Rich clipboard and file dialogs.** Build a porting adapter over the SDK's
   existing UTF-8, URI, RGBA, custom MIME and scoped file-capability transfers
   and native Open/Save/Directory picker. Select the first standardized formats

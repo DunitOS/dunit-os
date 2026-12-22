@@ -1,0 +1,507 @@
+{
+  "description": "Native Rust \u2194 C++20 text/uri-list and read-only file-capability transfer",
+  "run": {
+    "config": "limine_sdk_terminal.conf",
+    "cmd": [
+      "exec /app/setup import-desktop /assets/p4-typed-files/startup.toml",
+      "exec /app/gui_server"
+    ],
+    "command_actions": {
+      "exec /app/setup import-desktop /assets/p4-typed-files/startup.toml": [
+        {"wait_marker": "[STDOUT] setup: full desktop applied", "timeout": 30},
+        {"wait_marker": "[EXEC] /app/setup returned code=0", "timeout": 30},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean", "timeout": 30}
+      ],
+      "exec /app/gui_server": [
+        {
+          "wait_marker": "[GUI-PRESENT] app=p4_rust_typed_files",
+          "timeout": 30
+        },
+        {
+          "wait_marker": "[GUI-PRESENT] app=p4_cxx_typed_files",
+          "timeout": 30
+        },
+        {
+          "wait_marker": "[P4TYPED] Rust ready",
+          "timeout": 30
+        },
+        {
+          "wait_marker": "[P4TYPED] C++ ready",
+          "timeout": 30
+        },
+        {
+          "relative_motion": {
+            "x": -127,
+            "y": -127,
+            "repeat": 12,
+            "interval": 0.03
+          }
+        },
+        {
+          "relative_motion": {
+            "x": 127,
+            "y": 127,
+            "interval": 0.03
+          }
+        },
+        {
+          "relative_motion": {
+            "x": 127,
+            "y": 8,
+            "interval": 0.03
+          }
+        },
+        {
+          "relative_motion": {
+            "x": 66,
+            "y": 0,
+            "interval": 0.03
+          }
+        },
+        {
+          "execute": "input-send-event",
+          "arguments": {
+            "events": [
+              {
+                "type": "btn",
+                "data": {
+                  "down": true,
+                  "button": "left"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "delay_ms": 200
+        },
+        {
+          "execute": "input-send-event",
+          "arguments": {
+            "events": [
+              {
+                "type": "btn",
+                "data": {
+                  "down": false,
+                  "button": "left"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "delay_ms": 200
+        },
+        {
+          "execute": "send-key",
+          "arguments": {
+            "keys": [
+              {
+                "type": "qcode",
+                "data": "f5"
+              }
+            ],
+            "hold-time": 80
+          }
+        },
+        {
+          "wait_marker": "[P4TYPED] source renamed and path replaced after durable offer",
+          "timeout": 30
+        },
+        {
+          "relative_motion": {
+            "x": -127,
+            "y": -127,
+            "repeat": 12,
+            "interval": 0.03
+          }
+        },
+        {
+          "relative_motion": {
+            "x": 127,
+            "y": 127,
+            "interval": 0.03
+          }
+        },
+        {
+          "relative_motion": {
+            "x": 127,
+            "y": 8,
+            "interval": 0.03
+          }
+        },
+        {
+          "relative_motion": {
+            "x": 127,
+            "y": 0,
+            "interval": 0.03
+          }
+        },
+        {
+          "relative_motion": {
+            "x": 127,
+            "y": 0,
+            "interval": 0.03
+          }
+        },
+        {
+          "relative_motion": {
+            "x": 127,
+            "y": 0,
+            "interval": 0.03
+          }
+        },
+        {
+          "relative_motion": {
+            "x": 127,
+            "y": 0,
+            "interval": 0.03
+          }
+        },
+        {
+          "relative_motion": {
+            "x": 18,
+            "y": 0,
+            "interval": 0.03
+          }
+        },
+        {
+          "execute": "input-send-event",
+          "arguments": {
+            "events": [
+              {
+                "type": "btn",
+                "data": {
+                  "down": true,
+                  "button": "left"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "delay_ms": 200
+        },
+        {
+          "execute": "input-send-event",
+          "arguments": {
+            "events": [
+              {
+                "type": "btn",
+                "data": {
+                  "down": false,
+                  "button": "left"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "delay_ms": 200
+        },
+        {
+          "execute": "send-key",
+          "arguments": {
+            "keys": [
+              {
+                "type": "qcode",
+                "data": "f6"
+              }
+            ],
+            "hold-time": 80
+          }
+        },
+        {
+          "wait_marker": "[P4TYPED] C++ exact URI bytes, no file grant",
+          "timeout": 30
+        },
+        {
+          "execute": "send-key",
+          "arguments": {
+            "keys": [
+              {
+                "type": "qcode",
+                "data": "f6"
+              }
+            ],
+            "hold-time": 80
+          }
+        },
+        {
+          "wait_marker": "[P4TYPED] C++ read finished Cancelled and explicitly closed token rejects read",
+          "timeout": 30
+        },
+        {
+          "execute": "send-key",
+          "arguments": {
+            "keys": [
+              {
+                "type": "qcode",
+                "data": "f6"
+              }
+            ],
+            "hold-time": 80
+          }
+        },
+        {
+          "wait_marker": "[P4TYPED] C++ read original inode bytes; read-only grant cannot offer move",
+          "timeout": 30
+        },
+        {
+          "execute": "send-key",
+          "arguments": {
+            "keys": [
+              {
+                "type": "qcode",
+                "data": "f5"
+              }
+            ],
+            "hold-time": 80
+          }
+        },
+        {
+          "wait_marker": "[P4TYPED] C++ granted copy durable after explicit token close",
+          "timeout": 30
+        },
+        {
+          "wait_marker": "[P4TYPED] unfocused Rust clipboard read denied by broker",
+          "timeout": 30
+        },
+        {
+          "relative_motion": {
+            "x": -127,
+            "y": -127,
+            "repeat": 12,
+            "interval": 0.03
+          }
+        },
+        {
+          "relative_motion": {
+            "x": 127,
+            "y": 127,
+            "interval": 0.03
+          }
+        },
+        {
+          "relative_motion": {
+            "x": 127,
+            "y": 8,
+            "interval": 0.03
+          }
+        },
+        {
+          "relative_motion": {
+            "x": 66,
+            "y": 0,
+            "interval": 0.03
+          }
+        },
+        {
+          "execute": "input-send-event",
+          "arguments": {
+            "events": [
+              {
+                "type": "btn",
+                "data": {
+                  "down": true,
+                  "button": "left"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "delay_ms": 200
+        },
+        {
+          "execute": "input-send-event",
+          "arguments": {
+            "events": [
+              {
+                "type": "btn",
+                "data": {
+                  "down": false,
+                  "button": "left"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "delay_ms": 200
+        },
+        {
+          "execute": "send-key",
+          "arguments": {
+            "keys": [
+              {
+                "type": "qcode",
+                "data": "f6"
+              }
+            ],
+            "hold-time": 80
+          }
+        },
+        {
+          "wait_marker": "[P4TYPED] Rust round trip read exact original through attenuated grant",
+          "timeout": 30
+        },
+        {
+          "wait_marker": "[P4TYPED] broker cleared copied snapshot after local closes",
+          "timeout": 30
+        },
+        {
+          "execute": "send-key",
+          "arguments": {
+            "keys": [
+              {
+                "type": "qcode",
+                "data": "f9"
+              }
+            ],
+            "hold-time": 80
+          }
+        },
+        {
+          "wait_marker": "[GUI-EXIT] app=p4_rust_typed_files kind=0 code=0",
+          "timeout": 30
+        },
+        {
+          "relative_motion": {
+            "x": -127,
+            "y": -127,
+            "repeat": 12,
+            "interval": 0.03
+          }
+        },
+        {
+          "relative_motion": {
+            "x": 127,
+            "y": 127,
+            "interval": 0.03
+          }
+        },
+        {
+          "relative_motion": {
+            "x": 127,
+            "y": 8,
+            "interval": 0.03
+          }
+        },
+        {
+          "relative_motion": {
+            "x": 127,
+            "y": 0,
+            "interval": 0.03
+          }
+        },
+        {
+          "relative_motion": {
+            "x": 127,
+            "y": 0,
+            "interval": 0.03
+          }
+        },
+        {
+          "relative_motion": {
+            "x": 127,
+            "y": 0,
+            "interval": 0.03
+          }
+        },
+        {
+          "relative_motion": {
+            "x": 127,
+            "y": 0,
+            "interval": 0.03
+          }
+        },
+        {
+          "relative_motion": {
+            "x": 18,
+            "y": 0,
+            "interval": 0.03
+          }
+        },
+        {
+          "execute": "input-send-event",
+          "arguments": {
+            "events": [
+              {
+                "type": "btn",
+                "data": {
+                  "down": true,
+                  "button": "left"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "delay_ms": 200
+        },
+        {
+          "execute": "input-send-event",
+          "arguments": {
+            "events": [
+              {
+                "type": "btn",
+                "data": {
+                  "down": false,
+                  "button": "left"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "delay_ms": 200
+        },
+        {
+          "execute": "send-key",
+          "arguments": {
+            "keys": [
+              {
+                "type": "qcode",
+                "data": "f9"
+              }
+            ],
+            "hold-time": 80
+          }
+        },
+        {
+          "wait_marker": "[GUI-EXIT] app=p4_cxx_typed_files kind=0 code=0",
+          "timeout": 30
+        }
+      ]
+    }
+  },
+  "required": [
+    "[GUI-PRESENT] app=p4_rust_typed_files",
+    "[GUI-PRESENT] app=p4_cxx_typed_files",
+    "[P4TYPED] Rust ready",
+    "[P4TYPED] C++ ready",
+    "[P4TYPED] source renamed and path replaced after durable offer",
+    "[P4TYPED] C++ exact URI bytes, no file grant",
+    "[P4TYPED] C++ read finished Cancelled and explicitly closed token rejects read",
+    "[P4TYPED] C++ read original inode bytes; read-only grant cannot offer move",
+    "[P4TYPED] C++ granted copy durable after explicit token close",
+    "[P4TYPED] unfocused Rust clipboard read denied by broker",
+    "[P4TYPED] Rust round trip read exact original through attenuated grant",
+    "[P4TYPED] broker cleared copied snapshot after local closes",
+    "[GUI-EXIT] app=p4_rust_typed_files kind=0 code=0",
+    "[GUI-EXIT] app=p4_cxx_typed_files kind=0 code=0"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[SDK] PANIC",
+    "[P4TYPED] FAIL",
+    "gui_server: FAIL",
+    "setup: error:",
+    "setup: fatal error",
+    {
+      "marker": "[USER-FAULT]",
+      "after": "[TERM-007] Starting main loop"
+    }
+  ]
+}

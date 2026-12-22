@@ -1,0 +1,41 @@
+[meta]
+schema_version = 2
+[application.p4_rust_typed_files]
+name = "P4 native Rust typed files"
+exec = "/app/p4_rust_typed_files"
+[application.p4_cxx_typed_files]
+name = "P4 native C++ typed files"
+exec = "/app/p4_cxx_typed_files"
+[startup]
+entries = ["p4_rust_typed_files", "p4_cxx_typed_files"]
+self_test = false
+[session]
+restore = false
+[widgets]
+enabled = false
+[notifications]
+enabled = false
+[effects]
+anim = false
+[panels.header]
+edge = "top"
+size = 28
+children = ["caption"]
+[components.caption]
+kind = "title"
+[rules.rust]
+app = "p4_rust_typed_files"
+x = 100
+y = 100
+width = 430
+height = 175
+floating = true
+[rules.cpp]
+app = "p4_cxx_typed_files"
+x = 550
+y = 100
+width = 430
+height = 175
+floating = true
+[transfers]
+trace = true
