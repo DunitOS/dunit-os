@@ -1,0 +1,36 @@
+{
+  "description": "Standalone native libc++abi guard regression: distinct pthreads and one publication; isolated same-thread recursion must abort through the exact native wait path.",
+  "run": {
+    "config": "limine_sdk_terminal.conf",
+    "cmd": ["exec /app/cpp20_guard_static", "exec /app/cpp20_guard_pie"],
+    "command_actions": {
+      "exec /app/cpp20_guard_static": [
+        {"wait_marker": "[CPP-GUARD] passed mode=static ", "timeout": 40},
+        {"wait_marker": "[EXEC] /app/cpp20_guard_static returned code=0", "timeout": 10},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean", "timeout": 10}
+      ],
+      "exec /app/cpp20_guard_pie": [
+        {"wait_marker": "[CPP-GUARD] passed mode=pie ", "timeout": 40},
+        {"wait_marker": "[EXEC] /app/cpp20_guard_pie returned code=0", "timeout": 10},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean", "timeout": 10}
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[CPP-GUARD] positive mode=static ",
+    "[CPP-GUARD] armed mode=static ",
+    "[CPP-GUARD] passed mode=static ",
+    "[CPP-GUARD] positive mode=pie ",
+    "[CPP-GUARD] armed mode=pie ",
+    "[CPP-GUARD] passed mode=pie "
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[CPP-GUARD] FAIL",
+    "[PROCESS-RUN] VFS handles leaked",
+    "invalid syscall number: 1145307301",
+    "Dunit libc++abi guard requires a positive native thread ID",
+    {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}
+  ]
+}

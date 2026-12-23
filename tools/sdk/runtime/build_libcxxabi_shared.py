@@ -11,8 +11,8 @@ import sys
 import tempfile
 
 from build_libcxxabi import (
-    ABI, ABI_SYMBOLS, BUILTINS, SOURCE_SHA256, SOURCE_VERSION, TLS_ENTRY, TLS_PROVIDER,
-    sdk, strong_archive_function, verified_archive,
+    ABI, ABI_SYMBOLS, BUILTINS, GUARD_IDENTITY, SOURCE_SHA256, SOURCE_VERSION, TLS_ENTRY, TLS_PROVIDER,
+    native_guard_receipt, sdk, strong_archive_function, verified_archive, verify_guard_archive,
 )
 from prepare_builtins_smoke import readelf_metadata
 
@@ -23,6 +23,10 @@ UNWIND_SONAME = "libunwind.so.1"
 BRIDGE_SONAME = "libdunit_cxxabi_bridge.so.1"
 APP = "cpp20_cxxabi_shared"
 LIBC = "libc.so"
+GUARD_SHARED_LIBC = {
+    name: "88f2a0b6834a7ef3edf0d6b604d080e99c0db62befd85d657bd4781bb5b71163"
+    for name in ("lib/libc.so", "lib/ld-musl-x86_64.so.1")
+}
 
 
 def verify_dynamic_metadata(headers, soname, needed, *, pie):
@@ -98,6 +102,26 @@ def dynamic_symbols(path, env):
                                    env={**env, "LC_ALL": "C"}, text=True)
 
 
+def verify_guard_parent(sysroot, llvm_bin, abi_archive, abi_receipt, pie_inputs, libc_symbols, env):
+    tools = {name: llvm_bin / name for name in ("llvm-nm", "llvm-ar")}
+    expected = native_guard_receipt(sysroot, tools["llvm-nm"], env)
+    actual = {name: pie_inputs.get(name) for name in GUARD_SHARED_LIBC}
+    if expected is None:
+        if GUARD_IDENTITY in abi_receipt:
+            raise ValueError("shared libc++abi native guard receipt has an unverified static parent")
+        if any(actual[name] == sha for name, sha in GUARD_SHARED_LIBC.items()):
+            raise ValueError("shared libc++abi native libc/loader needs the exact adapted static parent")
+        return None
+    if abi_receipt.get(GUARD_IDENTITY) != expected:
+        raise ValueError("shared libc++abi native guard receipt does not match the selected static parent")
+    if actual != GUARD_SHARED_LIBC:
+        raise ValueError("shared libc++abi native guard needs the exact shared libc/loader pair")
+    if not strong_dynamic_function(libc_symbols, "gettid", defined=True):
+        raise ValueError("shared libc++abi native guard needs the strong libc.so gettid provider")
+    verify_guard_archive(tools, abi_archive, env)
+    return {**expected, "shared_libc_inputs": actual}
+
+
 def ensure_symbols(llvm_bin, image, env):
     names = subprocess.check_output(
         [llvm_bin / "llvm-nm", "--defined-only", "--extern-only", "--dynamic", "--format=posix", image],
@@ -134,9 +158,10 @@ def build(args):
     claimed_tls = abi_receipt.get("native_tls_destructors", False)
     if type(claimed_tls) is not bool or claimed_tls != native_tls:
         raise ValueError("libc++abi TLS receipt does not match the static ABI archive")
-    if strong_dynamic_function(dynamic_symbols(sysroot / "lib/libc.so", env), TLS_PROVIDER,
-                               defined=True) != native_tls:
+    libc_symbols = dynamic_symbols(sysroot / "lib/libc.so", env)
+    if strong_dynamic_function(libc_symbols, TLS_PROVIDER, defined=True) != native_tls:
         raise ValueError("libc++abi TLS wrapper does not match the shared libc provider")
+    guard = verify_guard_parent(sysroot, llvm_bin, abi_archive, abi_receipt, pie_inputs, libc_symbols, env)
     unwind = verify_unwind(unwind_package, pie_inputs, env)
     with tempfile.TemporaryDirectory(prefix=".dunit-libcxxabi-shared-", dir=output.parent) as temp:
         scratch = Path(temp)
@@ -153,11 +178,13 @@ def build(args):
         abi_trace = link_dso(lld, sysroot, abi, ABI_SONAME,
                              ["--whole-archive", abi_archive, "--no-whole-archive", unwind, builtins, LIBC], env)
         ensure_symbols(llvm_bin, abi, env)
-        if native_tls:
+        if native_tls or guard is not None:
             symbols = dynamic_symbols(abi, env)
-            if (not strong_dynamic_function(symbols, TLS_ENTRY, defined=True)
+            if native_tls and (not strong_dynamic_function(symbols, TLS_ENTRY, defined=True)
                     or not strong_dynamic_function(symbols, TLS_PROVIDER, defined=False)):
                 raise ValueError("shared libc++abi lacks the native TLS wrapper or strong libc import")
+            if guard is not None and not strong_dynamic_function(symbols, "gettid", defined=False):
+                raise ValueError("shared libc++abi native guard omitted the strong libc gettid import")
         abi_headers = verify_image(abi, ABI_SONAME, [UNWIND_SONAME, LIBC], env)
         shutil.copyfile(abi, system / ABI_SONAME)
         shutil.copyfile(unwind, system / UNWIND_SONAME)
@@ -198,6 +225,8 @@ def build(args):
                    "soname": ABI_SONAME, "sysroot_inputs": pie_inputs}
         if native_tls:
             receipt["native_tls_destructors"] = True
+        if guard is not None:
+            receipt[GUARD_IDENTITY] = guard
         (result / "build.json").write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n")
         result.rename(output)
     print(f"[CXXABI-DSO] {ABI_SONAME}: sha256={receipt['abi_sha256']}")

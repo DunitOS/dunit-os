@@ -158,6 +158,15 @@ and [contributor boundaries](.github/contributors/CLAUDE.md).
   temporary records. The one-command QEMU TCG boot exited 0 with clean VFS
   handles; the shared core remains filesystem-off by default.
   [Separate shared filesystem case](docs/verification/cxx-runtime-workload.md#separate-shared-filesystem-native-qualification)
+- [x] Run the named installed-CMake C++20 workload in static and PIE/DSO
+  modes with filesystem-enabled runtime packages, cross-image exception
+  and RTTI checks, TLS, workers and native POSIX. The unchanged C loader
+  regression passed in a separate QEMU TCG boot of the same historical
+  Full SDK Terminal fixture image. The corrected local-static guard
+  also passed static and PIE in a distinct fixture image, including a
+  same-child `SIGABRT` check. This does not qualify current stock or the
+  full SDK.
+  [Integrated SDK and guard evidence](docs/verification/cxx-integrated-sdk-evidence.md)
 - [ ] Port `compiler-rt` builtins, `libunwind`, `libc++abi` and `libc++` over
   Dunit musl. Verify DWARF unwinding across executable/DSO boundaries and stage
   the required static and shared libraries with declared loader paths.
@@ -166,9 +175,8 @@ and [contributor boundaries](.github/contributors/CLAUDE.md).
   and destructors, `std::thread`, TLS, mutex/condition variable, atomic wait,
   `std::filesystem`, `std::chrono` and `dlopen`. Verify output and exit status,
   W^X/RELRO and resource reclamation. Run the static variant and existing C
-  loader regression alongside it. The isolated TLS qualification and the
-  current-pin worker/clock and loader slice above do not close this broader
-  combined SDK workload. Add individual
+  loader regression alongside it. The named historical-image tests above
+  do not qualify the broader SDK or a current stock build. Add individual
   C++23 features as workloads require them.
 
 ### P0.3 Missing POSIX Runtime Foundations

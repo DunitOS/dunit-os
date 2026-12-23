@@ -2,6 +2,7 @@
 """Build standalone static libc++abi and a native Dunit exception fixture."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import shlex
@@ -28,6 +29,30 @@ TLS_ENTRY = "__cxa_thread_atexit"
 TLS_PROVIDER = "__cxa_thread_atexit_impl"
 TLS_SOURCE = "libcxxabi/src/cxa_thread_atexit.cpp"
 TLS_GUARD = "#if defined(__linux__) || defined(__Fuchsia__)"
+
+
+# Static builds need only the exact, verified current Dunit libc.a.
+GUARD_IDENTITY = "native_guard_thread_identity"
+GUARD_LIBC_ARCHIVE_SHA256 = "5d7b25547537849f735c0bea1eca5dd7876480eb5d9e253a0ac08ad9f4e417e9"
+GUARD_HEADER = "libcxxabi/src/cxa_guard_impl.h"
+GUARD_OBJECT = "cxa_guard.cpp.o"
+GUARD_SOURCE_SHA256 = "a797e74fdd91db19cfe8df5ce8a8a8b5ac1ecc0386fe9675476c786b40d34853"
+GUARD_ADAPTED_SHA256 = "1e11232ed30870f1714576f1aef28fd4e825c15f83b6aa607fe472d7f648ff49"
+GUARD_UPSTREAM = b"""#elif defined(SYS_gettid) && _LIBCPP_HAS_THREAD_API_PTHREAD
+uint32_t PlatformThreadID() {
+  static_assert(sizeof(pid_t) == sizeof(uint32_t), "");
+  return static_cast<uint32_t>(syscall(SYS_gettid));
+}
+"""
+GUARD_DUNIT = b"""#elif _LIBCPP_HAS_THREAD_API_PTHREAD
+uint32_t PlatformThreadID() {
+  static_assert(sizeof(pid_t) == sizeof(uint32_t), "");
+  const pid_t tid = ::gettid();
+  if (tid <= 0)
+    ABORT_WITH_MESSAGE("Dunit libc++abi guard requires a positive native thread ID");
+  return static_cast<uint32_t>(tid);
+}
+"""
 
 
 def verified_archive(package, relative, sysroot_inputs=None):
@@ -90,20 +115,77 @@ def enable_native_tls_wrapper(tree):
                                    TLS_GUARD + " || defined(HAVE___CXA_THREAD_ATEXIT_IMPL)\n"))
 
 
-def audit_compile_commands(records, sysroot):
+
+def native_guard_receipt(sysroot, llvm_nm, env):
+    """Recognize the current native archive without requiring a dynamic sysroot."""
+    libc = sysroot / "lib/libc.a"
+    if not libc.is_file() or not libc.resolve(strict=True).is_relative_to(sysroot):
+        raise ValueError("libc++abi native guard libc.a is missing or escapes the sysroot")
+    actual = sdk.digest(libc)
+    if actual != GUARD_LIBC_ARCHIVE_SHA256:
+        return None  # Do not silently adapt an unverified or historical archive.
+    if not strong_archive_function(llvm_nm, libc, "gettid", env):
+        raise ValueError("libc++abi native guard needs a strong libc.a gettid definition")
+    return {"strategy": "dunit-musl-tcb-gettid-v1", "provider": "gettid",
+            "upstream_guard_sha256": GUARD_SOURCE_SHA256,
+            "adapted_guard_sha256": GUARD_ADAPTED_SHA256, "libc_archive_sha256": actual}
+
+
+def adapt_guard_header(data):
+    if hashlib.sha256(data).hexdigest() != GUARD_SOURCE_SHA256 or data.count(GUARD_UPSTREAM) != 1:
+        raise ValueError("unexpected pinned libc++abi guard header or thread-id branch")
+    adapted = data.replace(GUARD_UPSTREAM, GUARD_DUNIT, 1)
+    if hashlib.sha256(adapted).hexdigest() != GUARD_ADAPTED_SHA256:
+        raise ValueError("unexpected adapted libc++abi guard header identity")
+    return adapted
+
+
+def enable_native_guard(tree):
+    # The caller owns a fresh private extraction from the verified LLVM tarball.
+    # Never edit the original tarball, installed SDK, or a symlinked header.
+    path = tree / GUARD_HEADER
+    if path.is_symlink() or not path.resolve(strict=True).is_relative_to(tree):
+        raise ValueError("libc++abi guard header escapes private extracted tree")
+    path.write_bytes(adapt_guard_header(path.read_bytes()))
+
+
+def verify_guard_archive(tools, path, env):
+    members = subprocess.check_output([tools["llvm-ar"], "t", path], env=env, text=True).splitlines()
+    if members.count(GUARD_OBJECT) != 1:
+        raise ValueError("libc++abi archive needs one pinned C++ guard object")
+    member = subprocess.check_output([tools["llvm-ar"], "p", path, GUARD_OBJECT], env=env)
+    names = subprocess.check_output([tools["llvm-nm"], "--extern-only", "--format=posix", "-"],
+                                    input=member, env=env).decode("utf-8")
+    rows = [line.split()[:2] for line in names.splitlines()]
+    symbols = {"gettid": ["U"], "syscall": [], "__cxa_guard_acquire": ["T"],
+               "__cxa_guard_release": ["T"], "__cxa_guard_abort": ["T"]}
+    for name, kinds in symbols.items():
+        if [row[1] for row in rows if len(row) == 2 and row[0] == name] != kinds:
+            raise ValueError(f"libc++abi guard object has unexpected native symbol: {name}")
+
+
+def audit_compile_commands(records, sysroot, *, native_guard=False):
     commands = [record for record in records if "cxxabi_static_objects.dir/" in record["command"]]
     if not commands:
         raise ValueError("the upstream build produced no libc++abi compile commands")
     required = {f"--target={sdk.TARGET}", f"--sysroot={sysroot}", "--no-default-config",
                 "-fPIC", "-nostdinc"}
+    guard_compiles = 0
     for record in commands:
         args = shlex.split(record["command"])
+        if native_guard and Path(record["file"]).name == "cxa_guard.cpp":
+            guard_compiles += 1
+            if "-D_GNU_SOURCE" not in args:
+                raise ValueError("libc++abi native guard cannot see the musl gettid declaration")
         include = any(flag == "-isystem" and value == str(sysroot / "include")
                       for flag, value in zip(args, args[1:]))
         if not required <= set(args) or not include:
             source = Path(record["file"]).name
             raise ValueError(f"libc++abi compile lacks isolated Dunit sysroot, target or PIC flags: {source}")
+    if native_guard and guard_compiles != 1:
+        raise ValueError("expected one adapted libc++abi guard compile")
     return len(commands)
+
 
 def compile_archive(tree, output, sysroot, tools, env, jobs):
     # The runtimes try-compiles are static archives, so discovery of linker
@@ -115,6 +197,9 @@ def compile_archive(tree, output, sysroot, tools, env, jobs):
     native_tls = strong_archive_function(tools["llvm-nm"], sysroot / "lib/libc.a", TLS_PROVIDER, env)
     if native_tls:
         enable_native_tls_wrapper(tree)
+    guard = native_guard_receipt(sysroot, tools["llvm-nm"], env)
+    if guard is not None:
+        enable_native_guard(tree)
     resource = Path(subprocess.check_output(
         [tools["clang"], "--no-default-config", "-print-resource-dir"],
         env=env, text=True,
@@ -166,7 +251,7 @@ def compile_archive(tree, output, sysroot, tools, env, jobs):
     subprocess.run(["cmake", "-S", tree / "runtimes", "-B", output, "-G", "Ninja",
                     *(f"-D{name}={value}" for name, value in config.items())], env=env, check=True)
     commands = json.loads((output / "compile_commands.json").read_text())
-    count = audit_compile_commands(commands, sysroot)
+    count = audit_compile_commands(commands, sysroot, native_guard=guard is not None)
     subprocess.run(["cmake", "--build", output, "--target", "cxxabi_static", "--parallel", str(jobs)],
                    env=env, check=True)
     artifact = output / ABI
@@ -174,7 +259,9 @@ def compile_archive(tree, output, sysroot, tools, env, jobs):
     if not ABI_SYMBOLS <= exported_symbols(tools["llvm-nm"], artifact, env):
         raise ValueError("libc++abi archive is missing the exception implementation")
     verify_tls_archive(tools["llvm-nm"], artifact, native_tls, env)
-    return artifact, count, native_tls
+    if guard is not None:
+        verify_guard_archive(tools, artifact, env)
+    return artifact, count, native_tls, guard
 
 
 def link_smoke(result, scratch, sysroot, llvm_bin, abi, unwind, builtins, env):
@@ -232,7 +319,7 @@ def build(args):
     with tempfile.TemporaryDirectory(prefix=".dunit-libcxxabi-", dir=output.parent) as temp:
         scratch = Path(temp)
         tree = extract_source(args.source_archive, scratch, SOURCE_TREES)
-        artifact, commands, native_tls = compile_archive(tree, scratch / "build", sysroot, tools, env, args.jobs)
+        artifact, commands, native_tls, guard = compile_archive(tree, scratch / "build", sysroot, tools, env, args.jobs)
         result = scratch / "result"
         fixture = link_smoke(result, scratch, sysroot, llvm_bin, artifact, unwind, builtins, env)
         (result / "lib").mkdir()
@@ -249,6 +336,8 @@ def build(args):
         }
         if native_tls:
             metadata["native_tls_destructors"] = True
+        if guard is not None:
+            metadata[GUARD_IDENTITY] = guard
         (result / "build.json").write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
         result.rename(output)
     print(f"[CXXABI] {output / ABI} sha256={metadata['archive_sha256']}")
