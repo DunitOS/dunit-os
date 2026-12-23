@@ -29,7 +29,15 @@ pub struct FontMeasure<'a> {
 
 impl TextMeasure for FontMeasure<'_> {
     fn measure(&self, text: &str, font_size: f32) -> (f32, f32) {
-        let (_glyphs, width) = self.font.layout_line(text, font_size);
+        // Intrinsic sizing needs advances, not the positioned glyph vector.
+        // Accumulate in the same f32 order as Font::layout_line, including
+        // the .notdef advance for scalars absent from this face.
+        let scale = self.font.scale_for_px(font_size);
+        let mut width = 0.0f32;
+        for ch in text.chars() {
+            let glyph = self.font.glyph_index(ch);
+            width += self.font.glyph_metrics(glyph).advance as f32 * scale;
+        }
         let height = self.font.line_metrics(font_size).line_height();
         (width, height)
     }
