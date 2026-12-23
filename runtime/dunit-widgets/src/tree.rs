@@ -139,22 +139,27 @@ impl TreeModel {
         Some(i)
     }
     pub fn visible(&self, expanded: &BTreeSet<String>) -> Vec<TreeRow> {
-        let mut shown = vec![false; self.0.items.len()];
         let mut rows = Vec::new();
+        let mut hidden_below = None;
         for &i in &self.0.order {
-            shown[i] = self.0.parents[i]
-                .is_none_or(|p| shown[p] && expanded.contains(&self.0.items[p].item.key));
-            if shown[i] {
-                let (position, siblings) = self.0.positions[i];
-                rows.push(TreeRow {
-                    index: i,
-                    depth: self.0.depth[i],
-                    expanded: (!self.0.children[i].is_empty())
-                        .then(|| expanded.contains(&self.0.items[i].item.key)),
-                    position,
-                    siblings,
-                });
+            let depth = self.0.depth[i];
+            // Validated depth-first preorder keeps every descendant of a
+            // collapsed branch contiguous and strictly deeper than that branch.
+            // Resume at the next equal-or-shallower node, including later roots.
+            if hidden_below.is_some_and(|level| depth > level) {
+                continue;
             }
+            let row_expanded = (!self.0.children[i].is_empty())
+                .then(|| expanded.contains(&self.0.items[i].item.key));
+            hidden_below = (row_expanded == Some(false)).then_some(depth);
+            let (position, siblings) = self.0.positions[i];
+            rows.push(TreeRow {
+                index: i,
+                depth,
+                expanded: row_expanded,
+                position,
+                siblings,
+            });
         }
         rows
     }
