@@ -221,6 +221,110 @@ def block_stats_delta(report, device):
     return {"device": device, "scope": "all guest commands after terminal readiness", "delta": delta}
 
 
+def command_block_stats_delta(report, device, plan):
+    """Strictly attribute disjoint windows; keep activity outside them visible."""
+    if not isinstance(report, dict) or report.get("capture_status") != "complete" or "capture_error" in report:
+        raise ValueError("command block-statistics capture is not complete")
+    windows = report.get("command_windows_v1")
+    if not isinstance(windows, list) or not plan or len(windows) != len(plan):
+        raise ValueError("incomplete command block-statistics windows")
+    identity = None
+    previous = None
+
+    def snapshot(rows, label):
+        nonlocal identity, previous
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError(f"invalid QMP block statistics snapshot: {label}")
+        matches = [row for row in rows if row.get("device") == device]
+        if len(matches) != 1:
+            raise ValueError(f"expected one QMP backend {device} in {label}, got {len(matches)}")
+        row = matches[0]
+        keys = ("node-name", "qdev")
+        current = tuple(row.get(key) for key in keys)
+        for key, value in zip(keys, current, strict=True):
+            if (type(value) is not str or not value.strip()
+                    or sum(other.get(key) == value for other in rows) != 1):
+                raise ValueError(f"missing or ambiguous QMP {key} for backend {device} in {label}")
+        if identity is None:
+            identity = current
+        elif identity != current:
+            raise ValueError(f"QMP backend {device} changed identity in {label}")
+        stats = row.get("stats")
+        if not isinstance(stats, dict):
+            raise ValueError(f"missing counters for QMP backend {device} in {label}")
+        for field in BLOCK_STATS_FIELDS:
+            value = stats.get(field)
+            if type(value) is not int or value < 0:
+                raise ValueError(f"invalid QMP counter {device}.{field} in {label}")
+            if previous is not None and value < previous[field]:
+                raise ValueError(f"QMP counter {device}.{field} went backwards in {label}")
+        previous = stats
+        return stats
+
+    def difference(before, after):
+        return {field: after[field] - before[field] for field in BLOCK_STATS_FIELDS}
+
+    aggregate_start = snapshot(report.get("before_commands"), "before_commands")
+    scoped = []
+    for ordinal, (window, (scope, command)) in enumerate(zip(windows, plan, strict=True)):
+        if (not isinstance(window, dict) or type(window.get("ordinal")) is not int
+                or window["ordinal"] != ordinal or window.get("command") != command):
+            raise ValueError(f"unexpected QMP command window at ordinal {ordinal}")
+        before = snapshot(window.get("before"), f"{scope}:before")
+        after = snapshot(window.get("after"), f"{scope}:after")
+        scoped.append({"ordinal": ordinal, "scope": scope, "command": command,
+                       "delta": difference(before, after)})
+    aggregate = difference(aggregate_start, snapshot(report.get("after_commands"), "after_commands"))
+    accounted = {field: sum(window["delta"][field] for window in scoped) for field in BLOCK_STATS_FIELDS}
+    gap = difference(accounted, aggregate)
+    if any(value < 0 for value in gap.values()):
+        raise ValueError("disjoint command deltas exceed the aggregate QMP counters")
+    return {"device": device, "node-name": identity[0], "qdev": identity[1],
+            "diagnostic_only": True, "aggregate_delta": aggregate, "command_windows": scoped,
+            "unattributed_delta": gap, "has_failed_or_invalid_operations": any(
+                value for key, value in aggregate.items() if key.startswith(("failed_", "invalid_")))}
+
+
+def command_block_plan(markers):
+    commands = tuple(markers["run"]["cmd"])
+    allowed = tuple((COMPILE, f"exec /tmp/dunitfs-bench {workload}", f"exec /app/musl_persist {persist}")
+                    for workload, persist in (("write", "write"), ("read", "verify"),
+                                              ("resize-write", "write"), ("resize-read", "verify")))
+    if commands not in allowed:
+        raise ValueError("command attribution is limited to the exact DunitFS benchmark commands")
+    scopes = ("fixture_compile", "benchmark", "persistence_check")
+    return tuple(zip(scopes, commands, strict=True))
+
+
+def phase_command_block_stats(folder, bus, plan):
+    path = folder / BLOCK_STATS_FILE
+    summary = command_block_stats_delta(json.loads(path.read_text(encoding="utf-8")), BLOCK_DEVICES[bus], plan)
+    result = json.loads((folder / "result.json").read_text(encoding="utf-8"))
+    if (not isinstance(result, dict) or result.get("ok") is not True
+            or result.get("booted") is not True or result.get("markers_checked") is not True
+            or type(result.get("exit_code")) is not int or result["exit_code"] != 0
+            or result.get("missing_markers") != [] or result.get("forbidden_hits") != []):
+        raise ValueError("QMP command windows lack a verified successful guest run")
+    commands = result.get("commands")
+    if not isinstance(commands, list) or len(commands) != len(plan):
+        raise ValueError("QMP command windows lack all guest command results")
+    prefixes = {
+        "fixture_compile": "[EXEC] /system/bin/tcc returned code=",
+        "benchmark": "[EXEC] /tmp/dunitfs-bench returned code=",
+        "persistence_check": "[EXEC] /app/musl_persist returned code=",
+    }
+    for actual, (scope, command) in zip(commands, plan, strict=True):
+        if (not isinstance(actual, dict) or actual.get("command") != command
+                or actual.get("timed_out") is not False or type(actual.get("serial_output")) is not str):
+            raise ValueError(f"incomplete guest command result for {scope}")
+        returns = [line for line in actual["serial_output"].splitlines()
+                   if line.startswith("[EXEC] ") and " returned code=" in line]
+        if returns != [prefixes[scope] + "0"]:
+            raise ValueError(f"missing or ambiguous scoped command completion for {scope}")
+    summary["snapshots"] = BLOCK_STATS_FILE
+    return summary
+
+
 def phase_block_stats(folder, bus):
     path = folder / BLOCK_STATS_FILE
     result = block_stats_delta(json.loads(path.read_text(encoding="utf-8")), BLOCK_DEVICES[bus])
@@ -254,13 +358,21 @@ def run_phase(args, iso, folder, markers, disk=None, trace=None):
         ]
     metadata = folder / "metadata.json"
     counters = ["--block-stats-file", str(folder / BLOCK_STATS_FILE)] if args.block_stats and disk else []
-    subprocess.run([
+    command_windows = bool(counters) and getattr(args, "block_stats_command_windows", False)
+    if command_windows:
+        counters.append("--block-stats-command-windows")
+    argv = [
         sys.executable, str(ROOT / "tools/qemu_test.py"), *source, *drive, *tracing, *counters,
         "--markers-file", str(manifest), "--workdir", str(folder),
         "--performance-record", str(metadata), "--qmp-transport", "stdio",
         "--accel", args.accel, "--cpus", str(args.cpus), "--boot-timeout", "150",
         "--cmd-timeout", "100", "--timeout", "400",
-    ], cwd=ROOT, check=True)
+    ]
+    if command_windows:
+        with (folder / "result.json").open("x", encoding="utf-8") as result:
+            subprocess.run([*argv, "--json"], cwd=ROOT, check=True, stdout=result, text=True)
+    else:
+        subprocess.run(argv, cwd=ROOT, check=True)
     return (folder / "qemu-serial.full.log").read_text(), json.loads(metadata.read_text())
 
 
@@ -279,6 +391,8 @@ def main():
                         help="profile sequential I/O syscalls and controller lock wait and hold")
     parser.add_argument("--block-stats", action="store_true",
                         help="retain QMP scratch-disk counters for each workload boot")
+    parser.add_argument("--block-stats-command-windows", action="store_true",
+                        help="attribute scratch-disk counters around each fixture command (diagnostic only)")
     parser.add_argument("--resize", action="store_true", help="measure file shrink and zero extension")
     args = parser.parse_args()
     if args.trace_virtio_reads and (args.bus != "virtio" or not args.readahead_disk):
@@ -287,6 +401,10 @@ def main():
         parser.error("--profile requires a sequential I/O run")
     if args.resize and (args.readahead_disk or args.profile):
         parser.error("--resize selects its own workload")
+    if args.block_stats_command_windows and (not args.block_stats or not args.iso
+                                             or args.profile or args.readahead_disk):
+        parser.error("--block-stats-command-windows requires a prebuilt --iso and --block-stats, "
+                     "without --profile or --readahead-disk")
     output = args.output.resolve()
     iso = args.iso.resolve() if args.iso else None
     if args.readahead_disk:
@@ -307,20 +425,32 @@ def main():
     if disk.exists():
         parser.error(f"scratch disk already exists at {disk}. Select a fresh --output directory.")
     results = {}
+    if args.block_stats_command_windows:
+        results["measurement_mode"] = "command-block-attribution-diagnostic"
     for mode in ("setup", "write", "read"):
         folder = output / mode
-        serial, metadata = run_phase(args, iso, folder, contract(mode, args.bus, args.profile, args.resize),
-                                     None if mode == "setup" else disk)
+        markers = contract(mode, args.bus, args.profile, args.resize)
+        plan = ()
+        if args.block_stats_command_windows and mode != "setup":
+            plan = command_block_plan(markers)
+            markers["run"]["block_stats_commands"] = [command for _, command in plan]
+        serial, metadata = run_phase(args, iso, folder, markers, None if mode == "setup" else disk)
         if iso is None:
             iso = ROOT / "build/microkernel.iso"
         results[mode] = {"metadata": metadata}
-        if args.block_stats and mode != "setup":
+        if plan:
+            results[mode]["command_block_stats"] = phase_command_block_stats(folder, args.bus, plan)
+        elif args.block_stats and mode != "setup":
             results[mode]["block_stats"] = phase_block_stats(folder, args.bus)
         if args.resize:
             if mode == "write":
-                results[mode]["resize"] = resize_samples(serial)
+                timed = resize_samples(serial)
+                if not plan:
+                    results[mode]["resize"] = timed
         elif mode != "setup":
-            results[mode]["chunks"] = samples(serial, mode)
+            timed = samples(serial, mode)
+            if not plan:
+                results[mode]["chunks"] = timed
             if args.profile:
                 from ipc_contention_bench import profiles
                 expected = {"bulk_write", "fsync"} if mode == "write" else {"bulk_read"}

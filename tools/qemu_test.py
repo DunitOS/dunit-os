@@ -720,11 +720,109 @@ def network_peer_arguments(model: str, endpoints: tuple[str, ...]) -> list[str]:
     return arguments
 
 
-def query_block_stats(qmp: Qmp) -> list[dict]:
-    reply = qmp.execute("query-blockstats")
+def query_block_stats(qmp: Qmp, *, timeout: float | None = None) -> list[dict]:
+    reply = (qmp.execute("query-blockstats") if timeout is None
+             else qmp.execute("query-blockstats", timeout=timeout))
     if "return" not in reply:
         raise RuntimeError(f"query-blockstats failed: {reply}")
     return reply["return"]
+
+
+def block_window_plan(output, declared, commands):
+    if (output is None or not isinstance(declared, list) or not 1 <= len(declared) <= 3
+            or any(type(command) is not str or not command.strip() for command in declared)
+            or len(set(declared)) != len(declared) or declared != commands):
+        raise ValueError("command block statistics require --block-stats-file and the exact "
+                         "unique ordered block_stats_commands manifest")
+    return tuple(declared)
+
+
+def passive_block_window_actions(commands, actions):
+    if not isinstance(actions, dict) or set(actions) != set(commands):
+        raise ValueError("command block statistics require one passive wait per declared command")
+    bounded = {}
+    for command in commands:
+        steps = actions[command]
+        if not isinstance(steps, list) or len(steps) != 1 or not isinstance(steps[0], dict):
+            raise ValueError("command block statistics require one passive wait per declared command")
+        step = steps[0]
+        marker, timeout = step.get("wait_marker"), step.get("timeout")
+        if (set(step) != {"wait_marker", "timeout"} or type(marker) is not str
+                or not marker.strip() or len(marker) > 160 or "\n" in marker or "\r" in marker
+                or type(timeout) is not int or not 1 <= timeout <= 90):
+            raise ValueError("command block statistics permit only a bounded passive wait_marker")
+        bounded[command] = [{"wait_marker": marker, "timeout": timeout}]
+    return bounded
+
+
+class CommandBlockWindows:
+    """Extra QMP reads for an explicit bounded command plan, never the default."""
+
+    def __init__(self, qmp, commands, remaining):
+        self.qmp = qmp
+        self.commands = commands
+        self.remaining = remaining
+        self.windows = []
+        self.report = {"capture_status": "not-complete", "command_windows_v1": self.windows}
+
+    def start(self):
+        if "before_commands" in self.report:
+            raise RuntimeError("command block-statistics sequence already started")
+        self.report["before_commands"] = self.snapshot()
+
+    def snapshot(self):
+        timeout = min(20.0, self.remaining())
+        if timeout <= 0:
+            raise RuntimeError("deadline exceeded before a command block-statistics snapshot")
+        return query_block_stats(self.qmp, timeout=timeout)
+
+    def begin(self, command):
+        ordinal = len(self.windows)
+        if ("before_commands" not in self.report or ordinal >= len(self.commands)
+                or command != self.commands[ordinal] or (ordinal and "after" not in self.windows[-1])):
+            raise RuntimeError("unexpected command block-statistics sequence")
+        self.windows.append({"ordinal": ordinal, "command": command, "before": self.snapshot()})
+
+    def end(self):
+        if not self.windows or "after" in self.windows[-1]:
+            raise RuntimeError("command block-statistics window was not started")
+        self.windows[-1]["after"] = self.snapshot()
+
+    def finish(self):
+        if not self.windows or len(self.windows) != len(self.commands) or "after" not in self.windows[-1]:
+            raise RuntimeError("incomplete command block-statistics sequence")
+        if "after_commands" in self.report:
+            raise RuntimeError("command block-statistics sequence already finished")
+        self.report["after_commands"] = self.snapshot()
+        self.report["capture_status"] = "complete"
+        return self.report
+
+    def retain(self, output, failure=None):
+        report = dict(self.report)
+        if failure is not None or report["capture_status"] != "complete":
+            report["capture_status"] = "not-complete"
+            report["capture_error"] = failure if failure is not None else "incomplete command capture"
+        output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+
+def retain_command_block_windows(capture, output, result):
+    if result.ok:
+        if type(result.exit_code) is not int or result.exit_code != 0:
+            failure = f"command block statistics require emulator exit code 0, got {result.exit_code!r}"
+        elif capture.report["capture_status"] != "complete":
+            failure = "command block-statistics capture is incomplete"
+        else:
+            failure = None
+        if failure is not None:
+            result.ok = False
+            result.reason = f"{result.reason}; {failure}" if result.reason else failure
+    else:
+        failure = result.reason or "guest run did not complete"
+    try:
+        capture.retain(output, failure)
+    except OSError as error:
+        result.ok = False
+        result.reason += f"; cannot save command block-statistics captures: {error}"
 
 
 def run(args: argparse.Namespace) -> RunResult:
@@ -754,6 +852,13 @@ def run(args: argparse.Namespace) -> RunResult:
         args.config = run_defaults["config"]
     if run_defaults.get("cmd") and not args.cmd:
         args.cmd = list(run_defaults["cmd"])
+    block_commands = ()
+    if getattr(args, "block_stats_command_windows", False):
+        if (host_reset or args.interactive or expected_shutdown is not None or args.linger
+                or args.screenshot or run_defaults.get("actions")):
+            raise ValueError("command block statistics require only automated fixture commands")
+        block_commands = block_window_plan(block_stats_file, run_defaults.get("block_stats_commands"), args.cmd)
+        block_actions = passive_block_window_actions(block_commands, run_defaults.get("command_actions"))
     if run_defaults.get("scratch_disk_mib") and not args.scratch_disk:
         args.scratch_disk = int(run_defaults["scratch_disk_mib"])
     if run_defaults.get("scratch_bus") and args.scratch_bus == "ahci":
@@ -794,6 +899,8 @@ def run(args: argparse.Namespace) -> RunResult:
     peers = sum((net_test, net_live, net_dhcp, net_dhcp_dns, net_static, net_socket, net_dns, net_dns_posix, net_listen, net_listen_posix, net_reno, net_http, net_https, net_ipv6, net_acceptance, net_browser, bool(browser_private)))
     if peers > 1:
         raise ValueError("choose one network test peer")
+    if peers and block_commands:
+        raise ValueError("command block statistics do not mix with network test peers")
     if peers and (args.interactive or args.variant or args.disk or args.build_disk):
         raise ValueError("network peers require an automated developer ISO run")
     nic_model = getattr(args, "net_nic_model", None)
@@ -1022,6 +1129,7 @@ def run(args: argparse.Namespace) -> RunResult:
         except subprocess.TimeoutExpired:
             pass
 
+    block_windows = CommandBlockWindows(qmp, block_commands, remaining) if block_commands else None
     try:
         qmp.connect(timeout=min(20.0, args.timeout))
         serial.open(timeout=min(20.0, args.timeout))
@@ -1092,17 +1200,22 @@ def run(args: argparse.Namespace) -> RunResult:
             metadata["measurements"]["idle_vcpus"] = idle_vcpu_sample(proc.pid, vcpus, idle_seconds)
         serial.pump()
         block_stats = None
-        if block_stats_file is not None:
+        if block_windows is not None:
+            block_windows.start()
+        elif block_stats_file is not None:
             block_stats = {"before_commands": query_block_stats(qmp)}
         for command in args.cmd or []:
             if remaining() <= 1.0:
                 result.reason = "hard timeout before running all commands"
                 break
+            if block_windows is not None:
+                block_windows.begin(command)
             before = len(serial.text)
             type_command(qmp, command)
             cmd_budget = min(args.cmd_timeout, remaining())
             t0 = time.monotonic()
-            actions = run_defaults.get("command_actions", {}).get(command, [])
+            actions = (block_actions[command] if block_windows is not None
+                       else run_defaults.get("command_actions", {}).get(command, []))
             run_command_actions(qmp, serial, actions, before, t0 + cmd_budget)
             serial.collect_until_idle(args.settle, max(0, cmd_budget - (time.monotonic() - t0)))
             out = serial.text[before:]
@@ -1113,6 +1226,8 @@ def run(args: argparse.Namespace) -> RunResult:
                 duration_s=round(dur, 2),
                 timed_out=(dur >= cmd_budget - 0.05),
             ))
+            if block_windows is not None:
+                block_windows.end()
 
         # Boot-scene waits can refer to this VM's startup output. Command waits
         # above remain scoped to their own launch.
@@ -1156,6 +1271,8 @@ def run(args: argparse.Namespace) -> RunResult:
         if block_stats is not None:
             block_stats["after_commands"] = query_block_stats(qmp)
             block_stats_file.write_text(json.dumps(block_stats, indent=2) + "\n", encoding="utf-8")
+        elif block_windows is not None:
+            block_windows.finish()
 
         if host_reset:
             # -no-reboot turns system_reset into the corresponding host
@@ -1184,6 +1301,9 @@ def run(args: argparse.Namespace) -> RunResult:
         result.ok = False
         result.reason = f"error: {err}"
     finally:
+        kept_block_failure = block_windows is not None and not result.ok
+        if kept_block_failure:
+            retain_command_block_windows(block_windows, block_stats_file, result)
         if proc.poll() is None:
             force_quit("run stopped")
         serial.pump()
@@ -1245,6 +1365,9 @@ def run(args: argparse.Namespace) -> RunResult:
                 else:
                     result.reason = f"{result.reason}; {marker_reason}"
                 result.ok = False
+
+        if block_windows is not None and not kept_block_failure:
+            retain_command_block_windows(block_windows, block_stats_file, result)
 
         if metadata is not None:
             if result.network_test is not None:
@@ -1397,6 +1520,8 @@ def main() -> int:
                         help="QMP control channel; stdio uses local pipes without sockets")
     parser.add_argument("--block-stats-file", type=Path,
                         help="write QMP block device counters around the automated commands")
+    parser.add_argument("--block-stats-command-windows", action="store_true",
+                        help="diagnostic only: also snapshot each declared fixture command")
     parser.add_argument(
         "--performance-record",
         type=Path,

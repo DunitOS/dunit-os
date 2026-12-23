@@ -502,6 +502,11 @@ native two-lane raster benchmark met the fixed-work goals. [Verification](docs/p
   identity, monotonicity and the fixed six trials per transfer size in host
   tests. These diagnostics do not establish an AHCI timing improvement.
   [Command-window accounting](docs/performance/op8.md#ata-command-timing-for-4-kib-writes)
+- [x] Qualify opt-in per-command QMP backend accounting on the disposable
+  AHCI TCG resize and reboot-read diagnostic. Verify separate compiler,
+  benchmark and persistence counters against the aggregate, without
+  interpreting the extra sampling as a timing result.
+  [AHCI TCG command-window witness](docs/performance/op8.md#ahci-tcg-command-window-qualification)
 - [x] Batch DunitFS allocation bitmap updates without changing first-fit,
   the on-disk bytes, or publication order. Verify fragmented shrink, freed
   sector reuse, and CRC-valid remount in the host filesystem fixture.

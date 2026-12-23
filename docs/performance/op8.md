@@ -1258,6 +1258,83 @@ measurement and the optional lock/profile samples separately. The TCG recipe
 above is a functional check, not a result on the pinned KVM reference.
 Run the host checks with `python3 tools/test_dunitfs_bench_host.py`.
 
+For **optional command attribution only**, add `--block-stats-command-windows`
+with `--block-stats` and an already prepared `--iso` to a separate fresh
+sequential or resize run (not with `--profile` or read-ahead). For example:
+
+```sh
+python3 tools/dunitfs_bench.py --iso "$ISO" --bus ahci --accel tcg \
+  --cpus 4 --resize --block-stats --block-stats-command-windows \
+  --output "$OUT/ahci-resize-command-accounting"
+```
+
+The write and reboot-read boots bracket compiler, benchmark, and persistence
+commands separately, before typing each command through completion and serial
+settle. Only one bounded passive serial-marker wait is allowed per declared
+command. Setup is not measured. Keep `result.json`, full serial, raw
+`block-stats.json`, and `results.json`. A failed capture retains available raw
+windows as `not-complete`, never as a valid report. Even after all snapshots
+arrive, a nonzero emulator exit makes the diagnostic command fail. The report
+requires a verified boot and marker check and exactly one expected successful executable
+return in each command scope. It requires one stable scratch backend with an unambiguous
+nonempty node name and frontend (`qdev`) in every snapshot. It subtracts the
+three disjoint windows from the aggregate and reports unattributed gaps. Failed
+and invalid operations remain visible per window and in the aggregate; a run
+with such operations is not clean. Counters describe backend activity during
+those windows, not exclusive ownership by the command or individual trials.
+
+The extra QMP queries can perturb execution. The diagnostic summary omits
+sequential/resize timing summaries; keep raw timing records for context only.
+This mode does not disaggregate 4 and 64 KiB trials, change durability or cache
+policy, replace separate timing runs, or close the Btrfs AHCI gate.
+
+#### AHCI TCG command-window qualification
+
+On 23 December 2026 UTC, one diagnostic ran the original setup, write and
+reboot-read boots using QEMU 10.0.13 (BIOS/Q35, TCG, four online guest CPUs,
+512 MiB, QMP stdio). The boot-smoke Terminal ISO was the existing historical
+`eedb7c9198e5531dbda0444e3929d3c237a06b01` donor, not a current stock
+rebuild. Its exact 350,314,496-byte ISO had SHA-256
+`ba965f1e5de20af3eab05ec709895f5b10ac270b69c1e7c65f4cae2e2f54354a`
+before and after. The packed C resize fixture matched the unchanged source.
+
+Setup installed onto one fresh disposable 256 MiB raw virtual AHCI disk,
+verified the intentional rollback and clean install, and mounted `sda`
+at `/persist`. Setup had no command accounting. The same scratch disk was
+used for both workload boots. Write verified six shrink/zero-extension/`fsync`
+trials; reboot-read verified the resulting bytes and read-only file-descriptor
+behavior. The separate persistence app wrote and verified 131,072 bytes with
+hash `b4c071280fb62325`. All six scoped commands returned zero, and the raw
+serial contains the clean VFS records and clean `fsck.dunit` witnesses.
+
+Each workload boot supplied eight snapshots: aggregate endpoints and two
+snapshots for each of three commands. The single scratch backend was
+`ide0-hd0`, frontend `/machine/unattached/device[18]`. Its QEMU node was
+`#block369` during write and `#block359` after reboot; identity was stable
+within each boot, not presumed across separate QEMU processes. The CD row
+was not counted. No operations in these aggregates were failed, invalid, or
+unattributed.
+
+| Boot / command window | Reads | Writes | Flushes | Read bytes | Written bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Write / fixture compiler | 0 | 0 | 0 | 0 | 0 |
+| Write / `resize-write` | 354 | 297 | 297 | 22,026,240 | 16,370,688 |
+| Write / persistence write | 0 | 137 | 137 | 0 | 232,448 |
+| **Write aggregate** | **354** | **434** | **434** | **22,026,240** | **16,603,136** |
+| Reboot-read / fixture compiler | 0 | 0 | 0 | 0 | 0 |
+| Reboot-read / `resize-read` | 33 | 0 | 0 | 2,097,152 | 0 |
+| Reboot-read / persistence verify | 128 | 0 | 0 | 131,072 | 0 |
+| **Reboot-read aggregate** | **161** | **0** | **0** | **2,228,224** | **0** |
+
+The host controls separately passed 25 mock-only candidate tests and 12
+unchanged legacy tests. The retained raw native archive SHA-256 is
+`9b243333565857a196e3d54534a05d6e95bc2366cb9afe8709fec19f87ce4cfa`;
+its aggregate/command verifier result SHA-256 is
+`05f49f1fc86ad21188784e108072534bcbd3141187bc3268d517da338bf0a64f`.
+This verifies command-window accounting only, not ownership of activity,
+latency, a performance gain, KVM, physical hardware, or the remaining OP8
+AHCI/Btrfs work. Existing durability policy and storage defaults are unchanged.
+
 On 22 December 2026 a disposable AHCI TCG resize smoke completed setup,
 write and reboot-read with six resize trials and no failed or invalid
 operations. The write command window recorded 434 writes and 434 flushes
