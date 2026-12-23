@@ -166,9 +166,9 @@ impl Cascade {
         self
     }
 
-    /// Resolve the effective style for `node`. Matched rules are applied in
-    /// ascending (specificity, layer, source-order) order so the strongest
-    /// declaration for each property wins.
+    /// Resolve the effective style for `node`. Rule priority is
+    /// (specificity, layer, source-order); the strongest declaration for each
+    /// property wins, with later declarations breaking exact ties.
     pub fn resolve(&self, node: &NodeStyle) -> Style {
         // Gather every matching rule with its sort key.
         let mut matched: Vec<(Specificity, usize, u32, usize, usize)> = Vec::new();
@@ -182,9 +182,14 @@ impl Cascade {
         matched.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
 
         let mut props: BTreeMap<String, Value> = BTreeMap::new();
-        for (_, _, _, li, ri) in matched {
-            for decl in &self.layers[li].rules[ri].declarations {
-                props.insert(decl.property.clone(), decl.value.clone());
+        // Reverse the same stable priority order, including declaration
+        // order within each rule. The first occurrence is now the winner;
+        // never clone a property/value pair that would be overwritten.
+        for (_, _, _, li, ri) in matched.into_iter().rev() {
+            for decl in self.layers[li].rules[ri].declarations.iter().rev() {
+                if !props.contains_key(decl.property.as_str()) {
+                    props.insert(decl.property.clone(), decl.value.clone());
+                }
             }
         }
         Style { props }
