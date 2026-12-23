@@ -10,6 +10,9 @@ import unittest
 from unittest.mock import patch
 
 import performance_reference as reference
+from check_deadline_archive import CPU_FIELDS
+from deadline_bench import APIC_MODES, DEADLINE_STDOUT, EXIT as DEADLINE_EXIT, READY as DEADLINE_READY
+from deadline_bench import manifest as deadline_manifest, verify as verify_deadline
 from dwm_cadence import BINS, DRAG_OFFSET_X, DRAG_PATCH, RESOLUTIONS, contract as drag_contract, drag_result
 from ipc_contention_bench import CASES, LOADED as IPC_LOADED
 from ipc_contention_bench import boot_name as ipc_boot_name, boot_result as ipc_boot_result
@@ -309,6 +312,196 @@ class PerformanceReference(unittest.TestCase):
         result = self.verify_cpu_dispatch(self.record_cpu_dispatch())
         self.assertIsNone(result["numeric_gates"])
         self.assertNotIn("speedup", result["metrics"]["2"])
+
+    @staticmethod
+    def deadline_serial(archived, mode):
+        # Synthetic serial envelope, using retained xAPIC trial values, not original serial.
+        firmware = archived["firmware"]
+        clock = archived["clock"]
+        source = clock["guest_source"]
+        cpus = archived["topology"]["emulator_vcpus"]
+        canonical_clock = (f"[CLOCK] source={source} resolution_ns={clock['guest_resolution_ns']} "
+                           f"event={clock['guest_timer_event']}")
+        suite = deadline_manifest(firmware, source, cpus, mode)
+        lines = [canonical_clock if marker.startswith("[CLOCK] ") else marker
+                 for marker in suite["required"] if marker not in (
+                     "[DEADLINE] all waits delivered and workers joined", DEADLINE_EXIT)]
+        lines += ["[SMP] " + " ".join(f"{key}={cpu[key]}" for key in CPU_FIELDS)
+                  for cpu in archived["boot_cpu_rows"]]
+        lines += [DEADLINE_STDOUT + json.dumps(row) for row in archived["trials"]]
+        lines += [reference.DEADLINE_DONE, DEADLINE_EXIT, "[PROCESS-RUN] VFS handles clean"]
+        return "\n".join(lines) + "\n"
+
+    def record_deadline_dispatch(self, mode="xapic"):
+        image = self.output / "deadline-fixture.iso"
+        image.write_bytes(b"synthetic pinned deadline image")
+        self.args.terminal_iso = image
+        self.args.scene = [f"deadline-{mode}"]
+        scene, = reference.make_plan(self.args)
+        archive = reference.ROOT / "docs/performance/op2-kvm-2026-12-07.json"
+        cases = json.loads(archive.read_text())["cases"]
+        results = {}
+        for boot in scene.boots:
+            case = cases[boot.group.removesuffix(f"-{mode}")]
+            metadata = self.metadata(scene, boot, image)
+            metadata["clock"] = case["clock"]
+            self.record_boot(boot, metadata)
+            serial = self.deadline_serial(case, mode)
+            (boot.path / "qemu-serial.full.log").write_text(serial)
+            result = verify_deadline(serial, metadata, metadata["clock"]["guest_source"], boot.cpus, mode)
+            results[boot.group] = {"metadata": metadata, **result}
+        scene.reports[0].write_text(json.dumps(results))
+        return scene
+
+    def verify_deadline_dispatch(self, scene):
+        pinned = {scene.iso: reference.artifact(scene.iso, self.output)}
+        evidence, _ = reference.verify_scene(scene, self.args, {}, None, pinned)
+        return evidence
+
+    def test_deadline_integrated_replays_both_apic_modes_without_numeric_gate(self):
+        # Exercise the actual CLI planning entry point without launching wrappers.
+        with contextlib.redirect_stdout(StringIO()) as stdout:
+            self.assertEqual(reference.main([
+                "--output", str(self.output), "--host-cpus", "0,1,2,3", "--plan",
+                "--terminal-iso", str(self.output / "input.iso"),
+                "--scene", "deadline-xapic", "--scene", "deadline-x2apic",
+            ]), 0)
+        plan = json.loads(stdout.getvalue())
+        self.assertEqual([(row["name"], row["cold_boots"]) for row in plan],
+                         [("deadline-xapic", 8), ("deadline-x2apic", 8)])
+        for mode, name in APIC_MODES.items():
+            with self.subTest(mode=mode):
+                scene = self.record_deadline_dispatch(mode)
+                self.assertEqual(len(scene.boots), 8)
+                result = self.verify_deadline_dispatch(scene)
+                self.assertIsNone(result["numeric_gates"])
+                self.assertEqual(list(result["metrics"]), [boot.group for boot in scene.boots])
+                case = result["metrics"][f"bios-hpet-1cpu-{mode}"]
+                self.assertEqual(case["apic_mode"], name)
+                self.assertEqual(case["waits_delivered"], 193)
+                self.assertEqual(case["idle"], {"pit": 102, "lapic": [0]})
+                quiet = case["scenes"]["quiet"]
+                self.assertEqual((quiet["trials"], quiet["samples"], quiet["p95_ns"], quiet["max_ns"]),
+                                 (5, 80, 7_256_560, 7_324_900))
+                self.assertEqual(len(result["metrics"][f"uefi-pit-4cpu-{mode}"]["scenes"]["loaded"]["lapic"]), 4)
+
+        scene = self.record_deadline_dispatch()
+        original_boots = scene.boots[:]
+        for boots in (original_boots[1:], original_boots + original_boots[:1], original_boots[::-1]):
+            with self.subTest(boots=len(boots)):
+                scene.boots = boots
+                with self.assertRaisesRegex(ValueError, "out-of-order deadline boots"):
+                    self.verify_deadline_dispatch(scene)
+        scene.boots = original_boots
+
+        path = scene.reports[0]
+        text = path.read_text()
+        for mutation, error in (
+            (lambda data: data.pop(next(iter(data))), "stored deadline cases"),
+            (lambda data: data.update(extra=next(iter(data.values()))), "stored deadline cases"),
+            (lambda data: data.update({next(iter(data)): data.pop(next(iter(data)))}), "stored deadline cases"),
+            (lambda data: next(iter(data.values()))["trials"][0].update(pit=1), "does not match"),
+            (lambda data: next(iter(data.values())).update(pit_irq0_masked=0), "does not match"),
+            (lambda data: next(iter(data.values()))["metadata"]["image"].update(bytes=float(scene.iso.stat().st_size)),
+             "does not match"),
+        ):
+            with self.subTest(error=error):
+                data = json.loads(text)
+                mutation(data)
+                path.write_text(json.dumps(data))
+                with self.assertRaisesRegex(ValueError, error):
+                    self.verify_deadline_dispatch(scene)
+        path.write_text(text[:-1] + ", " + text[1:])
+        with self.assertRaisesRegex(ValueError, "duplicate key"):
+            self.verify_deadline_dispatch(scene)
+
+    def test_deadline_integrated_rejects_late_early_or_duplicate_completion(self):
+        scene = self.record_deadline_dispatch("x2apic")
+        path = scene.boots[0].path / "qemu-serial.full.log"
+        text = path.read_text()
+        done = reference.DEADLINE_DONE + "\n"
+        exit_line = DEADLINE_EXIT + "\n"
+        idle = DEADLINE_STDOUT + "idle wait delivered\n"
+        first_trial = next(line for line in text.splitlines(keepends=True)
+                           if line.startswith(DEADLINE_STDOUT + "{"))
+        last_trial = next(line for line in reversed(text.splitlines(keepends=True))
+                          if line.startswith(DEADLINE_STDOUT + "{"))
+        for forged, error in (
+            (text.replace(done, ""), "missing="),
+            (text.replace(done + exit_line, exit_line + done), "one deadline completion"),
+            (text.replace(done, "").replace(first_trial, done + first_trial), "one deadline completion"),
+            (text.replace(last_trial + done, done + last_trial), "one deadline completion"),
+            (text.replace(done, done + done), "one deadline completion"),
+            (text.replace(done, done.rstrip() + " extra\n"), "invalid raw deadline evidence"),
+            (text + idle, "one deadline completion"),
+            (text + first_trial, "record after exit"),
+            (text.replace("[PROCESS-RUN] VFS handles clean\n", ""), "cleanup"),
+        ):
+            with self.subTest(error=error):
+                self.assertNotEqual(text, forged)
+                path.write_text(forged)
+                with self.assertRaisesRegex(ValueError, error):
+                    self.verify_deadline_dispatch(scene)
+
+        ready = DEADLINE_READY + "\n"
+        for forged in (
+            text.replace(ready, "") + ready,
+            text.replace(ready, "").replace(done, ready + done),
+            text.replace(ready, "").replace(first_trial, first_trial + "[USER-FAULT]\n") + ready,
+            text.replace(ready, ready + ready),
+            text.replace(ready, "[STDOUT] " + ready),
+        ):
+            with self.subTest(readiness=forged.find(DEADLINE_READY)):
+                self.assertNotEqual(text, forged)
+                path.write_text(forged)
+                with self.assertRaisesRegex(ValueError, "terminal readiness"):
+                    self.verify_deadline_dispatch(scene)
+
+        # The boot self-tests may fault before terminal readiness, but thereafter
+        # the same marker is forbidden. Support the actual prompt-prefixed row.
+        path.write_text(text.replace(ready, "[USER-FAULT]\nroot@dunit:~# " + ready))
+        self.assertIsNone(self.verify_deadline_dispatch(scene)["numeric_gates"])
+
+    def test_deadline_integrated_requires_exact_raw_clock_and_bracketed_cpu_rows(self):
+        scene = self.record_deadline_dispatch()
+        path = scene.boots[0].path / "qemu-serial.full.log"
+        text = path.read_text()
+        clock = "[CLOCK] source=hpet resolution_ns=10 event=pit-100hz"
+        bracket = "[CLOCK-SMP] bracketed_cpus=1"
+        firmware = "[BOOT] firmware=BIOS"
+        apic = "[SMP] apic_mode=xapic-mmio"
+        for old, new, error in (
+            (clock, clock.replace("ns=10", "ns=10000000"), r"exact \[CLOCK\]"),
+            (clock, clock.replace("pit-100hz", "hpet"), r"exact \[CLOCK\]"),
+            (clock, clock + "\n" + clock, r"exact \[CLOCK\]"),
+            (clock, clock + "\n[CLOCK] source=pit resolution_ns=10000000 event=pit-100hz", r"exact \[CLOCK\]"),
+            (bracket, bracket + "0", r"exact \[CLOCK-SMP\]"),
+            (bracket, bracket + "\n" + bracket, r"exact \[CLOCK-SMP\]"),
+            (bracket, bracket + "\n[CLOCK-SMP] bracketed_cpus=4", r"exact \[CLOCK-SMP\]"),
+            (firmware, "[BOOT] firmware=UEFI", "marker contract"),
+            (firmware, firmware + "\n[BOOT] firmware=UEFI", "exact.*firmware"),
+            (apic, "[SMP] apic_mode=x2apic-msr", "APIC mode"),
+            (reference.DEADLINE_DONE, "[USER-FAULT]\n" + reference.DEADLINE_DONE, "forbidden="),
+        ):
+            with self.subTest(new=new):
+                self.assertIn(old, text)
+                path.write_text(text.replace(old, new))
+                with self.assertRaisesRegex(ValueError, error):
+                    self.verify_deadline_dispatch(scene)
+
+    def test_deadline_integrated_requires_integer_requested_vcpus_even_when_reports_agree(self):
+        scene = self.record_deadline_dispatch()
+        boot = scene.boots[0]
+        path = boot.path / "metadata.json"
+        stored = json.loads(scene.reports[0].read_text())
+        metadata = stored[boot.group]["metadata"]
+        for replacement in (True, 1.0):
+            with self.subTest(replacement=replacement):
+                metadata["guest"]["requested_vcpus"] = replacement
+                path.write_text(json.dumps(metadata))
+                scene.reports[0].write_text(json.dumps(stored))
+                with self.assertRaisesRegex(ValueError, "requested_vcpus must be an integer"):
+                    self.verify_deadline_dispatch(scene)
 
     @staticmethod
     def ipc_archive():

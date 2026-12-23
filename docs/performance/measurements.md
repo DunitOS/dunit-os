@@ -219,6 +219,15 @@ Run the calibrated drag scenes separately: 1080p requires
 `--max-work-p95-ms` and `--max-long-gap-percent`. The drag compares guest
 publications with the configured 16 ms period.
 
+The KVM `deadline-xapic` and `deadline-x2apic` rows each require exactly the
+eight planned BIOS/UEFI, HPET/PIT and 1/4-vCPU boots. The reference runner
+replays the deadline fixture's readiness/phase marker, ordered trial, worker
+and cleanup checks from retained serial and metadata, then compares the typed results
+with the wrapper's `results.json`. Idle PIT/LAPIC counts and quiet/loaded
+wake overshoot (nearest-rank p95 and max, excluding trial zero) are descriptive.
+This replay checks recorded evidence; it does not create new measurements,
+attest an archive or enforce an additional numeric budget.
+
 `pass` (exit 0) covers only the selected scenes and their applicable gates,
 not the entire OP9 matrix. A failed workload or numeric limit is `fail`
 (exit 1). A valid characterization with unavailable KVM budgets is

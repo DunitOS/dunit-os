@@ -15,11 +15,15 @@ from statistics import median
 import subprocess
 import sys
 
+from deadline_bench import APIC_MODES, DEADLINE_STDOUT, EXIT as DEADLINE_EXIT, STATUS_LINES
+from deadline_bench import READY as DEADLINE_READY
+from deadline_bench import load_json as load_deadline_json, manifest as deadline_manifest, verify as verify_deadline
 from dunit_cli import ROOT
 from dwm_cadence import NS_PER_MS, RESOLUTIONS, compare_drag_boots, drag_result, load_drag_json
 from ipc_contention_bench import CASES, boot_name as ipc_boot_name, boot_result as ipc_boot_result, load_ipc_json
 from performance_baseline import boot_spread
 from performance_metadata import digest, read
+from qemu_test import forbidden_marker_hits
 from scheduler_gui_profile import EVENTS, PEER_READY, WARMUP, parse_evidence
 from smp_scaling_bench import TOPOLOGIES, load_scaling_json
 from smp_scaling_bench import summarize as summarize_cpu, verify as verify_cpu
@@ -27,6 +31,8 @@ from smp_scaling_bench import summarize as summarize_cpu, verify as verify_cpu
 
 SHARED_ISO = ROOT / "build/microkernel.iso"
 BOOT_FILES = ("metadata.json", "qemu-serial.full.log", "qemu-stderr.log")
+DEADLINE_SCENES = {f"deadline-{mode}": mode for mode in APIC_MODES}
+DEADLINE_DONE = DEADLINE_STDOUT + "all waits delivered and workers joined"
 CPU_TARGETS = {2: 1.5, 4: 2.5}
 LATENCY_TARGETS = {"p95_ms": 33, "p99_ms": 50, "compositor_max_work_ms": 1000 / 60}
 IMAGE_OPTIONS = ("terminal", "parked", "production", "dwm", "dwm_1440", "baseline", "loaded", "raster")
@@ -89,6 +95,11 @@ def qemu_scene(scene, args, markers):
     )
 
 
+def deadline_cases(mode):
+    for firmware, clock, cpus in product(("BIOS", "UEFI"), ("hpet", "pit"), (1, 4)):
+        yield f"{firmware.lower()}-{clock}-{cpus}cpu-{mode}", firmware, clock, cpus
+
+
 def make_plan(args):
     output = args.output
     scenes = {}
@@ -123,13 +134,13 @@ def make_plan(args):
                      args.host_cpus[:n], group=f"{n}cpu")
 
     if args.accel == "kvm":
-        for mode in ("xapic", "x2apic"):
-            row = add(f"deadline-{mode}", terminal)
+        for name, mode in DEADLINE_SCENES.items():
+            row = add(name, terminal)
             row.call("deadline_bench.py", "--output", row.folder, "--apic-mode", mode,
                      *iso_arg(terminal))
             row.report("results.json")
-            for fw, clock, n in product(("bios", "uefi"), ("hpet", "pit"), (1, 4)):
-                row.boot(f"{fw}-{clock}-{n}cpu-{mode}", n)
+            for case, _, _, n in deadline_cases(mode):
+                row.boot(case, n)
 
     row = add("baseline", args.baseline_iso)
     row.call("performance_baseline.py", "--output", row.folder, *accel, *cpus, *boots,
@@ -389,6 +400,86 @@ def ipc_contention_metrics(scene):
             for name, row in replayed.items()}
 
 
+def replay_deadline_boot(serial, metadata, firmware, clock, cpus, mode):
+    if type(metadata["guest"].get("requested_vcpus")) is not int:
+        raise ValueError("requested_vcpus must be an integer")
+    result = verify_deadline(serial, metadata, clock, cpus, mode)
+
+    lines = serial.splitlines()
+    trials = [i for i, line in enumerate(lines)
+              if line.startswith(DEADLINE_STDOUT) and line not in STATUS_LINES]
+    ready = [i for i, line in enumerate(lines)
+             if line in (DEADLINE_READY, "root@dunit:~# " + DEADLINE_READY)]
+    # The phase-scoped marker checks must cover the entire measured workload,
+    # even if metadata claims the original marker contract passed.
+    if len(ready) != 1 or serial.count(DEADLINE_READY) != 1 or ready[0] >= trials[0]:
+        raise ValueError("expected one terminal readiness boundary before all deadline trials")
+
+    suite = deadline_manifest(firmware, clock, cpus, mode)
+    missing = [marker for marker in suite["required"] if marker not in serial]
+    forbidden = forbidden_marker_hits(serial, suite["forbidden"])
+    if missing or forbidden:
+        raise ValueError(f"raw deadline marker contract failed (missing={missing}, forbidden={forbidden})")
+
+    observed = metadata["clock"]  # verify_deadline already checked the exact clock values.
+    for prefix, expected in (
+        ("[BOOT] firmware=", firmware),
+        ("[CLOCK] ", f"source={clock} resolution_ns={observed['guest_resolution_ns']} "
+                     f"event={observed['guest_timer_event']}"),
+        ("[CLOCK-SMP] ", f"bracketed_cpus={cpus}"),
+    ):
+        rows = [line for line in lines if line.startswith(prefix)]
+        if rows != [prefix + expected]:
+            raise ValueError(f"missing or contradictory exact {prefix.strip()} row")
+
+    status = [(i, line) for i, line in enumerate(lines) if line in STATUS_LINES]
+    # The matrix runs `deadlines`, not the separate `idle` command.
+    if (len(status) != 1 or status[0][1] != DEADLINE_DONE
+            or not trials[-1] < status[0][0] < lines.index(DEADLINE_EXIT)):
+        raise ValueError("expected one deadline completion after all trials and before exit")
+    return {"metadata": metadata, **result}
+
+
+def deadline_metrics(scene, boots, mode):
+    cases = list(deadline_cases(mode))
+    expected = [(name, scene.folder / name, cpus, cpus) for name, _, _, cpus in cases]
+    if [(boot.group, boot.path, boot.cpus, boot.dispatch) for boot, _ in boots] != expected:
+        raise ValueError("missing, extra or out-of-order deadline boots")
+    stored = load_deadline_json((scene.folder / "results.json").read_text())
+    if not isinstance(stored, dict) or list(stored) != [case[0] for case in cases]:
+        raise ValueError("missing, extra or out-of-order stored deadline cases")
+
+    metrics = {}
+    for (name, firmware, clock, cpus), (boot, metadata) in zip(cases, boots, strict=True):
+        serial = (boot.path / "qemu-serial.full.log").read_text()
+        try:
+            replayed = replay_deadline_boot(serial, metadata, firmware, clock, cpus, mode)
+            # JSON comparison preserves the types that Python treats as equal (1, True, 1.0).
+            if (json.dumps(stored[name], sort_keys=True, allow_nan=False)
+                    != json.dumps(replayed, sort_keys=True, allow_nan=False)):
+                raise ValueError("stored deadline result does not match replayed boot evidence")
+        except (ValueError, KeyError, TypeError) as error:
+            raise ValueError(f"{boot.path}: invalid raw deadline evidence: {error}") from error
+
+        trials = replayed["trials"]
+        metrics[name] = {
+            "apic_mode": replayed["apic_mode"],
+            "waits_delivered": sum(len(row["overshoot_ns"]) for row in trials),
+            "idle": {"pit": trials[0]["pit"], "lapic": trials[0]["lapic"]},
+        }
+        stages = metrics[name]["scenes"] = {}
+        for stage in ("quiet", "loaded"):
+            rows = [row for row in trials if row["scene"] == stage and row["trial"] > 0]
+            samples = sorted(ns for row in rows for ns in row["overshoot_ns"])
+            stages[stage] = {
+                "trials": len(rows), "samples": len(samples),
+                "p95_ns": samples[(95 * len(samples) + 99) // 100 - 1], "max_ns": samples[-1],
+                "pit": sum(row["pit"] for row in rows),
+                "lapic": [sum(column) for column in zip(*(row["lapic"] for row in rows), strict=True)],
+            }
+    return metrics
+
+
 def scene_metrics(scene, *, desktop_clients=1):
     if scene.name in ("dwm-1080", "dwm-1440"):
         return drag_metrics(scene)
@@ -509,16 +600,22 @@ def verify_scene(scene, args, topology, identity, pinned):
     if scene.iso and any(observed[key] != pinned[scene.iso][key] for key in ("sha256", "bytes")):
         raise ValueError(f"{scene.name}: pinned ISO changed during the scene")
     boots = []
-    cpu_boots = []
+    replay_boots = []
+    deadline_mode = DEADLINE_SCENES.get(scene.name)
     for boot in scene.boots:
         for name in BOOT_FILES:
             if not (boot.path / name).is_file():
                 raise ValueError(f"missing {boot.path / name}")
         raw = boot.path / "metadata.json"
-        metadata = load_scaling_json(raw.read_text()) if scene.name == "cpu-dispatch" else load_json(raw)
-        check_boot(boot, metadata, args, observed)
         if scene.name == "cpu-dispatch":
-            cpu_boots.append((boot, metadata))
+            metadata = load_scaling_json(raw.read_text())
+        elif deadline_mode:
+            metadata = load_deadline_json(raw.read_text())
+        else:
+            metadata = load_json(raw)
+        check_boot(boot, metadata, args, observed)
+        if scene.name == "cpu-dispatch" or deadline_mode:
+            replay_boots.append((boot, metadata))
         reference = {"git": metadata["git"], "host": metadata["host"], "qemu": metadata["tools"]["qemu"]}
         if identity and identity != reference:
             raise ValueError(f"{raw}: source, host or QEMU changed during the reference run")
@@ -529,7 +626,7 @@ def verify_scene(scene, args, topology, identity, pinned):
     for report in scene.reports:
         if not report.is_file() or not report.stat().st_size:
             raise ValueError(f"missing or empty {report}")
-        if report.suffix == ".json" and scene.name != "cpu-dispatch":
+        if report.suffix == ".json" and scene.name != "cpu-dispatch" and not deadline_mode:
             load_json(report)
     retained = image
     if scene.iso is None:
@@ -543,8 +640,12 @@ def verify_scene(scene, args, topology, identity, pinned):
     groups = {}
     for boot in boots:
         groups.setdefault(boot["group"], []).append(boot["launch_to_ready_wall_ms"])
-    metrics = (cpu_dispatch_metrics(scene, cpu_boots, args.accel) if scene.name == "cpu-dispatch"
-               else scene_metrics(scene, desktop_clients=args.desktop_clients))
+    if scene.name == "cpu-dispatch":
+        metrics = cpu_dispatch_metrics(scene, replay_boots, args.accel)
+    elif deadline_mode:
+        metrics = deadline_metrics(scene, replay_boots, deadline_mode)
+    else:
+        metrics = scene_metrics(scene, desktop_clients=args.desktop_clients)
     return {
         "image": {"source_path": str(image), "path": str(retained.relative_to(args.output)),
                   **observed},
