@@ -261,6 +261,16 @@ fn arrange(tree: &Tree, id: NodeId, rect: Rect, desired: &[(f32, f32)], boxes: &
     }
 }
 
+/// Resolve the child's main-axis flex weight in both arrangement passes.
+fn grow_weight(attrs: &Attrs, horizontal: bool) -> f32 {
+    if attrs.grow > 0. {
+        attrs.grow
+    } else {
+        let main_sizing = if horizontal { attrs.width } else { attrs.height };
+        match main_sizing { Sizing::Grow(weight) => weight, _ => 0. }
+    }
+}
+
 /// Arrange a Row (`horizontal`) or Column flex line.
 fn arrange_line(
     tree: &Tree,
@@ -278,45 +288,36 @@ fn arrange_line(
     let main_avail = if horizontal { inner.w } else { inner.h };
     let cross_avail = if horizontal { inner.h } else { inner.w };
 
-    // Base main size and grow weight per child.
-    let mut base = Vec::with_capacity(n);
-    let mut grow = Vec::with_capacity(n);
+    // The desired sizes and attributes are immutable throughout arrangement.
+    // Sum them in the original order; read each child again when placing it
+    // rather than allocating separate base, grow and adjusted size vectors.
     let mut total_base = 0.0f32;
     let mut total_grow = 0.0f32;
     for &c in children {
         let (dw, dh) = desired[c.0 as usize];
         let bmain = if horizontal { dw } else { dh };
-        base.push(bmain);
         total_base += bmain;
-        let attrs = &tree.node(c).attrs;
-        let main_sizing = if horizontal { attrs.width } else { attrs.height };
-        let g = if attrs.grow > 0. { attrs.grow } else {
-            match main_sizing { Sizing::Grow(weight) => weight, _ => 0. }
-        };
-        grow.push(g);
-        total_grow += g;
+        total_grow += grow_weight(&tree.node(c).attrs, horizontal);
     }
     let gaps = if n > 1 { a.spacing * (n as f32 - 1.0) } else { 0.0 };
     let free = main_avail - total_base - gaps;
 
     // Grow children absorb positive free space; otherwise it feeds main-align.
-    let mut mains = base;
-    let mut leftover = fmax(free, 0.0);
-    if total_grow > 0.0 && free > 0.0 {
-        for i in 0..n {
-            mains[i] += free * grow[i] / total_grow;
-        }
-        leftover = 0.0;
-    }
+    let share_grow = total_grow > 0.0 && free > 0.0;
+    let leftover = if share_grow { 0.0 } else { fmax(free, 0.0) };
 
     let (mut cursor, gap_extra) = distribute(a.main_align, leftover, n);
     let start = if horizontal { inner.x } else { inner.y };
     cursor += start;
     let step_gap = a.spacing + gap_extra;
 
-    for (i, &c) in children.iter().enumerate() {
+    for &c in children {
         let ca = &tree.node(c).attrs;
         let (dw, dh) = desired[c.0 as usize];
+        let mut main = if horizontal { dw } else { dh };
+        if share_grow {
+            main += free * grow_weight(ca, horizontal) / total_grow;
+        }
         let cross_desired = if horizontal { dh } else { dw };
         let cross_sizing = if horizontal { ca.height } else { ca.width };
         let cross = resolve_cross(cross_sizing, a.cross_align, cross_avail, cross_desired);
@@ -328,7 +329,7 @@ fn arrange_line(
         } else {
             (ca.min_h, ca.max_h, ca.min_w, ca.max_w)
         };
-        let main = clamp_opt(mains[i], main_min, main_max);
+        let main = clamp_opt(main, main_min, main_max);
         let cross = clamp_opt(cross, cross_min, cross_max);
         let cross_pos = cross_offset(a.cross_align, cross_avail, cross);
 
