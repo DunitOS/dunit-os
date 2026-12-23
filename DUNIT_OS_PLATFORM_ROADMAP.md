@@ -51,8 +51,9 @@ and [contributor boundaries](.github/contributors/CLAUDE.md).
   [Published prerelease](https://github.com/DunitOS/dunit-os/releases/tag/build-375-96402e16274a305132675ddd9b50768f41cb4c06)
 - [x] Inventory loader candidates in a hash-pinned release ISO before native
   verification. Historical DWM build #375 had no `PT_INTERP` executable or
-  dynamic musl runtime. Published build #657 had no `PT_INTERP` executable in
-  either ISO's root archive, even though its DWM image includes the runtime.
+  dynamic musl runtime. Published builds #657 and #658 had no `PT_INTERP`
+  executable in either ISO's root archive, even though their DWM images
+  include the runtime.
   [Release ELF preflight](docs/verification/previous-release-dynamic-elf.md)
 - [ ] Retain and run dynamically linked executables from a release that ships
   `PT_INTERP` payloads. Track upstream musl and broader release ABI work in

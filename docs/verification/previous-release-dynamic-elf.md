@@ -87,6 +87,39 @@ Both inventories completed and returned 1 for the absence of a native
 P0.1. DWM's packaged loader and `libc.so` do not qualify on their own, and
 the separate development-image loader tests are not previous-release evidence.
 
+## Published DWM and Minimal build #658
+
+[Build #658](https://github.com/DunitOS/dunit-os/releases/tag/build-658-91496edac1f60a9779f5e65cb9e311ec0150e614)
+was published from commit `91496edac1f60a9779f5e65cb9e311ec0150e614` on
+23 December 2026. Each release asset was checked separately against its exact
+size and the SHA-256 from the [published asset metadata](https://github.com/DunitOS/dunit-os/releases/expanded_assets/build-658-91496edac1f60a9779f5e65cb9e311ec0150e614).
+Both regular ISO files matched before and after read-only host inventory of
+`/boot/root-archive.bin` using the pinned release ELF checker:
+
+```bash
+python3 tools/check_release_dynamic_elf.py dunit_dwm.iso \
+  --archive /boot/root-archive.bin --require-native \
+  --sha256 1ee4967805514bc4094c54f3685cf8a28b3f864c7bb39f7f78923ccaf9f242c2
+python3 tools/check_release_dynamic_elf.py dunit_minimal.iso \
+  --archive /boot/root-archive.bin --require-native \
+  --sha256 5223dc3c4b6bc93d125cbcbd40ff1965c7c66cfcbf304fb720f84c011286434f
+```
+
+| Published ISO | Bytes | Archive SHA-256 | Archive files / ELF | Native / foreign `PT_INTERP` | Native loader and `libc.so` |
+| --- | ---: | --- | ---: | ---: | --- |
+| [DWM](https://github.com/DunitOS/dunit-os/releases/download/build-658-91496edac1f60a9779f5e65cb9e311ec0150e614/dunit_dwm.iso) | 296,007,680 | `01ab144a2c9eac9495cf4a333d21353dab9294e857c20a6b7cdfae4ad2a733d6` | 572 / 37 | 0 / 0 | Both present |
+| [Minimal](https://github.com/DunitOS/dunit-os/releases/download/build-658-91496edac1f60a9779f5e65cb9e311ec0150e614/dunit_minimal.iso) | 75,952,128 | `a0ed54280bd2017ddbf9373f95d347a4fdc227f0210af82ac39b121457070dc4` | 6 / 4 | 0 / 0 | Both absent |
+
+Both inventories completed and returned 1 for the absence of a native
+`PT_INTERP` executable. Each used a separate bounded single-CPU host run
+(180-second limit; 70.067 s for DWM and 18.292 s for Minimal, including metadata,
+transfer and inspection), with complete final resource samples and no surviving
+inventory processes. Neither image supplies an eligible retained executable.
+DWM's packaged loader and `libc.so` are still not loader consumers. This is
+historical release inventory evidence only: neither ISO was booted or modified,
+and it does not qualify current-image or guest ABI compatibility. P0.1's
+retained dynamic executable acceptance remains open.
+
 ## Runtime acceptance remains open
 
 Once a release has a native candidate, take bytes from its pinned asset and
