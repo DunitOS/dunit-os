@@ -4,3 +4,6 @@
 [submodule "toolchains/dunit-tcc"]
 	path = toolchains/dunit-tcc
 	url = https://github.com/DunitOS/dunit-tcc.git
+[submodule "DunitWM"]
+	path = userspace/system_apps/gui_server
+	url = https://github.com/DunitOS/Dunit-WM.git

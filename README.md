@@ -6,7 +6,7 @@ Dunit is an experimental operating system for x86_64 computers. It has a Rust
 kernel, a C/NASM hardware layer, Limine BIOS/UEFI boot, a terminal and a userspace
 desktop.
 
-DWM includes Terminal, Files, Calculator, Settings and System Monitor. Panels,
+[Dunit-WM](https://github.com/DunitOS/Dunit-WM) includes the native compositor and desktop shell. The desktop includes Terminal, Files, Calculator, Settings and System Monitor. Panels,
 apps, shortcuts and window rules use TOML; appearance uses DSS; Lua 5.5.1 workers
 provide layouts, events, widgets and animations. Invalid reloads keep the
 previous working desktop. Apps support text clipboard and scoped file transfers.
@@ -15,14 +15,14 @@ previous working desktop. Apps support text clipboard and scoped file transfers.
 
 ![Terminal](assets/images/terminalmode.gif)
 
-![DWM desktop](assets/images/dwm.gif)
+![Dunit-WM desktop](assets/images/dwm.gif)
 
 Applications use the native Dunit ABI. The Rust SDK uses `no_std` + `alloc`.
 Dunit musl supports static and dynamic C programs, and TinyCC runs on Dunit.
 Root is currently MemFS populated from initrd, with persistent data on DunitFS
 at `/persist`.
 
-Application scheduling passed the 1/2/4/8-vCPU KVM matrix. DWM uses software
+Application scheduling passed the 1/2/4/8-vCPU KVM matrix. Dunit-WM uses software
 composition and can use VirtIO-GPU for 2D scanout in QEMU. Networking runs
 through the userspace `netd` service with a reference E1000 driver. Audio and
 general USB support remain open, and physical hardware qualification has its
@@ -37,5 +37,7 @@ The [technical roadmap](DUNIT_OS_TECHNICAL_ROADMAP.md),
 remaining work. The [current-state review](docs/architecture/current-state.md)
 records the earlier pre-SMP baseline. See the
 [contributor guide](.github/CONTRIBUTING.md) for development and verification.
+
+Dunit-WM is pinned at `userspace/system_apps/gui_server`; use a recursive checkout when building the OS. Existing `dwm` paths, configuration and guest interfaces remain compatible.
 
 MIT. Bundled upstream code and assets retain their own licenses.
