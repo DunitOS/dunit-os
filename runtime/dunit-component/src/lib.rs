@@ -51,7 +51,7 @@ mod motion;
 mod renderer;
 mod theme;
 mod view;
-pub use dunit_render::{CaretAffinity, TextPosition};
+pub use dunit_render::{CaretAffinity, TextPosition, RasterImage};
 pub use dunit_style::value::Color;
 pub use dunit_style::{self as style, Cascade};
 pub use dunit_text::Font;

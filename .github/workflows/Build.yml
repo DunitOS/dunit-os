@@ -2,7 +2,7 @@ name: Build Dunit OS
 
 on:
   push:
-    branches: [main, review/dunitwm-split]
+    branches: [main, review/dunitwm-split, review/native-settings-mac]
   workflow_dispatch:
 
 permissions:

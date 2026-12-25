@@ -51,6 +51,7 @@ pub struct View<Msg> {
     pub(crate) kind: Kind,
     pub(crate) attrs: Attrs,
     pub(crate) text: Option<String>,
+    pub(crate) image: Option<alloc::sync::Arc<crate::RasterImage>>,
     pub(crate) children: Vec<View<Msg>>,
     pub(crate) classes: Vec<String>,
     pub(crate) bindings: Vec<(Key, Msg)>,
@@ -92,6 +93,7 @@ impl<Msg> View<Msg> {
             kind,
             attrs: Attrs::default(),
             text,
+            image: None,
             children,
             classes: Vec::new(),
             bindings: Vec::new(),
@@ -118,6 +120,17 @@ impl<Msg> View<Msg> {
             Some(text.into()),
             Vec::new(),
         )
+    }
+    /// A noninteractive retained image with an accessibility label. The
+    /// immutable checked raster is centered, unscaled and clipped to its
+    /// layout box. Interactive images should be wrapped in a labeled button.
+    pub fn image(key: impl Into<String>, label: impl Into<String>,
+        raster: alloc::sync::Arc<crate::RasterImage>) -> Self
+    {
+        let mut view = Self::new(key, Kind::Element(String::from("Image")),
+            Some(label.into()), Vec::new());
+        view.image = Some(raster);
+        view
     }
     /// A focusable push button. Its label also supplies its accessibility name.
     pub fn button(key: impl Into<String>, label: impl Into<String>, message: Msg) -> Self {

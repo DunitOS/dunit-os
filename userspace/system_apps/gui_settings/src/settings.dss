@@ -1,0 +1,76 @@
+// Local application layout. All variable foreground/chrome/accent values
+// resolve through the live desktop's shared shell appearance token registry.
+Row, Column, Stack, Grid { padding: 0; gap: 0; background: #00000000; }
+Text { color: $shell-title-text-focused; font-size: 13; padding: 0; }
+Column#settings { width: fill; height: fill; background: $shell-menu; }
+Row#body { width: fill; height: fill; gap: 0; }
+Column#sidebar { width: 238; height: fill; background: $shell-title-focused; padding: 8 8; gap: 5; border-width: 1; border-color: $shell-border-unfocused; }
+Input#search { height: 27; width: fill; padding: 4 8; radius: 4; background: $shell-taskbtn; color: $shell-title-text-focused; border-width: 1; border-color: $shell-border-unfocused; placeholder-color: $shell-title-text-unfocused; }
+Input#search:focus { border-color: $shell-launcher; }
+Row#search-row { gap: 4; }
+Button.search-clear { width: 26; height: 29; min-width: 0; padding: 4 7; radius: 6; }
+Scroll#navigation { width: fill; height: fill; padding: 0; border-width: 0; radius: 0; background: #00000000; scrollbar-width: 5; scrollbar-track: #00000000; }
+Column#pages { width: fill; gap: 0; padding: 0 2 0 0; }
+Text.nav-section { height: 21; font-size: 11; padding: 6 4 0 4; color: $shell-title-text-unfocused; }
+Stack.nav-item { height: 30; width: fill; radius: 4; }
+Row.nav-row { height: 30; width: fill; padding: 3 5; gap: 5; radius: 4; }
+Row.nav-selected { background: $shell-launcher; }
+Text.nav-caption { font-size: 13; padding: 4 0 0 0; height: 24; }
+Text.nav-caption-selected { color: #FFFFFF; }
+Image { background: #00000000; padding: 0; }
+Button.nav-hit { width: fill; height: fill; min-width: 0; radius: 6; padding: 0; font-size: 12; color: #00000000; background: #00000000; border-width: 0; border-color: #00000000; }
+Button.nav-hit:hover { background: #FFFFFF18; color: #00000000; }
+Button.nav-hit:active { background: #00000020; color: #00000000; }
+Button.nav-hit:focus { border-width: 1; border-color: $shell-title-text-unfocused; color: #00000000; }
+Column#detail { width: fill; height: fill; background: $shell-menu; gap: 0; }
+Row#page-head { width: fill; height: 36; background: $shell-menu; padding: 8 16 4 16; gap: 5; }
+Text#heading { font-size: 16; color: $shell-title-text-focused; height: 25; }
+Scroll.settings-content { width: fill; height: fill; background: #00000000; border-width: 0; padding: 0; radius: 0; scrollbar-width: 6; scrollbar-track: #00000000; }
+Column#form { width: fill; min-width: 490; padding: 1 13 10 13; gap: 7; }
+Column.card { width: fill; radius: 5; border-width: 1; border-color: $shell-border-unfocused; background: $shell-menu; padding: 4 9; gap: 1; }
+Text.section-title { font-size: 12; color: $shell-title-text-focused; padding: 3 0 4 0; height: 25; }
+Text.hint { color: $shell-title-text-unfocused; font-size: 11; padding: 3 0 2 0; }
+Text.footnote { color: $shell-title-text-unfocused; font-size: 11; padding: 3 1 4 1; }
+Row.setting-row { width: fill; height: 32; gap: 6; }
+Row.theme-row { width: fill; gap: 7; height: 87; }
+Row.separator-row { width: fill; height: 1; background: $shell-border-unfocused; }
+Text.setting-label { font-size: 12; color: $shell-title-text-focused; padding: 3 0; }
+Text.setting-value { font-size: 12; color: $shell-title-text-unfocused; padding: 3 0; }
+Button { padding: 4 8; font-size: 12; min-width: 24; height: 28; color: $shell-title-text-focused; background: $shell-taskbtn; radius: 5; border-width: 1; border-color: $shell-border-unfocused; }
+Button:hover, Button:focus { border-color: $shell-launcher; }
+Button:active { background: $shell-launcher; color: #FFFFFF; }
+Button:disabled { color: $shell-title-text-unfocused; background: $shell-taskbtn; border-color: $shell-border-unfocused; }
+Button.primary { background: $shell-launcher; color: #FFFFFF; border-color: $shell-launcher; }
+Button.primary:hover { border-color: $shell-title-text-focused; }
+Button.step { padding: 3 7; min-width: 25; width: 27; height: 27; }
+Select.compact-select { height: 28; radius: 5; background: $shell-taskbtn; color: $shell-title-text-focused; border-width: 1; border-color: $shell-border-unfocused; padding: 3 7; font-size: 12; }
+Select.compact-select:hover, Select.compact-select:focus { border-color: $shell-launcher; }
+Text.swatch-box { width: 22; height: 22; radius: 5; border-width: 1; border-color: $shell-border-unfocused; }
+Stack.theme-tile { width: 112; height: 85; gap: 0; radius: 4; }
+Column.preview-contents { width: fill; height: fill; padding: 3; gap: 1; }
+Image.preview-scene, Column.preview-scene { width: 106; height: 66; radius: 5; clip: rounded; border-width: 1; border-color: $shell-border-unfocused; }
+Image.preview-selected { border-color: $shell-launcher; border-width: 2; }
+Row.preview-label-row { width: fill; height: 15; }
+Text.preview-name { font-size: 10; color: $shell-title-text-focused; height: 15; padding: 0; }
+Button.preview-hit { width: fill; height: fill; min-width: 0; color: #00000000; background: #00000000; padding: 0; radius: 6; border-width: 1; border-color: #00000000; }
+Button.preview-hit:hover, Button.preview-hit:focus { border-color: $shell-title-text-unfocused; color: #00000000; }
+Button.preview-hit:active { background: #FFFFFF15; color: #00000000; }
+Button.preview-hit.preview-picked { border-width: 2; border-color: $shell-launcher; }
+Button.preview-hit:disabled { color: #00000000; border-color: #00000000; }
+Row.swatch-row { gap: 4; height: 28; }
+Button.accent-chip { width: 17; height: 17; min-width: 0; padding: 0; radius: 9; border-width: 1; border-color: $shell-border-unfocused; color: #00000000; }
+Button.accent-chip:hover, Button.accent-chip:focus, Button.accent-chip:active { border-color: $shell-title-text-focused; color: #00000000; }
+Button.accent-picked { border-width: 2; border-color: $shell-title-text-focused; }
+Switch.compact-switch { width: 45; height: 29; min-width: 0; padding: 2 3; radius: 6; border-color: #00000000; color: #00000000; indicator-width: 34; indicator-height: 19; indicator-radius: 10; indicator-gap: 0; indicator-mark-size: 15; indicator-inset: 2; indicator-background: $shell-taskbtn-focused; indicator-mark-color: #FFFFFF; }
+Switch.compact-switch:checked { indicator-background: $shell-launcher; indicator-border-color: $shell-launcher; indicator-mark-color: #FFFFFF; }
+Switch.compact-switch:hover, Switch.compact-switch:focus { border-color: $shell-launcher; }
+Slider.compact-slider { height: 27; padding: 2; border-width: 0; slider-track-height: 4; slider-thumb-size: 14; slider-fill-color: $shell-launcher; slider-track-color: $shell-taskbtn-focused; slider-thumb-color: #FFFFFF; }
+Slider.compact-slider:focus { border-width: 1; border-color: $shell-launcher; }
+Input.editor-line, Input#profilepath { width: fill; height: 30; font-size: 12; padding: 5 7; background: $shell-menu; border-color: $shell-border-unfocused; color: $shell-title-text-focused; }
+Row.editor-actions { width: fill; gap: 5; height: 34; }
+Text#status { font-size: 11; padding: 7 11 5 11; color: $shell-title-text-unfocused; background: #00000000; }
+Text#error-detail { color: #F38BA8; font-size: 11; padding: 5; }
+Scroll.status-area { width: fill; height: 27; border-width: 0; background: $shell-menu; padding: 0; scrollbar-width: 4; scrollbar-track: #00000000; }
+Text.error { color: #F38BA8; }
+
+Button.disclosure { width: 26; height: 24; min-width: 0; padding: 1 4; font-size: 17; color: $shell-title-text-unfocused; background: #00000000; border-width: 0; }
