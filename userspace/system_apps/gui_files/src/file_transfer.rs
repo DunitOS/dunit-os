@@ -31,6 +31,7 @@ struct Hover {
     action: TransferAction,
     index: Option<usize>,
     checked: bool,
+    in_active_pane:bool,
     destination: Option<Destination>,
     accepted: bool,
     decided: bool,
@@ -224,6 +225,9 @@ impl Transfers {
         );
         Ok(())
     }
+    pub fn busy(&self)->bool {
+        self.publication.is_some() || self.query.is_some() || self.read.is_some() || self.operation.is_some() || self.hover.is_some() || self.source.is_some()
+    }
     pub fn copying(&self) -> bool {
         self.operation
             .as_ref()
@@ -350,6 +354,7 @@ impl Transfers {
                         action,
                         index: None,
                         checked: false,
+                        in_active_pane:false,
                         destination: None,
                         accepted: false,
                         decided: false,
@@ -362,7 +367,9 @@ impl Transfers {
                         Some(Hit::Item(index)) if files.items[index].is_dir() => Some(index),
                         _ => None,
                     };
+                    let in_active=files.viewport.contains(m.arg0 as i32,m.arg1 as i32);
                     if !hover.checked
+                        || hover.in_active_pane!=in_active
                         || hover.index != index
                         || hover
                             .destination
@@ -371,8 +378,9 @@ impl Transfers {
                     {
                         hover.index = index;
                         hover.checked = true;
+                        hover.in_active_pane=in_active;
                         hover.destination =
-                            files.destination(index).ok().map(|directory| Destination {
+                            in_active.then(||files.destination(index).ok()).flatten().map(|directory| Destination {
                                 directory,
                                 generation: files.generation,
                                 epoch: self.epoch,

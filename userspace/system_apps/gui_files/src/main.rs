@@ -1,7 +1,7 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
-//! Icon-grid browser with capability-bound file operations and previews.
+//! Native multi-pane file browser with capability-bound file operations and previews.
 //! SDK owns window resources, cached text, menus and filename dialogs.
 
 extern crate alloc;
@@ -14,6 +14,9 @@ type Window = ComponentWindow<Controls>;
 mod file_model;
 use file_model::Files;
 mod file_transfer;
+mod browser_chrome;
+mod thumbnail_frame;
+use browser_chrome::{Chrome,Command as BrowserCommand};
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -25,20 +28,16 @@ const KEY_ENTER_LF: u8 = 0x0a;
 const KEY_ENTER_CR: u8 = 0x0d;
 const KEY_ESC: u8 = 0x1b;
 
-const W: u32 = 520;
-const H: u32 = 380;
+const W: u32 = 980;
+const H: u32 = 620;
 
 // --- Grid geometry (client-local pixels) ---
 const PAD: i32 = 10;
 const HEADER_H: i32 = 30;
 const STATUS_H: i32 = 24;
-/// Fixed cell size; the column count and row count derive from the live surface
-/// size at runtime (see `Files::cols`/`rows`), since the compositor can resize
-/// us via a server-pushed CONFIGURE (maximize/restore).
-const CELL_W: i32 = 100;
-const CELL_H: i32 = 72;
-const ICON: i32 = 32;
-
+// The app caches the configured theme's icons at all supported zoom levels.
+const ICON_LEVELS: [usize;5] = [32,48,64,80,96];
+const ICON: i32 = 96;
 // --- Palette (config-resolved ARGB via Color) ---
 /// Resolved color scheme, built once from `FilesCfg` (config→behavior). Each
 /// field is a straight-alpha ARGB `Color`; the chrome colors are forced opaque
@@ -81,9 +80,6 @@ fn checked<T>(result: dunit::Result<T>, why: &str) -> T {
     result.unwrap_or_else(|e| fatal(why, e.0))
 }
 
-fn text_width(font: &Font, text: &str, px: f32) -> f32 {
-    font.text_width(text, px)
-}
 fn draw_text(
     s: &mut Surface,
     font: &Font,
@@ -107,6 +103,13 @@ enum IconKind {
     Image,
     Archive,
     Unknown,
+}
+
+impl IconKind {
+    fn label(self) -> &'static str { match self {
+        Self::Folder=>"Folder",Self::Text=>"Text",Self::Exec=>"Program",
+        Self::Image=>"Image",Self::Archive=>"Archive",Self::Unknown=>"File",
+    }}
 }
 
 /// The extension after the last dot (empty if none).
@@ -134,46 +137,65 @@ fn classify(name: &str, is_dir: bool, exec_dir: bool) -> IconKind {
     }
 }
 
-/// The six mimetype icons, loaded once from the VFS (each 32x32 RGBA, or `None`
-/// if the asset is missing/wrong-sized — the cell then draws a colored chip).
-struct Icons {
-    folder: Option<Vec<u8>>,
-    text: Option<Vec<u8>>,
-    exec: Option<Vec<u8>>,
-    image: Option<Vec<u8>>,
-    archive: Option<Vec<u8>>,
-    unknown: Option<Vec<u8>>,
+/// Native theme SVGs and the legacy 32px fallback, cached at actual icon sizes.
+struct IconRaster { levels:[Vec<u8>;6] }
+impl IconRaster {
+    fn from_image(image:dunit_image::Image)->Option<Self>{
+        let w=image.width;let h=image.height;
+        if w==0 || h==0 || image.pixels.len()!=w.checked_mul(h)? {return None;}
+        let rgba=image.rgba();
+        Some(Self { levels:core::array::from_fn(|i| {
+            let side=if i==0{16}else{ICON_LEVELS[i-1]};
+            let mut out=alloc::vec![0;side*side*4];
+            for y in 0..side {for x in 0..side {
+                // Pixel-center sampling keeps existing icon alpha and geometry.
+                let xx=((2*x+1)*w/(2*side)).min(w-1);
+                let yy=((2*y+1)*h/(2*side)).min(h-1);
+                let from=(yy*w+xx)*4;let to=(y*side+x)*4;
+                out[to..to+4].copy_from_slice(&rgba[from..from+4]);
+            }}
+            out
+        })})
+    }
+    fn get(&self,side:usize)->Option<&[u8]>{
+        let i=if side==16{0}else{ICON_LEVELS.iter().position(|s|*s==side)?+1};
+        Some(&self.levels[i])
+    }
 }
-
-/// The file manager uses the same SVG decoder and legacy fallback as the shell.
-fn read_theme_icon(theme: &mut Option<dunit_image::IconTheme>, name: &str) -> Option<Vec<u8>> {
-    match theme.as_mut()?.icon(name, ICON as u32) {
-        Ok(image) => Some(image.rgba()),
+struct Icons {
+    folder: Option<IconRaster>,
+    text: Option<IconRaster>,
+    exec: Option<IconRaster>,
+    image: Option<IconRaster>,
+    archive: Option<IconRaster>,
+    unknown: Option<IconRaster>,
+}
+fn read_theme_icon(theme: &mut Option<dunit_image::IconTheme>, name: &str) -> Option<IconRaster> {
+    let source=theme.as_mut()?;
+    // Prefer the artwork variant intended for large folder tiles. The generic
+    // freedesktop distance rule can pick a HiDPI 22px symbolic folder, which
+    // is appropriate for a sidebar, not the configured large folder view.
+    if name=="mime_folder" {
+        if let Ok(image)=source.icon("places/64/folder.svg",ICON as u32){
+            if let Some(icon)=IconRaster::from_image(image){return Some(icon);}
+        }
+    }
+    match source.icon(name, ICON as u32) {
+        Ok(image) => IconRaster::from_image(image),
         Err(dunit_image::Error::Missing) => None,
         Err(error) => {
-            log(&alloc::format!(
-                "gui_files: image rejected {} {:?}",
-                name,
-                error
-            ));
+            log(&alloc::format!("gui_files: image rejected {} {:?}",name,error));
             None
         }
     }
 }
-
 impl Icons {
-    /// Load the six mimetype icons from `theme` (already resolved: the
-    /// `[files] icon_theme` override, else the shared `[desktop] icon_theme`).
     #[inline(never)]
     fn load(name: &str) -> Icons {
         let mut theme = match dunit_image::IconTheme::open(name) {
             Ok(theme) => Some(theme),
             Err(error) => {
-                log(&alloc::format!(
-                    "gui_files: icon theme rejected {} {:?}",
-                    name,
-                    error
-                ));
+                log(&alloc::format!("gui_files: icon theme rejected {} {:?}",name,error));
                 None
             }
         };
@@ -185,225 +207,54 @@ impl Icons {
             archive: read_theme_icon(&mut theme, "mime_archive"),
             unknown: read_theme_icon(&mut theme, "mime_unknown"),
         };
-        let count = [
-            &icons.folder,
-            &icons.text,
-            &icons.exec,
-            &icons.image,
-            &icons.archive,
-            &icons.unknown,
-        ]
-        .iter()
-        .filter(|v| v.is_some())
-        .count();
-        log(&alloc::format!(
-            "gui_files: icon assets loaded theme={} count={}",
-            name,
-            count
-        ));
+        let count = [&icons.folder,&icons.text,&icons.exec,&icons.image,&icons.archive,&icons.unknown]
+            .iter().filter(|v|v.is_some()).count();
+        log(&alloc::format!("gui_files: icon assets loaded theme={} count={}",name,count));
         icons
     }
-
-    fn get(&self, k: IconKind) -> Option<&[u8]> {
+    fn get(&self,k:IconKind,side:usize)->Option<&[u8]>{
         match k {
-            IconKind::Folder => self.folder.as_deref(),
-            IconKind::Text => self.text.as_deref(),
-            IconKind::Exec => self.exec.as_deref(),
-            IconKind::Image => self.image.as_deref(),
-            IconKind::Archive => self.archive.as_deref(),
-            IconKind::Unknown => self.unknown.as_deref(),
-        }
+            IconKind::Folder=>self.folder.as_ref(),IconKind::Text=>self.text.as_ref(),
+            IconKind::Exec=>self.exec.as_ref(),IconKind::Image=>self.image.as_ref(),
+            IconKind::Archive=>self.archive.as_ref(),IconKind::Unknown=>self.unknown.as_ref(),
+        }?.get(side)
     }
 }
 
-fn push_u32(d: &mut String, mut v: u32) {
-    if v == 0 {
-        d.push('0');
-        return;
-    }
-    let mut tmp = [0u8; 10];
-    let mut n = 0;
-    while v > 0 {
-        tmp[n] = b'0' + (v % 10) as u8;
-        v /= 10;
-        n += 1;
-    }
-    while n > 0 {
-        n -= 1;
-        d.push(tmp[n] as char);
-    }
-}
-
-/// Paint the whole window: header breadcrumb, icon grid, status bar, and any
-/// active overlay (context menu / text-entry / delete-confirm).
-fn render(pixels: &mut [u32], font: &Font, files: &Files, icons: &Icons, mode: &Mode) {
-    let w = files.w;
-    let h = files.h;
-    let cols = files.cols();
-    let mut s = Surface::new(pixels, w as usize, h as usize);
-
-    // Straight-alpha base: `clear` writes the configured bg (with its alpha)
-    // over every pixel — unlike `fill_rect`, which would blend over and drift
-    // the alpha of the previous frame, breaking a translucent background.
-    s.clear(files.clear_bg);
-
-    // Header bar + breadcrumb path.
-    s.fill_rect(0.0, 0.0, w as f32, HEADER_H as f32, files.pal.header_bg);
-    let crumb = fit_label(font, &files.path, 15.0, (w - 2 * PAD) as f32);
-    draw_text(&mut s, font, PAD, 20, 15.0, &crumb, files.pal.accent);
-
-    // Grid of cells: an optional ".." parent cell, then the entries.
-    let has_parent = files.has_parent();
-    let cell_count = files.items.len() + has_parent as usize;
-    let start = files.scroll_row * cols as usize;
-    for ci in start..cell_count.min(start + files.cap()) {
-        let visible = ci - start;
-        let col = (visible as i32) % cols;
-        let row = (visible as i32) / cols;
-        let cx = PAD + col * CELL_W;
-        let cy = HEADER_H + row * CELL_H;
-
-        let (label, kind, is_sel) = if has_parent && ci == 0 {
-            (String::from(".."), IconKind::Folder, false)
-        } else {
-            let ii = ci - has_parent as usize;
-            let it = &files.items[ii];
-            (it.name.clone(), it.kind, files.selected(ii))
-        };
-
-        if is_sel {
-            s.fill_rect(
-                (cx + 4) as f32,
-                (cy + 2) as f32,
-                (CELL_W - 8) as f32,
-                (CELL_H - 6) as f32,
-                files.pal.sel_bg,
-            );
+fn render_preview(s:&mut Surface, font:&Font, files:&Files, w:i32, h:i32) {
+    if let Some(preview)=&files.preview {
+        s.clear(files.clear_bg);
+        s.fill_rect(0.,0.,w as f32,38.,files.pal.header_bg);
+        draw_text(s,font,PAD,24,14.,&fit_label(font,&preview.path,14.,(w-2*PAD) as f32),files.pal.accent);
+        let image_height=if let Some(image)=&preview.image {
+            if let Some(thumb)=thumbnail_frame::framed(image,(w-40).max(0) as usize,(h-145).max(0) as usize){
+                s.blit_image((w-thumb.width as i32)/2,50,&thumb.rgba,thumb.width,thumb.height);
+                thumb.height as i32+12
+            }else{0}
+        }else{0};
+        for (row,line) in preview.text.lines().skip(preview.row).take(((h-70-image_height)/18).max(0) as usize).enumerate() {
+            let shown=fit_label(font,line,12.,(w-2*PAD) as f32);
+            draw_text(s,font,PAD,60+image_height+row as i32*18,12.,&shown,files.pal.label);
         }
-
-        // Icon centered horizontally near the top of the cell.
-        let ix = cx + (CELL_W - ICON) / 2;
-        let iy = cy + 6;
-        match icons.get(kind) {
-            Some(rgba) => s.blit_image(ix, iy, rgba, ICON as usize, ICON as usize),
-            None => s.fill_rect(
-                ix as f32,
-                iy as f32,
-                ICON as f32,
-                ICON as f32,
-                files.pal.muted,
-            ),
-        }
-
-        // Label centered under the icon, ellipsized to the cell width.
-        let px_lbl = 12.0;
-        let text = fit_label(font, &label, px_lbl, (CELL_W - 8) as f32);
-        let tw = text_width(font, &text, px_lbl);
-        let tx = cx + ((CELL_W as f32 - tw) / 2.0) as i32;
-        let baseline = iy + ICON + 16;
-        draw_text(&mut s, font, tx, baseline, px_lbl, &text, files.pal.label);
-    }
-
-    // Status bar: entry count (+ hidden overflow) and the selected name.
-    s.fill_rect(
-        0.0,
-        (h - STATUS_H) as f32,
-        w as f32,
-        STATUS_H as f32,
-        files.pal.status_bg,
-    );
-    let mut status = String::new();
-    push_u32(&mut status, files.total as u32);
-    status.push_str(" items");
-    if files.items.len() < files.total {
-        status.push_str(" (");
-        push_u32(&mut status, files.items.len() as u32);
-        status.push_str(" shown)");
-    }
-    if let Some(ii) = files.current_index() {
-        if ii < files.items.len() {
-            status.push_str("  \u{2022}  ");
-            status.push_str(&files.items[ii].name);
-        }
-    }
-    if !files.status.is_empty() {
-        status = files.status.clone();
-    }
-    if files.selection.selected.len() > 1 {
-        status.push_str(&alloc::format!(
-            "  [{} selected]",
-            files.selection.selected.len()
-        ));
-    }
-    let sb = fit_label(font, &status, 12.0, (w - 2 * PAD) as f32);
-    draw_text(&mut s, font, PAD, h - 7, 12.0, &sb, files.pal.muted);
-
-    // Overlays on top of the base view.
-    match mode {
-        Mode::Browse => {}
-        Mode::Preview => {
-            if let Some(preview) = &files.preview {
-                s.clear(files.clear_bg);
-                draw_text(&mut s, font, PAD, 22, 14.0, &preview.path, files.pal.accent);
-                for (row, line) in preview
-                    .text
-                    .lines()
-                    .skip(preview.row)
-                    .take(((h - 60) / 18).max(0) as usize)
-                    .enumerate()
-                {
-                    let shown = fit_label(font, line, 12.0, (w - 2 * PAD) as f32);
-                    draw_text(
-                        &mut s,
-                        font,
-                        PAD,
-                        48 + row as i32 * 18,
-                        12.0,
-                        &shown,
-                        files.pal.label,
-                    );
-                }
-                draw_text(
-                    &mut s,
-                    font,
-                    PAD,
-                    h - 8,
-                    11.0,
-                    "Read-only preview  •  Ctrl+C copy text  •  Esc close",
-                    files.pal.muted,
-                );
-            }
-        }
-        Mode::Text { .. } | Mode::Confirm => {}
+        draw_text(s,font,PAD,h-8,11.,"Read-only preview  •  Ctrl+C copy text  •  Esc close",files.pal.muted);
     }
 }
 
 /// What a client-local pointer landed on in the grid.
 enum Hit {
-    Parent,
     Item(usize),
 }
 
 /// Map a client-local pointer `(lx, ly)` to a grid cell, if any.
-fn hit_cell(files: &Files, lx: i32, ly: i32) -> Option<Hit> {
-    if lx < PAD || ly < HEADER_H || ly >= files.h - STATUS_H {
-        return None;
-    }
-    let cols = files.cols();
-    let col = (lx - PAD) / CELL_W;
-    let row = (ly - HEADER_H) / CELL_H;
-    if col < 0 || col >= cols || row < 0 || row >= files.rows() {
-        return None;
-    }
-    let ci = (row * cols + col) as usize + files.scroll_row * cols as usize;
-    let has_parent = files.has_parent();
-    if ci >= files.items.len() + has_parent as usize {
-        return None;
-    }
-    if has_parent && ci == 0 {
-        return Some(Hit::Parent);
-    }
-    Some(Hit::Item(ci - has_parent as usize))
+fn hit_cell(files:&Files,lx:i32,ly:i32)->Option<Hit>{
+    if !files.viewport.contains(lx,ly){return None;}
+    let cols=files.cols();
+    let col=if files.view==browser_chrome::ViewKind::Details{0}else{(lx-files.viewport.x)/files.cell_width()};
+    let row=(ly-files.viewport.y)/files.cell_height();
+    if col>=cols || row>=files.rows(){return None;}
+    let ci=(row*cols+col) as usize+files.scroll_row*cols as usize;
+    if ci>=files.items.len(){return None;}
+    Some(Hit::Item(ci))
 }
 
 /// The interaction mode: plain browsing, a
@@ -412,6 +263,7 @@ fn hit_cell(files: &Files, lx: i32, ly: i32) -> Option<Hit> {
 enum Mode {
     Browse,
     Text { rename: bool, text: String },
+    Location { filter:bool, text:String },
     Confirm,
     Preview,
 }
@@ -432,7 +284,7 @@ enum Action {
 /// The fixed context-menu rows, in display order.
 const MENU_ACTIONS: [(Action, &str); 8] = [
     (Action::OpenViewer, "Open"),
-    (Action::EditFile, "Edit"),
+    (Action::EditFile, "View text"),
     (Action::NewFolder, "New Folder"),
     (Action::Rename, "Rename"),
     (Action::Delete, "Delete"),
@@ -444,7 +296,8 @@ const MENU_ACTIONS: [(Action, &str); 8] = [
 /// Whether `a` is applicable given the current selection / clipboard state.
 fn action_enabled(action: Action, files: &Files) -> bool {
     match action {
-        Action::OpenViewer | Action::EditFile => files.selected_file_path().is_some(),
+        Action::OpenViewer => files.single_index().is_some(),
+        Action::EditFile => files.single_index().is_some_and(|idx| !files.items[idx].is_dir()),
         Action::NewFolder | Action::Paste => files.can_write(),
         Action::Rename => files.can_write() && files.single_index().is_some(),
         Action::Delete => files.can_write() && !files.selection.selected.is_empty(),
@@ -476,7 +329,7 @@ impl Component for Controls {
                 self.enabled = enabled;
             }
             Message::Name(text) => {
-                if let Mode::Text { text: current, .. } = &mut self.mode {
+                if let Mode::Text { text: current, .. } | Mode::Location { text: current, .. } = &mut self.mode {
                     *current = text;
                 }
             }
@@ -525,6 +378,13 @@ impl Component for Controls {
                 None,
                 Some(Message::Cancel),
             )),
+            Mode::Location { filter,text } => Some(View::dialog(
+                "location-editor", if *filter {"Filter this folder"} else {"Go to location"},
+                View::input("name",if *filter {"Name contains"}else{"Absolute Dunit path"},text.clone(),Message::Name,
+                    InputOptions {max_chars:255,..Default::default()}).on_submit(Message::Confirm),
+                alloc::vec![DialogAction::new("ok","Apply",Message::Confirm),DialogAction::new("cancel","Cancel",Message::Cancel)],
+                None,Some(Message::Cancel),
+            )),
             Mode::Confirm => Some(View::message_box(
                 "delete",
                 "Delete selected files?",
@@ -541,13 +401,11 @@ impl Component for Controls {
         View::modal("files", background, dialog)
     }
 }
-fn paint(window: &mut Window, files: &mut Files, font: &Font, icons: &Icons, mode: &Mode) {
+fn paint(window: &mut Window, files: &mut Files, chrome:&mut Chrome, font: &Font, icons: &Icons, mode: &Mode) {
     let (w, h) = window.size();
-    files.w = w as i32;
-    files.h = h as i32;
-    files.clamp_scroll();
+    chrome.update_layout(files,w as i32,h as i32);
     let mut pixels = alloc::vec![0;w as usize*h as usize];
-    render(&mut pixels, font, files, icons, mode);
+    chrome.render(&mut pixels,w,h,font,files,icons,mode);
     checked(window.set_canvas(pixels, w, h), "canvas frame");
     checked(
         window.update(Message::Sync(
@@ -556,6 +414,18 @@ fn paint(window: &mut Window, files: &mut Files, font: &Font, icons: &Icons, mod
         )),
         "controls",
     );
+}
+fn palette_from_cfg(fcfg:&dwm_settings::FilesCfg)->(Palette,Color) {
+    let pal = Palette {
+        header_bg: col(fcfg.header_bg | 0xFF00_0000),
+        status_bg: col(fcfg.status_bg | 0xFF00_0000),
+        accent: col(fcfg.accent | 0xFF00_0000),
+        label: col(fcfg.label | 0xFF00_0000),
+        muted: col(fcfg.muted | 0xFF00_0000),
+        sel_bg: col(fcfg.sel_bg),
+    };
+    let clear_bg = col((fcfg.bg_alpha << 24) | (fcfg.bg & 0x00FF_FFFF));
+    (pal,clear_bg)
 }
 #[inline(never)]
 fn open_browser() -> dunit::Result<(Window, Files)> {
@@ -579,15 +449,7 @@ fn open_browser() -> dunit::Result<(Window, Files)> {
     // Resolve the color scheme. Chrome colors are forced opaque; the base clear
     // carries the configured `bg_alpha` (a value < 255 makes the window
     // translucent, so ImportBuffer must advertise ARGB rather than XRGB).
-    let pal = Palette {
-        header_bg: col(fcfg.header_bg | 0xFF00_0000),
-        status_bg: col(fcfg.status_bg | 0xFF00_0000),
-        accent: col(fcfg.accent | 0xFF00_0000),
-        label: col(fcfg.label | 0xFF00_0000),
-        muted: col(fcfg.muted | 0xFF00_0000),
-        sel_bg: col(fcfg.sel_bg),
-    };
-    let clear_bg = col((fcfg.bg_alpha << 24) | (fcfg.bg & 0x00FF_FFFF));
+    let (pal,clear_bg)=palette_from_cfg(&fcfg);
     let fmt = if fcfg.bg_alpha < 255 {
         PixelFormat::Argb8888
     } else {
@@ -676,7 +538,27 @@ fn can_prefetch(pending_repaint: bool, batch: usize, mode: &Mode, controls: &Mod
         Mode::Text { rename: desired, .. } => {
             matches!(controls, Mode::Text { rename: active, .. } if active == desired)
         }
+        Mode::Location { filter:desired,.. } => matches!(controls,Mode::Location{filter:active,..} if desired==active),
         _ => true,
+    }
+}
+
+fn browser_command(window:&mut Window,chrome:&mut Chrome,files:&mut Files,transfers:&mut file_transfer::Transfers,mode:&mut Mode,action:BrowserCommand){
+    if transfers.busy(){files.status="Finish the current file transfer first".into();return;}
+    transfers.cancel_candidate();
+    if !matches!(action,BrowserCommand::ToggleMenu(_)){chrome.dismiss_menu();}
+    match action{
+        BrowserCommand::Locate=>{if !files.restricted(){*mode=Mode::Location{filter:false,text:files.path.clone()};}}
+        BrowserCommand::Filter=>*mode=Mode::Location{filter:true,text:files.filter.clone()},
+        BrowserCommand::NewFolder=>{if files.can_write(){*mode=Mode::Text{rename:false,text:String::new()};}}
+        BrowserCommand::Copy=>{if files.can_export(false){transfers.publish(window,files,false);}}
+        BrowserCommand::Cut=>{if files.can_export(true){transfers.publish(window,files,true);}}
+        BrowserCommand::Paste=>{if files.can_write(){transfers.paste(window,files);}}
+        BrowserCommand::Rename=>{if action_enabled(Action::Rename,files){
+            *mode=Mode::Text{rename:true,text:files.single_index().map(|idx|files.items[idx].name.clone()).unwrap_or_default()};
+        }}
+        BrowserCommand::Delete=>{if action_enabled(Action::Delete,files){*mode=Mode::Confirm;}}
+        action=>chrome.apply(files,action),
     }
 }
 
@@ -685,8 +567,10 @@ fn can_prefetch(pending_repaint: bool, batch: usize, mode: &Mode, controls: &Mod
 fn main() -> dunit::Result<()> {
     let (font, icons) = canvas_resources()?;
     let (mut window, mut files) = open_browser()?;
-    let mut mode = Mode::Browse;
-    paint(&mut window, &mut files, &font, &icons, &mode);
+    let mut mode = if files.preview.is_some(){Mode::Preview}else{Mode::Browse};
+    let mut chrome=Chrome::new();
+    chrome.discover_places();
+    paint(&mut window, &mut files, &mut chrome, &font, &icons, &mode);
     log("gui_files: surface presented OK");
     let mut transfers = file_transfer::Transfers::start();
     checked(
@@ -776,8 +660,10 @@ fn main() -> dunit::Result<()> {
                 let ascii = input.value as u8;
                 if kind == IN_FOCUS_IN || kind == IN_FOCUS_OUT {
                     transfers.focus(kind == IN_FOCUS_IN);
+                    if kind==IN_FOCUS_OUT{dirty|=chrome.pointer_leave();dirty|=chrome.dismiss_menu();}
                 } else if kind == IN_LEAVE {
                     transfers.cancel_candidate();
+                    dirty|=chrome.pointer_leave();
                 } else if kind == IN_SCROLL && matches!(mode, Mode::Preview) {
                     if let Some(preview) = &mut files.preview {
                         preview.row = (preview.row as i64 + i64::from(input.x))
@@ -789,12 +675,16 @@ fn main() -> dunit::Result<()> {
                     files.scroll(input.x);
                     dirty = true;
                 } else if kind == IN_MOVE && matches!(mode, Mode::Browse) {
-                    transfers.motion(&mut window, &mut files, x, y);
+                    dirty|=chrome.pointer_move(x,y);
+                    if let Some(command)=chrome.move_zoom(&files,x){
+                        browser_command(&mut window,&mut chrome,&mut files,&mut transfers,&mut mode,command);dirty=true;
+                    }else{transfers.motion(&mut window, &mut files, x, y);}
                 } else if kind == IN_UP
                     && input.pointer_button() == 0
                     && matches!(mode, Mode::Browse)
                 {
-                    if let Some((was_selected, index)) = transfers.release() {
+                    if chrome.finish_zoom(){dirty=true;transfers.cancel_candidate();}
+                    else if let Some((was_selected, index)) = transfers.release() {
                         if was_selected
                             && files.selection.selected.len() == 1
                             && input.pointer_modifiers() == 0
@@ -808,18 +698,20 @@ fn main() -> dunit::Result<()> {
                         && (input.pointer_button() == 1 || window.popup_state().is_none())
                     {
                         if input.pointer_button() == 1 {
-                            if let Some(Hit::Item(index)) = hit_cell(&files, x, y) {
+                            let dismissed=chrome.dismiss_menu();
+                            if let Some(Hit::Item(index)) = (!dismissed).then(||hit_cell(&files,x,y)).flatten() {
                                 if !files.selected(index) {
                                     files.choose(index, 0);
                                 }
                             }
                             dirty = true;
                         } else if input.pointer_button() == 0 {
+                            let command=chrome.begin_zoom(&files,x,y).or_else(||chrome.hit(&files,&font,x,y));
+                            if let Some(command)=command {
+                                browser_command(&mut window,&mut chrome,&mut files,&mut transfers,&mut mode,command);
+                                dirty=true;
+                            } else if chrome.contains_list(&files,x,y) {
                             match hit_cell(&files, x, y) {
-                                Some(Hit::Parent) => {
-                                    files.go_parent();
-                                    dirty = true;
-                                }
                                 Some(Hit::Item(index)) => {
                                     let was_selected = files.selected(index);
                                     let modifiers = input.pointer_modifiers();
@@ -840,12 +732,13 @@ fn main() -> dunit::Result<()> {
                                     dirty = true;
                                 }
                             }
+                            }
                         }
                     }
                 } else if kind == IN_KEY {
                     let mut transition = None;
                     match &mut mode {
-                        Mode::Text { .. } => {}
+                        Mode::Text { .. } | Mode::Location { .. } => {}
                         Mode::Preview => {
                             if ascii == KEY_ESC {
                                 files.preview = None;
@@ -883,11 +776,33 @@ fn main() -> dunit::Result<()> {
                                     0x2d => transfers.publish(&mut window, &mut files, true),
                                     0x2f => transfers.paste(&mut window, &mut files),
                                     0x1e => files.select_all(),
+                                    0x26 => browser_command(&mut window,&mut chrome,&mut files,&mut transfers,&mut mode,BrowserCommand::Locate),
+                                    0x21 => browser_command(&mut window,&mut chrome,&mut files,&mut transfers,&mut mode,BrowserCommand::Filter),
+                                    0x14 => browser_command(&mut window,&mut chrome,&mut files,&mut transfers,&mut mode,BrowserCommand::NewTab),
+                                    0x11 => browser_command(&mut window,&mut chrome,&mut files,&mut transfers,&mut mode,BrowserCommand::CloseTab),
+                                    0x23 => browser_command(&mut window,&mut chrome,&mut files,&mut transfers,&mut mode,BrowserCommand::ToggleHidden),
+                                    0x31 if mods & dunit::window::KEYMOD_SHIFT !=0 => browser_command(&mut window,&mut chrome,&mut files,&mut transfers,&mut mode,BrowserCommand::NewFolder),
+                                    0x49 => browser_command(&mut window,&mut chrome,&mut files,&mut transfers,&mut mode,BrowserCommand::CycleTab(false)),
+                                    0x51 => browser_command(&mut window,&mut chrome,&mut files,&mut transfers,&mut mode,BrowserCommand::CycleTab(true)),
+                                    0x0d|0x4e => {let level=files.zoom.saturating_add(1);browser_command(&mut window,&mut chrome,&mut files,&mut transfers,&mut mode,BrowserCommand::ZoomSet(level));}
+                                    0x0c|0x4a => {let level=files.zoom.saturating_sub(1);browser_command(&mut window,&mut chrome,&mut files,&mut transfers,&mut mode,BrowserCommand::ZoomSet(level));}
+                                    0x0f => browser_command(&mut window,&mut chrome,&mut files,&mut transfers,&mut mode,BrowserCommand::FocusOther),
                                     _ => {}
                                 }
                                 dirty = true;
+                            } else if mods & dunit::window::KEYMOD_ALT !=0 && matches!(input.x,0x4b|0x4d|0x48){
+                                let cmd=if input.x==0x4b{BrowserCommand::Back}else if input.x==0x4d{BrowserCommand::Forward}else{BrowserCommand::Up};
+                                browser_command(&mut window,&mut chrome,&mut files,&mut transfers,&mut mode,cmd);
+                                dirty=true;
+                            } else if input.x==0x3f {
+                                browser_command(&mut window,&mut chrome,&mut files,&mut transfers,&mut mode,BrowserCommand::Refresh);
+                                dirty=true;
+                            } else if input.x==0x3c && action_enabled(Action::Rename,&files){
+                                transition=Some(Mode::Text{rename:true,text:files.single_index().map(|idx|files.items[idx].name.clone()).unwrap_or_default()});
+                            } else if input.x==0x53 && action_enabled(Action::Delete,&files){
+                                transition=Some(Mode::Confirm);
                             } else if ascii == KEY_ESC {
-                                if !checked(
+                                if !chrome.dismiss_menu() && !checked(
                                     transfers.cancel_operation(&mut window, &mut files),
                                     "cancel transfer",
                                 ) {
@@ -933,8 +848,8 @@ fn main() -> dunit::Result<()> {
             _ => {}
         }
         if let Some(message) = window.component().pending.clone() {
-            if let Mode::Text { text, .. } = &mut mode {
-                if let Mode::Text { text: proposed, .. } = &window.component().mode {
+            if let Mode::Text { text, .. } | Mode::Location {text,..} = &mut mode {
+                if let Mode::Text { text: proposed, .. } | Mode::Location{text:proposed,..} = &window.component().mode {
                     *text = proposed.clone();
                 }
             }
@@ -984,6 +899,11 @@ fn main() -> dunit::Result<()> {
                             mode = Mode::Browse;
                         }
                     }
+                    Mode::Location {filter,text}=>{
+                        if *filter {files.filter=text.clone();files.apply_view();files.scroll_row=0;}
+                        else {files.navigate(text);}
+                        mode=Mode::Browse;
+                    }
                     Mode::Confirm => {
                         files.delete_selected();
                         mode = Mode::Browse;
@@ -995,7 +915,7 @@ fn main() -> dunit::Result<()> {
             }
             checked(window.update(Message::Consumed), "consume action");
             dirty = true;
-        } else if let (Mode::Text { text, .. }, Mode::Text { text: proposed, .. }) =
+        } else if let (Mode::Text { text, .. } | Mode::Location {text,..}, Mode::Text { text: proposed, .. } | Mode::Location{text:proposed,..}) =
             (&mut mode, &window.component().mode)
         {
             *text = proposed.clone();
@@ -1018,7 +938,7 @@ fn main() -> dunit::Result<()> {
             }
         }
         if pending_repaint {
-            paint(&mut window, &mut files, &font, &icons, &mode);
+            paint(&mut window, &mut files, &mut chrome, &font, &icons, &mode);
             pending_repaint = false;
         }
         batch = 0;

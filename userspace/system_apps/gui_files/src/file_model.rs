@@ -3,9 +3,11 @@ use super::*;
 use alloc::collections::BTreeMap;
 use dunit::transfer::{Error as TransferError, File, FileKind, NativeResult, OwnedHandle, Payload};
 use dunit::ui::{ListItem, ListSelection, SelectionMode};
+#[derive(Clone)]
 pub(super) struct Item {
     pub name: String,
     pub kind: IconKind,
+    pub bytes: Option<u64>,
 }
 impl Item {
     pub fn is_dir(&self) -> bool {
@@ -22,12 +24,23 @@ pub(super) struct Preview {
     pub path: String,
     pub text: String,
     pub row: usize,
+    pub image: Option<dunit_image::Image>,
     _file: File,
 }
 pub(super) struct Files {
     pub generation: u64,
     pub path: String,
     pub items: Vec<Item>,
+    all_items: Vec<Item>,
+    pub viewport: browser_chrome::Rect,
+    pub view: browser_chrome::ViewKind,
+    pub zoom:usize,
+    pub sort: browser_chrome::SortKind,
+    pub descending: bool,
+    pub show_hidden: bool,
+    pub filter: String,
+    back: Vec<String>,
+    forward: Vec<String>,
     pub selection: ListSelection,
     pub total: usize,
     pub w: i32,
@@ -63,6 +76,16 @@ impl Files {
             generation: 0,
             path: "/".into(),
             items: Vec::new(),
+            all_items: Vec::new(),
+            viewport: browser_chrome::Rect::new(PAD, HEADER_H, W as i32-2*PAD, H as i32-HEADER_H-STATUS_H),
+            view: browser_chrome::ViewKind::Icons,
+            zoom:2,
+            sort: browser_chrome::SortKind::Name,
+            descending: false,
+            show_hidden: false,
+            filter: String::new(),
+            back: Vec::new(),
+            forward: Vec::new(),
             selection: ListSelection::default(),
             total: 0,
             w: W as i32,
@@ -81,11 +104,138 @@ impl Files {
         files.reload();
         files
     }
+    #[cfg(test)]
+    pub(crate) fn fixture(pal: Palette, clear_bg: Color, path: &str, items: Vec<Item>) -> Self {
+        let mut f = Self {
+            generation: 0, path: path.into(), items: Vec::new(), all_items: Vec::new(),
+            viewport: browser_chrome::Rect::new(PAD, HEADER_H, W as i32-2*PAD, H as i32-HEADER_H-STATUS_H),
+            view: browser_chrome::ViewKind::Icons,
+            zoom:2, sort: browser_chrome::SortKind::Name, descending: false,
+            show_hidden: false, filter: String::new(), back: Vec::new(), forward: Vec::new(),
+            selection: ListSelection::default(),total:0,w:W as i32,h:H as i32,pal,clear_bg,status:String::new(),scroll_row:0,preview:None,
+            received:BTreeMap::new(),authority:None,restricted:false,parents:Vec::new(),held:BTreeMap::new()
+        };
+        f.replace_items(items);
+        f
+    }
     pub fn cols(&self) -> i32 {
-        ((self.w - 2 * PAD) / CELL_W).max(1)
+        if self.view == browser_chrome::ViewKind::Details { 1 } else { (self.viewport.w / self.cell_width()).max(1) }
     }
     pub fn rows(&self) -> i32 {
-        ((self.h - HEADER_H - STATUS_H) / CELL_H).max(1)
+        (self.viewport.h / self.cell_height()).max(1)
+    }
+    pub fn icon_px(&self)->usize { ICON_LEVELS[self.zoom.min(ICON_LEVELS.len()-1)] }
+    pub fn cell_width(&self)->i32 {
+        match self.view {
+            browser_chrome::ViewKind::Details=>self.viewport.w.max(1),
+            browser_chrome::ViewKind::Compact=>184,
+            browser_chrome::ViewKind::Icons=>(self.icon_px() as i32+46).max(88),
+        }
+    }
+    pub fn cell_height(&self) -> i32 {
+        match self.view{
+            browser_chrome::ViewKind::Details|browser_chrome::ViewKind::Compact=>browser_chrome::ROW_H,
+            browser_chrome::ViewKind::Icons=>self.icon_px() as i32+35,
+        }
+    }
+    pub fn restricted(&self) -> bool { self.restricted }
+    pub fn can_back(&self) -> bool { !self.restricted && !self.back.is_empty() }
+    pub fn can_forward(&self) -> bool { !self.restricted && !self.forward.is_empty() }
+    fn remember(&mut self, old: String) {
+        if !self.restricted && old != self.path {
+            if self.back.len() >= 64 { self.back.remove(0); }
+            self.back.push(old);
+            self.forward.clear();
+        }
+    }
+    fn switch_path(&mut self, path: &str) -> NativeResult<()> {
+        if self.restricted || !path.starts_with('/') || path.len() > 255 {
+            return Err(TransferError(dunit::errno::EACCES));
+        }
+        // Canonicalize only absolute local paths; history never resolves an
+        // incoming capability's descriptive path into ambient authority.
+        let mut components: Vec<&str> = Vec::new();
+        for part in path.split('/') {
+            match part { "" | "." => {}, ".." => { components.pop(); }, _ => components.push(part) }
+        }
+        let canonical = if components.is_empty() { String::from("/") } else {
+            alloc::format!("/{}", components.join("/"))
+        };
+        let authority = if canonical == "/" { None } else {
+            match File::open(&canonical, true).or_else(|error| {
+                if matches!(error.0, dunit::errno::EPERM | dunit::errno::EACCES) { File::open(&canonical, false) }
+                else { Err(error) }
+            }) {
+                Ok(file) if file.kind == FileKind::Directory => Some(file),
+                Ok(_) => return Err(TransferError(dunit::errno::ENOTDIR)),
+                Err(error) if error.0 == dunit::errno::EOPNOTSUPP => None,
+                Err(error) => return Err(error),
+            }
+        };
+        let items = Self::listing(&canonical, authority.as_ref(), &BTreeMap::new())?;
+        self.generation = self.generation.wrapping_add(1);
+        self.path = canonical;
+        self.authority = authority;
+        self.received.clear();
+        self.parents.clear();
+        self.preview = None;
+        self.clear_selection();
+        self.filter.clear();
+        self.replace_items(items);
+        self.scroll_row = 0;
+        self.status.clear();
+        Ok(())
+    }
+    pub fn navigate(&mut self, path: &str) {
+        let old = self.path.clone();
+        match self.switch_path(path) {
+            Ok(()) => self.remember(old),
+            Err(error) => self.error("Open location", error),
+        }
+    }
+    pub fn history(&mut self, forward: bool) {
+        if self.restricted { return; }
+        let target = if forward { self.forward.pop() } else { self.back.pop() };
+        if let Some(target) = target {
+            let old = self.path.clone();
+            match self.switch_path(&target) {
+                Ok(()) => {
+                    let stack = if forward { &mut self.back } else { &mut self.forward };
+                    if stack.len() >= 64 { stack.remove(0); }
+                    stack.push(old);
+                }
+                Err(error) => {
+                    if forward { self.forward.push(target); } else { self.back.push(target); }
+                    self.error("Navigate history", error);
+                }
+            }
+        }
+    }
+    fn replace_items(&mut self, items: Vec<Item>) {
+        self.all_items = items;
+        self.apply_view();
+    }
+    pub fn apply_view(&mut self) {
+        use browser_chrome::SortKind;
+        let needle = self.filter.to_lowercase();
+        self.total = self.all_items.len();
+        self.items = self.all_items.iter().filter(|item| {
+            (self.show_hidden || !item.name.starts_with('.')) &&
+            (needle.is_empty() || item.name.to_lowercase().contains(&needle))
+        }).cloned().collect();
+        let kind = self.sort;
+        let descending = self.descending;
+        self.items.sort_by(|a,b| {
+            let ordering = match kind {
+                SortKind::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                SortKind::Size => a.bytes.cmp(&b.bytes),
+                SortKind::Kind => a.kind.label().cmp(b.kind.label()),
+            }.then_with(|| a.name.cmp(&b.name));
+            b.is_dir().cmp(&a.is_dir()).then(if descending { ordering.reverse() } else { ordering })
+        });
+        self.selection.retain(&self.choices());
+        self.held.retain(|name,_| self.selection.selected.contains(name));
+        self.clamp_scroll();
     }
     pub fn cap(&self) -> usize {
         (self.cols() * self.rows()) as usize
@@ -261,6 +411,7 @@ impl Files {
                 .map(|(name, file)| Item {
                     name: name.clone(),
                     kind: classify(name, file.kind == FileKind::Directory, false),
+                    bytes: if file.kind == FileKind::File { file.stat().ok().map(|s| s.size as u64) } else {None},
                 })
                 .collect());
         }
@@ -269,6 +420,7 @@ impl Files {
                 .into_iter()
                 .map(|e| Item {
                     name: String::from(e.name()),
+                    bytes: if e.file_type == dunit::transfer::FILE_TYPE_DIRECTORY { None } else { file.child(e.name()).and_then(|f| f.stat()).ok().map(|s| s.size as u64) },
                     kind: classify(
                         e.name(),
                         e.file_type == dunit::transfer::FILE_TYPE_DIRECTORY,
@@ -286,6 +438,7 @@ impl Files {
                         e.file_type == dunit::fs::FileType::Directory,
                         path == "/app",
                     ),
+                    bytes: if e.file_type == dunit::fs::FileType::Directory { None } else { dunit::fs::metadata(&dunit::ui::file_browser::child_path(path,&e.name)).ok().map(|s| s.len) },
                     name: e.name,
                 })
                 .collect()
@@ -300,8 +453,7 @@ impl Files {
     pub fn reload(&mut self) {
         match Self::listing(&self.path, self.authority.as_ref(), &self.received) {
             Ok(items) => {
-                self.items = items;
-                self.total = self.items.len();
+                self.replace_items(items);
                 self.selection.retain(&self.choices());
                 // A same-name replacement must not silently retarget a selection.
                 let stale: Vec<_> = self
@@ -331,33 +483,27 @@ impl Files {
         match Self::listing(&path, authority.as_ref(), &BTreeMap::new()) {
             Ok(items) => {
                 self.generation = self.generation.wrapping_add(1);
-                self.parents.push(Location {
-                    path: core::mem::replace(&mut self.path, path),
-                    authority: self.authority.take(),
-                    restricted: self.restricted,
-                    received: core::mem::take(&mut self.received),
-                });
+                let old=core::mem::replace(&mut self.path,path);
+                if self.restricted {
+                    self.parents.push(Location {
+                        path: old, authority: self.authority.take(),
+                        restricted: true, received: core::mem::take(&mut self.received),
+                    });
+                } else {
+                    self.parents.clear();
+                    self.received.clear();
+                    self.remember(old);
+                }
                 self.authority = authority;
                 self.restricted = restricted;
-                self.items = items;
-                self.total = self.items.len();
+                self.filter.clear();
+                self.replace_items(items);
                 self.clear_selection();
                 self.scroll_row = 0;
                 self.status.clear();
             }
             Err(error) => self.error("Open directory", error),
         }
-    }
-    pub fn selected_file_path(&self) -> Option<String> {
-        if self.restricted {
-            return None;
-        }
-        let idx = self.single_index()?;
-        let item = self.items.get(idx)?;
-        if item.is_dir() {
-            return None;
-        }
-        Some(self.child_path(&item.name))
     }
     pub fn is_image_name(name: &str) -> bool {
         let lower = name.to_ascii_lowercase();
@@ -380,13 +526,14 @@ impl Files {
                 if let Ok(bytes) = file.read_all(dunit_image::MAX_IMAGE_FILE_BYTES) {
                     if let Ok(img) = dunit_image::decode(&bytes) {
                         self.status = alloc::format!("Image {} {}x{}", name, img.width, img.height);
+                        log(&alloc::format!("gui_files: decoded {} {}x{}", self.child_path(&name), img.width, img.height));
                         self.preview = Some(Preview {
                             path: self.child_path(&name),
                             text: alloc::format!("Image file: {}\nDimensions: {}x{} px\nBytes: {}", name, img.width, img.height, bytes.len()),
                             row: 0,
+                            image: Some(img),
                             _file: file,
                         });
-                        log(&alloc::format!("gui_files: decoded {} {}x{}", self.child_path(&name), img.width, img.height));
                         return true;
                     }
                 }
@@ -449,9 +596,11 @@ impl Files {
         self.preview = None;
         self.authority = Some(file);
         self.restricted = true;
+        self.back.clear();
+        self.forward.clear();
         self.parents.clear();
-        self.items = items;
-        self.total = self.items.len();
+        self.filter.clear();
+        self.replace_items(items);
         self.clear_selection();
         self.scroll_row = 0;
         Ok(())
@@ -476,6 +625,7 @@ impl Files {
             path: file.path.clone(),
             text,
             row: 0,
+            image: None,
             _file: file,
         })
     }
@@ -488,8 +638,8 @@ impl Files {
             self.restricted = false;
             self.received.clear();
             self.parents.clear();
-            self.items = items;
-            self.total = self.items.len();
+            self.filter.clear();
+            self.replace_items(items);
             self.clear_selection();
             self.scroll_row = 0;
             self.generation = self.generation.wrapping_add(1);
@@ -523,9 +673,11 @@ impl Files {
         self.path = "Received items".into();
         self.authority = None;
         self.restricted = true;
+        self.back.clear();
+        self.forward.clear();
         self.parents.clear();
-        self.items = items;
-        self.total = self.items.len();
+        self.filter.clear();
+        self.replace_items(items);
         self.clear_selection();
         self.scroll_row = 0;
         self.preview = None;
@@ -533,26 +685,10 @@ impl Files {
         Ok(())
     }
     pub fn go_parent(&mut self) {
-        if self.parents.is_empty() && !self.restricted && self.path != "/" {
-            let path = dunit::ui::file_browser::parent(&self.path);
-            if path == "/" {
-                let items = Self::listing("/", None, &BTreeMap::new());
-                match items {
-                    Ok(items) => {
-                        self.path = "/".into();
-                        self.authority = None;
-                        self.items = items;
-                        self.total = self.items.len();
-                        self.clear_selection();
-                        self.generation = self.generation.wrapping_add(1);
-                    }
-                    Err(error) => self.error("Parent directory", error),
-                }
-                return;
-            }
-            match File::open(&path, true).and_then(|file| self.open_initial(file)) {
-                Ok(()) => {}
-                Err(error) => self.error("Parent directory", error),
+        if !self.restricted {
+            if self.path != "/" {
+                let parent = dunit::ui::file_browser::parent(&self.path);
+                self.navigate(&parent);
             }
             return;
         }
@@ -564,8 +700,8 @@ impl Files {
                     self.authority = parent.authority;
                     self.restricted = parent.restricted;
                     self.received = parent.received;
-                    self.items = items;
-                    self.total = self.items.len();
+                    self.filter.clear();
+                    self.replace_items(items);
                     self.clear_selection();
                     self.scroll_row = 0;
                 }
@@ -663,7 +799,7 @@ impl Files {
     }
     pub fn clamp_scroll(&mut self) {
         let rows =
-            (self.items.len() + usize::from(self.has_parent())).div_ceil(self.cols() as usize);
+            self.items.len().div_ceil(self.cols() as usize);
         self.scroll_row = self
             .scroll_row
             .min(rows.saturating_sub(self.rows() as usize));
@@ -680,7 +816,7 @@ impl Files {
     }
     pub fn reveal_current(&mut self) {
         if let Some(index) = self.current_index() {
-            let row = (index + usize::from(self.has_parent())) / (self.cols() as usize);
+            let row = index / (self.cols() as usize);
             if row < self.scroll_row {
                 self.scroll_row = row;
             } else if row >= self.scroll_row + self.rows() as usize {

@@ -1,5 +1,13 @@
-# Colors inherit the current desktop theme. Add explicit color keys here
-# to override this application independently. Reopen the app after theme changes.
+# Compact dark file-manager palette (Breeze reference). Icon selection remains
+# inherited from the active desktop theme; every color is an ordinary editable
+# app override. Smoke fixtures keep their independent palette.
 [files]
 icon_theme = ""
-bg_alpha = 235
+bg = "#22252A"
+header_bg = "#32353A"
+status_bg = "#32353A"
+accent = "#3DAEE9"
+label = "#EFF0F1"
+muted = "#A4AAB0"
+sel_bg = "#682A80AB"
+bg_alpha = 255
