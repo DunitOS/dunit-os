@@ -19,7 +19,7 @@ Keep non-test disks disconnected during the install and storage recovery rows.
 Retain the actual media serial locally when confirming the target and put a
 reference alias in shareable records. Physical disk writes and interruption tests
 need the operator's explicit authorization under the repository contract.
-[Contributor contract](../../.github/contributors/CLAUDE.md#dangerous-actions)
+[Contributor contract](../../.github/CONTRIBUTING.md#safety-and-compatibility)
 
 ## Capture the Linux inventory
 

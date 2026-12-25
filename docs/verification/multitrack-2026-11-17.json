@@ -1,7 +1,7 @@
 {
   "date": "2026-11-17",
   "base_commit": "57703bd",
-  "scope": "Parallel agent implementation; OS builds and VMs serialized. OP3 exit finalization, SDK owning threads/sync, private E1000 diagnostic. Applications remain UP.",
+  "scope": "Parallel implementation; OS builds and VMs serialized. OP3 exit finalization, SDK owning threads/sync, private E1000 diagnostic. Applications remain UP.",
   "source_sha256": {
     "kernel/src/drivers/net.rs": "a06859102d705dcbdb4d5c572d4a488f7d410917562433ef66fb4253b5993ce7",
     "kernel/src/drivers/net/dma.rs": "385077238fe90075d22db7d6493bd4b5183a04c99725df5da5831123094a25c3",

@@ -631,4 +631,4 @@ scenario through `tools/qemu_test.py`, broadening only for unresolved concerns.
 Reuse compatible images. Set CPU count explicitly with `--cpus`; do not combine
 it with raw `-smp`. Record commit, command, raw results, assertions and limitations
 for each completed item. ABI, public stats, GUI wire, scheduling policy and other
-system-contract changes follow the [contributor approval boundaries](.github/contributors/CLAUDE.md).
+system-contract changes follow the [contributor approval boundaries](.github/CONTRIBUTING.md#safety-and-compatibility).

@@ -26,16 +26,18 @@ Keep changes focused. Avoid unrelated formatting, generated build files and
 changes to submodule pointers unless they are part of the work. Describe what
 changed, why, how you tested it, and any remaining limitations.
 
-## Using coding agents
+## Safety and compatibility
 
-The agent instructions are kept here with contributor documentation:
+Discuss changes to the native ABI, GUI wire format, capabilities, security
+policy, kernel/userspace responsibilities and on-disk formats before implementing
+them. Preserve existing behavior and other contributors' work. Do not weaken
+or remove verification to make a change pass.
 
-- [AGENTS.md](contributors/AGENTS.md): entry point for agents.
-- [CLAUDE.md](contributors/CLAUDE.md): architecture, testing, safety and Git rules.
+Get explicit maintainer or operator approval before writing physical disks,
+changing device installations, rewriting published Git history, deleting branches,
+or publishing outside the agreed workflow. For disk tests, use disposable images
+or an independently verified test device; keep non-test media disconnected.
 
-These files apply to work across the repository. When using an agent, explicitly
-ask it to read `.github/contributors/AGENTS.md` and the linked rules before
-editing. Tools that only discover instructions at the repository root may not
-load this directory automatically.
-
-All paths in the rules refer to the repository root unless stated otherwise.
+Use small, focused commits. Preserve authorship and attribution, keep generated
+artifacts out of Git, and never force-push shared branches. Report test commands,
+results and any remaining limitations.

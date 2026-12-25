@@ -79,7 +79,7 @@ handle lifetime/inheritance and reserved 0/1/2; process stack/argc/argv/envp/aux
 page size/random seed/program headers; accepted ELF types/segments/load bias,
 stack permissions, PT_TLS/RELRO/INTERP policy and feature queries. Human approval
 is required for unapproved ABI/wire/rights/disk-format or system-policy changes;
-see [contributor rules](.github/contributors/CLAUDE.md).
+see [contributor rules](.github/CONTRIBUTING.md#safety-and-compatibility).
 
 All OS builds/boots/tests use `tools/qemu_test.py`; host model tests complement
 native checks. Keep executable claims and source-linked required/forbidden

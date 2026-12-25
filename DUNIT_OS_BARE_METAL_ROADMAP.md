@@ -45,7 +45,7 @@ execution, qualification receipts and the published hardware support scope.
   and diagnostic boots. Physical disk writes and interruption tests require
   explicit operator authorization. Storage smoke images can modify media during
   startup. Use a release image for the initial live-boot matrix. See the
-  [repository contributor contract](.github/contributors/CLAUDE.md#dangerous-actions).
+  [repository contributor contract](.github/CONTRIBUTING.md#safety-and-compatibility).
 - [ ] For the wired network tier, reserve an isolated Ethernet link and a peer
   supplying deterministic DHCP, DNS, TCP and HTTPS endpoints. Identify an
   Intel 82540EM (`8086:100e`) interface and check that the board exposes legacy

@@ -433,7 +433,7 @@ def build_disk(config: str, workdir: Path) -> Path:
 
     Unlike build_iso(), this path needs NO xorriso: it uses parted, mkfs.fat,
     mtools, and the bundled Limine binary. That makes a fully self-contained,
-    zero-touch AI build+boot+test loop possible even on hosts without xorriso.
+    automated build, boot, and test loop possible even on hosts without xorriso.
     Returns the disk image path.
     """
     if shutil.which("make") is None:

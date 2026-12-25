@@ -10,7 +10,7 @@ application milestones. The [performance roadmap](DUNIT_OS_PERFORMANCE_ROADMAP.m
 owns OP0–OP9 measurements and budgets. The
 [bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMAP.md) owns physical system and
 device qualification. Public contracts follow the [native ABI](abi/README.md)
-and [contributor boundaries](.github/contributors/CLAUDE.md).
+and [contributor boundaries](.github/CONTRIBUTING.md#safety-and-compatibility).
 
 ## Target Outcome & Ordering
 

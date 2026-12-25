@@ -1,7 +1,7 @@
 {
   "date": "2026-11-18",
   "base_commit": "d05bc604a05957002365045996906d915e5c1cd9",
-  "scope": "Parallel agent source work and serialized native validation: page-bounded owned user input, SDK service supervision, reference-core routes/gatewayARP/MTU.",
+  "scope": "Parallel source work and serialized native validation: page-bounded owned user input, SDK service supervision, reference-core routes/gatewayARP/MTU.",
   "source_sha256": {
     "DUNIT_OS_PERFORMANCE_ROADMAP.md": "2acb595fe860b3925276bb3b00700439d8882b39899cbddd10c69f93dbff60d0",
     "DUNIT_OS_TECHNICAL_ROADMAP.md": "66156325ad9b596d7ddcd21c88c0f9bf58668ea2f4506249c62f7dd6dfb71baf",

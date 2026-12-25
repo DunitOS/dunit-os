@@ -1,7 +1,7 @@
 {
   "date": "2026-11-18",
   "base_commit": "2b4dca9",
-  "scope": "Parallel agent implementation, serialized OS builds/VMs: bounded framebuffer mapping scopes, complete dsh/fsck SDK migration, userspace N1 reference packet core.",
+  "scope": "Parallel implementation, serialized OS builds/VMs: bounded framebuffer mapping scopes, complete dsh/fsck SDK migration, userspace N1 reference packet core.",
   "source_sha256": {
     "DUNIT_OS_PERFORMANCE_ROADMAP.md": "1f3a14f445a95f69f0eecb3386beb956943ef96974c7fbcb1a4fe4c5cf51d6fc",
     "DUNIT_OS_TECHNICAL_ROADMAP.md": "4ecff11ff44bb286eb3802954c4873fd3e6bda658098ea9cbd4e881b718e1e2a",
@@ -388,7 +388,7 @@
     "pty": "5 actual locked stream concurrency/endpoint retirement checks",
     "sdk_stdin": "4 actual SDK I/O/readiness/partial write/error checks",
     "dsh_bridge": "6 actual bridge/SDK/cookedline checks incl native zero and EAGAIN, queue rejection, Ctrl-C/CSI, EOF, next shell input retention",
-    "fsck": "4 actual SDK app host tests passed by sdk_fsck agent: exact report incl u64max, partial writes, verdicts/unknown and native/output failures",
+    "fsck": "4 SDK app host tests passed (sdk_fsck report): exact report incl u64max, partial writes, verdicts/unknown and native/output failures",
     "net_core": "11 tests plus production no_std metadata with -Dwarnings;10k malformed corpus and byte mutations",
     "production_kernel": "Exact Makefile release build-std flags cargo check without boot-smoke-tests passed",
     "contracts": "gen_abi.py --check, gen_cpu_local.py --check, check_kernel_elf.py and git diff --check passed"

@@ -317,7 +317,7 @@ pub(super) fn resolve_desk_widgets(default_corner: i32) -> Vec<DeskWidget> {
 /// `0/0` (baseline) keeps the current/boot resolution. A fixed backend (Limine/
 /// GOP) reports EOPNOTSUPP (-95) — the desktop simply stays at the boot mode.
 /// This is the compositor's mechanism→policy seam: the KERNEL owns the mode-set,
-/// the CONFIG owns which mode (CLAUDE.md §6-10).
+/// the configuration selects the mode.
 pub(super) fn apply_display_mode(d: &settings::Display) {
     if d.width == 0 || d.height == 0 {
         return;
