@@ -13,7 +13,7 @@ const BITMAP_BYTES: usize = 65536;
 #[path = "pmm_pool.rs"]
 mod pmm_pool;
 pub use pmm_pool::{PhysicalAddress, PhysicalMemoryManager};
-pub(crate) use pmm_pool::PendingMappingFrame;
+pub(crate) use pmm_pool::{PendingMappingFrame, SharedBacking};
 
 impl PhysicalMemoryManager {
     /// Allocates a frame, shrinking unpinned page-cache entries if PMM is empty.

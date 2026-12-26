@@ -7,6 +7,7 @@
     ]
   },
   "required": [
+    "[HANDLE-SNAPSHOT-USER] native large RW/RO copied bytes, lazy zero tail and unmap OK",
     "[HANDLE-SIGNAL] cross-task sum=10 OK",
     "[HANDLE-SIGNAL] self/cross-task/rights/reaped target OK",
     "[HANDLE-TRANSFER] dead target preserves source capability OK",

@@ -17,7 +17,9 @@
     "[Green Tea] ARM EL0 initial stack: libdunit argc/argv/envp/auxv/PHDR readback Exit(43); AAPCS64 SP aligned",
     "[Green Tea] ARM EL0 defined AbiQuery remains unsupported: ENOSYS",
     "[Green Tea] ARM EL0 common runnable queue:",
-    "external fixtures; FIFO, stale generation rejected, retired; no scheduler"
+    "external fixtures; FIFO, stale generation rejected, retired; no scheduler",
+    "[Green Tea] ARM EL0 common lifecycle: returns=",
+    "Ready/Running/Dead/Reaped, cleanup fence retired; no scheduler"
   ],
   "forbidden": [
     "[PANIC]",

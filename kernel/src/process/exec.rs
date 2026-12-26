@@ -117,7 +117,7 @@ impl ExecStart {
                 _ => None,
             }).all(|fd| {
                 let count = self.descriptors.iter().filter(|desc| desc.target == FdTarget::Vfs(fd)).count();
-                process.vfs_fd_refs.get(&fd).copied() == Some(count as u32)
+                process.vfs_fd_refs.local_count(fd) == Some(count as u32)
             }) {
                 return Err(ExecError::Busy);
             }
@@ -136,12 +136,7 @@ impl ExecStart {
             for desc in self.descriptors.iter().filter(|desc| desc.cloexec) {
                 let entry = process.fd_table.remove(&desc.fd).expect("preflight descriptor");
                 let last_vfs = if let FdTarget::Vfs(fd) = entry.target {
-                    let refs = process.vfs_fd_refs.get_mut(&fd).expect("preflight VFS count");
-                    *refs -= 1;
-                    if *refs == 0 {
-                        process.vfs_fd_refs.remove(&fd);
-                        true
-                    } else { false }
+                    process.vfs_fd_refs.detach_local(fd).expect("preflight VFS count")
                 } else { false };
                 closed.push(Closed { entry, last_vfs });
             }

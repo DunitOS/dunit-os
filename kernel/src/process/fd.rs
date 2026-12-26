@@ -9,7 +9,7 @@ impl Process {
         vfs_fd: crate::fs::vfs::FileDescriptor,
     ) -> Result<ProcessFd, ProcessError> {
         let pfd = self.allocate_fd(FdEntry::vfs(vfs_fd))?;
-        *self.vfs_fd_refs.entry(vfs_fd).or_insert(0) += 1;
+        self.vfs_fd_refs.attach_local(vfs_fd);
         Ok(pfd)
     }
 
@@ -32,12 +32,8 @@ impl Process {
     fn release_target(&mut self, target: FdTarget) -> FdCleanup {
         match target {
             FdTarget::Vfs(vfs_fd) => {
-                if let Some(count) = self.vfs_fd_refs.get_mut(&vfs_fd) {
-                    *count = count.saturating_sub(1);
-                    if *count == 0 {
-                        self.vfs_fd_refs.remove(&vfs_fd);
-                        return FdCleanup::CloseVfs(vfs_fd);
-                    }
+                if self.vfs_fd_refs.detach_local(vfs_fd) == Some(true) {
+                    return FdCleanup::CloseVfs(vfs_fd);
                 }
                 FdCleanup::None
             }
@@ -78,7 +74,7 @@ impl Process {
     fn retain_target(&mut self, target: FdTarget) {
         match target {
             FdTarget::Vfs(vfs_fd) => {
-                *self.vfs_fd_refs.entry(vfs_fd).or_insert(0) += 1;
+                self.vfs_fd_refs.attach_local(vfs_fd);
             }
             FdTarget::Pipe { id, write } => crate::pipe::retain(id, write),
             FdTarget::Stdin
@@ -221,12 +217,10 @@ impl Process {
         let fd = self.allocate_fd(entry)?;
         let extra_vfs_close = match target {
             FdTarget::Vfs(vfs_fd) => {
-                let refs = self.vfs_fd_refs.entry(vfs_fd).or_insert(0);
-                *refs += 1;
-                if *refs > 1 {
-                    Some(vfs_fd)
-                } else {
+                if self.vfs_fd_refs.attach_local(vfs_fd) {
                     None
+                } else {
+                    Some(vfs_fd)
                 }
             }
             _ => None,
@@ -240,12 +234,8 @@ impl Process {
     pub(crate) fn rollback_transferred_fd(&mut self, fd: ProcessFd) {
         if let Some(mut entry) = self.fd_table.remove(&fd) {
             if let FdTarget::Vfs(vfs_fd) = entry.target {
-                if let Some(count) = self.vfs_fd_refs.get_mut(&vfs_fd) {
-                    *count = count.saturating_sub(1);
-                    if *count == 0 {
-                        self.vfs_fd_refs.remove(&vfs_fd);
-                    }
-                }
+                // The queue still owns the transferred reference on rollback.
+                self.vfs_fd_refs.detach_local(vfs_fd);
             }
             let _ = entry.terminal.take();
         }

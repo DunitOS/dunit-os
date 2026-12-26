@@ -70,8 +70,14 @@ session is x86_64; an ARM bootstrap is not yet a release desktop.
 - [x] Opt-in ARM EL0 external SDK evidence: known/unknown unsupported calls,
   real initial stack, ClockGetTime, owned Read and isolated MemFS Write,
   fault/watchdog containment and queue generation checks on both GIC types.
-  The private job must show the exact eight fixture admissions and clean
-  teardown; ordinary builds reject execution of those same module bytes.
+  The private job requires nine scoped ELF admissions, then a separate actual
+  VM-fault/pin witness; ordinary builds reject execution of the same modules.
+- [x] Opt-in native execution of the unchanged ARM64 Minimal `calc` package
+  loaded from the VFS, verified actual stdin/stdout/heap/Exit(0), isolated and
+  reclaimed user root and owned streams. Its separate archive contains all
+  four real Minimal ELFs; the same bytes with the feature disabled never
+  execute a private app. This qualifies one bounded workload, not normal
+  Process admission, dsh, dufetch or desktop support.
 - [ ] ARM native process lifecycle: normal ELF admission, task/FD ownership,
   dispatch and exit/reap, context switching, scheduling, IPC and wait sets.
   Private opt-in EL0 evidence is not a standard user session.

@@ -11,6 +11,8 @@ from dunit_cli import ROOT
 
 SOURCE = r'''
 extern crate alloc;
+#[path=@ADMISSION@] mod execution_admission;
+#[path=@LIFECYCLE@] mod task_lifecycle;
 #[allow(dead_code)] #[path=@ARCH@] mod arch;
 #[allow(dead_code)] #[path=@SYNC@] mod actual_sync;
 mod sync {
@@ -66,12 +68,7 @@ mod hal {
     use core::sync::atomic::Ordering;
     use std::sync::OnceLock;
     #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct ProcessId(pub u64);
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum ProcessState {
-        Running,
-        Ready,
-        Blocked,
-    }
+    use crate::task_lifecycle::TaskState as ProcessState;
     #[derive(Debug, PartialEq, Eq)]
     enum ProcessError {
         NoCurrentProcess,
@@ -222,7 +219,7 @@ fn main() { process::run(); }
 class UserWordTest(unittest.TestCase):
     def compile_run(self, extra='', expect_ok=True):
         source = SOURCE
-        for key, path in {'ARCH':'kernel/src/arch/mod.rs','SYNC':'kernel/src/sync.rs', 'WAIT':'kernel/src/process/wait_queue.rs','WAIT_CORE':'kernel/src/clock/wait_registry.rs',
+        for key, path in {'ARCH':'kernel/src/arch/mod.rs','ADMISSION':'kernel/src/execution_admission.rs','LIFECYCLE':'kernel/src/task_lifecycle.rs','SYNC':'kernel/src/sync.rs', 'WAIT':'kernel/src/process/wait_queue.rs','WAIT_CORE':'kernel/src/clock/wait_registry.rs',
                           'REGISTRY':'kernel/src/process/registry.rs', 'WORD':'kernel/src/process/user_word.rs', 'FUTEX':'kernel/src/process/futex.rs'}.items():
             source = source.replace('@'+key+'@', json.dumps(str(ROOT/path)))
         source = source.replace('@EXTRA@',extra)

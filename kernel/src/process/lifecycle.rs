@@ -570,12 +570,13 @@ pub fn reap_process(pid: ProcessId) -> Result<(), ProcessError> {
         let mut table = process_table();
         let index = process_record_index(&table, pid).ok_or(ProcessError::NoSuchProcess)?;
         let record = &mut table[index];
-        if record.state != ProcessState::Dead || record.execution.busy() { return Err(ProcessError::NotRunnable); }
+        let reaped = record.state.reap().ok_or(ProcessError::NotRunnable)?;
+        if record.execution.busy() { return Err(ProcessError::NotRunnable); }
         if execution::group_entered(&table, pid) { return Err(ProcessError::NotRunnable); }
         let record = &mut table[index];
         let from = record.state;
         let retired = record.process.take();
-        record.state = ProcessState::Reaped;
+        record.state = reaped;
         record.waitable = false;
         (from, retired)
     };

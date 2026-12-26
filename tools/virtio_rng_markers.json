@@ -1,0 +1,17 @@
+{
+  "description": "Native x86 legacy VirtIO RNG, QEMU 1024-entry fixed queue, validated 64-byte device seed before terminal readiness. Attach virtio-rng-pci in legacy-only mode; no ARM device claim.",
+  "run": {
+    "ready_marker": "[TERM-007] Starting main loop"
+  },
+  "required": [
+    {"marker": "[VIRTIO-RNG] ready queue_size=1024 queue_bytes=28678 seeded=64B", "claim": "actual validated device completions delivered 64 bytes; queue fits eight pages", "source": "kernel/src/drivers/virtio_rng.rs"},
+    "[TERM-007] Starting main loop"
+  ],
+  "forbidden": [
+    "[VIRTIO-RNG] init failed",
+    "[VIRTIO-RNG] device offline",
+    "[VIRTIO-RNG] unavailable",
+    "[PANIC]",
+    "[USER-FAULT]"
+  ]
+}

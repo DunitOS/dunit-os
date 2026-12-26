@@ -108,9 +108,7 @@ fn close_admission(
     if process.is_kernel {
         return Err(ProcessError::InvalidUserContext);
     }
-    if matches!(record.state, ProcessState::Dead | ProcessState::Reaped) {
-        return Err(ProcessError::NotRunnable);
-    }
+    let dead = record.state.close().ok_or(ProcessError::NotRunnable)?;
     if !returned && !allow_thread_cancel && record.owner.is_some() {
         return Err(ProcessError::NoSuchProcess);
     }
@@ -121,7 +119,7 @@ fn close_admission(
         return Err(ProcessError::NotRunnable);
     }
     let from = record.state;
-    record.state = ProcessState::Dead;
+    record.state = dead;
     record.status = None;
     record.has_run = true;
     match exit.status {

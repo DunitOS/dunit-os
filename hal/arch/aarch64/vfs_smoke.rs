@@ -104,6 +104,7 @@ pub(super) fn run(uart: &mut impl Write) -> Option<()> {
                 && vfs::static_file(&entry.name)?.as_ptr() != entry.data.as_ptr() {
                 return None;
             }
+            crate::fs::owner_refs::check_owner_lifecycle(parent, &relative, entry.data)?;
             files += 1;
             total_bytes = total_bytes.checked_add(entry.data.len())?;
         }
@@ -122,5 +123,14 @@ pub(super) fn run(uart: &mut impl Write) -> Option<()> {
     }
     writeln!(uart, "[ARM-VFS] shared read-only namespace: files={} payload={} bytes; root identity+relative paths+exact readback OK", files, total_bytes).ok()?;
     writeln!(uart, "[ARM-VFS] independent cursors, read_at, retained/pinned descriptions, failed mutation+no leaks; bounded ELF files={} PASS", images).ok()?;
+    if files != 0 {
+        writeln!(uart, "[ARM-VFS-OWNER] real open descriptions={} dup/inherit/partial rollback/transfer accounting/last close/pin lifetime PASS", files).ok()?;
+    } else {
+        let mut empty = crate::fs::owner_refs::OwnerRefs::default();
+        if empty.release_all() != 0 || empty.detach_local(0).is_some() {
+            return None;
+        }
+        writeln!(uart, "[ARM-VFS-OWNER] no archive descriptions; empty namespace retirement PASS").ok()?;
+    }
     Some(())
 }

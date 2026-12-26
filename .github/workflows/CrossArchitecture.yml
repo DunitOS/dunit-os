@@ -2,7 +2,7 @@ name: Native cross-architecture bootstrap smoke
 
 on:
   push:
-    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration]
+    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -44,11 +44,29 @@ jobs:
           /tmp/dunit-virtio-split-ring-host
           rustc --edition 2021 --test -D warnings tools/test_virtio_gpu_host.rs -o /tmp/dunit-virtio-gpu-host
           /tmp/dunit-virtio-gpu-host
+          rustc --edition 2021 --test -D warnings tools/test_virtio_rng_host.rs -o /tmp/dunit-virtio-rng-host
+          /tmp/dunit-virtio-rng-host --test-threads=1
       - name: Build native Minimal payloads and boot one ISO in four native guest configurations
         run: |
           set -o pipefail
           mkdir -p build
           make dual-arch-smoke 2>&1 | tee build/cross-architecture-smoke.log
+      - name: Qualify native x86 legacy RNG and bounded rate-limit failure
+        run: |
+          set -o pipefail
+          iso=build/dual-arch-smoke/dual-bootstrap.iso
+          python3 tools/qemu_test.py --iso "$iso" --uefi --accel tcg \
+            --qmp-transport stdio --qemu-arg=-device --qemu-arg=virtio-rng-pci,disable-modern=on,disable-legacy=off \
+            --markers-file tools/virtio_rng_markers.json --workdir build/dual-arch-smoke/evidence/x86-rng \
+            --post-boot-delay 0 --boot-timeout 120 --timeout 150 --json \
+            2>&1 | tee build/dual-arch-smoke/evidence/x86-rng-run.json
+          # OVMF may consume the RNG before kernel boot; SeaBIOS reaches the
+          # actual driver timeout with this intentionally exhausted device.
+          python3 tools/qemu_test.py --iso "$iso" --accel tcg \
+            --qmp-transport stdio --qemu-arg=-device --qemu-arg=virtio-rng-pci,disable-modern=on,disable-legacy=off,max-bytes=1,period=600000 \
+            --markers-file tools/virtio_rng_throttle_markers.json --workdir build/dual-arch-smoke/evidence/x86-rng-throttle \
+            --post-boot-delay 0 --boot-timeout 120 --timeout 150 --json \
+            2>&1 | tee build/dual-arch-smoke/evidence/x86-rng-throttle-run.json
       - name: Preserve boot evidence (not a release)
         if: always()
         uses: actions/upload-artifact@v4
@@ -60,6 +78,7 @@ jobs:
             build/dual-arch-smoke/evidence/*/result.json
             build/dual-arch-smoke/evidence/*/harness.log
             build/dual-arch-smoke/evidence/*/qemu-serial.full.log
+            build/dual-arch-smoke/evidence/x86-rng*-run.json
           if-no-files-found: warn
           retention-days: 7
 

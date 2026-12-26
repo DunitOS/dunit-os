@@ -18,7 +18,11 @@ class UserMemory(unittest.TestCase):
         entry_start = syscall.index('pub struct UserDirEntry {')
         entry_end = syscall.index('\n}', entry_start) + 2
         limit = next(line for line in syscall.splitlines() if line.startswith('const MAX_USER_DIRENTS:'))
-        common = syscall[syscall.index('fn user_file_type('):syscall.index('fn sys_stat(')]
+        # Use the exact common native file-type encoder after its extraction
+        # from the x86 syscall module, then the actual directory copy handlers.
+        file_meta = (ROOT / 'kernel/src/native_file_meta.rs').read_text()
+        file_type = file_meta[file_meta.index('pub(crate) fn user_file_type('):file_meta.index('pub(crate) fn file_stat_bytes(')]
+        common = 'use crate::fs::vfs::FileType;\n' + file_type + syscall[syscall.index('fn user_direntry_bytes('):syscall.index('fn sys_stat(')]
         capability = caps[caps.index('fn readdir('):caps.index('fn child(')]
         source = source.replace('@DIRENT@', '#[repr(C)]\n' + syscall[entry_start:entry_end])
         source = source.replace('@DIRECTORIES@', limit + '\n' + common + '\n' + capability)

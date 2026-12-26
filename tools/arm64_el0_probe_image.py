@@ -15,6 +15,9 @@ def main():
     parser.add_argument("--read", type=Path, help="Optional external shared VFS Read fixture")
     parser.add_argument("--archive", type=Path, help="Optional DUNITRD1 test root archive")
     parser.add_argument("--write", type=Path, help="Optional external private MemFS Write fixture")
+    parser.add_argument("--file-meta", type=Path, help="Optional external owned VFS Seek/Fstat fixture")
+    parser.add_argument("--vm-fault", type=Path, help="Optional external nonpresent/guard/borrowed EL0 fixture")
+    parser.add_argument("--static-app", type=Path, help="Optional trusted VFS static-app selector (private only)")
     args = parser.parse_args()
     for name in ("loader", "kernel", "probe", "fault", "timeout"):
         if not getattr(args, name).is_file():
@@ -44,8 +47,26 @@ def main():
         if not args.write.is_file():
             parser.error("write must be a regular file")
         labels.append(("write", "dunit-el0-write"))
+    if args.file_meta is not None:
+        if not args.file_meta.is_file():
+            parser.error("file-meta must be a regular file")
+        if args.archive is None:
+            parser.error("the file-meta fixture requires its real data root archive")
+        labels.append(("file_meta", "dunit-el0-file-meta"))
+    if args.vm_fault is not None:
+        if not args.vm_fault.is_file():
+            parser.error("vm-fault must be a regular file")
+        labels.append(("vm_fault", "dunit-el0-vm-fault"))
+    if args.static_app is not None:
+        if not args.static_app.is_file() or args.archive is None:
+            parser.error("static-app requires a selector file and real data root archive")
+        labels.append(("static_app", "dunit-private-static-app"))
     def module_filename(name):
-        return "root-archive.bin" if name == "archive" else f"{name}.elf"
+        if name == "archive":
+            return "root-archive.bin"
+        if name == "static_app":
+            return "static-app-selector.txt"
+        return f"{name}.elf"
     with tempfile.TemporaryDirectory(dir=args.out_dir) as tmp:
         img = Path(tmp) / "probe.img"
         cfg = Path(tmp) / "limine.conf"

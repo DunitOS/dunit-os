@@ -22,7 +22,9 @@
     "[Green Tea] ARM clock/deadline/periodic proof complete; no scheduler",
     "[Green Tea] ARM bounded wait queue: 2 GIC deliveries, 3 completions, no early/cancelled wake; FIFO, checkpoint, generation, rearm OK; no scheduler",
     "[Green Tea] ARM EL0 common runnable queue:",
-    "external fixtures; FIFO, stale generation rejected, retired; no scheduler"
+    "external fixtures; FIFO, stale generation rejected, retired; no scheduler",
+    "[Green Tea] ARM EL0 common lifecycle: returns=",
+    "Ready/Running/Dead/Reaped, cleanup fence retired; no scheduler"
   ],
   "forbidden": [
     "[PANIC]",

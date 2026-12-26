@@ -1,0 +1,14 @@
+[package]
+name = "arm64_vm_fault_probe"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+libdunit = { path = "../../libdunit" }
+
+[[bin]]
+name = "arm64_vm_fault_probe"
+path = "src/main.rs"
+
+[profile.release]
+panic = "abort"

@@ -5,6 +5,8 @@
 
 pub const PAGE_SIZE: usize = 4096;
 pub const USER_END: usize = 0x0000_8000_0000_0000;
+// Native automatic mmap address floor, not a mapping authorization.
+pub const USER_MMAP_BASE: usize = 0x0000_0010_0000_0000;
 
 pub const fn page_aligned(address: usize) -> bool {
     address & (PAGE_SIZE - 1) == 0

@@ -405,6 +405,19 @@ impl AddressSpace {
         phys: PhysicalAddress,
         raw_flags: u64,
     ) -> Result<(), AddressSpaceError> {
+        self.map_user_frame_raw_with(virt, phys, raw_flags, |pool| pool.alloc_frame_reclaim())
+    }
+
+    /// Build a missing table suffix off-tree. No fallible allocation follows
+    /// its first publication, so partial OOM cannot strand empty table frames
+    /// or leave a half-installed page-table path.
+    fn map_user_frame_raw_with(
+        &mut self,
+        virt: VirtualAddress,
+        phys: PhysicalAddress,
+        raw_flags: u64,
+        mut alloc_table: impl FnMut(&super::pmm::PhysicalMemoryManager) -> Option<PhysicalAddress>,
+    ) -> Result<(), AddressSpaceError> {
         let virt_addr = virt.as_usize();
         if !USER_MAP.admits_leaf(
             virt_addr,
@@ -414,19 +427,98 @@ impl AddressSpace {
             return Err(AddressSpaceError::InvalidUserAddress);
         }
 
-        unsafe {
-            let root = page_table_from_phys(self.root_frame);
-            let p3 = self.ensure_next_table(root.get_entry(virt.p4_index()))?;
-            let p2 = self.ensure_next_table(p3.get_entry(virt.p3_index()))?;
-            let p1 = self.ensure_next_table(p2.get_entry(virt.p2_index()))?;
-            let entry = p1.get_entry(virt.p1_index());
+        let indices = [virt.p4_index(), virt.p3_index(), virt.p2_index()];
+        let table_flags = PageFlags::PRESENT | PageFlags::WRITABLE | PageFlags::USER;
+        let mut table = unsafe { page_table_from_phys(self.root_frame) };
+        let mut ancestors: [Option<&PageTableEntry>; 3] = [None; 3];
+        let mut missing = None;
+        for (level, index) in indices.into_iter().enumerate() {
+            let entry = table.get_entry(index);
+            if entry.is_unused() {
+                missing = Some((level, entry));
+                break;
+            }
+            if entry.flags().contains(PageFlags::HUGE) {
+                return Err(AddressSpaceError::HugePageInPath);
+            }
+            ancestors[level] = Some(entry);
+            table = unsafe { page_table_from_phys(entry.addr()) };
+        }
+
+        if let Some((level, parent)) = missing {
+            let count = 3 - level;
+            let pool = get_pmm().ok_or(AddressSpaceError::NoPhysicalMemoryManager)?;
+            let mut pending: [Option<(PhysicalAddress, PendingMappingFrame<'_>)>; 3] =
+                [const { None }; 3];
+            for slot in &mut pending[..count] {
+                let frame = alloc_table(pool).ok_or(AddressSpaceError::OutOfMemory)?;
+                let reservation = unsafe { PendingMappingFrame::from_allocated(pool, frame) };
+                unsafe { page_table_from_phys(frame) }.zero();
+                *slot = Some((frame, reservation));
+            }
+            // Link the detached suffix and its leaf; the live root still has
+            // an unused parent entry. All frames remain uniquely reserved.
+            for index in 0..count - 1 {
+                let next = pending[index + 1].as_ref().unwrap().0;
+                let table = unsafe { page_table_from_phys(pending[index].as_ref().unwrap().0) };
+                table.get_entry(indices[level + index + 1]).set(next, table_flags);
+            }
+            let last = pending[count - 1].as_ref().unwrap().0;
+            unsafe { page_table_from_phys(last) }
+                .get_entry(virt.p1_index()).set_raw(phys, raw_flags);
+            let first = pending[0].as_ref().unwrap().0;
+            for entry in ancestors.into_iter().flatten() {
+                if !entry.flags().contains(PageFlags::USER) {
+                    entry.entry.fetch_or(PageFlags::USER.bits(), Ordering::AcqRel);
+                }
+            }
+            for (_, reservation) in pending.into_iter().flatten() {
+                reservation.commit();
+            }
+            self.page_table_frames += count;
+            parent.set(first, table_flags);
+        } else {
+            let entry = table.get_entry(virt.p1_index());
             if !entry.is_unused() {
                 return Err(AddressSpaceError::InvalidUserAddress);
             }
+            for ancestor in ancestors.into_iter().flatten() {
+                if !ancestor.flags().contains(PageFlags::USER) {
+                    ancestor.entry.fetch_or(PageFlags::USER.bits(), Ordering::AcqRel);
+                }
+            }
             entry.set_raw(phys, raw_flags);
+        }
+        unsafe {
             if read_cr3() == self.root_frame.as_usize() {
                 flush_page(virt_addr);
             }
+        }
+        Ok(())
+    }
+
+    /// Populate a freshly reserved, owned snapshot page under this address
+    /// space's lock. Never dereference a user virtual address in CPL0; copy
+    /// through the verified physical backing. A read-only mapping may be
+    /// initialized by its kernel owner without ever exposing user WRITE.
+    pub(crate) fn copy_owned_snapshot_page(
+        &mut self, virt: VirtualAddress, bytes: &[u8], writable: bool,
+    ) -> Result<(), AddressSpaceError> {
+        if !USER_MAP.contains_page(virt.as_usize()) || bytes.len() > PAGE_SIZE {
+            return Err(AddressSpaceError::InvalidUserAddress);
+        }
+        let entry = user_page_entry_from_root(self.root_frame, virt)?
+            .ok_or(AddressSpaceError::InvalidUserAddress)?;
+        let raw = entry.load();
+        let flags = PageFlags::from_bits_truncate(raw);
+        if raw & PTE_OWNED == 0
+            || !flags.contains(PageFlags::PRESENT | PageFlags::USER | PageFlags::NO_EXECUTE)
+            || flags.contains(PageFlags::WRITABLE) != writable {
+            return Err(AddressSpaceError::InvalidUserAddress);
+        }
+        let frame = (raw & PTE_ADDR_MASK) as usize;
+        unsafe {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), phys_to_virt(frame) as *mut u8, bytes.len());
         }
         Ok(())
     }
@@ -471,39 +563,55 @@ impl AddressSpace {
         ActiveAddressSpace { previous_cr3 }
     }
 
-    unsafe fn ensure_next_table(
-        &mut self,
-        entry: &PageTableEntry,
-    ) -> Result<&'static PageTable, AddressSpaceError> {
-        if !entry.is_unused() {
-            if entry.flags().contains(PageFlags::HUGE) {
-                return Err(AddressSpaceError::HugePageInPath);
-            }
-            if !entry.flags().contains(PageFlags::USER) {
-                entry.entry.fetch_or(PageFlags::USER.bits(), Ordering::AcqRel);
-            }
-            return Ok(page_table_from_phys(entry.addr()));
-        }
-
-        let pmm = get_pmm().ok_or(AddressSpaceError::NoPhysicalMemoryManager)?;
-        let frame = pmm
-            .alloc_frame_reclaim()
-            .ok_or(AddressSpaceError::OutOfMemory)?;
-        let table = page_table_from_phys(frame);
-        table.zero();
-        entry.set(
-            frame,
-            PageFlags::PRESENT | PageFlags::WRITABLE | PageFlags::USER,
-        );
-        self.page_table_frames += 1;
-        Ok(table)
-    }
 }
 
-fn user_page_mapping_from_root(
+#[cfg(feature = "boot-smoke-tests")]
+pub(crate) fn verify_new_table_path_transaction() -> bool {
+    fn check() -> Option<()> {
+        let pool = get_pmm()?;
+        let mut space = AddressSpace::new().ok()?;
+        let frame = pool.alloc_frame()?;
+        let pending = unsafe { PendingMappingFrame::from_allocated(pool, frame) };
+        let page = VirtualAddress(0x20_0000);
+        let flags = (PageFlags::PRESENT | PageFlags::WRITABLE | PageFlags::USER | PageFlags::NO_EXECUTE).bits();
+        let initial_tables = space.page_table_frames;
+        let initial_free = pool.available_memory();
+        // Inject allocation failure at each missing level, allocating real
+        // earlier table frames. Nothing may enter the root until all exist.
+        for allowed in 0..3 {
+            let mut allocations = 0;
+            let result = space.map_user_frame_raw_with(page, frame, flags, |pool| {
+                if allocations == allowed { return None; }
+                allocations += 1;
+                pool.alloc_frame()
+            });
+            if result != Err(AddressSpaceError::OutOfMemory)
+                || allocations != allowed
+                || space.page_table_frames != initial_tables
+                || space.translate_user_page(page).ok()?.is_some()
+                || pool.available_memory() != initial_free {
+                return None;
+            }
+        }
+        // Real insertion and final removal still use the same path.
+        space.map_user_frame_raw(page, frame, flags).ok()?;
+        if space.translate_user_page(page).ok()? != Some(frame)
+            || space.page_table_frames != initial_tables + 3
+            || !space.unmap_user_page(page).ok()?
+            || space.page_table_frames != initial_tables
+            || pool.available_memory() != initial_free {
+            return None;
+        }
+        drop(pending);
+        Some(())
+    }
+    check().is_some()
+}
+
+fn user_page_entry_from_root(
     root_frame: PhysicalAddress,
     virt: VirtualAddress,
-) -> Result<Option<(PhysicalAddress, PageFlags)>, AddressSpaceError> {
+) -> Result<Option<&'static PageTableEntry>, AddressSpaceError> {
     if !USER_LOOKUP.contains(virt.as_usize()) {
         return Err(AddressSpaceError::InvalidUserAddress);
     }
@@ -542,11 +650,19 @@ fn user_page_mapping_from_root(
             return Ok(None);
         }
 
-        Ok(Some((
-            PhysicalAddress(p1.addr().as_usize() + virt.offset()),
-            p1.flags(),
-        )))
+        Ok(Some(p1))
     }
+}
+
+
+fn user_page_mapping_from_root(
+    root_frame: PhysicalAddress,
+    virt: VirtualAddress,
+) -> Result<Option<(PhysicalAddress, PageFlags)>, AddressSpaceError> {
+    Ok(user_page_entry_from_root(root_frame, virt)?.map(|entry| {
+        let raw = entry.load();
+        (PhysicalAddress((raw & PTE_ADDR_MASK) as usize + virt.offset()), PageFlags::from_bits_truncate(raw))
+    }))
 }
 
 /// Returns the flags for a user page in the currently active address space.

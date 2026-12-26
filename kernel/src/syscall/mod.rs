@@ -89,6 +89,8 @@ pub struct UserFileStat {
     pub file_type: u32,
     pub size: usize,
 }
+const _: () = assert!(core::mem::size_of::<UserFileStat>() == native_file_meta::FILE_STAT_BYTES);
+const _: () = assert!(core::mem::offset_of!(UserFileStat, size) == 8);
 
 /// Recovery report, передаваемый в userspace через `sys_fsck`. Поле за полем
 /// зеркалит `libdunit::FsckReport` (тот же `#[repr(C)]`, порядок и типы), иначе
@@ -117,6 +119,7 @@ const USER_SPACE_START: u64 = 0x0000_0000_0000_0000;
 pub(crate) const USER_SPACE_END: u64 = 0x0000_7FFF_FFFF_FFFF;
 const MAX_FD: u32 = 1024;
 use crate::native_read::{self, ReadRequest, MAX_USER_COPY, vfs_error_to_errno};
+use crate::native_file_meta::{self, StatRequest, user_file_type};
 const MAX_USER_PATH: usize = 256;
 // Upper bound on how many directory entries one readdir() call may request. The
 // kernel-side scratch is heap-allocated to exactly the requested capacity, so
@@ -881,35 +884,20 @@ fn sys_fstat(fd: u32, stat: *mut UserFileStat) -> i64 {
     if !is_valid_fd_number(fd) {
         return EBADF;
     }
-    if let Err(error) = validate_user_range(stat as u64, core::mem::size_of::<UserFileStat>()) {
-        return error;
-    }
+    let request = match StatRequest::validate(stat as u64, validate_user_range) {
+        Ok(request) => request,
+        Err(error) => return error,
+    };
     // stat-by-fd only applies to real VFS files (not stdio streams).
     let vfs_fd = match crate::process::get_fd(fd).map(|entry| entry.target) {
         Some(crate::process::FdTarget::Vfs(vfs_fd)) => vfs_fd,
         Some(_) => return EINVAL,
         None => return EBADF,
     };
-    let file_stat = match crate::fs::vfs::pin_file(vfs_fd)
-        .and_then(|file| file.stat()).map_err(vfs_error_to_errno)
-    {
-        Ok(stat) => stat,
-        Err(error) => return error,
-    };
-    let user_stat = UserFileStat {
-        file_type: user_file_type(file_stat.file_type),
-        size: file_stat.size,
-    };
-    let bytes = unsafe {
-        core::slice::from_raw_parts(
-            &user_stat as *const UserFileStat as *const u8,
-            core::mem::size_of::<UserFileStat>(),
-        )
-    };
-    match copy_buffer_to_user(stat as *mut u8, bytes) {
-        Ok(()) => 0,
-        Err(error) => error,
-    }
+    request.report(
+        || crate::fs::vfs::pin_file(vfs_fd).and_then(|file| file.stat()),
+        |address, bytes| copy_buffer_to_user(address as *mut u8, bytes),
+    )
 }
 
 fn sys_seek(fd: u32, offset: i64, whence: u32) -> i64 {
@@ -922,12 +910,7 @@ fn sys_seek(fd: u32, offset: i64, whence: u32) -> i64 {
         Some(_) => return ESPIPE,
         None => return EBADF,
     };
-    match crate::fs::vfs::pin_file(vfs_fd)
-        .and_then(|file| file.seek(offset, whence)).map_err(vfs_error_to_errno)
-    {
-        Ok(pos) => pos as i64,
-        Err(error) => error,
-    }
+    native_file_meta::seek_open_file(offset, whence, || crate::fs::vfs::pin_file(vfs_fd))
 }
 
 fn sys_truncate(fd: u32, length: i64) -> i64 {
@@ -1313,14 +1296,6 @@ fn sys_fsck(out: *mut UserFsckReport) -> i64 {
     0
 }
 
-fn user_file_type(file_type: crate::fs::vfs::FileType) -> u32 {
-    match file_type {
-        crate::fs::vfs::FileType::File => 1,
-        crate::fs::vfs::FileType::Directory => 2,
-        crate::fs::vfs::FileType::Device => 3,
-    }
-}
-
 fn user_direntry_bytes(entry: &crate::fs::vfs::DirEntry) -> [u8; core::mem::size_of::<UserDirEntry>()] {
     let name = entry.name().as_bytes();
     let mut bytes = [0; core::mem::size_of::<UserDirEntry>()];
@@ -1397,33 +1372,20 @@ fn sys_stat(path: *const u8, path_len: usize, stat: *mut UserFileStat) -> i64 {
         Ok(path) => path,
         Err(error) => return error,
     };
-    if let Err(error) = validate_user_range(stat as u64, core::mem::size_of::<UserFileStat>()) {
-        return error;
-    }
+    let request = match StatRequest::validate(stat as u64, validate_user_range) {
+        Ok(request) => request,
+        Err(error) => return error,
+    };
 
     let mut path_buffer = [0; 256];
     let normalized = match normalize_current_path(&path, &mut path_buffer) {
         Ok(path) => path,
         Err(error) => return error,
     };
-    let file_stat = match crate::fs::vfs::stat_path(normalized).map_err(vfs_error_to_errno) {
-        Ok(stat) => stat,
-        Err(error) => return error,
-    };
-    let user_stat = UserFileStat {
-        file_type: user_file_type(file_stat.file_type),
-        size: file_stat.size,
-    };
-    let bytes = unsafe {
-        core::slice::from_raw_parts(
-            &user_stat as *const UserFileStat as *const u8,
-            core::mem::size_of::<UserFileStat>(),
-        )
-    };
-    match copy_buffer_to_user(stat as *mut u8, bytes) {
-        Ok(()) => 0,
-        Err(error) => error,
-    }
+    request.report(
+        || crate::fs::vfs::stat_path(normalized),
+        |address, bytes| copy_buffer_to_user(address as *mut u8, bytes),
+    )
 }
 
 fn write_stdio(label: &str, data: &[u8]) {
@@ -1458,36 +1420,25 @@ fn write_terminal_foreground(data: &[u8]) {
 }
 
 fn sys_mmap(addr: usize, length: usize, prot: u32, flags: u32, fd: i64, offset: u64) -> i64 {
-    const MAP_SHARED: u32 = 1;
-    const MAP_PRIVATE: u32 = 2;
-    const MAP_FIXED: u32 = 16;
-    const MAP_ANONYMOUS: u32 = 32;
-    const MAP_GUARD: u32 = 64;
-    let share_bits = flags & (MAP_SHARED | MAP_PRIVATE);
-    if length == 0 || prot & !7 != 0 || prot & 6 == 6
-        || flags & !(MAP_SHARED | MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS | MAP_GUARD) != 0
-        || share_bits.count_ones() != 1
-        || (flags & MAP_FIXED != 0 && (addr == 0 || flags & MAP_GUARD != 0))
-        || (flags & MAP_SHARED != 0 && (flags & (MAP_ANONYMOUS | MAP_GUARD)) != 0)
-        || addr & 4095 != 0
-    {
-        return EINVAL;
-    }
-    if flags & MAP_ANONYMOUS == 0 {
+    let request = match crate::native_mmap::MmapRequest::validate(addr, length, prot, flags) {
+        Ok(request) => request,
+        Err(error) => return error,
+    };
+    let Some(anonymous) = request.anonymous() else {
         return native_fd::map_file(addr, length, prot, flags, fd, offset);
-    }
+    };
     // Anonymous legacy callers use only four arguments; fd/offset registers
     // are deliberately ignored rather than interpreting uninitialized values.
     let (res, retired) = crate::process::with_current_process_mut(|process| {
         let res = process
             .map_anonymous_with_options(
-                addr,
-                length,
-                prot & 2 != 0,
-                prot & 4 != 0,
-                flags & MAP_GUARD != 0,
-                prot != 0,
-                flags & MAP_FIXED != 0,
+                anonymous.address,
+                anonymous.length,
+                anonymous.writable,
+                anonymous.executable,
+                anonymous.guarded,
+                anonymous.accessible,
+                anonymous.fixed,
             )
             .map(|mapped| mapped as i64)
             .unwrap_or_else(process_error_to_errno);

@@ -24,6 +24,7 @@ from check_image_profile import read_archive
 from check_kernel_elf import validate
 from check_userspace_elf import check
 from dual_arch_smoke import ROOT, LIMINE_COMMIT, LIMINE_HASHES, digest, prepare_limine
+from image_profile import load_profile
 from qemu_test import resolve_aavmf
 
 KERNEL_TARGET = "aarch64-unknown-none"
@@ -38,10 +39,10 @@ class Fixture:
 
     @property
     def label(self) -> str:
-        return f"dunit-el0-{self.slot}"
+        return "dunit-el0-" + self.slot.replace("_", "-")
 
     def manifest(self, root: Path) -> Path:
-        return root / "tools/fixtures" / self.crate / "Cargo.toml"
+        return root / ("userspace/private" if self.slot == "vm_fault" else "tools/fixtures") / self.crate / "Cargo.toml"
 
 
 FIXTURES = (
@@ -52,13 +53,15 @@ FIXTURES = (
     Fixture("clock", "arm64_clock_service", "arm64_clock_service"),
     Fixture("read", "arm64_read_service", "arm64_read_service"),
     Fixture("write", "arm64_write_service", "arm64_write_service"),
+    Fixture("file_meta", "arm64_file_meta", "arm64_file_meta"),
+    Fixture("vm_fault", "arm64_vm_fault_probe", "arm64_vm_fault_probe"),
 )
 PRIVATE_SYMBOLS = {"green_tea_arm_enter_el0", "GREEN_TEA_ARM_ACTIVE"}
-EL0_FORBIDDEN = ("[Green Tea] ARM EL0", "[ARM-EL0-FAIL]")
+EL0_FORBIDDEN = ("[Green Tea] ARM EL0", "[ARM-EL0-FAIL]", "[Green Tea] ARM private VFS static application:", "[ARM-APP-CAPTURE]", "[ARM-APP-FAIL]")
 PRIVATE_QUEUE_PREFIX = "[Green Tea] ARM EL0 common runnable queue:"
-# Seven external fixture ELFs and one intentional repeat of the SVC fixture.
+# Eight external fixture ELFs and one intentional repeat of the SVC fixture.
 # Generic queue markers cannot qualify an omitted or duplicated job.
-PRIVATE_QUEUE_EXACT = (PRIVATE_QUEUE_PREFIX + " 8 external fixtures; FIFO, stale generation rejected, retired; no scheduler")
+PRIVATE_QUEUE_EXACT = (PRIVATE_QUEUE_PREFIX + " 9 external fixtures; FIFO, stale generation rejected, retired; no scheduler")
 # The private Read fixture uses precisely this ordinary root file. Check its
 # complete archive, not only the pathname or a marker matching a prefix.
 ROOT_FILE = "/assets/native-read-proof.bin"
@@ -69,7 +72,8 @@ ARCHIVE_REQUIRED = (*ARCHIVE_EXACT,
     "[ARM-INITRD] shared immutable store: files=1 payload=64 bytes",
     "[ARM-MEMFS] common root backend: files=1 payload=64 bytes",
     "[ARM-VFS] shared read-only namespace: files=1 payload=64 bytes; root identity+relative paths+exact readback OK",
-    "[ARM-VFS] independent cursors, read_at, retained/pinned descriptions, failed mutation+no leaks; bounded ELF files=0 PASS")
+    "[ARM-VFS] independent cursors, read_at, retained/pinned descriptions, failed mutation+no leaks; bounded ELF files=0 PASS",
+    "[ARM-VFS-OWNER] real open descriptions=1 dup/inherit/partial rollback/transfer accounting/last close/pin lifetime PASS")
 
 
 def run_logged(command: list[str], cwd: Path, log: Path, *, env=None) -> None:
@@ -144,36 +148,41 @@ def build_root_archive(root: Path, out: Path, evidence: Path) -> tuple[Path, dic
     return archive, {"sha256": digest(archive), "files": 1, "payload_bytes": len(ROOT_PAYLOAD)}
 
 
-def verify_config(config: bytes) -> None:
+def verify_config(config: bytes, selected=FIXTURES, *, static_app=False) -> None:
     lines = config.decode("utf-8").splitlines()
     # Audit exact label/path pairing and the normal kernel path, independent of
     # the packer. An extra or substituted module must never count as proof.
     expected = ["timeout: 0", "/Green Tea EL0 private fixture", "    protocol: limine",
                 "    path: boot():/boot/kernel.elf"]
-    for fixture in FIXTURES:
+    archive_after = "stack" if static_app else "read"
+    for fixture in selected:
         expected += [f"    module_path: boot():/boot/{fixture.slot}.elf", f"    module_cmdline: {fixture.label}"]
-        if fixture.slot == "read":
+        if fixture.slot == archive_after:
             # The existing packer places the read-only root archive before
             # the optional unmounted MemFS Write fixture. Audit that order.
             expected += ["    module_path: boot():/boot/root-archive.bin", "    module_cmdline: dunit-root-archive"]
+    if static_app:
+        expected += ["    module_path: boot():/boot/static-app-selector.txt", "    module_cmdline: dunit-private-static-app"]
     if lines != expected:
         raise RuntimeError("unexpected private module config")
 
 
 def build_media(root: Path, out: Path, evidence: Path, kernel: Path,
-                fixtures: dict[str, Path], archive: Path, name: str) -> tuple[Path, dict]:
+                fixtures: dict[str, Path], archive: Path, name: str, *, selected=FIXTURES, selector=None) -> tuple[Path, dict]:
     loader = root / "limine/BOOTAA64.EFI"
     check_efi(loader.read_bytes(), "aarch64")
     directory = out / f"media-{name}"
     run_logged([sys.executable, str(root / "tools/arm64_el0_probe_image.py"), "--out-dir", str(directory),
                 "--loader", str(loader), "--kernel", str(kernel)] +
-               [arg for fixture in FIXTURES for arg in (f"--{fixture.slot}", str(fixtures[fixture.slot]))] +
-               ["--archive", str(archive)],
+               [arg for fixture in selected for arg in ("--" + fixture.slot.replace("_", "-"), str(fixtures[fixture.slot]))] +
+               ["--archive", str(archive)] + (["--static-app", str(selector)] if selector else []),
                root, evidence / f"pack-{name}.log")
     image = directory / "arm64-el0-probe.img"
     expected = {"/EFI/BOOT/BOOTAA64.EFI": loader, "/boot/kernel.elf": kernel,
                 "/boot/root-archive.bin": archive}
-    expected.update({f"/boot/{slot}.elf": path for slot, path in fixtures.items()})
+    expected.update({f"/boot/{fixture.slot}.elf": fixtures[fixture.slot] for fixture in selected})
+    if selector:
+        expected["/boot/static-app-selector.txt"] = selector
     readback = {}
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         scratch = Path(tmp)
@@ -183,7 +192,7 @@ def build_media(root: Path, out: Path, evidence: Path, kernel: Path,
                 raise RuntimeError(f"{name} ESP actual bytes differ: {member}")
             readback[member] = digest(copied)
         config = scratch / "limine.conf"
-        verify_config(extract_fat(image, "::/limine.conf", config))
+        verify_config(extract_fat(image, "::/limine.conf", config), selected, static_app=selector is not None)
         readback["/limine.conf"] = digest(config)
         shutil.copyfile(config, evidence / f"{name}-limine.conf")
     return image, {"sha256": digest(image), "readback": readback}
@@ -191,14 +200,15 @@ def build_media(root: Path, out: Path, evidence: Path, kernel: Path,
 
 def marker_spec(root: Path, enabled: bool, gic: int) -> dict:
     boot = json.loads((root / "tools/arm64_boot_markers.json").read_text())
-    private = json.loads((root / "tools/arm64_write_service_markers.json").read_text())
+    private = json.loads((root / "tools/arm64_file_meta_markers.json").read_text())
+    vm_fault = json.loads((root / "tools/arm64_el0_vm_fault_markers.json").read_text())
     required = boot["required"] + [f"[Green Tea] ARM IRQ armed: GICv{gic}", *ARCHIVE_REQUIRED]
-    forbidden = boot["forbidden"] + private["forbidden"] + ["[Green Tea] no ARM archive; bootstrap only"]
+    forbidden = boot["forbidden"] + private["forbidden"] + vm_fault["forbidden"] + ["[Green Tea] no ARM archive; bootstrap only"]
     if enabled:
         if PRIVATE_QUEUE_EXACT not in private["required"]:
-            raise RuntimeError("Write fixture marker set does not require the exact eight-job runnable queue")
-        required += private["required"]
-        ready = private["run"]["ready_marker"]
+            raise RuntimeError("FileMeta fixture marker set does not require the exact nine-job runnable queue")
+        required += private["required"] + vm_fault["required"]
+        ready = vm_fault["run"]["ready_marker"]
     else:
         forbidden += list(EL0_FORBIDDEN)
         ready = boot["run"]["ready_marker"]
@@ -214,7 +224,7 @@ def boot_command(root: Path, image: Path, workdir: Path, markers: Path, gic: int
             "--timeout", "300", "--post-boot-delay", "2", "--settle", "1", "--json"]
 
 
-def verify_result(report: dict, image: Path, serial: str, spec: dict) -> None:
+def verify_result(report: dict, image: Path, serial: str, spec: dict, *, archive_exact=ARCHIVE_EXACT, queue_exact=PRIVATE_QUEUE_EXACT) -> None:
     # qemu_test retains the field name "iso" for its --disk image too.
     if (report.get("ok") is not True or report.get("booted") is not True
             or report.get("markers_checked") is not True or type(report.get("exit_code")) is not int
@@ -228,23 +238,27 @@ def verify_result(report: dict, image: Path, serial: str, spec: dict) -> None:
             or any(marker in serial for marker in spec["forbidden"]):
         raise RuntimeError("actual UART log does not match required/forbidden markers")
     lines = serial.splitlines()
-    if not set(ARCHIVE_EXACT) <= set(lines):
+    if not set(archive_exact) <= set(lines):
         raise RuntimeError("actual ARM root/ELF manifest counts must match exactly")
     queue_lines = [line for line in lines if line.startswith(PRIVATE_QUEUE_PREFIX)]
-    expected_queue = [PRIVATE_QUEUE_EXACT] if PRIVATE_QUEUE_EXACT in spec["required"] else []
+    expected_queue = [queue_exact] if queue_exact in spec["required"] else []
     if queue_lines != expected_queue:
-        raise RuntimeError("private runnable queue must report exactly eight jobs once; default must report none")
+        raise RuntimeError("private runnable queue must report the exact job count once; default must report none")
+    captures = [line for line in lines if line.startswith("[ARM-APP-CAPTURE]")]
+    expected_capture = [marker for marker in spec["required"] if marker.startswith("[ARM-APP-CAPTURE]")]
+    if captures != expected_capture:
+        raise RuntimeError("actual static app capture differs from the exact expected stdout/stderr")
 
 
 def boot_case(root: Path, out: Path, evidence: Path, image: Path,
-              enabled: bool, gic: int) -> dict:
-    name = f"{'private' if enabled else 'default'}-gicv{gic}"
+              enabled: bool, gic: int, *, prefix="", spec=None, archive_exact=ARCHIVE_EXACT, queue_exact=PRIVATE_QUEUE_EXACT) -> dict:
+    name = f"{prefix}{'private' if enabled else 'default'}-gicv{gic}"
     case = evidence / name
     case.mkdir()
     workdir = out / "work" / name
     workdir.parent.mkdir(exist_ok=True)
     markers = case / "markers.json"
-    spec = marker_spec(root, enabled, gic)
+    spec = marker_spec(root, enabled, gic) if spec is None else spec
     markers.write_text(json.dumps(spec, indent=2) + "\n")
     command = boot_command(root, image, workdir, markers, gic)
     (case / "command.json").write_text(json.dumps(command, indent=2) + "\n")
@@ -260,12 +274,72 @@ def boot_case(root: Path, out: Path, evidence: Path, image: Path,
     report = json.loads((case / "result.json").read_text())
     if not report.get("full_serial_log") or Path(report["full_serial_log"]).resolve() != (workdir / "qemu-serial.full.log").resolve():
         raise RuntimeError(f"{name}: mismatched full serial log")
-    verify_result(report, image, (case / "qemu-serial.full.log").read_text(), spec)
+    verify_result(report, image, (case / "qemu-serial.full.log").read_text(), spec, archive_exact=archive_exact, queue_exact=queue_exact)
     if digest(image) != original:
         raise RuntimeError(f"{name}: ESP bytes changed")
     print(f"[ARM-EL0-EVIDENCE] {name} PASS {original}", flush=True)
     return {"image_sha256": original, "gic": gic, "private_feature": enabled,
             "result_sha256": digest(case / "result.json"), "serial_sha256": digest(case / "qemu-serial.full.log")}
+
+
+STATIC_SELECTED = tuple(f for f in FIXTURES if f.slot in ("probe", "fault", "timeout", "stack", "vm_fault"))
+STATIC_QUEUE_EXACT = PRIVATE_QUEUE_PREFIX + " 5 external fixtures; FIFO, stale generation rejected, retired; no scheduler"
+STATIC_INPUT_PATH = "/assets/private-static-input.txt"
+STATIC_SELECTOR = b"DUNIT-PRIVATE-STATIC-APP-1\n/app/calc\n/assets/private-static-input.txt\n"
+
+
+def static_marker_spec(root, job, enabled, gic, archive_exact, payload_bytes, app_count):
+    boot = json.loads((root / "tools/arm64_boot_markers.json").read_text())
+    private = json.loads((job / "markers.json").read_text())
+    required = boot["required"] + list(archive_exact) + [
+        f"[Green Tea] ARM IRQ armed: GICv{gic}",
+        f"[ARM-INITRD] shared immutable store: files={app_count + 1} payload={payload_bytes} bytes",
+        f"[ARM-MEMFS] common root backend: files={app_count + 1} payload={payload_bytes} bytes",
+        f"[ARM-VFS] shared read-only namespace: files={app_count + 1} payload={payload_bytes} bytes; root identity+relative paths+exact readback OK",
+        f"[ARM-VFS] independent cursors, read_at, retained/pinned descriptions, failed mutation+no leaks; bounded ELF files={app_count} PASS",
+        f"[ARM-VFS-OWNER] real open descriptions={app_count + 1} dup/inherit/partial rollback/transfer accounting/last close/pin lifetime PASS",
+    ]
+    forbidden = boot["forbidden"] + private["forbidden"] + ["[Green Tea] no ARM archive; bootstrap only"]
+    if enabled:
+        stdout = (job / "expected-stdout.txt").read_bytes()
+        capture = f"[ARM-APP-CAPTURE] stdout bytes={len(stdout)} hex={stdout.hex()}"
+        if STATIC_QUEUE_EXACT not in private["required"] or capture not in private["required"]:
+            raise RuntimeError("static app marker set does not include exact queue and captured output")
+        required += private["required"]
+        ready = private["run"]["ready_marker"]
+    else:
+        forbidden += list(EL0_FORBIDDEN)
+        ready = boot["run"]["ready_marker"]
+    return {"run": {"ready_marker": ready}, "required": list(dict.fromkeys(required)),
+            "forbidden": list(dict.fromkeys(forbidden))}
+
+
+def build_static_job(root, out, evidence):
+    run_logged(["make", "userspace-aarch64-minimal"], root, evidence / "build-static-minimal.log")
+    apps = root / "build/architectures/aarch64/userspace"
+    job = out / "static-job"
+    run_logged([sys.executable, str(root / "tools/fixtures/arm64_static_app/make_job.py"),
+                "--apps-root", str(apps), "--out-dir", str(job), "--with-vm-fault"],
+                root, evidence / "build-static-job.log")
+    programs = load_profile("minimal")["apps"]
+    expected = {f"/app/{program}": (apps / program).read_bytes() for program in programs}
+    for elf in expected.values():
+        check(elf, architecture="aarch64")
+    expected[STATIC_INPUT_PATH] = (job / "input.txt").read_bytes()
+    archive = job / "root-archive.bin"
+    selector = job / "selector.txt"
+    if read_archive(archive.read_bytes()) != expected or selector.read_bytes() != STATIC_SELECTOR:
+        raise RuntimeError("actual static app archive or selector differs from its checked inputs")
+    app_count = len(programs)
+    payload = sum(map(len, expected.values()))
+    archive_exact = (f"[Green Tea] DUNITRD1 archive validated; files={len(expected)}",
+                     f"[Green Tea] AArch64 archive ELF map/copy/permissions/destroy: images={app_count}")
+    for filename in ("expected-stdout.txt", "input.txt", "selector.txt", "markers.json"):
+        shutil.copyfile(job / filename, evidence / ("static-" + filename))
+    return job, archive, selector, archive_exact, payload, app_count, {
+        "archive_sha256": digest(archive), "selector_sha256": digest(selector), "files": len(expected),
+        "payload_bytes": payload, "apps_sha256": {name: digest(apps / name) for name in programs},
+        "expected_stdout_sha256": digest(job / "expected-stdout.txt")}
 
 
 def source_state(root: Path) -> dict:
@@ -284,10 +358,13 @@ def source_state(root: Path) -> dict:
     for fixture in FIXTURES:
         files.update(p for p in fixture.manifest(root).parent.rglob("*")
                      if p.is_file() and not p.is_symlink() and "target" not in p.relative_to(root).parts)
+    for program in load_profile("minimal")["apps"]:
+        files.update(p for p in (root / "userspace/system_apps" / program).rglob("*") if p.is_file() and not p.is_symlink() and "target" not in p.relative_to(root).parts)
     files.update(root / name for name in ("kernel/Cargo.toml", "kernel/Cargo.lock", "kernel/linker.ld",
                  "kernel/.cargo/config.toml", "userspace/libdunit/Cargo.toml", "tools/arm64_el0_evidence.py",
+                 "tools/fixtures/arm64_static_app/make_job.py", "images/minimal/profile.json", "userspace/minimal-aarch64.mk",
                  "tools/arm64_el0_probe_image.py", "tools/arm64_boot_markers.json", "tools/arm64_clock_service_markers.json",
-                 "tools/arm64_read_service_markers.json", "tools/arm64_write_service_markers.json",
+                 "tools/arm64_read_service_markers.json", "tools/arm64_write_service_markers.json", "tools/arm64_file_meta_markers.json", "tools/arm64_el0_vm_fault_markers.json",
                  "tools/check_image_profile.py", "tools/pack_initrd.py",
                  "tools/test_arm64_el0_evidence.py", "tools/test_dual_arch_smoke.py", "tools/gen_abi.py",
                  "tools/test_scheduler_queue.py", "tools/test_runnable_queue_host.rs", "tools/test_scheduler_host.rs",
@@ -354,6 +431,24 @@ def run(root: Path, out: Path) -> None:
             name = "private" if enabled else "default"
             for gic in (2, 3):
                 metadata["cases"][f"{name}-gicv{gic}"] = boot_case(root, out, evidence, images[name], enabled, gic)
+                save()
+        # Actual unchanged Minimal package app needs a different root archive
+        # from the single-file scoped Read/FileMeta fixture. Both complete
+        # sets get identical default/private media, without relaxing either.
+        job, static_archive, selector, static_exact, payload_bytes, app_count, metadata["static_job"] = build_static_job(root, out, evidence)
+        static_images, metadata["static_images"] = {}, {}
+        for name in kernels:
+            static_images[name], metadata["static_images"][name] = build_media(root, out, evidence, kernels[name], fixtures, static_archive, "static-" + name, selected=STATIC_SELECTED, selector=selector)
+            save()
+        static_default = metadata["static_images"]["default"]["readback"]
+        static_private = metadata["static_images"]["private"]["readback"]
+        if {k:v for k,v in static_default.items() if k != "/boot/kernel.elf"} != {k:v for k,v in static_private.items() if k != "/boot/kernel.elf"}:
+            raise RuntimeError("static default and private module bytes differ")
+        for enabled in (False, True):
+            name = "private" if enabled else "default"
+            for gic in (2, 3):
+                spec = static_marker_spec(root, job, enabled, gic, static_exact, payload_bytes, app_count)
+                metadata["cases"][f"static-{name}-gicv{gic}"] = boot_case(root, out, evidence, static_images[name], enabled, gic, prefix="static-", spec=spec, archive_exact=static_exact, queue_exact=STATIC_QUEUE_EXACT)
                 save()
         metadata["status"] = "passed"
     finally:

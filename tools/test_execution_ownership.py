@@ -10,9 +10,16 @@ from dunit_cli import ROOT
 
 
 class ExecutionOwnership(unittest.TestCase):
+    def test_shared_task_lifecycle(self):
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / 'task-lifecycle'
+            subprocess.run([os.environ.get('RUSTC', 'rustc'), '--edition=2021', '--test',
+                            str(ROOT / 'tools/test_task_lifecycle_host.rs'), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=30)
+
     def compile_leases(self, send=False):
         source=(ROOT/'tools/test_execution_host.rs.in').read_text()
-        for name,path in [('ARCH','kernel/src/arch/mod.rs'),('ADMISSION','kernel/src/execution_admission.rs'),('SYNC','kernel/src/sync.rs'),('REGISTRY','kernel/src/process/registry.rs'),
+        for name,path in [('ARCH','kernel/src/arch/mod.rs'),('ADMISSION','kernel/src/execution_admission.rs'),('LIFECYCLE','kernel/src/task_lifecycle.rs'),('SYNC','kernel/src/sync.rs'),('REGISTRY','kernel/src/process/registry.rs'),
                           ('EXECUTION','kernel/src/process/execution.rs')]:
             source=source.replace('@'+name+'@',json.dumps(str(ROOT/path)))
         source=source.replace('@SEND@','std::thread::spawn(move||drop(lease));' if send else 'drop(lease);')
@@ -83,6 +90,7 @@ fn main() {
     def test_exclusive_admission_handoff_and_stale_tickets(self):
         source = r'''
 #[path=@ADMISSION@] mod execution_admission;
+#[path=@LIFECYCLE@] mod task_lifecycle;
 #[path=@STATE@] mod state;
 use state::State;
 use std::sync::{Arc,Mutex,Barrier,atomic::{AtomicUsize,Ordering}};
@@ -176,7 +184,7 @@ fn main() {
     assert_eq!(completed.load(Ordering::SeqCst),8000);assert!(!state.lock().unwrap().busy());
     println!("execution: 8000 exclusive entries, CPU/generation identity, wake-before-return and deferred retirement OK");
 }
-'''.replace('@STATE@',json.dumps(str(ROOT/'kernel/src/process/execution_state.rs'))).replace('@ADMISSION@',json.dumps(str(ROOT/'kernel/src/execution_admission.rs')))
+'''.replace('@STATE@',json.dumps(str(ROOT/'kernel/src/process/execution_state.rs'))).replace('@ADMISSION@',json.dumps(str(ROOT/'kernel/src/execution_admission.rs'))).replace('@LIFECYCLE@',json.dumps(str(ROOT/'kernel/src/task_lifecycle.rs')))
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'execution.rs';path.write_text(source)
             subprocess.run([os.environ.get('RUSTC','rustc'),'--edition=2021',str(path),'-o',str(path.with_suffix(''))],check=True)

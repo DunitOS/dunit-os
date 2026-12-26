@@ -96,6 +96,7 @@ class BootCase:
                         "--require-marker", "[ARM-MEMFS] real create/write/exclusive/rename/unlink/open-description readback PASS",
                         "--require-marker", f"[ARM-VFS] shared read-only namespace: files={count} payload=",
                         "--require-marker", f"[ARM-VFS] independent cursors, read_at, retained/pinned descriptions, failed mutation+no leaks; bounded ELF files={images} PASS",
+                        "--require-marker", f"[ARM-VFS-OWNER] real open descriptions={count} dup/inherit/partial rollback/transfer accounting/last close/pin lifetime PASS",
                         "--require-marker", f"[Green Tea] AArch64 archive ELF map/copy/permissions/destroy: images={images}",
                         "--require-marker", f"[Green Tea] ARM IRQ armed: GICv{self.gic_version}",
                         "--require-marker", "[Green Tea] VirtIO PCI read-only discovery: complete=2 inspected=2 total=2",

@@ -23,6 +23,7 @@ use crate::{
         CallSite,
     },
     native_read::{self, ReadRequest},
+    native_file_meta::{self, StatRequest},
     native_services,
     native_write::{self, WriteRequest},
     pmm_pool::PhysicalMemoryManager,
@@ -51,6 +52,7 @@ enum Expected {
     Clock,
     Read,
     Write,
+    FileMeta,
 }
 
 /// Private probe authority: an actual open VFS description created by the
@@ -189,8 +191,11 @@ fn trial(
     hhdm: usize,
     uart: &mut impl Write,
 ) -> Option<()> {
+    // Declare the exclusive owner before all backing, so failure drops
+    // real resources before the final cleanup fence is released.
+    let mut lifecycle = vectors::PrivateExecution::acquire()?;
     let before = pool.available_memory();
-    let read_grant = if matches!(expected, Expected::Read) {
+    let read_grant = if matches!(expected, Expected::Read | Expected::FileMeta) {
         let open_before = vfs::get_vfs()?.open_file_count();
         let handles_before = vfs::root_memfs_stats().open_handles;
         Some((ProbeReadGrant::open()?, open_before, handles_before))
@@ -280,17 +285,22 @@ fn trial(
         ExceptionFrame::new_user(plan.entry(), STACK_TOP, [0; 6])
     };
     let watchdog = Watchdog::arm()?;
+    // This scope closes admission before backing destructors on every exit.
+    let mut execution = lifecycle.scope();
     let mut unknown = false;
     let mut unsupported = false;
     let mut done = false;
     let mut clock_results = [0u8; 4];
     let mut read_results = [0u8; 4];
     let mut write_results = [0u8; 5];
+    let mut stat_results = [0u8; 3];
+    let mut seek_results = [0u8; 3];
     // New private service fixtures have larger bounded trap sequences.
     // Preserve the original four-trap limit for all older fixtures.
     let max_traps = match expected {
         Expected::Clock => 10,
         Expected::Read | Expected::Write => 11,
+        Expected::FileMeta => 24,
         _ => 4,
     };
     for _ in 0..max_traps {
@@ -299,7 +309,9 @@ fn trial(
         {
             return None;
         }
-        let trap = unsafe { vectors::run_el0(&mut frame, space.root(), kernel.root())? };
+        // The previous Returned ticket is released only here, after the
+        // actual trap handler chose a valid continuation.
+        let trap = unsafe { vectors::run_el0_owned(&mut execution, &mut frame, space.root(), kernel.root())? };
         match trap {
             TrapKind::Irq => {
                 watchdog.consume_irq(&mut frame)?;
@@ -378,8 +390,62 @@ fn trial(
                         }
                         return None;
                     }
-                    if matches!(expected, Expected::Read) {
+                    if matches!(expected, Expected::Read | Expected::FileMeta) {
                         let (grant, _, _) = read_grant.as_ref()?;
+                        if matches!(expected, Expected::FileMeta) {
+                            if decoded == Some(Syscall::Fstat) {
+                                let result = if args[0] != grant.fd as u64 {
+                                    EBADF
+                                } else {
+                                    match StatRequest::validate(args[1], |address, count| {
+                                        let address = usize::try_from(address).map_err(|_| EFAULT)?;
+                                        UserBounds::new(USER_START).span(address, count)
+                                            .map(|_| ()).ok_or(EFAULT)
+                                    }) {
+                                        Ok(request) => request.report(|| grant.file.stat(), |address, bytes| {
+                                            let address = usize::try_from(address).map_err(|_| EFAULT)?;
+                                            space.copy_to_user(address, bytes).ok_or(EFAULT)
+                                        }),
+                                        Err(error) => error,
+                                    }
+                                };
+                                let bucket = match result {
+                                    0 => 0,
+                                    EBADF => 1,
+                                    EFAULT => 2,
+                                    _ => return None,
+                                };
+                                stat_results[bucket] += 1;
+                                frame.set_result_bits(result as u64);
+                                continue;
+                            }
+                            if decoded == Some(Syscall::Seek) {
+                                let result = if args[0] != grant.fd as u64 {
+                                    EBADF
+                                } else {
+                                    native_file_meta::seek_open_file(args[1] as i64, args[2] as u32, || Ok(grant.file.clone()))
+                                };
+                                let bucket = match result {
+                                    0..=i64::MAX => 0,
+                                    EBADF => 1,
+                                    EINVAL => 2,
+                                    _ => return None,
+                                };
+                                seek_results[bucket] += 1;
+                                frame.set_result_bits(result as u64);
+                                continue;
+                            }
+                            if decoded == Some(Syscall::Exit) && args[0] == 47
+                                && stat_results == [2,1,4] && seek_results == [5,1,3]
+                                && read_results == [3,0,0,0]
+                                && grant.file.seek(0,1).ok()? == 3
+                                && grant.file.stat().ok()?.size == 64
+                            {
+                                writeln!(uart, "[Green Tea] ARM EL0 shared Seek/Fstat: one owned VFS description, signed SET/CUR/END, cursor and EOF, real stat ABI bytes, EBADF/EINVAL/four EFAULT and no partial copy Exit(47)").ok()?;
+                                done = true;
+                                break;
+                            }
+                        }
                         if decoded == Some(Syscall::Read) {
                             let result = if args[0] != grant.fd as u64 {
                                 EBADF
@@ -419,7 +485,8 @@ fn trial(
                             frame.set_result_bits(result as u64);
                             continue;
                         }
-                        if decoded == Some(Syscall::Exit)
+                        if matches!(expected, Expected::Read)
+                            && decoded == Some(Syscall::Exit)
                             && args[0] == 45
                             && read_results == [5, 1, 1, 2]
                         {
@@ -555,6 +622,9 @@ fn trial(
             _ => return None,
         }
     }
+    // Close admission, but retain the Returned hardware pin and common
+    // finalization fence until every actual fixture resource is retired.
+    drop(execution);
     // Both watchdog MMIO and PMM teardown execute only after run_el0
     // returned through the exact boot-root continuation.
     drop(watchdog);
@@ -568,9 +638,13 @@ fn trial(
         }
         writeln!(
             uart,
-            "[Green Tea] ARM EL0 shared VFS Read: open descriptor and backing handle reclaimed"
-        )
-        .ok()?;
+            "{}",
+            if matches!(expected, Expected::FileMeta) {
+                "[Green Tea] ARM EL0 shared Seek/Fstat: open descriptor and backing handle reclaimed"
+            } else {
+                "[Green Tea] ARM EL0 shared VFS Read: open descriptor and backing handle reclaimed"
+            }
+        ).ok()?;
     }
     if let Some((grant, before, namespace_before)) = write_grant {
         drop(grant);
@@ -598,6 +672,11 @@ fn trial(
     if !done || pool.available_memory() != before {
         return None;
     }
+    let report = lifecycle.finish_cleanup()?;
+    if report.returns == 0 || report.resumes.checked_add(1)? != report.returns {
+        return None;
+    }
+    writeln!(uart, "[Green Tea] ARM EL0 common lifecycle: returns={} resumes={}; Ready/Running/Dead/Reaped, cleanup fence retired; no scheduler", report.returns, report.resumes).ok()?;
     Some(())
 }
 pub(super) fn run(
@@ -629,6 +708,7 @@ pub(super) fn run(
     let clock = optional(b"dunit-el0-clock")?;
     let read = optional(b"dunit-el0-read")?;
     let write = optional(b"dunit-el0-write")?;
+    let file_meta = optional(b"dunit-el0-file-meta")?;
     let jobs = [
         Some((svc, Expected::Svc)),
         Some((fault, Expected::Fault)),
@@ -637,6 +717,7 @@ pub(super) fn run(
         clock.map(|data| (data, Expected::Clock)),
         read.map(|data| (data, Expected::Read)),
         write.map(|data| (data, Expected::Write)),
+        file_meta.map(|data| (data, Expected::FileMeta)),
         Some((svc, Expected::Svc)),
     ];
 

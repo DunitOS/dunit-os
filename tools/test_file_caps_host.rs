@@ -4,6 +4,7 @@ extern crate alloc;
 #[allow(dead_code)]
 #[path = "../kernel/src/native_call.rs"] mod native_call;
 #[path = "../kernel/src/native_read.rs"] mod native_read;
+#[path = "../kernel/src/native_file_meta.rs"] mod native_file_meta;
 #[path = "../kernel/src/native_write.rs"] mod native_write;
 #[allow(dead_code)]
 #[path = "../kernel/src/arch/mod.rs"]
@@ -110,6 +111,8 @@ pub mod file_cap;
 pub mod memfs;
 #[path = "../kernel/src/fs/vfs.rs"]
 pub mod vfs;
+#[path = "../kernel/src/fs/owner_refs.rs"]
+mod owner_refs;
 #[path = "../kernel/src/fs/devfs.rs"]
 mod devfs;
 mod entropy {

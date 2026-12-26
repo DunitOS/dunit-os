@@ -22,6 +22,7 @@ class Access(unittest.TestCase):
 extern crate alloc;
 #[allow(dead_code)] #[path=@ARCH@] mod arch;
 #[path=@ADMISSION@] mod execution_admission;
+#[path=@LIFECYCLE@] mod task_lifecycle;
 #[path=@SYNC@] mod actual_sync;
 mod sync {
     pub use crate::actual_sync::{SpinLock, SpinLockGuard};
@@ -195,7 +196,7 @@ fn main() {
 process::init();
 @BODY@
 }
-'''.replace('@ARCH@', json.dumps(str(ROOT / 'kernel/src/arch/mod.rs'))).replace('@SYNC@', json.dumps(str(ROOT / 'kernel/src/sync.rs'))).replace('@REGISTRY@', json.dumps(str(ROOT / 'kernel/src/process/registry.rs'))).replace('@STATE@', json.dumps(str(ROOT / 'kernel/src/process/execution_state.rs'))).replace('@ADMISSION@', json.dumps(str(ROOT / 'kernel/src/execution_admission.rs'))).replace('@ACCESS@', json.dumps(str(ROOT / 'kernel/src/process/current_access.rs'))).replace('@PREDICATES@', '\n'.join(predicates)).replace('@BODY@', body)
+'''.replace('@ARCH@', json.dumps(str(ROOT / 'kernel/src/arch/mod.rs'))).replace('@SYNC@', json.dumps(str(ROOT / 'kernel/src/sync.rs'))).replace('@REGISTRY@', json.dumps(str(ROOT / 'kernel/src/process/registry.rs'))).replace('@STATE@', json.dumps(str(ROOT / 'kernel/src/process/execution_state.rs'))).replace('@ADMISSION@', json.dumps(str(ROOT / 'kernel/src/execution_admission.rs'))).replace('@LIFECYCLE@', json.dumps(str(ROOT / 'kernel/src/task_lifecycle.rs'))).replace('@ACCESS@', json.dumps(str(ROOT / 'kernel/src/process/current_access.rs'))).replace('@PREDICATES@', '\n'.join(predicates)).replace('@BODY@', body)
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'access.rs'
             path.write_text(source)

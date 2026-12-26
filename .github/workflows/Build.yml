@@ -2,7 +2,7 @@ name: Build Dunit OS
 
 on:
   push:
-    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration]
+    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services]
   workflow_dispatch:
 
 permissions:
@@ -31,6 +31,7 @@ jobs:
             xorriso \
             mtools \
             git \
+            openssl \
             qemu-system-x86 \
             parted \
             dosfstools \
@@ -143,6 +144,7 @@ jobs:
           python3 tools/test_i2c_hid_host.py
           python3 tools/test_net.py
           python3 tools/test_net_harness.py
+          python3 tools/test_x509_purpose.py
           python3 tools/test_wifi_firmware.py
           cargo test --manifest-path userspace/wifi-core/Cargo.toml --locked
           cargo test --manifest-path userspace/system_apps/nmcli/Cargo.toml --lib --locked

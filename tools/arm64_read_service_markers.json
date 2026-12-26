@@ -23,7 +23,9 @@
     "[ARM-INITRD] shared immutable store: files=1 payload=64 bytes",
     "[ARM-VFS] shared read-only namespace: files=1 payload=64 bytes; root identity+relative paths+exact readback OK",
     "[ARM-VFS] independent cursors, read_at, retained/pinned descriptions, failed mutation+no leaks; bounded ELF files=0 PASS",
-    "[Green Tea] ARM EL0 common runnable queue: 7 external fixtures; FIFO, stale generation rejected, retired; no scheduler"
+    "[Green Tea] ARM EL0 common runnable queue: 7 external fixtures; FIFO, stale generation rejected, retired; no scheduler",
+    "[Green Tea] ARM EL0 common lifecycle: returns=",
+    "Ready/Running/Dead/Reaped, cleanup fence retired; no scheduler"
   ],
   "forbidden": [
     "[PANIC]",

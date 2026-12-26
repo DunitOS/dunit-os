@@ -1,13 +1,15 @@
-//! Private, owned AArch64 address spaces. Kernel MMIO lives only in the boot
+//! Private AArch64 address spaces with retained owned/borrowed backing. Kernel MMIO lives only in the boot
 //! root. The user root is never active while its tables are mutated or freed.
 use super::mmu::{Mmu, UserAccess};
 use crate::{
     elf_decoder::{StaticImagePlan, PF_R, PF_W, PF_X},
-    pmm_pool::PhysicalMemoryManager,
+    pmm_pool::{PhysicalMemoryManager, SharedBacking},
     user_vm::{
-        ChangedPages, RangeRequirement, UserBounds, UserOperation, UserPageRange, PAGE_SIZE,
+        ChangedPages, FrameOwnership, MappingState, RangeRequirement, UserBounds, UserOperation,
+        UserPageRange, PAGE_SIZE,
     },
 };
+use alloc::{sync::Arc, vec::Vec};
 use core::{ops::Range, ptr};
 
 pub(super) const USER_START: usize = 0x20_0000;
@@ -18,8 +20,29 @@ pub(super) const STACK_START: usize = STACK_TOP - 0x10000;
 pub(super) const GUARD_START: usize = STACK_START - PAGE_SIZE;
 pub(super) const MAX_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 
+/// The actual backing pin, retained by the address-space owner until the
+/// borrowed leaf and its translations are retired. The initial local
+/// permission is a ceiling; nobody may use this private API to gain a
+/// writable or executable alias beyond what was admitted.
+struct BorrowedPage<'a> {
+    va: usize,
+    frame_index: usize,
+    backing: Arc<SharedBacking<'a>>,
+    writable: bool,
+}
+impl BorrowedPage<'_> {
+    fn permits(&self, access: UserAccess) -> bool {
+        match access {
+            UserAccess::NoAccess | UserAccess::ReadOnly => true,
+            UserAccess::ReadWrite => self.writable,
+            UserAccess::ReadExecute => false,
+        }
+    }
+}
+
 pub(super) struct UserAddressSpace<'a> {
     tree: Mmu<'a>,
+    borrowed: Vec<BorrowedPage<'a>>,
 }
 
 impl<'a> UserAddressSpace<'a> {
@@ -28,6 +51,7 @@ impl<'a> UserAddressSpace<'a> {
     pub(super) unsafe fn new(pool: &'a PhysicalMemoryManager, hhdm: usize) -> Option<Self> {
         Some(Self {
             tree: Mmu::new(pool, hhdm)?,
+            borrowed: Vec::new(),
         })
     }
     pub(super) fn root(&self) -> usize {
@@ -37,7 +61,84 @@ impl<'a> UserAddressSpace<'a> {
         if !USER_MAP.contains(va) {
             return None;
         }
+        self.state(va)?;
         self.tree.user_page(va)
+    }
+
+    fn pin_index(&self, va: usize) -> Option<usize> {
+        let page = va & !(PAGE_SIZE - 1);
+        self.borrowed.iter().position(|pin| pin.va == page)
+    }
+
+    /// Check hardware descriptor ownership against the actual retained
+    /// backing pin. A foreign or mismatched descriptor is never accepted
+    /// as a vacant/accessible page by preflight.
+    fn state(&self, va: usize) -> Option<MappingState> {
+        let state = self.tree.user_state(va)?;
+        match state {
+            MappingState::Vacant | MappingState::Mapped(FrameOwnership::Owned) => {
+                if self.pin_index(va).is_some() {
+                    return None;
+                }
+            }
+            MappingState::Mapped(FrameOwnership::Borrowed) => {
+                let (phys, _) = self.tree.user_page(va)?;
+                let pin = &self.borrowed[self.pin_index(va)?];
+                if pin.backing.frames().get(pin.frame_index)?.as_usize() != phys {
+                    return None;
+                }
+            }
+        }
+        Some(state)
+    }
+
+    /// Prepare one privately allocated normal-RAM backing with the same
+    /// final-owner lifetime as x86 shared frames. This does not register a
+    /// capability or grant any new public service.
+    pub(super) fn new_shared_page(&self) -> Option<Arc<SharedBacking<'a>>> {
+        if !self.tree.can_edit_user() {
+            return None;
+        }
+        let mut backing = Arc::try_new(SharedBacking::empty(self.tree.pool())).ok()?;
+        let owner = Arc::get_mut(&mut backing)?;
+        owner.try_reserve_exact(1).ok()?;
+        let frame = self.tree.allocate_backing_frame()?;
+        unsafe { owner.push_allocated(frame.commit()) };
+        Some(backing)
+    }
+
+    /// Borrow a normal page owned by a real Arc backing. Reserve metadata
+    /// and retain the pin before publishing a valid PTE. A failed native
+    /// map never installs the pin; it drops locally on return.
+    pub(super) fn map_borrowed_page(
+        &mut self,
+        va: usize,
+        backing: &Arc<SharedBacking<'a>>,
+        frame_index: usize,
+        access: UserAccess,
+    ) -> Option<()> {
+        let range = Self::checked_region(va..va.checked_add(PAGE_SIZE)?)?;
+        if !self.tree.can_edit_user()
+            || (STACK_START..STACK_TOP).contains(&va)
+            || !matches!(access, UserAccess::ReadOnly | UserAccess::ReadWrite)
+            || !backing.belongs_to(self.tree.pool())
+        {
+            return None;
+        }
+        range.preflight(RangeRequirement::Vacant, |page| self.state(page))?;
+        let frame = backing.frames().get(frame_index)?.as_usize();
+        self.borrowed.try_reserve(1).ok()?;
+        let pin = BorrowedPage {
+            va,
+            frame_index,
+            backing: Arc::clone(backing),
+            writable: access == UserAccess::ReadWrite,
+        };
+        unsafe {
+            self.tree.map_borrowed_user(va, frame, access)?;
+        }
+        self.borrowed.push(pin);
+        Some(())
     }
 
     fn checked_region(range: Range<usize>) -> Option<UserPageRange> {
@@ -67,13 +168,14 @@ impl<'a> UserAddressSpace<'a> {
     ) -> Option<()> {
         let pages = Self::checked_region(range)?;
         if !Self::stack_permission(pages, access)
+            || (access == UserAccess::NoAccess && !bytes.is_empty())
             || initial_va < pages.start()
             || initial_va.checked_add(bytes.len())? > pages.end()
             || !self.tree.can_edit_user()
         {
             return None;
         }
-        pages.preflight(RangeRequirement::Vacant, |page| self.tree.user_state(page))?;
+        pages.preflight(RangeRequirement::Vacant, |page| self.state(page))?;
         pages
             .populate(
                 self,
@@ -98,16 +200,19 @@ impl<'a> UserAddressSpace<'a> {
 
     fn rollback(&mut self, range: UserPageRange) {
         for page in range.pages() {
+            assert_eq!(
+                self.state(page),
+                Some(MappingState::Mapped(FrameOwnership::Owned))
+            );
             self.tree
                 .unmap_user(page)
                 .expect("owned user rollback page");
         }
     }
 
-    /// Strict private user protection: all pages must have this root as
-    /// backing owner; mixed/vacant ranges and non-RW stack changes fail
-    /// before the first descriptor is touched. ARM PROT_NONE and borrowed
-    /// user mappings are still not admitted by this bootstrap profile.
+    /// Full mapped range protection, including retained nonpresent backing
+    /// (PROT_NONE semantics). Mixed holes/foreign leaves and borrowed maximum
+    /// permission escalation fail before the first PTE is touched.
     pub(super) fn protect_region(
         &mut self,
         range: Range<usize>,
@@ -117,7 +222,14 @@ impl<'a> UserAddressSpace<'a> {
         if !self.tree.can_edit_user() || !Self::stack_permission(pages, access) {
             return None;
         }
-        pages.preflight(RangeRequirement::Owned, |page| self.tree.user_state(page))?;
+        pages.preflight(RangeRequirement::Mapped, |page| self.state(page))?;
+        for page in pages.pages() {
+            if let Some(index) = self.pin_index(page) {
+                if !self.borrowed[index].permits(access) {
+                    return None;
+                }
+            }
+        }
         // RX cache maintenance is fallible; perform it for every target page
         // before any mutation. The actual descriptor commit allocates nothing.
         if access == UserAccess::ReadExecute {
@@ -127,10 +239,8 @@ impl<'a> UserAddressSpace<'a> {
         }
         let mut changed = ChangedPages::default();
         for page in pages.pages() {
-            // All pages were preflighted and any RX cache synchronization
-            // completed before edits; sole ownership excludes concurrent walks.
             if unsafe { self.tree.protect_user_page(page, access) }
-                .expect("preflighted inactive owned user leaf")
+                .expect("preflighted inactive user leaf")
             {
                 changed.add(page);
             }
@@ -138,15 +248,23 @@ impl<'a> UserAddressSpace<'a> {
         Some(changed.count())
     }
 
-    /// Unmap only a complete owned region. The caller cannot accidentally
-    /// discard a prefix when a later page is absent or foreign.
+    /// Unmap only a complete mapped region. A borrowed page's pin is released
+    /// only after its leaf/translation and intermediate tables are retired.
     pub(super) fn unmap_region(&mut self, range: Range<usize>) -> Option<usize> {
         let pages = Self::checked_region(range)?;
         if !self.tree.can_edit_user() {
             return None;
         }
-        pages.preflight(RangeRequirement::Owned, |page| self.tree.user_state(page))?;
-        self.rollback(pages);
+        pages.preflight(RangeRequirement::Mapped, |page| self.state(page))?;
+        for page in pages.pages() {
+            let pin = self.pin_index(page);
+            self.tree
+                .unmap_user(page)
+                .expect("preflighted inactive user unmap");
+            if let Some(index) = pin {
+                self.borrowed.swap_remove(index);
+            }
+        }
         Some(pages.len() / PAGE_SIZE)
     }
 
@@ -246,8 +364,18 @@ impl<'a> UserAddressSpace<'a> {
 }
 impl Drop for UserAddressSpace<'_> {
     fn drop(&mut self) {
+        for pin in &self.borrowed {
+            assert_eq!(
+                self.state(pin.va),
+                Some(MappingState::Mapped(FrameOwnership::Borrowed))
+            );
+        }
         unsafe {
             self.tree.destroy_user();
         }
+        // Mmu releases all owned data/table frames but never borrowed RAM.
+        // Dropping the pins only here retires the last external backing owner
+        // after every translation in this root is gone.
+        self.borrowed.clear();
     }
 }

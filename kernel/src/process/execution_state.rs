@@ -1,6 +1,6 @@
 //! Execution-ticket state, always protected by the registry lock.
-use crate::execution_admission::Admission;
 pub(crate) use crate::execution_admission::Ticket;
+use crate::task_lifecycle::ExecutionFence;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GroupCleanup {
@@ -12,52 +12,50 @@ enum GroupCleanup {
 /// Ready/Blocked can be published while the previous CPU still owns HAL/FPU.
 #[derive(Default)]
 pub(crate) struct State {
-    admission: Admission,
-    finalizing: bool,
+    fence: ExecutionFence,
     group_cleanup: Option<GroupCleanup>,
     pending_cancel: Option<i32>,
 }
 impl State {
     pub(crate) fn reserve(&mut self, cpu: usize) -> Option<Ticket> {
-        if self.finalizing {
-            return None;
-        }
-        self.admission.reserve(cpu)
+        self.fence.reserve(cpu)
     }
     pub(crate) fn start(&mut self, ticket: Ticket, cpu: usize) -> bool {
-        !self.finalizing && self.admission.start(ticket, cpu)
+        self.fence.start(ticket, cpu)
     }
     pub(crate) fn returned(&mut self, ticket: Ticket) {
-        self.admission.returned(ticket);
+        self.fence.returned(ticket);
     }
     /// Local thread teardown has finished after HAL returned. Permit detaching
     /// its object/status atomically; a still-active CPU must never pass here.
     pub(crate) fn retire_returned(&mut self, cpu: usize) -> bool {
-        self.admission.retire_returned(cpu)
+        self.fence.retire_returned(cpu)
     }
     /// Thread cancelled prior to HAL return: `begin_finalization(None)` already
     /// cleared any Reserved admission, so require finalizing with no entered CPU.
     pub(crate) fn retire_cancelled(&mut self) -> bool {
-        self.finalizing && !self.entered()
+        self.fence.finalizing() && !self.entered()
     }
     pub(crate) fn release(&mut self, ticket: Ticket) -> bool {
-        self.admission.release(ticket)
+        self.fence.release(ticket)
     }
     pub(crate) fn busy(&self) -> bool {
-        self.admission.busy() || self.finalizing
+        self.fence.busy()
     }
     pub(crate) fn finalizing(&self) -> bool {
-        self.finalizing
+        self.fence.finalizing()
     }
     pub(crate) fn defer_group_cleanup(&mut self) {
-        assert!(self.finalizing && self.group_cleanup.is_none());
+        assert!(self.fence.finalizing() && self.group_cleanup.is_none());
         self.group_cleanup = Some(GroupCleanup::Unwinding);
     }
     pub(crate) fn group_cleanup_pending(&self) -> bool {
         self.group_cleanup.is_some()
     }
     pub(crate) fn release_group_dispatch(&mut self) {
-        assert!(self.group_cleanup == Some(GroupCleanup::Unwinding) && !self.admission.busy());
+        assert!(
+            self.group_cleanup == Some(GroupCleanup::Unwinding) && !self.fence.admission_busy()
+        );
         self.group_cleanup = Some(GroupCleanup::Waiting);
     }
     pub(crate) fn claim_group_cleanup(&mut self) -> bool {
@@ -70,32 +68,24 @@ impl State {
     /// Cleanup is a separate ownership interval after hardware return. An
     /// external finalizer may revoke Reserved admission, never Active/Returned.
     pub(crate) fn begin_finalization(&mut self, returned_cpu: Option<usize>) -> bool {
-        if self.finalizing {
+        if !self.fence.begin_finalization(returned_cpu) {
             return false;
         }
-        if !self.admission.begin_retirement(returned_cpu) {
-            return false;
-        }
-        self.finalizing = true;
         self.pending_cancel = None;
         true
     }
     /// Publishing a waitable result requires all dispatch backing to have been
     /// released. Lease drop clears held, but cannot clear the cleanup fence.
     pub(crate) fn complete_finalization(&mut self) -> bool {
-        if !self.finalizing || self.admission.busy() || self.group_cleanup_pending() {
-            return false;
-        }
-        self.finalizing = false;
-        true
+        !self.group_cleanup_pending() && self.fence.complete_finalization()
     }
     pub(crate) fn retirement_blocked(&self) -> bool {
-        self.entered() || self.finalizing
+        self.fence.retirement_blocked()
     }
     /// Reserved frames may be revoked by retirement; entered frames must finish
     /// their HAL return and dispatcher bookkeeping before external retirement.
     pub(crate) fn entered(&self) -> bool {
-        self.admission.entered()
+        self.fence.entered()
     }
     /// Sticky cancellation signal for tasks/groups currently held inside HAL.
     pub(crate) fn request_cancel(&mut self, code: i32) {
@@ -105,6 +95,6 @@ impl State {
         self.pending_cancel
     }
     pub(crate) fn active_cpu(&self) -> Option<usize> {
-        self.admission.active_cpu()
+        self.fence.active_cpu()
     }
 }

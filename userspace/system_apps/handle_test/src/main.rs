@@ -36,6 +36,10 @@ fn fail(reason: &str) -> ! {
 #[no_mangle]
 pub extern "C" fn _start(argc:usize,argv:*const *const u8,envp:*const *const u8) -> ! {
     libdunit::init_runtime(argc,argv,envp);
+    if libdunit::arg(1)==Some("--snapshot-only") {
+        large_snapshot();
+        libdunit::exit(0);
+    }
     if libdunit::arg(1)==Some("--signal-peer") {
         let mut received=0u64;
         for _ in 0..10000 {
@@ -119,6 +123,8 @@ pub extern "C" fn _start(argc:usize,argv:*const *const u8,envp:*const *const u8)
     if libdunit::handle_map(hro, 0, 64) != libdunit::EPERM {
         fail("map should be denied");
     }
+
+    large_snapshot();
 
     // 8) SIGNAL: конечная точка к самому себе, доставка суммируется.
     let pid = libdunit::get_pid();
@@ -263,4 +269,51 @@ pub extern "C" fn _start(argc:usize,argv:*const *const u8,envp:*const *const u8)
     file_caps::run();
     libdunit::println("handle_test: OK");
     libdunit::exit(0)
+}
+
+
+// Actual CPL3 HandleMap through the native syscall: a copied prefix and
+// zero-filled lazy tail, with separately narrowed read-only MAP rights.
+fn large_snapshot() {
+    const LENGTH: usize = 272 * 1024;
+    let mut payload = [0u8; 5003];
+    for (i, byte) in payload.iter_mut().enumerate() { *byte = (i % 251) as u8; }
+    let h = libdunit::handle_create_memory(payload.len());
+    if h <= 0 { fail("large snapshot create"); }
+    let h = h as u32;
+    if libdunit::handle_write(h, &payload) != payload.len() as isize { fail("large snapshot write"); }
+    let ro = libdunit::handle_dup(h, RIGHT_READ | RIGHT_MAP);
+    if ro <= 0 { fail("large snapshot RO rights"); }
+    let ro = ro as u32;
+    for (handle, writable) in [(h, true), (ro, false)] {
+        let mapped = libdunit::handle_map(handle, 0, LENGTH);
+        if mapped <= 0 { fail("large snapshot map"); }
+        let base = mapped as usize as *mut u8;
+        for (i, &expected) in payload.iter().enumerate() {
+            if unsafe { core::ptr::read_volatile(base.add(i)) } != expected {
+                fail("large snapshot copied prefix");
+            }
+        }
+        // Touch every tail page through CPL3, including the final byte; these
+        // are actual lazy anonymous faults, not pre-filled synthetic buffers.
+        for i in payload.len()..LENGTH {
+            if unsafe { core::ptr::read_volatile(base.add(i)) } != 0 {
+                fail("large snapshot zero tail");
+            }
+        }
+        if writable {
+            unsafe { core::ptr::write_volatile(base, 0xfe); }
+            let mut first = [0xffu8; 1];
+            if libdunit::handle_read(h, &mut first) != 1 || first[0] != payload[0] {
+                fail("large snapshot is a copy");
+            }
+        }
+        if libdunit::vm_unmap(mapped as usize, LENGTH) != 0 {
+            fail("large snapshot unmap");
+        }
+    }
+    if libdunit::handle_close(h) != 0 || libdunit::handle_close(ro) != 0 {
+        fail("large snapshot close");
+    }
+    libdunit::println("[HANDLE-SNAPSHOT-USER] native large RW/RO copied bytes, lazy zero tail and unmap OK");
 }

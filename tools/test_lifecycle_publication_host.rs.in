@@ -3,6 +3,7 @@
 extern crate alloc;
 #[allow(dead_code)] #[path=@ARCH@] mod arch;
 #[path=@ADMISSION@] mod execution_admission;
+#[path=@LIFECYCLE@] mod task_lifecycle;
 #[path = @SYNC@] mod actual_sync;
 mod sync {
     pub use crate::actual_sync::SpinLock;
@@ -17,7 +18,7 @@ mod process {
     use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
     use crate::sync::SpinLock;
     #[derive(Clone,Copy,Debug,PartialEq,Eq)] pub struct ProcessId(pub u64);
-    #[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum ProcessState { Prepared,Ready,Running,Blocked,Dead,Reaped }
+    pub use crate::task_lifecycle::TaskState as ProcessState;
     #[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum ProcessFault { Unknown }
     #[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum ProcessExitStatus { Exited(i32),Fault(ProcessFault) }
     impl ProcessExitStatus {

@@ -511,3 +511,70 @@ fn shared_native_write_preserves_actual_open_file_rights_append_and_complete_inp
     remove(path);
     assert_eq!(vfs::get_vfs().unwrap().open_file_count(),0);
 }
+
+#[test]
+fn shared_native_seek_stat_keeps_real_description_and_wire_contract() {
+    use crate::native_call::numbers::{EBADF,EFAULT,EINVAL};
+    use crate::native_file_meta::{file_stat_bytes,seek_open_file,StatRequest};
+    use crate::fs::vfs::{FileType,FileStat};
+    let _up = crate::KERNEL.lock().unwrap();
+    mount_disk();
+    let path = "/persist/native-file-meta";
+    let (fd, file) = open(path);
+    assert_eq!(file.write(b"0123456789"), Ok(10));
+    let seek = |offset, whence| seek_open_file(offset, whence, || vfs::pin_file(fd));
+    assert_eq!(seek(3,0), 3);
+    assert_eq!(seek(2,1), 5);
+    assert_eq!(seek(-1,2), 9);
+    assert_eq!(seek(-10,1), EINVAL);
+    assert_eq!(seek(i64::MAX,1), EINVAL);
+    assert_eq!(seek(0,3), EINVAL);
+    assert_eq!(file.seek(0,1), Ok(9));
+    let request = StatRequest::validate(0x20_1001, |a,n| {
+        assert_eq!((a,n), (0x20_1001,16));
+        Ok(())
+    }).unwrap();
+    let mut bytes = [0xa5; 17];
+    assert_eq!(request.report(|| vfs::pin_file(fd)?.stat(), |a,b| {
+        assert_eq!(a,0x20_1001);
+        bytes[..b.len()].copy_from_slice(b);
+        Ok(())
+    }), 0);
+    assert_eq!(&bytes[..16], &[1,0,0,0,0,0,0,0,10,0,0,0,0,0,0,0]);
+    assert_eq!(bytes[16], 0xa5);
+    assert_eq!(file.seek(0,1), Ok(9));
+    assert_eq!(request.report(|| vfs::pin_file(fd)?.stat(), |_,_| Err(EFAULT)), EFAULT);
+    assert_eq!(file.seek(0,1), Ok(9));
+    assert!(matches!(StatRequest::validate(0, |_,_| Err(EFAULT)), Err(EFAULT)));
+    for (kind, tag) in [(FileType::File,1),(FileType::Directory,2),(FileType::Device,3)] {
+        let wire = file_stat_bytes(FileStat {file_type:kind,size:0x1122334455667788});
+        assert_eq!(&wire[..8], &[tag,0,0,0,0,0,0,0]);
+        assert_eq!(&wire[8..], &[0x88,0x77,0x66,0x55,0x44,0x33,0x22,0x11]);
+    }
+    vfs::close_fd(fd).unwrap();
+    assert_eq!(seek(0,0), EBADF);
+    assert_eq!(request.report(|| vfs::pin_file(fd)?.stat(), |_,_| panic!("stale fd copied")), EBADF);
+    // Real pinned description remains valid after its namespace reference closes.
+    assert_eq!(seek_open_file(0,2,|| Ok(file.clone())), 10);
+    assert_eq!(request.report(|| file.stat(), |_,b| {
+        assert_eq!(&b[8..], &10u64.to_le_bytes());Ok(())
+    }), 0);
+    drop(file);
+    remove(path);
+    assert_eq!(vfs::get_vfs().unwrap().open_file_count(),0);
+}
+
+#[test]
+fn shared_owner_ledger_retires_actual_vfs_descriptions() {
+    let _up = crate::KERNEL.lock().unwrap();
+    mount_disk();
+    let path = "/persist/description-owner";
+    let data = b"shared native open description";
+    let (fd, file) = open(path);
+    assert_eq!(file.write(data), Ok(data.len()));
+    file.fsync().unwrap();
+    drop(file);
+    vfs::close_fd(fd).unwrap();
+    assert_eq!(crate::owner_refs::check_owner_lifecycle("/", path, data), Some(()));
+    remove(path);
+}

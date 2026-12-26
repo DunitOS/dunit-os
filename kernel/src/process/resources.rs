@@ -59,17 +59,15 @@ impl Process {
 #[derive(Default)]
 pub(super) struct FdResources {
     entries: BTreeMap<ProcessFd, FdEntry>,
-    refs: BTreeMap<crate::fs::vfs::FileDescriptor, u32>,
+    refs: crate::fs::owner_refs::OwnerRefs,
 }
 
 impl FdResources {
     pub(super) fn release(mut self) -> usize {
-        let count = self.refs.len();
-        self.clear();
-        count
+        self.clear()
     }
 
-    fn clear(&mut self) {
+    fn clear(&mut self) -> usize {
         for (_, entry) in core::mem::take(&mut self.entries) {
             match entry.target {
                 FdTarget::Pipe { id, write } => {
@@ -93,9 +91,7 @@ impl FdResources {
             }
         }
         // One VFS reference per distinct description, irrespective of dup count.
-        for (fd, _) in core::mem::take(&mut self.refs) {
-            let _ = crate::fs::vfs::close_fd(fd);
-        }
+        self.refs.release_all()
     }
 
     fn inherited(entries: &[(u32, FdEntry)]) -> Result<Self, ProcessError> {
@@ -107,14 +103,7 @@ impl FdResources {
                 return Err(ProcessError::InvalidFd);
             }
             if let FdTarget::Vfs(vfs_fd) = entry.target {
-                if !result.refs.contains_key(&vfs_fd) {
-                    let retained = {
-                        let mut vfs = crate::fs::vfs::get_vfs().ok_or(ProcessError::InvalidFd)?;
-                        vfs.retain(vfs_fd)
-                    };
-                    retained.map_err(|_| ProcessError::InvalidFd)?;
-                }
-                *result.refs.entry(vfs_fd).or_insert(0) += 1;
+                result.refs.inherit(vfs_fd).map_err(|_| ProcessError::InvalidFd)?;
             }
             if let FdTarget::Pipe { id, write } = entry.target {
                 crate::pipe::retain(id, write);

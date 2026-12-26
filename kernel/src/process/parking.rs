@@ -11,9 +11,7 @@ fn capture_block(
 ) -> Result<(), ProcessError> {
     let entity = current_entity_id().ok_or(ProcessError::NoCurrentProcess)?;
     with_task_record(entity, |process, record| {
-        if record.state != ProcessState::Running {
-            return Err(ProcessError::NotRunnable);
-        }
+        let ready = record.state.suspend(false).ok_or(ProcessError::NotRunnable)?;
         if process.is_kernel {
             return Err(ProcessError::InvalidUserContext);
         }
@@ -25,8 +23,8 @@ fn capture_block(
                     crate::hal::syscall_restart_user_context(&mut process.context);
                 }
                 process.signal_state.interrupted_wait = wait_kind;
-                record.state = ProcessState::Ready;
-                process.state = ProcessState::Ready;
+                record.state = ready;
+                process.state = ready;
                 return Ok(());
             }
             return Err(ProcessError::Interrupted);
@@ -58,14 +56,10 @@ fn capture_block(
             || deadline_ns
                 .map(|deadline| crate::clock::monotonic_ns() >= deadline)
                 .unwrap_or(false);
-        record.state = if retry {
-            process.signal_state.interrupted_wait = None;
-            ProcessState::Ready
-        } else {
-            process.signal_state.interrupted_wait = wait_kind;
-            ProcessState::Blocked
-        };
-        process.state = record.state;
+        let next = record.state.suspend(!retry).expect("running wait owner");
+        process.signal_state.interrupted_wait = if retry { None } else { wait_kind };
+        record.state = next;
+        process.state = next;
         record.wait_generation = if retry {
             None
         } else {
@@ -170,7 +164,10 @@ fn readiness_block(
 }
 fn wake_entry_inner(entry: WaitEntry, generation: u64, clear_interrupt: bool) {
     let ready = with_task_record(entry.entity, |process, record| {
-        if record.state != ProcessState::Blocked || record.wait_generation != Some(generation) {
+        let Some(ready) = record.state.wake() else {
+            return Ok(false);
+        };
+        if record.wait_generation != Some(generation) {
             return Ok(false);
         }
         #[cfg(feature = "boot-smoke-tests")]
@@ -179,8 +176,8 @@ fn wake_entry_inner(entry: WaitEntry, generation: u64, clear_interrupt: bool) {
         }
         process.ready_preference.woken = true;
         record.wait_generation = None;
-        record.state = ProcessState::Ready;
-        process.state = ProcessState::Ready;
+        record.state = ready;
+        process.state = ready;
         if clear_interrupt {
             process.signal_state.interrupted_wait = None;
         }

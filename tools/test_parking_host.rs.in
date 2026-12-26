@@ -2,6 +2,8 @@
 #![allow(dead_code)]
 #[path=@NATIVE_CALL@] mod native_call;
 extern crate alloc;
+#[path=@ADMISSION@] mod execution_admission;
+#[path=@LIFECYCLE@] mod task_lifecycle;
 #[allow(dead_code)] #[path=@ARCH@] mod arch;
 #[path=@SYNC@] mod actual_sync;
 mod sync {
@@ -40,7 +42,7 @@ mod process {
     use std::sync::{Arc,atomic::{AtomicUsize,Ordering}};
     use crate::sync::SpinLock;
     #[derive(Clone,Copy,Debug,PartialEq,Eq)] pub struct ProcessId(pub u64);
-    #[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum ProcessState {Running,Ready,Blocked}
+    pub use crate::task_lifecycle::TaskState as ProcessState;
     #[derive(Debug,PartialEq,Eq)] pub enum ProcessError {NoCurrentProcess,NoSuchProcess,ProcessNotPrepared,NotRunnable,InvalidUserContext,Interrupted,Busy}
     #[derive(Default)] struct ReadyPreference {woken:bool}
     pub struct CpuContext(pub u64);

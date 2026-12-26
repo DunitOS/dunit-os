@@ -24,20 +24,31 @@ pub(crate) struct Admission {
 }
 
 impl Default for Admission {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Admission {
     pub(crate) const fn new() -> Self {
-        Self { generation: 0, held: None }
+        Self {
+            generation: 0,
+            held: None,
+        }
     }
 
     pub(crate) fn reserve(&mut self, cpu: usize) -> Option<Ticket> {
         if self.busy() {
             return None;
         }
-        self.generation = self.generation.checked_add(1).expect("execution generation exhausted");
-        let ticket = Ticket { generation: self.generation, cpu };
+        self.generation = self
+            .generation
+            .checked_add(1)
+            .expect("execution generation exhausted");
+        let ticket = Ticket {
+            generation: self.generation,
+            cpu,
+        };
         self.held = Some((ticket, Phase::Reserved));
         Some(ticket)
     }
@@ -52,7 +63,11 @@ impl Admission {
 
     /// Only after the architecture has restored its safe kernel continuation.
     pub(crate) fn returned(&mut self, ticket: Ticket) {
-        assert_eq!(self.held, Some((ticket, Phase::Active)), "invalid HAL return owner");
+        assert_eq!(
+            self.held,
+            Some((ticket, Phase::Active)),
+            "invalid HAL return owner"
+        );
         self.held = Some((ticket, Phase::Returned));
     }
 
@@ -96,7 +111,6 @@ impl Admission {
     /// Reserved admission, never Active/Returned. A local cleanup that already
     /// owns a Returned admission can keep it until its backing is detached.
     /// Finalization/group policy remains the caller's separate registry fence.
-    #[cfg(any(target_arch = "x86_64", test))]
     pub(crate) fn begin_retirement(&mut self, returned_cpu: Option<usize>) -> bool {
         match (returned_cpu, self.held) {
             (Some(cpu), Some((ticket, Phase::Returned))) if ticket.cpu == cpu => {}

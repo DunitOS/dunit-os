@@ -124,9 +124,7 @@ fn stat(handle: u64, ptr: u64, len: u64, offset: u64, rights: u64) -> Result<i64
     let s = owned(handle, RIGHT_READ)?
         .stat()
         .map_err(vfs_error_to_errno)?;
-    let mut bytes = [0u8; 16];
-    bytes[..4].copy_from_slice(&user_file_type(s.file_type).to_le_bytes());
-    bytes[8..16].copy_from_slice(&(s.size as u64).to_le_bytes());
+    let bytes = native_file_meta::file_stat_bytes(s);
     copy_buffer_to_user(ptr as *mut u8, &bytes)?;
     Ok(0)
 }

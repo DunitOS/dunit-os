@@ -1,5 +1,5 @@
 #![no_std]
-#![cfg_attr(target_arch = "x86_64", feature(allocator_ext))]
+#![cfg_attr(any(target_arch = "x86_64", target_arch = "aarch64"), feature(allocator_ext))]
 #![cfg_attr(test, feature(custom_test_frameworks))]
 
 // Both architectures build the same Green Tea kernel crate. Until the rest of
@@ -15,6 +15,8 @@ pub(crate) mod task_context;
 #[cfg(any(target_arch="x86_64",feature="arm-el0-probe",test))]
 pub(crate) mod execution_admission;
 #[cfg(any(target_arch="x86_64",feature="arm-el0-probe",test))]
+pub(crate) mod task_lifecycle;
+#[cfg(any(target_arch="x86_64",feature="arm-el0-probe",test))]
 pub(crate) mod runnable_queue;
 // Native call numbers and register envelopes do not grant any service. ARM
 // compiles the boundary only for its private, opt-in EL0 qualification today.
@@ -25,7 +27,11 @@ mod native_services;
 #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", feature = "arm-el0-probe")))]
 mod native_read;
 #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", feature = "arm-el0-probe")))]
+mod native_file_meta;
+#[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", feature = "arm-el0-probe")))]
 mod native_write;
+#[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", feature = "arm-el0-probe")))]
+mod native_mmap;
 #[path = "memory/user_vm.rs"]
 pub mod user_vm;
 #[cfg(target_arch = "aarch64")]

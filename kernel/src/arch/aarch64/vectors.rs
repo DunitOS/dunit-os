@@ -439,12 +439,13 @@ const _: () = {
 static GREEN_TEA_ARM_ACTIVE: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
 
-// The stack pointer above is the assembly continuation, not a task lease.
-// This common admission guards one private BSP execution owner independently;
-// control state is locked only while reserving/starting/returning the slice.
+// The assembly continuation is not a task lease. One private BSP owner
+// uses the same admission/cleanup fence as x86 without synthetic Processes.
 #[cfg(feature = "arm-el0-probe")]
-static PROBE_ADMISSION: crate::sync::SpinLock<crate::execution_admission::Admission> =
-    crate::sync::SpinLock::new(crate::execution_admission::Admission::new());
+#[path = "private_lifecycle.rs"]
+mod private_lifecycle;
+#[cfg(feature = "arm-el0-probe")]
+pub(crate) use private_lifecycle::{PrivateExecution, TrialScope};
 
 #[cfg(feature = "arm-el0-probe")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -475,7 +476,33 @@ extern "C" {
 /// frame lives in persistent kernel high memory. Never retire either root
 /// until this function has returned with the original root restored.
 #[cfg(feature = "arm-el0-probe")]
+#[allow(dead_code)] // Compatibility for independent boot fault/mapping probes.
 pub(crate) unsafe fn run_el0(
+    frame: &mut ExceptionFrame,
+    user_root: usize,
+    boot_root: usize,
+) -> Option<TrapKind> {
+    let mut owner = PrivateExecution::acquire()?;
+    let result = run_el0_inner(&mut owner, frame, user_root, boot_root);
+    // Standalone probes retain their existing private backing ownership;
+    // no terminal state or release of their backing is claimed here.
+    owner.resume_ready()?;
+    result
+}
+
+#[cfg(feature = "arm-el0-probe")]
+pub(crate) unsafe fn run_el0_owned(
+    scope: &mut TrialScope<'_>,
+    frame: &mut ExceptionFrame,
+    user_root: usize,
+    boot_root: usize,
+) -> Option<TrapKind> {
+    run_el0_inner(scope.owner(), frame, user_root, boot_root)
+}
+
+#[cfg(feature = "arm-el0-probe")]
+unsafe fn run_el0_inner(
+    owner: &mut PrivateExecution,
     frame: &mut ExceptionFrame,
     user_root: usize,
     boot_root: usize,
@@ -514,7 +541,7 @@ pub(crate) unsafe fn run_el0(
     // The existing heap adapter checks actual MPIDR against the admitted BSP
     // before returning logical slot zero. No synthetic AP or process record.
     let cpu = crate::bootstrap::heap_runtime::cpu_index();
-    let ticket = PROBE_ADMISSION.try_lock()?.reserve(cpu)?;
+    let ticket = owner.reserve_slice()?;
     // Only EL0t. Preserve arithmetic flags for SVC resume; IRQ deliberately
     // unmasked so the already-armed watchdog can preempt a looping fixture.
     frame.spsr = (frame.spsr & 0xf000_0000) | 0x340;
@@ -536,14 +563,10 @@ pub(crate) unsafe fn run_el0(
     if observed_timer & EL0_TIMER_ACCESS != 0 || observed_control & USER_MASK_ACCESS != 0 {
         asm!("msr CNTKCTL_EL1, {timer}","msr SCTLR_EL1, {control}","isb",
               timer=in(reg)cntkctl,control=in(reg)sctlr,options(nostack));
-        assert!(PROBE_ADMISSION.try_lock().expect("EL0 reservation lock").release(ticket));
+        owner.abandon_reservation(ticket);
         return None;
     }
-    {
-        let mut admission = PROBE_ADMISSION.try_lock().expect("EL0 admission lock");
-        assert!(admission.start(ticket, crate::bootstrap::heap_runtime::cpu_index()));
-        assert!(admission.entered() && admission.active_cpu() == Some(cpu));
-    }
+    owner.start_slice(ticket);
     let outcome = green_tea_arm_enter_el0(frame, user_root, boot_root);
     // Exact kernel continuation restored with IRQs masked. Recover original
     // firmware permissions only for the privileged caller state.
@@ -556,12 +579,7 @@ pub(crate) unsafe fn run_el0(
     // Never make this backing available until both the architectural root and
     // the assembly continuation have been restored, even on an unknown trap.
     assert_eq!(crate::bootstrap::heap_runtime::cpu_index(), cpu);
-    {
-        let mut admission = PROBE_ADMISSION.try_lock().expect("EL0 return lock");
-        admission.returned(ticket);
-        assert!(admission.retire_returned(cpu));
-        assert!(!admission.busy());
-    }
+    owner.returned_slice(ticket);
     Some(match outcome {
         1 => TrapKind::Sync,
         2 => TrapKind::Irq,

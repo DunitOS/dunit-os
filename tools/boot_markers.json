@@ -25,6 +25,8 @@
     }
   },
   "required": [
+    {"marker": "[HANDLE-SNAPSHOT] owned physical copy, lazy prefix rollback, table suffix OOM and read-only flags OK", "claim": "native owned snapshot copy and transactional failure", "source": "kernel/src/process/handle_snapshot.rs; kernel/src/memory/vmm.rs"},
+    {"marker": "[HANDLE-SNAPSHOT-USER] native large RW/RO copied bytes, lazy zero tail and unmap OK", "claim": "actual CPL3 lazy Memory handle map", "source": "userspace/system_apps/handle_test/src/main.rs"},
     {"marker": "[DISPLAY-LEASE] repeated acquire survives first close and revokes on last close OK", "claim": "display ownership survives multiple handles until final release", "source": "userspace/system_apps/handle_test/src/main.rs; kernel/src/drivers/display/mod.rs"},
     {"marker": "[DISPLAY-ACCESS] padded record, copy errors, clipped rect and revoked write OK", "claim": "display record and user-copy boundaries preserve ABI and ownership", "source": "userspace/system_apps/handle_test/src/main.rs; kernel/src/syscall/display.rs"},
     {"marker": "handle_test: OK", "claim": "capability and file contracts survive display ownership changes", "source": "userspace/system_apps/handle_test/src/main.rs"},

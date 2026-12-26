@@ -3,12 +3,10 @@ use super::*;
 
 fn make_ready(pid: ProcessId, reason: &str) -> Result<(), ProcessError> {
     let from = with_task_record(pid, |process, record| {
-        if matches!(record.state, ProcessState::Dead | ProcessState::Reaped) {
-            return Err(ProcessError::ProcessNotPrepared);
-        }
+        let ready = record.state.make_ready().ok_or(ProcessError::ProcessNotPrepared)?;
         let from = record.state;
-        record.state = ProcessState::Ready;
-        process.state = ProcessState::Ready;
+        record.state = ready;
+        process.state = ready;
         Ok(from)
     })?;
     if from != ProcessState::Ready {
@@ -31,17 +29,15 @@ pub fn mark_process_ready(pid: ProcessId) {
 pub fn save_current_user_context_for_yield(next: ProcessId) -> Result<ProcessId, ProcessError> {
     let pid = current_entity_id().ok_or(ProcessError::NoCurrentProcess)?;
     with_task_record(pid, |process, record| {
-        if record.state != ProcessState::Running {
-            return Err(ProcessError::NotRunnable);
-        }
+        let ready = record.state.suspend(false).ok_or(ProcessError::NotRunnable)?;
         if process.is_kernel {
             return Err(ProcessError::InvalidUserContext);
         }
         unsafe {
             crate::hal::syscall_capture_user_context(&mut process.context, 0);
         }
-        record.state = ProcessState::Ready;
-        process.state = ProcessState::Ready;
+        record.state = ready;
+        process.state = ready;
         Ok(())
     })?;
     crate::cpu::runtime()
@@ -72,12 +68,13 @@ pub fn timer_preempt_save_and_schedule(frame: &crate::interrupts::InterruptFrame
         return;
     };
     if with_task_record(current, |process, record| {
-        if record.state != ProcessState::Running || process.is_kernel {
+        let ready = record.state.suspend(false).ok_or(ProcessError::NotRunnable)?;
+        if process.is_kernel {
             return Err(ProcessError::NotRunnable);
         }
         process.context = CpuContext::from_interrupt(frame);
-        record.state = ProcessState::Ready;
-        process.state = ProcessState::Ready;
+        record.state = ready;
+        process.state = ready;
         Ok(())
     })
     .is_err()

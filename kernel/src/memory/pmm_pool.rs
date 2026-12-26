@@ -2,6 +2,9 @@
 //! bitmap/accounting transactions; firmware ingestion and cache reclaim live
 //! in each kernel boot/runtime owner, never this shared mechanism.
 use super::boot_frames::{aligned_pages, PAGE_SIZE};
+#[path = "shared_backing.rs"]
+mod shared_backing;
+pub(crate) use shared_backing::SharedBacking;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PhysicalAddress(pub usize);
@@ -34,6 +37,11 @@ impl<'a> PendingMappingFrame<'a> {
             pool,
             frame: Some(frame),
         }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn address(&self) -> PhysicalAddress {
+        self.frame.expect("pending mapping frame")
     }
 
     /// Only call once the VM has accepted the frame's ownership.

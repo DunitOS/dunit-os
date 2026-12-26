@@ -143,15 +143,14 @@ impl Lease {
                 return Err(ProcessError::NotRunnable);
             }
             let record = &mut table[index];
-            if record.state != ProcessState::Ready
-                || !record.execution.start(self.ticket, cpu)
-            {
+            let running = record.state.start().ok_or(ProcessError::NotRunnable)?;
+            if !record.execution.start(self.ticket, cpu) {
                 return Err(ProcessError::NotRunnable);
             }
             let from = record.state;
-            record.state = ProcessState::Running;
+            record.state = running;
             record.has_run = true;
-            process.state = ProcessState::Running;
+            process.state = running;
             from
         };
         #[cfg(feature = "boot-smoke-tests")]

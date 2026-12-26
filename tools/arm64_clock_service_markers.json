@@ -18,7 +18,9 @@
     "[Green Tea] ARM EL0 defined AbiQuery remains unsupported: ENOSYS",
     "[Green Tea] ARM EL0 shared ClockGetTime: monotonic progress; EINVAL, UTC EOPNOTSUPP, four EFAULT; guest readback and no partial copy Exit(44)",
     "[Green Tea] ARM EL0 common runnable queue:",
-    "external fixtures; FIFO, stale generation rejected, retired; no scheduler"
+    "external fixtures; FIFO, stale generation rejected, retired; no scheduler",
+    "[Green Tea] ARM EL0 common lifecycle: returns=",
+    "Ready/Running/Dead/Reaped, cleanup fence retired; no scheduler"
   ],
   "forbidden": [
     "[PANIC]",

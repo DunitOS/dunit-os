@@ -1,0 +1,16 @@
+{
+  "description": "Native x86 SeaBIOS legacy VirtIO RNG limited to one byte per long period. Partial initial entropy is mixed but cannot advertise availability. A bounded completion timeout resets, disables PCI DMA and retires only verified quiescent memory.",
+  "run": {
+    "ready_marker": "[TERM-007] Starting main loop"
+  },
+  "required": [
+    {"marker": "[VIRTIO-RNG] device offline: completion timeout; DMA retired", "claim": "reset, PFN zero and PCI bus-master disabled verified before DMA memory retirement", "source": "kernel/src/drivers/virtio_rng.rs"},
+    {"marker": "[VIRTIO-RNG] unavailable initial_bytes=1B", "claim": "only actual partial device delivery, no synthetic bytes or readiness claim", "source": "kernel/src/drivers/virtio_rng.rs"},
+    "[TERM-007] Starting main loop"
+  ],
+  "forbidden": [
+    "[VIRTIO-RNG] ready",
+    "[PANIC]",
+    "[USER-FAULT]"
+  ]
+}

@@ -5,9 +5,9 @@ use super::{
     with_current_process, with_current_process_mut, ProcessError, ProcessState, USER_PAGE_SIZE,
 };
 use crate::handle::{HandleObject, RIGHT_MAP, RIGHT_READ, RIGHT_TRANSFER, RIGHT_WRITE};
-use crate::memory::{pmm::{get_pmm, PhysicalAddress}, vmm};
+use crate::memory::{pmm::get_pmm, vmm};
 use crate::sync::SpinLock;
-use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
+use alloc::{collections::BTreeMap, sync::Arc};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -25,25 +25,7 @@ fn objects() -> crate::sync::SpinLockGuard<'static, BTreeMap<u64, SharedObject>>
     OBJECTS.lock()
 }
 
-pub(crate) struct SharedBacking {
-    frames: Vec<PhysicalAddress>,
-}
-
-impl SharedBacking {
-    pub(crate) fn frames(&self) -> &[PhysicalAddress] {
-        &self.frames
-    }
-}
-
-impl Drop for SharedBacking {
-    fn drop(&mut self) {
-        if let Some(pmm) = get_pmm() {
-            for &frame in &self.frames {
-                pmm.free_frame(frame);
-            }
-        }
-    }
-}
+pub(crate) type SharedBacking = crate::memory::pmm::SharedBacking<'static>;
 
 struct SharedObject {
     backing: Arc<SharedBacking>,
@@ -60,14 +42,14 @@ pub(super) fn pin(id: u64, pin: Pin) -> Result<Arc<SharedBacking>, ProcessError>
     let object = objects.get_mut(&id).ok_or(ProcessError::InvalidMemoryRange)?;
     let count = match pin {
         Pin::Device => 1,
-        Pin::Mapping => object.backing.frames.len(),
+        Pin::Mapping => object.backing.frames().len(),
     };
     object.refs = object.refs.checked_add(count).ok_or(ProcessError::OutOfMemory)?;
     Ok(Arc::clone(&object.backing))
 }
 
 pub(super) fn frame_count(id: u64) -> Option<usize> {
-    objects().get(&id).map(|object| object.backing.frames.len())
+    objects().get(&id).map(|object| object.backing.frames().len())
 }
 
 pub(super) fn retain_handle(id: u64) {
@@ -99,16 +81,16 @@ fn prepare(length: usize) -> Result<Arc<SharedBacking>, ProcessError> {
     }
     let pmm = get_pmm().ok_or(ProcessError::OutOfMemory)?;
     let pages = length / USER_PAGE_SIZE;
-    let mut backing = Arc::try_new(SharedBacking { frames: Vec::new() })
+    let mut backing = Arc::try_new(SharedBacking::empty(pmm))
         .map_err(|_| ProcessError::OutOfMemory)?;
-    let frames = &mut Arc::get_mut(&mut backing).unwrap().frames;
-    frames.try_reserve_exact(pages).map_err(|_| ProcessError::OutOfMemory)?;
+    let owner = Arc::get_mut(&mut backing).unwrap();
+    owner.try_reserve_exact(pages).map_err(|_| ProcessError::OutOfMemory)?;
     for _ in 0..pages {
         let frame = pmm.alloc_frame_reclaim().ok_or(ProcessError::OutOfMemory)?;
         unsafe {
             core::ptr::write_bytes(vmm::phys_to_virt(frame.as_usize()) as *mut u8, 0, USER_PAGE_SIZE);
         }
-        frames.push(frame);
+        unsafe { owner.push_allocated(frame) };
     }
     Ok(backing)
 }

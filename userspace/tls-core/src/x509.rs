@@ -13,6 +13,7 @@ const OID_EXT_BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
 const OID_EXT_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x0f];
 const OID_EXT_EKU: &[u8] = &[0x55, 0x1d, 0x25];
 const OID_EKU_SERVER_AUTH: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
+const OID_EKU_ANY: &[u8] = &[0x55, 0x1d, 0x25, 0x00];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SigAlg {
@@ -39,7 +40,9 @@ pub struct Certificate {
     pub is_ca: bool,
     pub path_len: Option<u32>,
     pub key_cert_sign: Option<bool>,
+    pub digital_signature: Option<bool>,
     pub server_auth: Option<bool>,
+    pub any_extended_key_usage: bool,
     pub san_dns: Vec<String>,
     pub san_ips: Vec<[u8; 4]>,
     pub san_ips_v6: Vec<[u8; 16]>,
@@ -247,6 +250,44 @@ pub fn parse_ecdsa_sig_der(sig_der: &[u8]) -> Result<(&[u8], &[u8]), TlsError> {
     Ok((rv, sv))
 }
 
+// RFC 5280 §4.2.1.3: KeyUsage is a BIT STRING, MSB first. A present
+// malformed extension is not equivalent to an absent/unrestricted one.
+fn parse_key_usage(der: &[u8]) -> Result<(bool, bool), TlsError> {
+    let mut r = DerReader::new(der);
+    let bits = r.read_tag(0x03)?;
+    if !r.is_empty() || bits.len() < 2 || bits[0] > 7
+        || bits[1..].iter().all(|&b| b == 0)
+        || bits[bits.len() - 1] & ((1u8 << bits[0]) - 1) != 0
+    {
+        return Err(TlsError::InvalidCertificate);
+    }
+    // digitalSignature (bit 0), keyCertSign (bit 5).
+    Ok((bits[1] & 0x80 != 0, bits[1] & 0x04 != 0))
+}
+
+// RFC 5280 §4.2.1.12: a present EKU is a nonempty sequence of OIDs.
+// Keep the special anyExtendedKeyUsage distinct from explicit serverAuth,
+// so the existing stricter end-entity serverAuth policy is unchanged.
+fn parse_extended_key_usage(der: &[u8]) -> Result<(bool, bool), TlsError> {
+    let mut r = DerReader::new(der);
+    let seq = r.read_tag(0x30)?;
+    if !r.is_empty() || seq.is_empty() {
+        return Err(TlsError::InvalidCertificate);
+    }
+    let mut oids = DerReader::new(seq);
+    let mut server = false;
+    let mut any = false;
+    while !oids.is_empty() {
+        let oid = oids.read_tag(0x06)?;
+        if oid.is_empty() {
+            return Err(TlsError::InvalidCertificate);
+        }
+        server |= oid == OID_EKU_SERVER_AUTH;
+        any |= oid == OID_EKU_ANY;
+    }
+    Ok((server, any))
+}
+
 impl Certificate {
     pub fn parse(der: &[u8]) -> Result<Self, TlsError> {
         let mut root = DerReader::new(der);
@@ -288,7 +329,9 @@ impl Certificate {
         let mut is_ca = false;
         let mut path_len = None;
         let mut key_cert_sign = None;
+        let mut digital_signature = None;
         let mut server_auth = None;
+        let mut any_extended_key_usage = false;
         let mut san_dns = Vec::new();
         let mut san_ips = Vec::new();
         let mut san_ips_v6 = Vec::new();
@@ -298,6 +341,9 @@ impl Certificate {
             if tag == 0xa3 {
                 let mut er = DerReader::new(inner);
                 let exts_seq = er.read_tag(0x30)?;
+                if !er.is_empty() {
+                    return Err(TlsError::InvalidCertificate);
+                }
                 let mut list = DerReader::new(exts_seq);
                 while !list.is_empty() {
                     let ext_seq = list.read_tag(0x30)?;
@@ -328,23 +374,21 @@ impl Certificate {
                             }
                         }
                     } else if oid == OID_EXT_KEY_USAGE {
-                        let mut kr = DerReader::new(oct);
-                        let bs = kr.read_tag(0x03)?;
-                        if bs.len() >= 2 {
-                            // Bit 5 (MSB-first within byte 1): 0x04 in big-endian bitmask.
-                            key_cert_sign = Some((bs[1] & 0x04) != 0);
+                        // Reject duplicate purpose constraints, including across
+                        // malformed multiple extension containers.
+                        if digital_signature.is_some() || !x.is_empty() {
+                            return Err(TlsError::InvalidCertificate);
                         }
+                        let (digital, cert_sign) = parse_key_usage(oct)?;
+                        digital_signature = Some(digital);
+                        key_cert_sign = Some(cert_sign);
                     } else if oid == OID_EXT_EKU {
-                        let mut ekr = DerReader::new(oct);
-                        let seq = ekr.read_tag(0x30)?;
-                        let mut oids = DerReader::new(seq);
-                        let mut has_server = false;
-                        while !oids.is_empty() {
-                            if oids.read_tag(0x06)? == OID_EKU_SERVER_AUTH {
-                                has_server = true;
-                            }
+                        if server_auth.is_some() || !x.is_empty() {
+                            return Err(TlsError::InvalidCertificate);
                         }
-                        server_auth = Some(has_server);
+                        let (server, any) = parse_extended_key_usage(oct)?;
+                        server_auth = Some(server);
+                        any_extended_key_usage = any;
                     } else if oid == OID_EXT_SAN {
                         let mut sr = DerReader::new(oct);
                         let seq = sr.read_tag(0x30)?;
@@ -380,7 +424,9 @@ impl Certificate {
             is_ca,
             path_len,
             key_cert_sign,
+            digital_signature,
             server_auth,
+            any_extended_key_usage,
             san_dns,
             san_ips,
             san_ips_v6,
@@ -519,7 +565,12 @@ pub fn verify_chain(
         chain.push(cert);
     }
     let leaf = &chain[0];
-    if leaf.server_auth == Some(false) || !leaf.matches_host(hostname) {
+    // RFC 8446 §4.4.2.2: TLS 1.3 CertificateVerify uses a signing
+    // certificate. If KeyUsage is present, digitalSignature must be set.
+    if leaf.digital_signature == Some(false)
+        || leaf.server_auth == Some(false)
+        || !leaf.matches_host(hostname)
+    {
         return Err(TlsError::InvalidCertificate);
     }
 
@@ -541,6 +592,13 @@ pub fn verify_chain(
             return Ok(chain.swap_remove(0));
         }
         if let Some(next) = chain.get(i + 1) {
+            // A presented intermediate with EKU may only delegate the TLS
+            // server-authentication purpose it permits. Absent EKU (or
+            // anyExtendedKeyUsage) remains unrestricted. Configured trust
+            // anchor selection/policy above is intentionally unchanged.
+            if next.server_auth == Some(false) && !next.any_extended_key_usage {
+                return Err(TlsError::InvalidCertificate);
+            }
             if let Some(max_depth) = next.path_len {
                 if (i as u32) > max_depth {
                     return Err(TlsError::InvalidCertificate);
@@ -562,4 +620,38 @@ pub fn verify_chain(
         }
     }
     Err(TlsError::UntrustedRoot)
+}
+
+#[cfg(test)]
+mod purpose_tests {
+    use super::*;
+
+    #[test]
+    fn key_usage_bits_and_der_are_checked_independently() {
+        assert_eq!(parse_key_usage(&[3, 2, 7, 0x80]), Ok((true, false)));
+        assert_eq!(parse_key_usage(&[3, 2, 2, 0x04]), Ok((false, true)));
+        assert_eq!(parse_key_usage(&[3, 2, 2, 0x84]), Ok((true, true)));
+        // A valid non-signing/digital-signature-disabled usage.
+        assert_eq!(parse_key_usage(&[3, 2, 5, 0x20]), Ok((false, false)));
+        for der in [
+            &[3, 1, 0][..], &[3, 2, 8, 0x80], &[3, 2, 7, 0x81],
+            &[3, 2, 0, 0], &[3, 2, 7, 0x80, 5, 0],
+        ] {
+            assert_eq!(parse_key_usage(der), Err(TlsError::InvalidCertificate));
+        }
+    }
+
+    #[test]
+    fn eku_server_and_any_are_distinct() {
+        assert_eq!(parse_extended_key_usage(&[0x30, 0x0a, 6, 8,
+            0x2b, 6, 1, 5, 5, 7, 3, 1]), Ok((true, false)));
+        assert_eq!(parse_extended_key_usage(&[0x30, 6, 6, 4,
+            0x55, 0x1d, 0x25, 0]), Ok((false, true)));
+        assert_eq!(parse_extended_key_usage(&[0x30, 0x0a, 6, 8,
+            0x2b, 6, 1, 5, 5, 7, 3, 2]), Ok((false, false)));
+        for der in [&[0x30, 0][..], &[0x30, 2, 6, 0], &[0x30, 6, 6, 4,
+            0x55, 0x1d, 0x25, 0, 5, 0]] {
+            assert_eq!(parse_extended_key_usage(der), Err(TlsError::InvalidCertificate));
+        }
+    }
 }

@@ -95,7 +95,29 @@ Protocol references: [OASIS VirtIO 1.2](https://docs.oasis-open.org/virtio/virti
 A QEMU TCG dual-image run exercised the ARM CPU-memory witness and both
 read-only modern PCI capability sets. The x86 UEFI guest selected its existing
 VirtIO GPU scanout backend and read the exact payload from a read-only legacy
-VirtIO block fixture with unchanged backing-image SHA-256. The existing
-legacy RNG startup was not qualified: the same transitional RNG attachment
-on the pre-refactor baseline also reported initialization failure. Do not
-interpret the ring migration or CPU-memory test as a fix to that RNG issue.
+VirtIO block fixture with unchanged backing-image SHA-256. At the split-ring migration checkpoint, the legacy RNG startup was not
+qualified: the same transitional RNG attachment on the pre-refactor baseline
+also reported initialization failure.
+
+The subsequent RNG-specific correction diagnosed QEMU's fixed legacy
+1024-entry queue (28,678 bytes: eight pages, not seven), previously rejected
+by an arbitrary 256-entry cap. The driver now checks the actual allocation
+against its existing eight-page budget, claims only the legacy PCI ID,
+quiesces inherited DMA before existing x86 BAR sizing, verifies reset/status,
+PFN/command publication and accepts no optional features. Actual positive
+used completions must name the outstanding descriptor and report
+1..requested bytes. The initial 64-byte read must complete before readiness;
+partial valid bytes may be mixed, but no synthetic bytes are returned.
+
+Native QEMU x86 UEFI completed the 1024-entry queue and returned 64 bytes.
+A separate SeaBIOS boot with the same image and a device limited to one byte
+per long period reached completion timeout, verified reset/PFN zero/bus
+master disabled, retired the DMA allocations, and reported initial_bytes=1B
+without advertising readiness. OVMF did not reach the guest with that
+extreme rate limit, so the negative kernel test deliberately uses BIOS.
+The host fixture uses exact deterministic device-written payloads and
+verifies short valid completions, invalid IDs/lengths/index progress,
+allocation/publication failures, and uncertain reset or bus-master stop
+quarantine. Native readiness witnesses actual device delivery, not a
+statistical entropy-quality or physical-device certification. No ARM RNG
+transport or new ARM DMA is claimed.

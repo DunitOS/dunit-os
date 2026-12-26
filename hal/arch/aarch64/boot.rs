@@ -14,6 +14,9 @@ mod early_uart;
 #[cfg(feature="arm-el0-probe")]
 #[path="el0_smoke.rs"]
 mod el0_smoke;
+#[cfg(feature="arm-el0-probe")]
+#[path="minimal_app_smoke.rs"]
+mod minimal_app_smoke;
 #[path = "early_irq.rs"]
 mod early_irq;
 #[path = "memfs_smoke.rs"]
@@ -38,6 +41,11 @@ mod mmu_smoke;
 mod user_space;
 #[path = "user_space_smoke.rs"]
 mod user_space_smoke;
+#[path = "user_pins_smoke.rs"]
+mod user_pins_smoke;
+#[cfg(feature = "arm-el0-probe")]
+#[path = "user_vm_fault_smoke.rs"]
+mod user_vm_fault_smoke;
 use mmu::{translated, Mmu, Probe};
 
 #[used]
@@ -312,6 +320,7 @@ fn bring_up() -> Option<()> {
     memfs_smoke::run(&mut uart)?;
     vfs_smoke::run(&mut uart)?;
     user_space_smoke::run(pool, &mmu, hhdm, &mut uart)?;
+    user_pins_smoke::run(pool, &mmu, hhdm, &mut uart)?;
     let mut pci_peripherals = [0; 5];
     pci_peripherals[0] = uart_phys;
     for (index, (_, phys)) in irq_config.pages().enumerate() {
@@ -331,6 +340,21 @@ fn bring_up() -> Option<()> {
     {
         if el0_smoke::run(entries,pool,&mmu,hhdm,&mut uart).is_none(){
             writeln!(uart,"[ARM-EL0-FAIL] private execution qualification").ok()?;
+            return None;
+        }
+        // An explicitly tagged external VM fixture exercises real lower-EL
+        // access faults and pin lifetime; ordinary bootstrap media do not
+        // acquire a new executable service.
+        let vm_fixture = archive_handoff::probe_module(b"dunit-el0-vm-fault",
+            entries,hhdm,|va,pa,n|translated(va,pa,n,Probe::El1Read)).ok()?;
+        if let Some(data)=vm_fixture {
+            if user_vm_fault_smoke::run(data,pool,&mmu,hhdm,&mut uart).is_none() {
+                writeln!(uart,"[ARM-EL0-FAIL] private VM fault/pin qualification").ok()?;
+                return None;
+            }
+        }
+        if minimal_app_smoke::run(entries,pool,&mmu,hhdm,&mut uart).is_none(){
+            writeln!(uart,"[ARM-APP-FAIL] private VFS static application qualification").ok()?;
             return None;
         }
     }

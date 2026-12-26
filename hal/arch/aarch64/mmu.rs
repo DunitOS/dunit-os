@@ -21,6 +21,11 @@ const EL0_ACCESS: u64 = 1 << 6;
 const EL1_RO: u64 = 1 << 7;
 const SH_INNER: u64 = 3 << 8;
 const SH_OUTER: u64 = 2 << 8;
+// Armv8-A standard 4K leaf software-use bits 58:55. An invalid leaf
+// has V=0 and hardware ignores its remaining bits; retain only PA and
+// ownership marker there, not a valid or executable descriptor.
+const SW_BORROWED: u64 = 1 << 55;
+const SW_NONPRESENT: u64 = 1 << 56;
 
 #[derive(Clone, Copy)]
 pub(super) enum Access {
@@ -31,6 +36,7 @@ pub(super) enum Access {
 /// No representation of writable+executable user pages.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum UserAccess {
+    NoAccess,
     ReadOnly,
     ReadWrite,
     ReadExecute,
@@ -39,7 +45,7 @@ pub(super) enum UserAccess {
 impl UserAccess {
     pub(super) fn permissions(self) -> LeafPermissions {
         LeafPermissions {
-            present: true,
+            present: self != Self::NoAccess,
             user: true,
             writable: self == Self::ReadWrite,
             executable: self == Self::ReadExecute,
@@ -47,6 +53,7 @@ impl UserAccess {
     }
 
     fn flags(self) -> u64 {
+        debug_assert!(self != Self::NoAccess);
         let permissions = self.permissions();
         EL0_ACCESS
             | PXN
@@ -60,6 +67,7 @@ impl UserAccess {
 enum LeafBacking {
     OwnedRam,
     BorrowedDevice,
+    BorrowedUser,
 }
 
 pub(super) struct Mmu<'a> {
@@ -149,6 +157,15 @@ impl<'a> Mmu<'a> {
         unsafe { ptr::write_bytes(ptr, 0, PAGE_SIZE / 8) };
         Some(phys)
     }
+    pub(super) fn pool(&self) -> &'a PhysicalMemoryManager {
+        self.pool
+    }
+
+    pub(super) fn allocate_backing_frame(&self) -> Option<PendingMappingFrame<'a>> {
+        let pa = self.alloc_zeroed()?;
+        Some(unsafe { PendingMappingFrame::from_allocated(self.pool, PhysicalAddress(pa)) })
+    }
+
     fn slot(&self, table: usize, va: usize, level: usize) -> Option<*mut u64> {
         Some(unsafe { self.direct(table)?.add(Self::index(va, level)) })
     }
@@ -165,10 +182,17 @@ impl<'a> Mmu<'a> {
     /// Build all missing levels offline, then publish the complete chain in
     /// one store. On OOM or invalid state no partial walk is published.
     unsafe fn map(&mut self, va: usize, pa: usize, attrs: u64) -> Option<()> {
-        if !Self::va_valid(va) || !self.pa_valid(pa) {
+        self.map_descriptor(va, pa, pa as u64 | attrs | TABLE | AF | NG)
+    }
+
+    unsafe fn map_descriptor(&mut self, va: usize, pa: usize, descriptor: u64) -> Option<()> {
+        if !Self::va_valid(va)
+            || !self.pa_valid(pa)
+            || descriptor == 0
+            || descriptor & DESC_ADDR != pa as u64
+        {
             return None;
         }
-        let descriptor = pa as u64 | attrs | TABLE | AF | NG;
         let mut table = self.root;
         for level in 0..3 {
             let slot = self.slot(table, va, level)?;
@@ -224,35 +248,89 @@ impl<'a> Mmu<'a> {
     }
 
     fn map_owned(&mut self, va: usize, attrs: u64) -> Option<usize> {
+        self.map_owned_leaf(va, attrs | TABLE | AF | NG)
+    }
+
+    fn map_owned_leaf(&mut self, va: usize, complete_flags: u64) -> Option<usize> {
         if !Self::va_valid(va) {
             return None;
         }
-        let pa = self.alloc_zeroed()?;
-        let reservation =
-            unsafe { PendingMappingFrame::from_allocated(self.pool, PhysicalAddress(pa)) };
-        unsafe { self.map(va, pa, attrs)? };
+        let reservation = self.allocate_backing_frame()?;
+        // Mapping consumes the frame only after publishing this exact leaf.
+        let pa = reservation.address().as_usize();
+        unsafe { self.map_descriptor(va, pa, pa as u64 | complete_flags)? };
         Some(reservation.commit().as_usize())
     }
 
-    pub(super) fn map_user(&mut self, va: usize, access: UserAccess) -> Option<usize> {
-        // Only the owning UserAddressSpace validates its range and guard.
-        if self.active || current_root() == self.root {
+    fn user_flags(&self, access: UserAccess, owner: FrameOwnership) -> Option<u64> {
+        let borrowed = match owner {
+            FrameOwnership::Owned => 0,
+            FrameOwnership::Borrowed => SW_BORROWED,
+        };
+        if access == UserAccess::NoAccess {
+            return Some(SW_NONPRESENT | borrowed);
+        }
+        // Never allow an executable alias of a shared writable frame.
+        if owner == FrameOwnership::Borrowed && access == UserAccess::ReadExecute {
             return None;
         }
-        self.map_owned(va, self.normal | SH_INNER | access.flags())
+        Some(self.normal | SH_INNER | TABLE | AF | NG | access.flags() | borrowed)
     }
 
-    fn user_leaf(&self, value: u64) -> Option<(usize, UserAccess)> {
+    pub(super) fn map_user(&mut self, va: usize, access: UserAccess) -> Option<usize> {
+        if !self.can_edit_user() {
+            return None;
+        }
+        self.map_owned_leaf(va, self.user_flags(access, FrameOwnership::Owned)?)
+    }
+
+    /// The caller must retain a real shared backing pin before and after the
+    /// PTE is published. This low-level walker never creates a fake owner.
+    pub(super) unsafe fn map_borrowed_user(
+        &mut self,
+        va: usize,
+        phys: usize,
+        access: UserAccess,
+    ) -> Option<()> {
+        if !self.can_edit_user()
+            || phys == 0
+            || !self.pa_valid(phys)
+            || !translated(
+                self.direct(phys)? as usize,
+                phys,
+                PAGE_SIZE,
+                Probe::El1Write,
+            )
+        {
+            return None;
+        }
+        self.map_descriptor(
+            va,
+            phys,
+            phys as u64 | self.user_flags(access, FrameOwnership::Borrowed)?,
+        )
+    }
+
+    fn user_leaf(&self, value: u64) -> Option<(usize, UserAccess, FrameOwnership)> {
         let pa = (value & DESC_ADDR) as usize;
+        if pa == 0 || !self.pa_valid(pa) {
+            return None;
+        }
         let attrs = value & !DESC_ADDR;
-        let permission = [
+        let owner = if attrs & SW_BORROWED != 0 {
+            FrameOwnership::Borrowed
+        } else {
+            FrameOwnership::Owned
+        };
+        let access = [
+            UserAccess::NoAccess,
             UserAccess::ReadOnly,
             UserAccess::ReadWrite,
             UserAccess::ReadExecute,
         ]
         .into_iter()
-        .find(|p| attrs == self.normal | SH_INNER | TABLE | AF | NG | p.flags())?;
-        self.pa_valid(pa).then_some((pa, permission))
+        .find(|p| self.user_flags(*p, owner) == Some(attrs))?;
+        Some((pa, access, owner))
     }
 
     /// Distinguish an absent path from a corrupt descriptor. Some(None)
@@ -285,10 +363,9 @@ impl<'a> Mmu<'a> {
         if value == 0 {
             return Some(MappingState::Vacant);
         }
-        // User roots currently accept exclusively allocated normal RAM.
-        // Foreign/MMIO/unknown descriptors are rejected, not borrowed data.
-        self.user_leaf(value)?;
-        Some(MappingState::Mapped(FrameOwnership::Owned))
+        let (_, _, owner) = self.user_leaf(value)?;
+        // Nonpresent software leaves still occupy a virtual page.
+        Some(MappingState::Mapped(owner))
     }
 
     pub(super) fn can_edit_user(&self) -> bool {
@@ -308,11 +385,11 @@ impl<'a> Mmu<'a> {
         }
         let slot = self.leaf_slot(va)??;
         let old = unsafe { slot.read_volatile() };
-        let (phys, previous) = self.user_leaf(old)?;
+        let (phys, previous, owner) = self.user_leaf(old)?;
         if previous == access {
             return Some(false);
         }
-        let descriptor = phys as u64 | self.normal | SH_INNER | TABLE | AF | NG | access.flags();
+        let descriptor = phys as u64 | self.user_flags(access, owner)?;
         // Conservative break-before-make even for a permissions-only edit.
         // All previous root selections were retired before this commit.
         unsafe {
@@ -325,11 +402,15 @@ impl<'a> Mmu<'a> {
     }
 
     pub(super) fn user_page(&self, va: usize) -> Option<(usize, UserAccess)> {
-        self.user_leaf(self.leaf(va)?)
+        let (phys, access, _) = self.user_leaf(self.leaf(va)?)?;
+        Some((phys, access))
     }
 
     pub(super) fn user_direct(&self, va: usize) -> Option<(*mut u8, UserAccess)> {
         let (phys, access) = self.user_page(va)?;
+        if !access.permissions().present {
+            return None;
+        }
         let ptr = self.direct(phys)?.cast::<u8>();
         Some((unsafe { ptr.add(va & (PAGE_SIZE - 1)) }, access))
     }
@@ -338,9 +419,21 @@ impl<'a> Mmu<'a> {
         if self.active || current_root() == self.root {
             return None;
         }
-        let (phys, _) = self.user_leaf(self.leaf(va)?)?;
+        let (phys, _, owner) = self.user_leaf(self.leaf(va)?)?;
         // Trees are inactive and all TLBs were flushed on return to kernel.
-        unsafe { self.unmap_leaf(va, phys, LeafBacking::OwnedRam) }
+        // Before the caller releases a borrowed backing pin, explicitly
+        // retire all cached leaf and intermediate translations as well.
+        let backing = match owner {
+            FrameOwnership::Owned => LeafBacking::OwnedRam,
+            FrameOwnership::Borrowed => LeafBacking::BorrowedUser,
+        };
+        unsafe {
+            self.unmap_leaf(va, phys, backing)?;
+            if owner == FrameOwnership::Borrowed {
+                invalidate_all();
+            }
+        }
+        Some(())
     }
 
     /// Retire an inactive user-only tree, including every data, intermediate
@@ -352,6 +445,7 @@ impl<'a> Mmu<'a> {
         invalidate_all();
         self.release_user_table(self.root, 0);
         self.root = 0;
+        invalidate_all();
     }
 
     unsafe fn release_user_table(&self, table: usize, level: usize) {
@@ -364,8 +458,12 @@ impl<'a> Mmu<'a> {
             }
             slot.write_volatile(0);
             if level == 3 {
-                let (phys, _) = self.user_leaf(value).expect("foreign user leaf");
-                self.pool.free_frame(PhysicalAddress(phys));
+                let (phys, _, owner) = self.user_leaf(value).expect("foreign user leaf");
+                if owner == FrameOwnership::Owned {
+                    self.pool.free_frame(PhysicalAddress(phys));
+                }
+                // The user-space owner's backing Arc remains pinned until
+                // this entire inactive root has completed destruction.
             } else {
                 let child = self.child(value).expect("foreign user table");
                 self.release_user_table(child, level + 1);

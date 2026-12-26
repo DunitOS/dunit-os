@@ -92,9 +92,8 @@ pub fn futex_wait(
     if word.load() != expected {
         return Ok(FutexWaitOutcome::ValueMismatch);
     }
-    if record.state != ProcessState::Running {
-        return Err(ProcessError::NotRunnable);
-    }
+    let ready = record.state.suspend(false).ok_or(ProcessError::NotRunnable)?;
+    let blocked = record.state.suspend(true).expect("running futex owner");
     if process.is_kernel {
         return Err(ProcessError::InvalidUserContext);
     }
@@ -105,11 +104,11 @@ pub fn futex_wait(
         || deadline_ns.is_some_and(|end| crate::clock::monotonic_ns() >= end)
     {
         process.signal_state.interrupted_wait = None;
-        record.state = ProcessState::Ready;
+        record.state = ready;
         record.wait_generation = None;
     } else {
         process.signal_state.interrupted_wait = Some(signal::BlockedWaitKind::Futex);
-        record.state = ProcessState::Blocked;
+        record.state = blocked;
         record.wait_generation = Some(queue.push(WaitEntry {
             entity,
             key: WaitKey::Word { owner, addr },

@@ -25,7 +25,9 @@
     "[ARM-VFS] independent cursors, read_at, retained/pinned descriptions, failed mutation+no leaks; bounded ELF files=0 PASS",
     "[Green Tea] ARM EL0 shared Write: unmounted MemFS actual committed bytes/cursor, EBADF/EACCES/EINVAL/EFAULT and no partial mutation Exit(46)",
     "[Green Tea] ARM EL0 shared Write: private handles closed; mounted root unchanged",
-    "[Green Tea] ARM EL0 common runnable queue: 8 external fixtures; FIFO, stale generation rejected, retired; no scheduler"
+    "[Green Tea] ARM EL0 common runnable queue: 8 external fixtures; FIFO, stale generation rejected, retired; no scheduler",
+    "[Green Tea] ARM EL0 common lifecycle: returns=",
+    "Ready/Running/Dead/Reaped, cleanup fence retired; no scheduler"
   ],
   "forbidden": [
     "[PANIC]",

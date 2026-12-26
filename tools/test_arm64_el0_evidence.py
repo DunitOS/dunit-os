@@ -8,13 +8,13 @@ import zipfile
 from arm64_el0_evidence import (ROOT, FIXTURES, boot_command, marker_spec,
                                 verify_result, verify_config, check_private_symbols,
                                 verify_root_archive, ROOT_FILE, ROOT_PAYLOAD, ARCHIVE_EXACT,
-                                PRIVATE_QUEUE_EXACT, run, zip_evidence)
+                                PRIVATE_QUEUE_EXACT, STATIC_SELECTED, STATIC_QUEUE_EXACT, run, zip_evidence)
 from pack_initrd import pack
 
 
 class ArmEl0Evidence(unittest.TestCase):
-    def test_exact_seven_external_fixtures_and_gic_contract(self):
-        self.assertEqual([x.slot for x in FIXTURES], ["probe", "fault", "timeout", "stack", "clock", "read", "write"])
+    def test_exact_nine_external_fixtures_and_gic_contract(self):
+        self.assertEqual([x.slot for x in FIXTURES], ["probe", "fault", "timeout", "stack", "clock", "read", "write", "file_meta", "vm_fault"])
         for fixture in FIXTURES:
             self.assertTrue(fixture.manifest(ROOT).is_file())
         image = ROOT / "build/private.img"
@@ -32,6 +32,8 @@ class ArmEl0Evidence(unittest.TestCase):
                     self.assertIn("[Green Tea] ARM EL0 shared VFS Read: open descriptor and backing handle reclaimed", spec["required"])
                     self.assertIn(PRIVATE_QUEUE_EXACT, spec["required"])
                     self.assertTrue(any("Exit(46)" in marker for marker in spec["required"]))
+                    self.assertTrue(any("Exit(47)" in marker for marker in spec["required"]))
+                    self.assertTrue(any("ARM EL0 borrowed pin:" in marker for marker in spec["required"]))
                     self.assertIn("[Green Tea] ARM EL0 shared Write: private handles closed; mounted root unchanged", spec["required"])
                 else:
                     self.assertIn("[Green Tea] ARM EL0", spec["forbidden"])
@@ -48,17 +50,39 @@ class ArmEl0Evidence(unittest.TestCase):
         module_lines = [f"    module_path: boot():/boot/{x.slot}.elf\n    module_cmdline: {x.label}\n" for x in FIXTURES]
         archive = "    module_path: boot():/boot/root-archive.bin\n    module_cmdline: dunit-root-archive\n"
         cfg = ("timeout: 0\n/Green Tea EL0 private fixture\n    protocol: limine\n"
-               "    path: boot():/boot/kernel.elf\n" + "".join(module_lines[:-1]) + archive + module_lines[-1]).encode()
+               "    path: boot():/boot/kernel.elf\n" + "".join(module_lines[:6]) + archive + "".join(module_lines[6:])).encode()
         verify_config(cfg)
         for bad in (cfg.replace(b"dunit-el0-fault", b"dunit-el0-probe"),
                     cfg.replace(b"boot/clock.elf", b"boot/timeout.elf"),
                     cfg + b"    module_cmdline: extra\n", cfg.split(b"    module_path: boot():/boot/clock.elf")[0],
                     cfg.replace(b"root-archive.bin", b"root-fake.bin"),
-                    cfg.replace((archive + module_lines[-1]).encode(), (module_lines[-1] + archive).encode()),
+                    cfg.replace((archive + module_lines[6]).encode(), (module_lines[6] + archive).encode()),
                     cfg.replace(module_lines[-1].encode(), b""),
                     cfg.replace(b"kernel.elf", b"foreign.elf")):
             with self.assertRaises(RuntimeError):
                 verify_config(bad)
+
+    def test_static_selector_config_and_exact_capture(self):
+        modules = [f"    module_path: boot():/boot/{x.slot}.elf\n    module_cmdline: {x.label}\n" for x in STATIC_SELECTED]
+        arc = "    module_path: boot():/boot/root-archive.bin\n    module_cmdline: dunit-root-archive\n"
+        selector = "    module_path: boot():/boot/static-app-selector.txt\n    module_cmdline: dunit-private-static-app\n"
+        config = ("timeout: 0\n/Green Tea EL0 private fixture\n    protocol: limine\n    path: boot():/boot/kernel.elf\n" + "".join(modules[:4]) + arc + modules[-1] + selector).encode()
+        verify_config(config, STATIC_SELECTED, static_app=True)
+        for bad in (config.replace(selector.encode(), b""), config.replace(b"dunit-private-static-app", b"dunit-el0-probe"), config + selector.encode()):
+            with self.assertRaises(RuntimeError):
+                verify_config(bad, STATIC_SELECTED, static_app=True)
+        image = ROOT / "build/static.img"
+        report = {"ok": True, "booted": True, "iso": str(image), "markers_checked": True,
+                  "exit_code": 0, "missing_markers": [], "forbidden_hits": [], "commands": []}
+        exact = ("[Green Tea] DUNITRD1 archive validated; files=5", "[Green Tea] AArch64 archive ELF map/copy/permissions/destroy: images=4")
+        capture = "[ARM-APP-CAPTURE] stdout bytes=3 hex=616263"
+        empty = "[ARM-APP-CAPTURE] stderr bytes=0 hex="
+        spec = {"required": list(exact) + [STATIC_QUEUE_EXACT, capture, empty], "forbidden": []}
+        serial = "\n".join(spec["required"])
+        verify_result(report, image, serial, spec, archive_exact=exact, queue_exact=STATIC_QUEUE_EXACT)
+        for bad in (serial.replace(capture, capture + "00"), serial + "\n" + capture, serial.replace(empty, empty + "ab")):
+            with self.assertRaises(RuntimeError):
+                verify_result(report, image, bad, spec, archive_exact=exact, queue_exact=STATIC_QUEUE_EXACT)
 
     def test_exact_real_root_archive_rejects_replaced_extra_or_malformed_data(self):
         archive = pack([(ROOT_FILE, ROOT_PAYLOAD)])
@@ -89,15 +113,15 @@ class ArmEl0Evidence(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 verify_result(report, image, serial.replace(original, original + "0"), spec)
 
-    def test_exact_private_eight_job_queue_once_and_default_none(self):
+    def test_exact_private_nine_job_queue_once_and_default_none(self):
         image = ROOT / "build/private.img"
         report = {"ok": True, "booted": True, "iso": str(image), "markers_checked": True,
                   "exit_code": 0, "missing_markers": [], "forbidden_hits": [], "commands": []}
         spec = marker_spec(ROOT, True, 3)
         transcript = "\n".join(spec["required"])
         verify_result(report, image, transcript, spec)
-        for bad in (transcript.replace(PRIVATE_QUEUE_EXACT, PRIVATE_QUEUE_EXACT.replace("8 external", "7 external")),
-                    transcript.replace(PRIVATE_QUEUE_EXACT, PRIVATE_QUEUE_EXACT.replace("8 external", "9 external")),
+        for bad in (transcript.replace(PRIVATE_QUEUE_EXACT, PRIVATE_QUEUE_EXACT.replace("9 external", "8 external")),
+                    transcript.replace(PRIVATE_QUEUE_EXACT, PRIVATE_QUEUE_EXACT.replace("9 external", "10 external")),
                     transcript.replace(PRIVATE_QUEUE_EXACT, PRIVATE_QUEUE_EXACT + " extra"),
                     transcript + "\n" + PRIVATE_QUEUE_EXACT):
             with self.assertRaises(RuntimeError):

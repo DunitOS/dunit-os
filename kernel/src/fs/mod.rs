@@ -5,6 +5,7 @@ pub mod file_cap;
 #[cfg(target_arch = "x86_64")]
 pub mod dunitfs;
 pub mod memfs;
+pub(crate) mod owner_refs;
 pub(crate) mod root;
 pub mod types;
 #[cfg(target_arch = "x86_64")]

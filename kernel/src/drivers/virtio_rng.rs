@@ -1,39 +1,196 @@
-//! Legacy PCI VirtIO-RNG entropy source (`0x1AF4:0x1005` / `0x1044` I/O BAR0).
+// Polled legacy PCI VirtIO-RNG, device 0x1af4:0x1005.
+// No modern-only transport, interrupt, or arbitrary userspace DMA support.
+use super::dma::DmaRegion;
+use crate::clock::{self, Deadline};
 use crate::drivers::pci::{self, PciBar, PciDevice};
 use crate::hal;
-use crate::virtio_split_ring::{before_notify, Layout, DESC_BYTES};
-use crate::memory::pmm::{get_pmm, PhysicalAddress};
-use crate::memory::vmm;
 use crate::sync::SpinLock;
-use core::sync::atomic::{compiler_fence, Ordering};
+use crate::virtio_split_ring::{before_notify, Layout, DESC_BYTES};
+use core::sync::atomic::{compiler_fence, fence, Ordering};
 
-const VIRTIO_VENDOR_ID: u16 = 0x1AF4;
-const VIRTIO_RNG_LEGACY_ID: u16 = 0x1005;
-const VIRTIO_RNG_MODERN_ID: u16 = 0x1044;
-
+const VENDOR: u16 = 0x1af4;
+const LEGACY_ID: u16 = 0x1005;
+const PCI_IO: u16 = 1;
+const PCI_MASTER: u16 = 1 << 2;
+const PCI_INTX_DISABLE: u16 = 1 << 10;
+const PORT_BYTES: u32 = 0x14;
+const REG_DEVICE_FEATURES: u16 = 0x00;
 const REG_GUEST_FEATURES: u16 = 0x04;
 const REG_QUEUE_PFN: u16 = 0x08;
-const REG_QUEUE_SIZE: u16 = 0x0C;
-const REG_QUEUE_SELECT: u16 = 0x0E;
+const REG_QUEUE_SIZE: u16 = 0x0c;
+const REG_QUEUE_SELECT: u16 = 0x0e;
 const REG_QUEUE_NOTIFY: u16 = 0x10;
 const REG_DEVICE_STATUS: u16 = 0x12;
 
-const STATUS_ACKNOWLEDGE: u8 = 0x01;
-const STATUS_DRIVER: u8 = 0x02;
-const STATUS_DRIVER_OK: u8 = 0x04;
-const STATUS_FAILED: u8 = 0x80;
-
-const VRING_DESC_F_WRITE: u16 = 2;
+const ACK: u8 = 1;
+const DRIVER: u8 = 2;
+const DRIVER_OK: u8 = 4;
+const NEEDS_RESET: u8 = 64;
+const FAILED: u8 = 128;
+const DESC_WRITE: u16 = 2;
 const MAX_QUEUE_PAGES: usize = 8;
-const MAX_CHUNK_BYTES: usize = 256;
-const TIMEOUT_SPINS: usize = 2_000_000;
+const PAGE_SIZE: usize = 4096;
+const MAX_CHUNK: usize = 256;
+const TIMEOUT_SPINS: usize = if cfg!(test) { 64 } else { 2_000_000 };
+const POLL_SPINS: usize = 1024;
+const TIMEOUT_MS: u64 = 500;
+// Legacy queue PFNs have 32 bits and represent 4 KiB pages.
+const PFN_LIMIT: usize = (u32::MAX as usize + 1) * PAGE_SIZE;
+
+struct Ports {
+    device: PciDevice,
+    base: u16,
+    restore: u16,
+}
+
+impl Ports {
+    fn claim(device: PciDevice) -> Result<Self, &'static str> {
+        if device.vendor_id != VENDOR
+            || device.device_id != LEGACY_ID
+            || device.header_type & 0x7f != 0
+            || !pci::message_interrupts_disabled(device)
+        {
+            return Err("unsupported transport or firmware interrupts");
+        }
+        let original = pci::command(device);
+        if original == u16::MAX {
+            return Err("PCI command unavailable");
+        }
+        // Never restore inherited bus mastering. The existing x86 PCI
+        // owner sizes the BAR only while bus mastering and decoding are off.
+        let restore = (original & !PCI_MASTER) | PCI_INTX_DISABLE;
+        let mut ports = Self {
+            device,
+            base: 0,
+            restore,
+        };
+        pci::set_command(device, restore);
+        if !ports.command_matches(PCI_INTX_DISABLE, PCI_MASTER) {
+            return Err("cannot quiesce inherited PCI DMA");
+        }
+        let info = pci::read_bar_info(device, 0);
+        let PciBar::Io(base) = info.bar else {
+            return Err("legacy I/O BAR unavailable");
+        };
+        if base == 0
+            || base > u32::from(u16::MAX) + 1 - PORT_BYTES
+            || info.size < u64::from(PORT_BYTES)
+        {
+            return Err("legacy I/O BAR outside bounds");
+        }
+        ports.base = base as u16;
+        pci::set_command(device, restore | PCI_IO);
+        if !ports.command_matches(PCI_IO | PCI_INTX_DISABLE, PCI_MASTER) {
+            return Err("PCI I/O enable refused");
+        }
+        Ok(ports)
+    }
+
+    fn command_matches(&self, set: u16, clear: u16) -> bool {
+        let c = pci::command(self.device);
+        c != u16::MAX && c & set == set && c & clear == 0
+    }
+
+    fn bus_master(&self, enabled: bool) -> bool {
+        let command = pci::command(self.device);
+        if command == u16::MAX {
+            return false;
+        }
+        let master = if enabled { PCI_MASTER } else { 0 };
+        pci::set_command(self.device, (command & !PCI_MASTER) | master);
+        self.command_matches(PCI_IO | PCI_INTX_DISABLE | master, PCI_MASTER & !master)
+    }
+
+    fn read8(&self, reg: u16) -> u8 {
+        unsafe { hal::hal_inb(self.base + reg) }
+    }
+    fn read16(&self, reg: u16) -> u16 {
+        unsafe { hal::hal_inw(self.base + reg) }
+    }
+    fn read32(&self, reg: u16) -> u32 {
+        unsafe { hal::hal_inl(self.base + reg) }
+    }
+    fn write8(&self, reg: u16, value: u8) {
+        unsafe { hal::hal_outb(self.base + reg, value) }
+    }
+    fn write16(&self, reg: u16, value: u16) {
+        unsafe { hal::hal_outw(self.base + reg, value) }
+    }
+    fn write32(&self, reg: u16, value: u32) {
+        unsafe { hal::hal_outl(self.base + reg, value) }
+    }
+
+    fn status_matches(&self, expected: u8) -> bool {
+        // Only legacy status bits we actually wrote, no NEEDS_RESET/FAILED.
+        self.read8(REG_DEVICE_STATUS) == expected && expected & (NEEDS_RESET | FAILED) == 0
+    }
+
+    fn reset(&self) -> bool {
+        self.write8(REG_DEVICE_STATUS, 0);
+        for _ in 0..TIMEOUT_SPINS {
+            if self.status_matches(0) {
+                return true;
+            }
+            core::hint::spin_loop();
+        }
+        false
+    }
+
+    fn fail(&self) {
+        let status = self.read8(REG_DEVICE_STATUS);
+        if status != u8::MAX {
+            self.write8(REG_DEVICE_STATUS, status | FAILED);
+        }
+    }
+
+    /// The caller can retire published memory only after both positive
+    /// reset readback (including queue address) and bus-master quiescence.
+    fn stop(&self) -> bool {
+        let dma_stopped = self.bus_master(false);
+        let reset = self.reset();
+        if !reset {
+            return false;
+        }
+        self.write16(REG_QUEUE_SELECT, 0);
+        dma_stopped
+            && self.status_matches(0)
+            && self.read32(REG_QUEUE_PFN) == 0
+            && self.command_matches(PCI_INTX_DISABLE, PCI_MASTER)
+    }
+}
+
+impl Drop for Ports {
+    fn drop(&mut self) {
+        // A failed command/readback never causes an inherited DMA enable.
+        pci::set_command(self.device, self.restore);
+    }
+}
+
+struct RngDma {
+    queue: DmaRegion,
+    data: DmaRegion,
+}
+
+impl RngDma {
+    fn publish(&mut self) {
+        self.queue.publish();
+        self.data.publish();
+    }
+    unsafe fn retire_after_reset(&mut self) {
+        // No device ownership remains. Erase the entire private data page.
+        let data =
+            core::slice::from_raw_parts_mut(self.data.virtual_address() as *mut u8, PAGE_SIZE);
+        zeroize(data);
+        fence(Ordering::SeqCst);
+        self.queue.retire_after_reset();
+        self.data.retire_after_reset();
+    }
+}
 
 struct VirtioRngDevice {
-    io_base: u16,
-    queue_virt: usize,
+    ports: Ports,
+    dma: Option<RngDma>,
     layout: Layout,
-    buf_phys: usize,
-    buf_virt: usize,
     avail_idx: u16,
     used_idx: u16,
     failed: bool,
@@ -42,70 +199,70 @@ struct VirtioRngDevice {
 // Only initialization and synchronous CSPRNG reseeding submit requests.
 static RNG0: SpinLock<Option<VirtioRngDevice>> = SpinLock::new(None);
 
-/// Probe and initialize legacy PCI `virtio-rng` (BAR0 I/O space), then seed ChaCha20 CSPRNG.
 pub fn init() {
-    let mut candidate: Option<(PciDevice, u16)> = None;
+    if RNG0.lock().is_some() {
+        return;
+    }
+    let mut candidate = None;
     pci::for_each_device(|dev| {
-        if candidate.is_some()
-            || dev.vendor_id != VIRTIO_VENDOR_ID
-            || (dev.device_id != VIRTIO_RNG_LEGACY_ID && dev.device_id != VIRTIO_RNG_MODERN_ID)
-        {
-            return;
-        }
-        if let PciBar::Io(base) = pci::read_bar_decoded(dev, 0) {
-            if let Ok(port) = u16::try_from(base) {
-                if port != 0 {
-                    candidate = Some((dev, port));
-                }
-            }
+        if candidate.is_none() && dev.vendor_id == VENDOR && dev.device_id == LEGACY_ID {
+            candidate = Some(dev);
         }
     });
-
-    let Some((dev, io_base)) = candidate else {
+    let Some(dev) = candidate else {
         return;
     };
-
-    pci::enable_io_bus_master(dev);
-    let Some(device) = init_device(io_base) else {
-        crate::serial_write("[VIRTIO-RNG] init failed; device marked failed\r\n");
-        return;
+    let mut device = match init_device(dev) {
+        Ok(d) => d,
+        Err(reason) => {
+            crate::serial_write("[VIRTIO-RNG] init failed: ");
+            crate::serial_write(reason);
+            crate::serial_write("\r\n");
+            return;
+        }
     };
-
-    let queue_size = device.layout.size();
-    *RNG0.lock() = Some(device);
-
     let mut initial = [0u8; 64];
-    let seeded = try_fill_bytes(&mut initial);
-    if seeded > 0 {
-        crate::entropy::mix_hardware_bytes(&initial[..seeded]);
+    let received = read_up_to(&mut device, &mut initial);
+    // Mix only actual positive, bounded device completions. Never advertise
+    // RNG availability if the initial read failed or was incomplete.
+    if received != 0 {
+        crate::entropy::mix_hardware_bytes(&initial[..received]);
     }
     zeroize(&mut initial);
-
-    let mut line = crate::FmtBuf::new();
-    line.push_str("[VIRTIO-RNG] ready queue_size=");
-    line.push_u64(queue_size as u64);
-    line.push_str(" seeded=");
-    line.push_u64(seeded as u64);
-    line.push_str("B\r\n");
-    crate::serial_write(line.as_str());
+    if received != 64 || device.failed {
+        offline(&mut device, "initial entropy incomplete");
+        crate::serial::write_record(|w| {
+            let _ = write!(
+                w,
+                "[VIRTIO-RNG] unavailable initial_bytes={}B\r\n",
+                received
+            );
+        });
+        return;
+    }
+    let size = device.layout.size();
+    let bytes = device.layout.bytes();
+    *RNG0.lock() = Some(device);
+    crate::serial::write_record(|w| {
+        let _ = write!(
+            w,
+            "[VIRTIO-RNG] ready queue_size={} queue_bytes={} seeded={}B\r\n",
+            size, bytes, received
+        );
+    });
 }
 
-/// Pull up to `out.len()` entropy bytes from `virtio-rng-pci` if attached and healthy.
+/// Pull up to out.len() bytes from a healthy, claimed device. No synthetic
+/// bytes are returned on failure; a prior successful prefix is preserved.
 pub fn try_fill_bytes(out: &mut [u8]) -> usize {
-    if out.is_empty() {
-        return 0;
-    }
     let mut guard = RNG0.lock();
-    let Some(dev) = guard.as_mut() else {
-        return 0;
-    };
-    if dev.failed {
-        return 0;
-    }
+    guard.as_mut().map_or(0, |dev| read_up_to(dev, out))
+}
 
-    let mut offset = 0usize;
-    while offset < out.len() {
-        let req = (out.len() - offset).min(MAX_CHUNK_BYTES);
+fn read_up_to(dev: &mut VirtioRngDevice, out: &mut [u8]) -> usize {
+    let mut offset = 0;
+    while !dev.failed && offset < out.len() {
+        let req = (out.len() - offset).min(MAX_CHUNK);
         let got = read_chunk(dev, &mut out[offset..offset + req]);
         if got == 0 {
             break;
@@ -115,207 +272,199 @@ pub fn try_fill_bytes(out: &mut [u8]) -> usize {
     offset
 }
 
-fn init_device(io_base: u16) -> Option<VirtioRngDevice> {
-    if !reset_device(io_base) {
-        return None;
+fn init_device(device: PciDevice) -> Result<VirtioRngDevice, &'static str> {
+    let ports = Ports::claim(device)?;
+    if !ports.reset() {
+        return Err("reset timeout");
     }
-    outb(io_base + REG_DEVICE_STATUS, STATUS_ACKNOWLEDGE);
-    outb(io_base + REG_DEVICE_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER);
-    outl(io_base + REG_GUEST_FEATURES, 0);
-    outw(io_base + REG_QUEUE_SELECT, 0);
-
-    let queue_size = inw(io_base + REG_QUEUE_SIZE) as usize;
-    let Some(layout) = Layout::new(queue_size).filter(|l| l.size() <= 256) else {
-        fail_device(io_base);
-        return None;
-    };
-
-    let queue_bytes = layout.bytes();
-    let (queue_phys, queue_virt) = match alloc_contiguous_queue(queue_bytes) {
-        Some(q) => q,
-        None => {
-            fail_device(io_base);
-            return None;
-        }
-    };
-    unsafe {
-        core::ptr::write_bytes(queue_virt as *mut u8, 0, queue_bytes);
+    ports.write8(REG_DEVICE_STATUS, ACK);
+    if !ports.status_matches(ACK) {
+        ports.fail();
+        return Err("ACK refused");
     }
-
-    let pmm = match get_pmm() {
-        Some(p) => p,
-        None => {
-            free_queue(queue_phys, (queue_bytes + 4095) / 4096);
-            fail_device(io_base);
-            return None;
-        }
-    };
-    let Some(buf_frame) = pmm.alloc_frame() else {
-        free_queue(queue_phys, (queue_bytes + 4095) / 4096);
-        fail_device(io_base);
-        return None;
-    };
-    let buf_phys = buf_frame.as_usize();
-    let buf_virt = vmm::phys_to_virt(buf_phys);
-    unsafe {
-        core::ptr::write_bytes(buf_virt as *mut u8, 0, 4096);
+    ports.write8(REG_DEVICE_STATUS, ACK | DRIVER);
+    if !ports.status_matches(ACK | DRIVER) {
+        ports.fail();
+        return Err("DRIVER refused");
+    }
+    let offered = ports.read32(REG_DEVICE_FEATURES);
+    if offered == u32::MAX {
+        ports.fail();
+        return Err("features unavailable");
+    }
+    // No optional legacy feature accepted (indirect/event-index excluded).
+    ports.write32(REG_GUEST_FEATURES, 0);
+    if ports.read32(REG_GUEST_FEATURES) != 0 {
+        ports.fail();
+        return Err("legacy features refused");
+    }
+    ports.write16(REG_QUEUE_SELECT, 0);
+    if ports.read32(REG_QUEUE_PFN) != 0 {
+        ports.fail();
+        return Err("queue not reset");
     }
 
-    outl(io_base + REG_QUEUE_PFN, (queue_phys / 4096) as u32);
-    outb(
-        io_base + REG_DEVICE_STATUS,
-        STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_DRIVER_OK,
-    );
+    let size = usize::from(ports.read16(REG_QUEUE_SIZE));
+    // Legacy size is fixed by the device: accept any legal split ring that
+    // fits the existing memory budget, including QEMU's 1024 entries/8 pages.
+    let Some(layout) = Layout::new(size).filter(|l| l.bytes() <= MAX_QUEUE_PAGES * PAGE_SIZE)
+    else {
+        ports.fail();
+        crate::serial::write_record(|w| {
+            let _ = write!(w, "[VIRTIO-RNG] unsupported queue_size={}\r\n", size);
+        });
+        return Err("queue exceeds bounded allocation");
+    };
+    let Some(queue) = DmaRegion::allocate_below(layout.bytes(), PFN_LIMIT) else {
+        ports.fail();
+        return Err("queue allocation");
+    };
+    let Some(data) = DmaRegion::allocate(PAGE_SIZE) else {
+        ports.fail();
+        return Err("data allocation");
+    };
+    let Ok(pfn) = u32::try_from(queue.physical() / PAGE_SIZE) else {
+        ports.fail();
+        return Err("queue PFN out of range");
+    };
+    if pfn == 0
+        || queue.physical() % PAGE_SIZE != 0
+        || layout
+            .memory(queue.virtual_address(), layout.bytes())
+            .is_none()
+    {
+        ports.fail();
+        return Err("invalid queue address");
+    }
 
-    Some(VirtioRngDevice {
-        io_base,
-        queue_virt,
+    let mut dev = VirtioRngDevice {
+        ports,
+        dma: Some(RngDma { queue, data }),
         layout,
-        buf_phys,
-        buf_virt,
         avail_idx: 0,
         used_idx: 0,
         failed: false,
-    })
+    };
+    // Mark pages published before the device ever sees their address.
+    dev.dma.as_mut().unwrap().publish();
+    dev.ports.write32(REG_QUEUE_PFN, pfn);
+    if dev.ports.read32(REG_QUEUE_PFN) != pfn || !dev.ports.bus_master(true) {
+        offline(&mut dev, "queue publication refused");
+        return Err("queue publication refused");
+    }
+    dev.ports
+        .write8(REG_DEVICE_STATUS, ACK | DRIVER | DRIVER_OK);
+    if !dev.ports.status_matches(ACK | DRIVER | DRIVER_OK) {
+        offline(&mut dev, "DRIVER_OK refused");
+        return Err("DRIVER_OK refused");
+    }
+    Ok(dev)
 }
 
 fn read_chunk(dev: &mut VirtioRngDevice, out: &mut [u8]) -> usize {
-    let req_len = out.len().min(MAX_CHUNK_BYTES);
-    if req_len == 0 {
+    let req_len = out.len().min(MAX_CHUNK);
+    if req_len == 0 || dev.failed {
         return 0;
     }
-    if dev.failed { return 0; }
-    if dev.avail_idx != dev.used_idx {
-        offline(dev);
+    if dev.avail_idx != dev.used_idx || !dev.ports.status_matches(ACK | DRIVER | DRIVER_OK) {
+        offline(dev, "queue or device not ready");
         return 0;
     }
-
+    let Some(dma) = dev.dma.as_ref() else {
+        return 0;
+    };
+    let queue_virt = dma.queue.virtual_address();
+    let data_virt = dma.data.virtual_address();
+    let data_phys = dma.data.physical();
+    let Some(ring) = dev.layout.memory(queue_virt, dev.layout.bytes()) else {
+        offline(dev, "ring extent");
+        return 0;
+    };
     unsafe {
-        core::ptr::write_bytes(dev.buf_virt as *mut u8, 0, req_len);
-        write_desc(
-            dev.queue_virt,
-            0,
-            dev.buf_phys as u64,
-            req_len as u32,
-            VRING_DESC_F_WRITE,
-            0,
-        );
-
-        let Some(ring) = dev.layout.memory(dev.queue_virt, dev.layout.bytes()) else {
-            offline(dev);
-            return 0;
-        };
+        // Private writable descriptor, one request in flight.
+        core::ptr::write_bytes(data_virt as *mut u8, 0, req_len);
+        write_desc(queue_virt, 0, data_phys as u64, req_len as u32);
         if ring.publish(&mut dev.avail_idx, dev.used_idx, 0).is_err() {
-            offline(dev);
+            offline(dev, "ring publication");
             return 0;
         }
-
         before_notify();
-        outw(dev.io_base + REG_QUEUE_NOTIFY, 0);
-
+        dev.ports.write16(REG_QUEUE_NOTIFY, 0);
+        let deadline = clock::is_high_resolution().then(|| Deadline::after_ms(TIMEOUT_MS));
         let mut spins = 0usize;
-        while ring.used_index() == dev.used_idx && spins < TIMEOUT_SPINS {
-            core::hint::spin_loop();
+        while ring.used_index() == dev.used_idx {
             spins += 1;
+            let expired = spins >= TIMEOUT_SPINS
+                || (spins % POLL_SPINS == 0 && deadline.is_some_and(|d| d.expired()));
+            if expired {
+                offline(dev, "completion timeout");
+                return 0;
+            }
+            core::hint::spin_loop();
         }
-        let used_len = match ring.completion(dev.used_idx, 1) {
-            Ok(Some(entry)) if entry.id == 0 => entry.length,
+        let take = match ring.completion(dev.used_idx, 1) {
+            Ok(Some(entry))
+                if entry.id == 0
+                    && entry.length != 0
+                    && entry.length as usize <= req_len
+                    && dev.ports.status_matches(ACK | DRIVER | DRIVER_OK) =>
+            {
+                entry.length as usize
+            }
             _ => {
-                offline(dev);
+                offline(dev, "invalid entropy completion");
                 return 0;
             }
         };
         dev.used_idx = dev.used_idx.wrapping_add(1);
-
-        let take = (used_len as usize).min(req_len);
-        let src = core::slice::from_raw_parts(dev.buf_virt as *const u8, take);
+        let src = core::slice::from_raw_parts(data_virt as *const u8, take);
         out[..take].copy_from_slice(src);
-        let scratch = core::slice::from_raw_parts_mut(dev.buf_virt as *mut u8, req_len);
-        zeroize(scratch);
+        zeroize(core::slice::from_raw_parts_mut(
+            data_virt as *mut u8,
+            req_len,
+        ));
         take
     }
 }
 
+fn offline(dev: &mut VirtioRngDevice, reason: &str) {
+    if dev.failed {
+        return;
+    }
+    dev.failed = true;
+    let stopped = dev.ports.stop();
+    if let Some(mut dma) = dev.dma.take() {
+        if stopped {
+            // Complete reset and verified disabled bus mastering required.
+            unsafe {
+                dma.retire_after_reset();
+            }
+        }
+        // A published region without positive quiescence is quarantined by
+        // its Drop, never freed or reused. No DMA memory read after timeout.
+        drop(dma);
+    }
+    crate::serial::write_record(|w| {
+        let _ = write!(
+            w,
+            "[VIRTIO-RNG] device offline: {}; DMA {}\r\n",
+            reason,
+            if stopped { "retired" } else { "quarantined" }
+        );
+    });
+}
+
 fn zeroize(buf: &mut [u8]) {
-    for b in buf.iter_mut() {
+    for b in buf {
         unsafe { core::ptr::write_volatile(b, 0) };
     }
     compiler_fence(Ordering::SeqCst);
 }
 
-fn alloc_contiguous_queue(bytes: usize) -> Option<(usize, usize)> {
-    let pmm = get_pmm()?;
-    let pages = (bytes + 4095) / 4096;
-    if pages == 0 || pages > MAX_QUEUE_PAGES {
-        return None;
-    }
-    let mut phys = pmm.alloc_contiguous(pages)?.as_usize();
-    if phys == 0 {
-        let next = pmm.alloc_contiguous(pages);
-        free_queue(phys, pages);
-        phys = next?.as_usize();
-    }
-    if phys / 4096 > u32::MAX as usize {
-        free_queue(phys, pages);
-        return None;
-    }
-    Some((phys, vmm::phys_to_virt(phys)))
-}
-
-fn free_queue(phys: usize, pages: usize) {
-    if let Some(pmm) = get_pmm() {
-        for page in 0..pages {
-            pmm.free_frame(PhysicalAddress::from_usize(phys + page * 4096));
-        }
-    }
-}
-
-fn reset_device(io_base: u16) -> bool {
-    outb(io_base + REG_DEVICE_STATUS, 0);
-    for _ in 0..TIMEOUT_SPINS {
-        if inb(io_base + REG_DEVICE_STATUS) == 0 {
-            return true;
-        }
-        core::hint::spin_loop();
-    }
-    false
-}
-
-fn offline(dev: &mut VirtioRngDevice) {
-    dev.failed = true;
-    let _ = reset_device(dev.io_base);
-    crate::serial_write("[VIRTIO-RNG] device offline; DMA quarantined\r\n");
-}
-
-fn fail_device(io_base: u16) {
-    let status = inb(io_base + REG_DEVICE_STATUS);
-    outb(io_base + REG_DEVICE_STATUS, status | STATUS_FAILED);
-}
-
-unsafe fn write_desc(base: usize, index: usize, addr: u64, len: u32, flags: u16, next: u16) {
+unsafe fn write_desc(base: usize, index: usize, address: u64, len: u32) {
     let ptr = base + index * DESC_BYTES;
-    core::ptr::write_volatile(ptr as *mut u64, addr);
-    core::ptr::write_volatile((ptr + 8) as *mut u32, len);
-    core::ptr::write_volatile((ptr + 12) as *mut u16, flags);
-    core::ptr::write_volatile((ptr + 14) as *mut u16, next);
-}
-
-fn inw(port: u16) -> u16 {
-    unsafe { hal::hal_inw(port) }
-}
-
-fn inb(port: u16) -> u8 {
-    unsafe { hal::hal_inb(port) }
-}
-
-fn outb(port: u16, value: u8) {
-    unsafe { hal::hal_outb(port, value) }
-}
-
-fn outw(port: u16, value: u16) {
-    unsafe { hal::hal_outw(port, value) }
-}
-
-fn outl(port: u16, value: u32) {
-    unsafe { hal::hal_outl(port, value) }
+    core::ptr::write_volatile(ptr as *mut u64, address.to_le());
+    core::ptr::write_volatile((ptr + 8) as *mut u32, len.to_le());
+    core::ptr::write_volatile((ptr + 12) as *mut u16, DESC_WRITE.to_le());
+    core::ptr::write_volatile((ptr + 14) as *mut u16, 0);
 }

@@ -1,4 +1,5 @@
 mod fd;
+mod handle_snapshot;
 mod exec;
 pub(crate) use exec::{ExecError, ExecStart};
 mod static_tls;
@@ -153,27 +154,8 @@ static TERMINAL_STATE: SpinLock<TerminalState> = SpinLock::new(TerminalState {
 pub const WAIT_KIND_EMPTY: i32 = -1;
 pub const WAIT_KIND_SPAWN_PREPARED: i32 = -2;
 
-/// Process lifecycle for the non-preemptive foundation:
-///
-/// Prepared: process object exists and owns its address space, kernel stack,
-/// fd table, cwd and pid, but no executable image has run yet.
-/// Ready: executable context has been prepared and a future scheduler may run it.
-/// Running: crate::cpu::runtime().current_pid points at the process table record while the CPU is in
-/// user mode. The process object still lives inside PROCESS_TABLE.
-/// Dead: execution finished or faulted; wait observes the real status only when
-/// has_run is true. Prepared/not-started children keep an explicit wait status.
-/// Reaped: terminal exec or a future wait path consumed the heavyweight
-/// ownership. Metadata stays behind briefly for diagnostics, but it is not
-/// runnable or waitable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProcessState {
-    Prepared,
-    Ready,
-    Running,
-    Blocked,
-    Dead,
-    Reaped,
-}
+// Keep the existing ProcessState name and variant order for all callers.
+pub use crate::task_lifecycle::TaskState as ProcessState;
 
 pub struct ProcessRecord {
     pub pid: ProcessId,
@@ -260,7 +242,7 @@ pub struct Process {
     /// How many process fds reference each underlying VFS descriptor. dup/dup2
     /// make several process fds share one VFS open file (and its offset); the
     /// VFS close only fires when the last of them is closed.
-    vfs_fd_refs: BTreeMap<crate::fs::vfs::FileDescriptor, u32>,
+    vfs_fd_refs: crate::fs::owner_refs::OwnerRefs,
     next_mmap_addr: usize,
     shared_owned: Vec<u64>,
     shared_pages: BTreeMap<usize, u64>,
@@ -284,7 +266,7 @@ pub struct Process {
     pub(crate) shared_signals: Arc<SpinLock<signal::ProcessSignals>>,
 }
 
-pub(crate) const USER_MMAP_BASE: usize = 0x0000_0010_0000_0000;
+pub(crate) use crate::user_vm::USER_MMAP_BASE;
 const USER_MMAP_END: usize = 0x0000_7000_0000_0000;
 // Exclusive top of the user half: first address past the canonical lower half.
 // Checks use `base >= USER_ADDRESS_END`, equivalent to `base > 0x7FFF_FFFF_FFFF`
@@ -340,7 +322,7 @@ impl Process {
             fd_table: BTreeMap::new(),
             fd_wakeup_pending: false,
             retired_resources: resources::RetiredResources::default(),
-            vfs_fd_refs: BTreeMap::new(),
+            vfs_fd_refs: crate::fs::owner_refs::OwnerRefs::default(),
             next_mmap_addr: USER_MMAP_BASE,
             shared_owned: Vec::new(),
             shared_pages: BTreeMap::new(),
@@ -394,7 +376,7 @@ impl Process {
             fd_table: BTreeMap::new(),
             fd_wakeup_pending: false,
             retired_resources: resources::RetiredResources::default(),
-            vfs_fd_refs: BTreeMap::new(),
+            vfs_fd_refs: crate::fs::owner_refs::OwnerRefs::default(),
             next_mmap_addr: USER_MMAP_BASE,
             shared_owned: Vec::new(),
             shared_pages: BTreeMap::new(),
@@ -1007,36 +989,7 @@ impl Process {
                 .map_shared_vm(id, addr, writable)
                 .map_err(|_| HandleError::MapFailed);
         }
-        let (map_len, writable) = {
-            let entry = self.handle_table.get(handle)?;
-            let writable = entry.rights & RIGHT_WRITE != 0;
-            match &entry.object {
-                HandleObject::Memory(data) => (len.min(data.len()), writable),
-                _ => return Err(HandleError::WrongType),
-            }
-        };
-        let req_len = len.max(1);
-        let mapped = self
-            .map_anonymous(addr, req_len, true, false, false, true)
-            .map_err(|_| HandleError::MapFailed)?;
-        // Адресное пространство вызывающего процесса активно во время системного
-        // вызова, поэтому пишем прямо в только что отображённый пользовательский
-        // регион.
-        let entry = self.handle_table.get(handle)?;
-        if let HandleObject::Memory(data) = &entry.object {
-            unsafe {
-                core::ptr::copy_nonoverlapping(data.as_ptr(), mapped as *mut u8, map_len);
-            }
-        }
-        if !writable {
-            let page_len = req_len
-                .checked_add(USER_PAGE_SIZE - 1)
-                .map(|v| v & !(USER_PAGE_SIZE - 1))
-                .ok_or(HandleError::MapFailed)?;
-            self.protect_range(mapped, page_len, false, false, true)
-                .map_err(|_| HandleError::MapFailed)?;
-        }
-        Ok(mapped)
+        self.map_memory_snapshot(handle, addr, len)
     }
 
     /// Возвращает истинный размер (в байтах) backing-объекта разделяемого буфера
@@ -1403,6 +1356,12 @@ pub fn run_process_address_space_smoke() -> bool {
 
     lazy_vma::verify_anon_protection(&mut process);
     lazy_vma::verify_file_frame_transfer(&mut process);
+    if !crate::memory::vmm::verify_new_table_path_transaction()
+        || !handle_snapshot::verify_snapshot_mapping(&mut process) {
+        crate::memory::serial_write("[HANDLE-SNAPSHOT] FAIL\r\n");
+        return false;
+    }
+    crate::memory::serial_write("[HANDLE-SNAPSHOT] owned physical copy, lazy prefix rollback, table suffix OOM and read-only flags OK\r\n");
     crate::memory::serial_write("[PROCESS-ADDRSPACE-TEST] OK\r\n");
     true
 }
