@@ -128,8 +128,13 @@ mod owner_refs;
 #[path = "../kernel/src/fs/devfs.rs"]
 mod devfs;
 mod entropy {
-    pub fn fill_bytes(_: &mut [u8]) { unreachable!("host capability fixture uses MemFS") }
-    pub fn mix_hardware_bytes(_: &[u8]) { unreachable!("host capability fixture uses MemFS") }
+    pub(crate) const RESEED_BYTES: usize = 64 * 1024;
+    pub(crate) fn try_fill_bytes(_: &mut [u8]) -> Result<(), ()> {
+        unreachable!("host capability fixture uses MemFS")
+    }
+    pub(crate) fn mix_untrusted_bytes(_: &[u8]) {
+        unreachable!("host capability fixture uses MemFS")
+    }
 }
 mod page_cache {
     pub fn invalidate_file(_: usize, _: u64) {}
