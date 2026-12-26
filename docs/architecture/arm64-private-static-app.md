@@ -144,13 +144,13 @@ publish only local owner slots. No ambient namespace lookup or global FD
 number is supplied to the guest. Exact normalized path matching precedes
 lookup; unrelated existing and missing names both fail EACCES. Write/create
 flags and unsupported descriptor modifiers are explicitly rejected. The
-private owner is bounded to four extra open descriptions starting at local
+private owner is bounded to four extra local descriptor slots starting at
 slot 3. It admits the existing native Open/Stat/Fstat/Seek/Read/Close forms
 only for the granted regular data file, using the common wire/user-copy
 services. The original redirected standard streams retain their separate
-authority and cannot be closed through this grant. Explicit close drops the
-real description and invalidates its binding; root retirement drops any
-remaining description and the actual grant anchor. This is not a public
+authority and cannot be closed through this grant. Explicit close releases
+the slot reference and invalidates its binding; root retirement drops all
+remaining references and the actual grant anchor. This is not a public
 FileCap or a global Process namespace. The separate parent/child wait proof
 rejects V3 selectors; it neither grants nor inherits these file rights.
 
@@ -165,3 +165,35 @@ captures exact file bytes with the real owner ID; two separately admitted
 owners are checked from real captured serial. Host tests use the shared
 actual MemFS backend to verify independent handles, directory/device
 rejection and fail-closed replacement of an anchored incarnation.
+
+V3 also admits the established native `Dup` syscall within its four extra
+local slots only. A negative signed second argument selects the lowest
+available slot; a nonnegative argument selects that exact slot (dup2).
+Both the source and explicit destination must belong to slots 3..6; the
+source must own a live granted read description. The original standard
+streams, high-bit numeric aliases and out-of-scope descriptors cannot be
+duplicated or replaced. A full subrange returns ENFILE, an invalid source
+or explicit destination returns EBADF, and a valid self-dup is an exact
+no-op, without allocating a new generation.
+
+The actual x86 Process and V3 owner share the destination planner;
+retention and retirement of their actual backend capabilities remain the
+respective owners' responsibility. A V3 dup clones the existing OpenFile
+Arc, sharing its real cursor rather than reopening the file. Replacement
+retains the source before retiring a displaced binding and publishes a
+fresh identity. Closing one alias does not close the underlying description
+while another still owns it. Registry retirement checks every live
+binding, invalidates the table, releases the anchor and confirms actual
+root backend handle counts have returned to baseline. Grant accounting
+distinguishes actual backend opens, new alias bindings, replaced bindings,
+explicit slot closes and remaining retired slots. The existing `arm64_scoped_file`
+fixture and its exact original retirement markers stay unchanged.
+
+The independent external SDK fixture `arm64_scoped_dup` checks lowest-free
+and exact dup2, identical-source no-ops (including a full table), shared
+cursor across aliases, independent reopen cursors, replacement of both an
+independent description and an existing alias, capacity/authority refusal,
+close and fresh generation reuse, final shared-description retirement, and
+actual per-owner stdin/stdout with two independently registered owners.
+No transfer, stdio redirection, general process descriptor namespace or
+new ABI is claimed.

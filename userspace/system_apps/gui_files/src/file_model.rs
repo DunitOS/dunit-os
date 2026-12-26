@@ -56,6 +56,26 @@ pub(super) struct Files {
     parents: Vec<Location>,
     held: BTreeMap<String, File>,
 }
+/// Keep genuine text unchanged. Embedded NUL is not a representable XFR1
+/// text value, even when the file is otherwise valid UTF-8. Use the same
+/// complete byte preview as for invalid UTF-8 instead of truncating bytes.
+pub(super) fn format_preview_bytes(bytes: Vec<u8>) -> String {
+    let binary = match String::from_utf8(bytes) {
+        Ok(text) if !text.contains('\0') => return text,
+        Ok(text) => text.into_bytes(),
+        Err(error) => error.into_bytes(),
+    };
+    let mut text = String::new();
+    for chunk in binary.chunks(16) {
+        for byte in chunk {
+            use core::fmt::Write;
+            let _ = write!(text, "{:02x} ", byte);
+        }
+        text.push('\n');
+    }
+    text
+}
+
 fn duplicate(file: &File, write: bool) -> NativeResult<File> {
     let rights = dunit::transfer::RIGHT_READ
         | dunit::transfer::RIGHT_TRANSFER
@@ -542,6 +562,7 @@ impl Files {
         if let Ok(file) = self.open_file(&name, false) {
             if let Ok(preview) = Self::preview_file(file) {
                 self.preview = Some(preview);
+                self.status.clear();
                 return true;
             }
         }
@@ -559,7 +580,10 @@ impl Files {
                 .open_file(&name, false)
                 .and_then(|file| Self::preview_file(file));
             match result {
-                Ok(preview) => self.preview = Some(preview),
+                Ok(preview) => {
+                    self.preview = Some(preview);
+                    self.status.clear();
+                }
                 Err(error) => self.error("Open file", error),
             }
             return;
@@ -607,20 +631,7 @@ impl Files {
     }
     fn preview_file(file: File) -> NativeResult<Preview> {
         let bytes = file.read_all(64 * 1024)?;
-        let text = match String::from_utf8(bytes) {
-            Ok(text) => text,
-            Err(error) => {
-                let mut text = String::new();
-                for chunk in error.as_bytes().chunks(16) {
-                    for byte in chunk {
-                        use core::fmt::Write;
-                        let _ = write!(text, "{:02x} ", byte);
-                    }
-                    text.push('\n');
-                }
-                text
-            }
-        };
+        let text = format_preview_bytes(bytes);
         Ok(Preview {
             path: file.path.clone(),
             text,
@@ -659,6 +670,7 @@ impl Files {
             }
             let preview = Self::preview_file(file)?;
             self.preview = Some(preview);
+            self.status.clear();
             self.generation = self.generation.wrapping_add(1);
             return Ok(());
         }

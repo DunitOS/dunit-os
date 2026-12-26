@@ -6,6 +6,7 @@
 mod codec;
 mod controller;
 mod cursor;
+mod ownership;
 mod stream;
 
 pub(crate) use stream::{service, Output};

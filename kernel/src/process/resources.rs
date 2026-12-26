@@ -227,7 +227,32 @@ pub fn run_resource_cleanup_smoke() -> bool {
             .map_err(|_| ProcessError::InvalidFd)?;
         let pfd = owner.open_vfs_fd(fd)?;
         super::lazy_vma::verify_file_fault_snapshot("/tmp/resource-cleanup");
-        owner.dup_fd(pfd, None)?;
+        // Exercise the new common destination planner through the actual x86
+        // Process: a self dup preserves its binding/CLOEXEC; a real duplicate
+        // gets a fresh binding, cleared CLOEXEC and shared status/description.
+        owner.fd_table.get_mut(&pfd).ok_or(ProcessError::InvalidFd)?.cloexec = true;
+        let original_binding = owner.fd_table.get(&pfd).ok_or(ProcessError::InvalidFd)?.binding();
+        if !matches!(owner.dup_fd(pfd, Some(pfd))?, (same, FdCleanup::None) if same == pfd)
+            || !owner.fd_table.get(&pfd).is_some_and(|entry| entry.binding() == original_binding && entry.cloexec)
+            || !matches!(owner.dup_fd(pfd, Some(MAX_PROCESS_FD)), Err(ProcessError::InvalidFd))
+        {
+            return Err(ProcessError::InvalidFd);
+        }
+        let (dup, cleanup) = owner.dup_fd(pfd, None)?;
+        let duplicate = owner.fd_table.get(&dup).ok_or(ProcessError::InvalidFd)?;
+        if !matches!(cleanup, FdCleanup::None)
+            || duplicate.binding() == original_binding
+            || duplicate.cloexec
+            || !Arc::ptr_eq(&duplicate.status_arc(), &owner.fd_table.get(&pfd).ok_or(ProcessError::InvalidFd)?.status_arc())
+        {
+            return Err(ProcessError::InvalidFd);
+        }
+        let duplicate_binding = duplicate.binding();
+        if !matches!(owner.dup_fd(pfd, Some(dup))?, (same, FdCleanup::None) if same == dup)
+            || owner.fd_table.get_matching(dup, duplicate_binding).is_some()
+        {
+            return Err(ProcessError::InvalidFd);
+        }
         // A failed partial inheritance must roll back its sole global retain,
         // without closing the original owner's description (including its dup).
         let invalid = [(3, FdEntry::vfs(fd)), (4, FdEntry::vfs(u32::MAX))];

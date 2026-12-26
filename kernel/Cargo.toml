@@ -36,6 +36,14 @@ arm-secondary-probe = []
 arm-secondary-mmu-probe = ["arm-secondary-probe"]
 # Private simultaneous AP virtual-context and directed SGI fanout qualification.
 arm-secondary-fanout-probe = ["arm-secondary-mmu-probe"]
+# Private generation-tagged coherent AP command/ACK qualification.
+arm-secondary-mailbox-probe = ["arm-secondary-fanout-probe"]
+# Private AP-owned leaf break-before-make, BSP broadcast TLBI qualification.
+arm-secondary-tlbi-probe = ["arm-secondary-mailbox-probe"]
+# Private AP asynchronous EL1h IRQ vector, stack and register preservation.
+arm-secondary-async-irq-probe = ["arm-secondary-tlbi-probe"]
+# Private AP high-half no_std Rust bounded mailbox service.
+arm-secondary-rust-service-probe = ["arm-secondary-async-irq-probe"]
 # Private display-master fixed VirGL experiments, disabled in normal kernel.
 private-g3-virgl = []
 g3-reset-fixture = ["private-g3-virgl"]

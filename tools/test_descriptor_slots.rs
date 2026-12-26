@@ -116,3 +116,39 @@ fn independent_owner_tables_never_share_slot_binding_identity() {
     identities.dedup();
     assert_eq!(identities.len(),4000);
 }
+
+#[test]
+fn dup_planner_bounds_authority_and_preserves_noop_binding() {
+    use descriptor_slots::DupDestination::{Install, Same};
+    let count=Arc::new(AtomicUsize::new(0));
+    let target=Arc::new(Target{drops:count.clone()});
+    let mut table=DescriptorSlots::new();
+    for fd in [0,3,5,6] {
+        assert!(table.install(DescriptorSlot::new(fd).unwrap(),Entry {
+            target:target.clone(),identity:0,cloexec:true,
+        }).is_none());
+    }
+    let before=table.get(&3).unwrap().identity;
+    assert_eq!(table.dup_destination(3,Some(3),3..7),Ok(Same));
+    assert_eq!(table.get(&3).unwrap().identity,before);
+    assert!(table.get(&3).unwrap().cloexec);
+    assert_eq!(table.dup_destination(3,None,3..7),Ok(Install(DescriptorSlot::new(4).unwrap())));
+    for (source,dest,range) in [
+        (0,None,3..7),(4,None,3..7),(3,Some(0),3..7),
+        (3,Some(7),3..7),(3,Some(1024),0..1024),
+        (3,None,0..1025),(3,None,3..3),
+    ] {
+        assert_eq!(table.dup_destination(source,dest,range),Err(SlotError::Invalid));
+    }
+    assert!(table.install(DescriptorSlot::new(4).unwrap(),Entry {
+        target:target.clone(),identity:0,cloexec:false,
+    }).is_none());
+    assert_eq!(table.dup_destination(3,None,3..7),Err(SlotError::Full));
+    assert_eq!(table.dup_destination(3,Some(6),3..7),Ok(Install(DescriptorSlot::new(6).unwrap())));
+    // Full private grant cannot select an unrelated vacant stdio slot, while
+    // x86 uses the whole process descriptor range.
+    assert_eq!(table.dup_destination(3,None,0..1024),Ok(Install(DescriptorSlot::new(1).unwrap())));
+    assert_eq!(table.get(&3).unwrap().identity,before);
+    assert_eq!(table.len(),5);
+    assert_eq!(Arc::strong_count(&target),6);
+}

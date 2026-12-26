@@ -1,0 +1,409 @@
+{
+  "description": "Private q35 BIOS Intel HDA: checked emulated PCI identity and inherited BME, two native PCM completions, full external DMA base readback after each",
+  "run": {
+    "actions": [
+      {
+        "execute": "stop"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "o/w 0xcf8 0x80002800"
+        }
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/w 0xcfc"
+        },
+        "expect_return_contains": "0x293e8086"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "o/w 0xcf8 0x80002810"
+        }
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/w 0xcfc"
+        },
+        "expect_return_contains": "0xfebf0000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /1wx 0xfebf0000"
+        },
+        "expect_return_contains": "0x00004401"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /1wx 0xfebf0040"
+        },
+        "expect_return_contains": "0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /1wx 0xfebf0044"
+        },
+        "expect_return_contains": "0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /1wx 0xfebf0050"
+        },
+        "expect_return_contains": "0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /1wx 0xfebf0054"
+        },
+        "expect_return_contains": "0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /1wx 0xfebf0070"
+        },
+        "expect_return_contains": "0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf0070"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf0098"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf00b8"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf00d8"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf00f8"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf0118"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf0138"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf0158"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf0178"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "o/w 0xcf8 0x80002804"
+        }
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/h 0xcfc"
+        },
+        "expect_return_contains": "0x0103"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "o/h 0xcfc 0x0107"
+        }
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/h 0xcfc"
+        },
+        "expect_return_contains": "0x0107"
+      },
+      {
+        "execute": "cont"
+      },
+      {
+        "type_text": "audio test"
+      },
+      {
+        "wait_marker": "[HDA] PCM completed frames=24000",
+        "occurrences": 1,
+        "timeout": 30,
+        "poll_ms": 5
+      },
+      {
+        "execute": "stop"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "o/w 0xcf8 0x80002804"
+        }
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/h 0xcfc"
+        },
+        "expect_return_contains": "0x0103"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /1wx 0xfebf0008"
+        },
+        "expect_return_contains": "0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf0040"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf0050"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf0070"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf0098"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf00b8"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf00d8"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf00f8"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf0118"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf0138"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf0158"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf0178"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "cont"
+      },
+      {
+        "delay_ms": 500
+      },
+      {
+        "type_text": "audio test"
+      },
+      {
+        "wait_marker": "[HDA] PCM completed frames=24000",
+        "occurrences": 2,
+        "timeout": 30,
+        "poll_ms": 5
+      },
+      {
+        "execute": "stop"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "o/w 0xcf8 0x80002804"
+        }
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/h 0xcfc"
+        },
+        "expect_return_contains": "0x0103"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /1wx 0xfebf0008"
+        },
+        "expect_return_contains": "0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf0040"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf0050"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf0070"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf0098"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf00b8"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf00d8"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf00f8"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf0118"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf0138"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf0158"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "xp /2wx 0xfebf0178"
+        },
+        "expect_return_contains": "0x00000000 0x00000000"
+      },
+      {
+        "execute": "cont"
+      }
+    ]
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[HDA] PCM completed frames=24000",
+    "[HDA] verified BAR after global reset; BME off",
+    "[HDA] global reset, BME off, DMA bases clear; DMA retired"
+  ],
+  "forbidden": [
+    "[HDA] PCM failed",
+    "[PANIC]",
+    "[USER-FAULT]",
+    "[HDA] DMA quarantined"
+  ]
+}

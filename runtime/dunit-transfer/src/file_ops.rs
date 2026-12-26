@@ -7,7 +7,7 @@ const MAX_DEPTH: usize = 64;
 const MAX_ENTRIES: usize = 16_384;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const COPY_RIGHTS: u32 = libdunit::RIGHT_READ | libdunit::RIGHT_WRITE;
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CopyError {
     pub operation: Error,
     pub cleanup: Option<Error>,
@@ -94,9 +94,11 @@ impl CopyJob {
     }
     /// True only after all nodes have been copied and explicitly synchronized.
     /// Failure/cancellation removes at most one created node per subsequent poll.
+    /// A terminal result is sticky: subsequent polls (or cancellation) report
+    /// the identical success or error without another filesystem mutation.
     pub fn poll(&mut self) -> core::result::Result<bool, CopyError> {
         if self.finished {
-            return Ok(true);
+            return self.failure.map_or(Ok(true), Err);
         }
         if self.failure.is_some() {
             if let Some(handle) = self.created.pop() {
@@ -108,7 +110,7 @@ impl CopyJob {
             }
             if self.created.is_empty() {
                 self.finished = true;
-                return Err(self.failure.take().unwrap());
+                return Err(self.failure.unwrap());
             }
             return Ok(false);
         }
@@ -294,4 +296,38 @@ pub fn copy_into(
     })?;
     while !job.poll()? {}
     Ok(())
+}
+
+#[cfg(test)]
+mod terminal_tests {
+    use super::*;
+    fn empty_job() -> CopyJob {
+        CopyJob { tasks:Vec::new(), created:Vec::new(), entries:0, bytes:0, finished:false, failure:None }
+    }
+    #[test]
+    fn cancellation_failure_is_terminal_not_success() {
+        let mut job=empty_job();
+        let wanted=CopyError { operation:Error(libdunit::EINTR), cleanup:None };
+        job.request_cancel();
+        assert_eq!(job.poll(),Err(wanted));
+        assert_eq!(job.poll(),Err(wanted));
+        assert_eq!(job.cancel(),Err(wanted));
+    }
+    #[test]
+    fn terminal_cleanup_error_is_also_preserved() {
+        let mut job=empty_job();
+        let wanted=CopyError { operation:Error(libdunit::EINTR), cleanup:Some(Error(libdunit::EIO)) };
+        // Failure has reached the cleanup phase. No owned nodes remain.
+        job.failure=Some(wanted);
+        assert_eq!(job.poll(),Err(wanted));
+        assert_eq!(job.poll(),Err(wanted));
+        assert_eq!(job.cancel(),Err(wanted));
+    }
+    #[test]
+    fn successful_terminal_poll_stays_success_without_cancellation() {
+        let mut job=empty_job();
+        assert_eq!(job.poll(),Ok(true));
+        assert_eq!(job.poll(),Ok(true));
+        assert_eq!(job.cancel(),Ok(()));
+    }
 }

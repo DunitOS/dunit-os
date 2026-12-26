@@ -181,3 +181,25 @@ fn compact_matrix_anchor_and_first_tile_hit() {
     files.choose(0,0);
     assert_eq!(files.single_index().map(|idx|files.items[idx].name.as_str()),Some(".anchor"));
 }
+
+#[test]
+fn preview_copy_preserves_text_and_hex_encodes_nul_and_invalid_utf8() {
+    use crate::file_model::format_preview_bytes;
+    use dunit::transfer::Payload;
+    let ordinary="Привет 👩‍💻 e\u{301}\n";
+    let text=format_preview_bytes(ordinary.as_bytes().to_vec());
+    assert_eq!(text,ordinary);
+    assert_eq!(Payload::text(&text).unwrap().text_value(),Some(ordinary));
+
+    // The previous direct UTF-8 conversion produced this invalid clipboard
+    // value; real XFR1 text validation rejects NUL.
+    let bytes=b"hello\0world\n";
+    assert!(Payload::text(core::str::from_utf8(bytes).unwrap()).is_err());
+    let hex=format_preview_bytes(bytes.to_vec());
+    assert_eq!(hex,"68 65 6c 6c 6f 00 77 6f 72 6c 64 0a \n");
+    assert_eq!(Payload::text(&hex).unwrap().text_value(),Some(hex.as_str()));
+
+    let invalid=format_preview_bytes(alloc::vec![0xff,0x80,0x41]);
+    assert_eq!(invalid,"ff 80 41 \n");
+    assert_eq!(Payload::text(&invalid).unwrap().text_value(),Some(invalid.as_str()));
+}

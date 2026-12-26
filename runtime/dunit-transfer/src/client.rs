@@ -219,6 +219,16 @@ impl Client {
     pub fn file_move(&mut self, id: u64, operation: FileMove) -> NativeResult<u64> {
         self.blob(Kind::FileMove, id, &operation.encode().map_err(invalid)?)
     }
+    // Every Grant owns a kernel attachment until it is sent. The waiting
+    // request map must describe the entire batch before any of it can reach
+    // the broker; a bounded queue rejection must drop ALL staged attachments.
+    fn enqueue_provider_batch(
+        &mut self, transfer: u64, work: Work, packets: Vec<Packet>,
+    ) -> NativeResult<()> {
+        self.outbox.extend(packets)?;
+        self.work.insert(transfer, work);
+        Ok(())
+    }
     fn provide(&mut self, message: Message) -> NativeResult<()> {
         if self.work.contains_key(&message.transfer) {
             return Err(Error(libdunit::EBUSY));
@@ -264,9 +274,10 @@ impl Client {
             waiting: BTreeMap::new(),
             handles: alloc::vec![0;grants.len()],
         };
+        let mut packets = Vec::with_capacity(grants.len());
         for (index, (handle, rights)) in grants.into_iter().enumerate() {
             let request = self.serial()?;
-            self.outbox.push(Packet::handle(
+            packets.push(Packet::handle(
                 self.peer,
                 Message {
                     kind: Kind::Grant,
@@ -277,7 +288,7 @@ impl Client {
                 },
                 handle,
                 rights,
-            ))?;
+            ));
             work.waiting.insert(request, index);
         }
         if work.waiting.is_empty() {
@@ -287,7 +298,7 @@ impl Client {
                 &work.bundle.encode().map_err(invalid)?,
             )?;
         } else {
-            self.work.insert(message.transfer, work);
+            self.enqueue_provider_batch(message.transfer, work, packets)?;
         }
         Ok(())
     }
@@ -594,4 +605,36 @@ mod tests {
         assert!(event.source);
         assert!(client.sources.is_empty());
     }
+    fn two_packet_batch(peer: u32) -> (Work, Vec<Packet>) {
+        let work = Work {
+            bundle: Payload::text("fixture").unwrap().bundle,
+            waiting: BTreeMap::from([(2001, 0), (2002, 1)]),
+            handles: alloc::vec![0;2],
+        };
+        let packets = [2001, 2002].into_iter().map(|request| Packet::control(peer, Message {
+            kind: Kind::ClipboardQuery, request, transfer: 0, arg0: 0, arg1: 0,
+        })).collect();
+        (work, packets)
+    }
+    #[test]
+    fn rejected_provider_batch_keeps_queue_and_work_unchanged() {
+        let mut client = Client::new(9, gui_protocol_v1::wire::FEATURE_DATA_TRANSFER);
+        for _ in 0..1023 { client.query().unwrap(); }
+        let (work, packets) = two_packet_batch(9);
+        assert_eq!(client.enqueue_provider_batch(77, work, packets), Err(Error(libdunit::ENOBUFS)));
+        assert!(!client.work.contains_key(&77));
+        assert!(client.query().is_ok());
+        assert_eq!(client.query(), Err(Error(libdunit::ENOBUFS)));
+    }
+    #[test]
+    fn accepted_provider_batch_enqueues_and_publishes_all_work() {
+        let mut client = Client::new(9, gui_protocol_v1::wire::FEATURE_DATA_TRANSFER);
+        for _ in 0..1022 { client.query().unwrap(); }
+        let (work, packets) = two_packet_batch(9);
+        client.enqueue_provider_batch(77, work, packets).unwrap();
+        assert_eq!(client.work[&77].waiting.len(), 2);
+        assert_eq!(client.work[&77].handles, [0,0]);
+        assert_eq!(client.query(), Err(Error(libdunit::ENOBUFS)));
+    }
+
 }

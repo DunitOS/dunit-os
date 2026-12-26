@@ -128,6 +128,24 @@ session is x86_64; an ARM bootstrap is not yet a release desktop.
   narrow explicitly granted read-only regular file: one pinned VFS backend
   identity, bounded local descriptors, independent cursors, checked copies
   and retirement. No ambient namespace access or global descriptor authority.
+- [x] Opt-in coherent AP command/acknowledgment mailbox across simultaneously
+  online private contexts: three exact generations and directed hardware SGIs,
+  duplicate generation rejected and all owners powered off/reclaimed. See
+  [ARM AP mailbox](docs/architecture/arm-ap-mailbox.md).
+- [x] Opt-in AP-local translation break-before-make with actual BSP
+  inner-shareable broadcast TLBI, observed EL1 translation fault before make,
+  distinct old/new physical backing and broken-state abort. QEMU only;
+  no general remote page-table editing or physical coherency qualification.
+- [x] Opt-in actual AP EL1h asynchronous IRQ entry, complete GPR frame save/
+  restore, real directed SGI and timer delivery. The subsequent bounded no_std
+  Rust command leaf executes in its isolated high RX page with linked-ELF
+  constraints; architectural entry/return and controlled fault code remain
+  explicit Rust-owned assembly. No shared task scheduler or allocator.
+- [x] Private grant-owned descriptors qualify local Dup/dup2 with actual
+  shared OpenFile cursor and separate slot lifetime; native x86 semantics
+  remain compatible. Registered private SDK Sleep blocks/wakes the same
+  owner on a real GIC timer, verifies a generation before resume and retains
+  the finite private watchdog/job limit. No generic Process admission.
 - [ ] ARM native process lifecycle: normal ELF admission, task/FD ownership,
   dispatch and exit/reap, context switching, scheduling, IPC and wait sets.
   Private opt-in EL0 evidence is not a standard user session.
@@ -281,6 +299,10 @@ the application widget layer.
 - [x] Load app/widget manifests, fonts, wallpapers and five Chameleon icon themes
   externally, with shared static SVG/bitmap scale, aliases and fallback.
 - [x] Verify pointer geometry and display mode switching through 3072×1920.
+- [x] Qualify late surface recreation after actual modesets and explicit
+  unmap/terminal disconnect without retaining invisible input-blocking windows.
+  Native VGA and VirtIO-GPU 2D verify frame/release acknowledgments, placement
+  and lower-window input ownership; no GPU physical or whole-scene FPS claim.
 - [x] Qualify bounded CPU compositor damage for occluded clients and mixed
   visible patch batches; preserve every client frame/release acknowledgment
   and reveal the exact most recent content. Native 1920×1080 comparison
@@ -980,6 +1002,15 @@ malformed-traffic containment all work; only permitted config/state survives reb
   [Hardware record](docs/architecture/bare-metal-io.md#intel-hda-playback)
 - [x] Stream one PCM output and play WAV, MP3, FLAC and Ogg Vorbis from DWM
   Terminal. [Playback and verification](docs/architecture/audio.md)
+- [x] Qualify reference HDA PCM playback ownership under QEMU: actual
+  controller reset, BME-off and full ring/position/BDL pointer clear/readback
+  before DMA memory reclaim. Two native stereo tone scenarios and bounded
+  multi-wrap stream verify independent WAV bytes. See
+  [HDA ownership verification](docs/verification/hda-ownership-2026-12-26.md).
+  The QEMU timer-driven codec may drop an actual full internal staging buffer;
+  paired DMA/codec traces and exact sample accounting are documented in
+  [timer diagnosis](docs/verification/hda-qemu-timer-diagnosis-2026-12-26.md),
+  not treated as a full PCM pass on every configuration.
 - [ ] Provide capture, userspace mixing and per-app stream permissions.
 - [x] Bind one directly attached xHCI boot keyboard at startup and verify
   input with i8042 disabled in QEMU. [USB keyboard contract](tools/usb_keyboard_markers.json)

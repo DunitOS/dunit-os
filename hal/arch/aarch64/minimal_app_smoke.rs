@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     arch::vectors::{self, ExceptionFrame, TrapKind},
-    descriptor_slots::{DescriptorBinding, DescriptorSlot, DescriptorSlots},
+    descriptor_slots::{DescriptorBinding, DescriptorSlot, DescriptorSlots, DupDestination, SlotError},
     elf_decoder::{Architecture, ElfDecoder},
     fs::{memfs::MemFs, owner_refs::OwnerRefs, vfs::{self, FileHandle, FileSystem, OpenFile, OpenFlags, ReadOnlyFileGrant, VfsError}},
     initial_stack::{self, StackAbi, StackImage, StackRandom},
@@ -152,6 +152,9 @@ struct GrantStats {
     reclaimed: usize,
     reused: usize,
     retired_binding: [Option<u64>; MAX_GRANTED_OPEN],
+    duplicated: usize,
+    replaced: usize,
+    self_dups: usize,
 }
 
 /// The table owns the actual input pin and two unmounted write handles.
@@ -258,13 +261,64 @@ impl Streams {
         Ok(i64::from(slot.number()))
     }
 
+    fn dup_granted(&mut self, old: u64, new: u64) -> Result<i64, i64> {
+        // Native Dup uses a signed second word; any negative value requests
+        // lowest-free dup. Preserve that existing convention, not a Linux
+        // dup3 ABI. Only authentic granted read slots may be duplicated.
+        let old = slot_number(old)?;
+        let ScopedTarget::Granted(target) = &self.slots.get(&old).ok_or(EBADF)?.target else {
+            return Err(EBADF);
+        };
+        let new = if (new as i64) < 0 { None } else { Some(slot_number(new)?) };
+        let stats = self.grant_stats.as_mut().ok_or(EIO)?;
+        let scope = 3..3 + MAX_GRANTED_OPEN as u32;
+        let slot = match self.slots.dup_destination(old, new, scope) {
+            Ok(DupDestination::Same) => {
+                stats.self_dups += 1;
+                return Ok(i64::from(old));
+            }
+            Ok(DupDestination::Install(slot)) => slot,
+            Err(SlotError::Invalid) => return Err(EBADF),
+            Err(SlotError::Full) => return Err(ENFILE),
+        };
+        let index = slot.number() as usize - 3;
+        let previous = self.slots.get(&slot.number());
+        if previous.is_some_and(|entry| !matches!(entry.target, ScopedTarget::Granted(_))) {
+            return Err(EBADF);
+        }
+        let displaced_id = previous.map(DescriptorBinding::binding);
+        let retired_id = stats.retired_binding[index];
+        // Alias the exact existing OpenFile Arc (and therefore the real
+        // shared cursor), not a reopen or any global numeric FD. Clone before
+        // replacing, so even dup2 over another alias cannot destroy the source.
+        let alias = ScopedFd { identity: 0, target: ScopedTarget::Granted(Arc::clone(target)) };
+        let displaced = self.slots.install(slot, alias);
+        if displaced.as_ref().map(DescriptorBinding::binding) != displaced_id
+            || displaced_id.is_some_and(|id| self.slots.get_matching(slot.number(), id).is_some())
+            || retired_id.is_some_and(|id| self.slots.get_matching(slot.number(), id).is_some()) {
+            return Err(EIO);
+        }
+        // Drop the actual displaced reference before success; the backend
+        // description closes on its final Arc, not on every alias close.
+        drop(displaced);
+        stats.duplicated += 1;
+        if let Some(id) = displaced_id {
+            stats.replaced += 1;
+            stats.retired_binding[index] = Some(id);
+        } else if retired_id.is_some() {
+            stats.reused += 1;
+        }
+        Ok(i64::from(slot.number()))
+    }
+
     fn close_granted(&mut self, raw: u64) -> Result<(), i64> {
         let slot = slot_number(raw)?;
         let entry = self.slots.get(&slot).ok_or(EBADF)?;
         if !matches!(entry.target, ScopedTarget::Granted(_)) { return Err(EBADF); }
         let identity = entry.binding();
         let index = (slot as usize).checked_sub(3).filter(|i| *i < MAX_GRANTED_OPEN).ok_or(EBADF)?;
-        // Actual backend description is retired before reporting success.
+        // Retire the local reference before success (the actual backend
+        // description is released when its final alias is gone).
         drop(self.slots.remove(&slot).ok_or(EBADF)?);
         if self.slots.get_matching(slot, identity).is_some() { return Err(EIO); }
         let stats = self.grant_stats.as_mut().ok_or(EIO)?;
@@ -367,7 +421,9 @@ impl Streams {
         }
         if let Some(stats) = self.grant_stats.as_mut() {
             stats.reclaimed = retired.granted_pins;
-            if !expected_anchor || stats.opened != stats.closed.checked_add(stats.reclaimed)? {
+            if !expected_anchor
+                || stats.opened.checked_add(stats.duplicated)?
+                    != stats.closed.checked_add(stats.replaced)?.checked_add(stats.reclaimed)? {
                 return None;
             }
         } else if expected_anchor || retired.granted_pins != 0 {
@@ -692,6 +748,7 @@ fn run_selected<'a>(
     let overall=crate::clock::Deadline::at(job_start.checked_add(MAX_JOB_NS)?);
     let mut entries=0u32;
     let mut longest_entry_ns=0u64;
+    let mut sleeps = registered_sleep::SleepState::new();
     for _ in 0..MAX_TRAPS {
         if overall.expired(){
             writeln!(uart,"[ARM-APP-FAIL] overall job deadline reached").ok()?;
@@ -737,6 +794,18 @@ fn run_selected<'a>(
             return None;
         }
         let args = site.call.args();
+        if matches!(site.call.decode(), Some(Syscall::Sleep)) {
+            match sleeps.run(&mut execution, actual, root, args[0], overall, uart)? {
+                registered_sleep::Outcome::Immediate(result) => {
+                    execution.returned_resources_mut(actual)?.frame.set_result_bits(result as u64);
+                    execution.publish_ready(actual)?;
+                }
+                // The exact blocked record has already received its
+                // successful result and become Ready on a real IRQ.
+                registered_sleep::Outcome::Woken => {},
+            }
+            continue;
+        }
         let result = match site.call.decode() {
             Some(Syscall::Exit) => {
                 exit = Some(args[0] as i32);
@@ -786,6 +855,9 @@ fn run_selected<'a>(
             }
             Some(Syscall::Close) if streams.file_grant.is_some() => {
                 streams.close_granted(args[0]).map(|_| 0).unwrap_or_else(|e| e)
+            }
+            Some(Syscall::Dup) if streams.file_grant.is_some() => {
+                streams.dup_granted(args[0], args[1]).unwrap_or_else(|e| e)
             }
             Some(Syscall::Stat) if streams.file_grant.is_some() => {
                 scoped_stat(space, streams, directory.current.as_str(), args)
@@ -909,7 +981,12 @@ fn run_selected<'a>(
     if let Some(stats) = grant_stats {
         writeln!(uart, "[ARM-APP-GRANT] actual file opens={} explicit closes={} reclaimed={} reused={}; pinned backend anchor retired, no global FD authority",
             stats.opened, stats.closed, stats.reclaimed, stats.reused).ok()?;
+        if stats.duplicated != 0 || stats.self_dups != 0 {
+            writeln!(uart, "[ARM-APP-GRANT-DUP] local alias bindings={} dup2 replaced={} self no-ops={}; shared descriptions and stale bindings retired",
+                stats.duplicated, stats.replaced, stats.self_dups).ok()?;
+        }
     }
+    sleeps.report(id, uart)?;
     writeln!(uart,"[ARM-APP-TIMER] entries={} max_entry_observed_ns={} job_elapsed_ns={} entry_budget_ns={} job_budget_ns={}",
         entries,longest_entry_ns,job_elapsed,Watchdog::ENTRY_LIMIT_NS,MAX_JOB_NS).ok()?;
     writeln!(uart,"[ARM-APP-OWNER] retired id={} Exit({}) getpid_calls={}; actual root/frame/streams/cwd retired, one-shot result",id.raw(),code,pid_reads).ok()?;
@@ -944,12 +1021,14 @@ struct AbortBaseline{
 }
 impl AbortBaseline{
     fn capture(pool:&PhysicalMemoryManager)->Option<Self>{
+        if crate::clock::arm_wait::active() { return None; }
         Some(Self {free:pool.available_memory(),heap:crate::allocator::heap_stats().total_bytes,
             opens:vfs::get_vfs()?.open_file_count(),handles:vfs::root_memfs_stats().open_handles})
     }
     fn verify(self,pool:&PhysicalMemoryManager,uart:&mut impl Write)->Option<()>{
         let growth=crate::allocator::heap_stats().total_bytes.checked_sub(self.heap).and_then(|b|usize::try_from(b).ok())?;
         if growth%PAGE_SIZE!=0 || self.free.checked_sub(growth)!=Some(pool.available_memory())
+            || crate::clock::arm_wait::active()
             || vfs::get_vfs()?.open_file_count()!=self.opens || vfs::root_memfs_stats().open_handles!=self.handles{
             writeln!(uart,"[ARM-APP-FAIL] abort ownership baseline mismatch").ok()?;
             return None;
@@ -1043,3 +1122,6 @@ pub(super) fn run(
 
 #[path = "wait_app_smoke.rs"]
 mod wait_app_smoke;
+
+#[path = "registered_sleep.rs"]
+mod registered_sleep;

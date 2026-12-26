@@ -1,0 +1,37 @@
+{
+  "description": "Private native /dev/audio fixture, exclusive reopen, repeated multi-wrap PCM and real retirement. Independent WAV verifier required.",
+  "run": {
+    "actions": [
+      {
+        "type_text": "exec /app/hda_stream_fixture"
+      },
+      {
+        "wait_marker": "[HDA-STREAM-FIXTURE] completed 120000 frames at 330 Hz",
+        "timeout": 25
+      },
+      {
+        "wait_marker": "[HDA-STREAM-FIXTURE] completed 120000 frames at 550 Hz",
+        "timeout": 25
+      },
+      {
+        "wait_marker": "[HDA] global reset, BME off, DMA bases clear; DMA retired",
+        "occurrences": 2,
+        "timeout": 20
+      }
+    ]
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[HDA-STREAM-FIXTURE] completed 120000 frames at 330 Hz",
+    "[HDA-STREAM-FIXTURE] completed 120000 frames at 550 Hz",
+    "[HDA] verified BAR after global reset; BME off",
+    "[HDA] global reset, BME off, DMA bases clear; DMA retired"
+  ],
+  "forbidden": [
+    "[HDA] stream stopped",
+    "[HDA] DMA quarantined",
+    "[HDA-STREAM-FIXTURE] timeout",
+    "[PANIC]",
+    "[USER-FAULT]"
+  ]
+}

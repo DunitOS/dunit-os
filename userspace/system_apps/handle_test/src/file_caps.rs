@@ -389,6 +389,13 @@ fn recursive_copy(root: u32, dest: u32, pid: u32) {
         cap::read_at(copy_data, 0, &mut bytes) == 12 && bytes == "данные".as_bytes(),
         "existing copy unchanged",
     );
+    let mut collision = file_ops::CopyJob::new(&source_file, &destination, "copied").unwrap();
+    let error = collision.poll().unwrap_err();
+    check(
+        error.operation.0 == libdunit::EEXIST && error.cleanup.is_none()
+            && collision.poll() == Err(error) && collision.cancel() == Err(error),
+        "collision remains a terminal failure",
+    );
     let inside = unsafe { OwnedHandle::adopt(handle(libdunit::handle_dup(nested, R | W | T))) };
     check(
         file_ops::copy_into(&source_file, &inside, "cycle")
@@ -426,6 +433,10 @@ fn recursive_copy(root: u32, dest: u32, pid: u32) {
         "bounded rollback completes exactly",
     );
     check(
+        rollback.poll() == Err(error) && rollback.cancel() == Err(error),
+        "bounded rollback remains cancelled",
+    );
+    check(
         cap::open_child(dest, "cancel-tree", R) == libdunit::ENOENT,
         "bounded rollback removes own root",
     );
@@ -460,6 +471,10 @@ fn recursive_copy(root: u32, dest: u32, pid: u32) {
         "copy cancellation reports cleanup",
     );
     check(
+        job.poll() == Err(error) && job.cancel() == Err(error),
+        "cancelled partial copy remains a terminal failure",
+    );
+    check(
         cap::open_child(dest, "cancelled", R) == libdunit::ENOENT,
         "cancel removes partial destination",
     );
@@ -469,6 +484,27 @@ fn recursive_copy(root: u32, dest: u32, pid: u32) {
     );
     check(cap::remove(large) == 0, "large source cleanup");
     close(large);
+    // An individually held directory receives an unrelated child after this
+    // job creates its root. Failed cleanup must retain both error details and
+    // never retry against that destination after the terminal result.
+    let mut conflict = file_ops::CopyJob::new(&source_file, &destination, "cleanup-conflict").unwrap();
+    check(conflict.poll() == Ok(false), "copy creates cleanup root");
+    let conflict_dir = handle(cap::open_child(dest, "cleanup-conflict", R | W | T));
+    let outsider = make(conflict_dir, "foreign", 1);
+    check(cap::write_at(outsider, 0, b"keep") == 4, "foreign child bytes");
+    let error = conflict.cancel().unwrap_err();
+    check(
+        error.operation.0 == libdunit::EINTR && error.cleanup.is_some()
+            && conflict.poll() == Err(error) && conflict.cancel() == Err(error),
+        "cleanup failure remains terminal with both errors",
+    );
+    check(cap::read_at(outsider, 0, &mut bytes[..4]) == 4 && &bytes[..4] == b"keep", "foreign child preserved");
+    check(cap::remove(outsider) == 0, "foreign child explicit cleanup");
+    close(outsider);
+    check(conflict.poll() == Err(error), "terminal failure never retries cleanup");
+    check(cap::remove(conflict_dir) == 0, "conflict directory explicit cleanup");
+    close(conflict_dir);
+    libdunit::println("[FILE-CAPS] copy terminal failure/cleanup status preserved");
     libdunit::println("[FILE-CAPS] bounded-copy/cancel/cleanup ok");
     let long_name = alloc::string::String::from_utf8(alloc::vec![b'x';65]).unwrap();
     let too_long = make(source, &long_name, 1);

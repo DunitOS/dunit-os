@@ -96,32 +96,31 @@ impl Process {
         oldfd: ProcessFd,
         newfd: Option<ProcessFd>,
     ) -> Result<(ProcessFd, FdCleanup), ProcessError> {
+        let slot = match self.fd_table.dup_destination(oldfd, newfd, 0..MAX_PROCESS_FD) {
+            Ok(descriptor_slots::DupDestination::Same) => return Ok((oldfd, FdCleanup::None)),
+            Ok(descriptor_slots::DupDestination::Install(slot)) => slot,
+            Err(error) => return Err(match error {
+                SlotError::Invalid => ProcessError::InvalidFd,
+                SlotError::Full => ProcessError::FdTableFull,
+            }),
+        };
+        // Plan before taking another owner reference. Explicit dup2
+        // replacement retains the original target before retiring the old one.
         let mut entry = self.fd_table.get(&oldfd).ok_or(ProcessError::InvalidFd)?.clone();
-        match newfd {
-            Some(nf) if nf == oldfd => Ok((nf, FdCleanup::None)),
-            Some(nf) => {
-                let slot = DescriptorSlot::new(nf).ok_or(ProcessError::InvalidFd)?;
-                entry.cloexec = false;
-                self.retain_target(entry.target);
-                let cleanup = match self.fd_table.install(slot, entry) {
-                    Some(old) => {
-                        let cleanup = self.release_target(old.target);
-                        self.retire_fd(old);
-                        cleanup
-                    }
-                    None => FdCleanup::None,
-                };
-                self.fd_wakeup_pending = true;
-                Ok((nf, cleanup))
+        entry.cloexec = false;
+        self.retain_target(entry.target);
+        let cleanup = match self.fd_table.install(slot, entry) {
+            Some(old) => {
+                let cleanup = self.release_target(old.target);
+                self.retire_fd(old);
+                cleanup
             }
-            None => {
-                entry.cloexec = false;
-                let target = entry.target;
-                let pfd = self.allocate_fd(entry)?;
-                self.retain_target(target);
-                Ok((pfd, FdCleanup::None))
-            }
+            None => FdCleanup::None,
+        };
+        if newfd.is_some() {
+            self.fd_wakeup_pending = true;
         }
+        Ok((slot.number(), cleanup))
     }
 
     pub fn allocate_fd(&mut self, entry: FdEntry) -> Result<ProcessFd, ProcessError> {

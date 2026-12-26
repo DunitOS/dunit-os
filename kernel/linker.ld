@@ -18,6 +18,18 @@ SECTIONS {
 
     . = ALIGN(4K);
 
+    /* Optional private AP-only pure Rust service. Dedicated RX page,
+       no adjacent general kernel text, absent inputs when feature off. */
+    .arm_secondary_compute : ALIGN(4K) {
+        PROVIDE_HIDDEN(__arm_secondary_compute_start = .);
+        KEEP(*(.arm_secondary_compute))
+        PROVIDE_HIDDEN(__arm_secondary_compute_end = .);
+    } :text
+    ASSERT(SIZEOF(.arm_secondary_compute) <= 4096,
+           "AP compute service must fit one RX page")
+
+    . = ALIGN(4K);
+
     .rodata : ALIGN(4K) {
         *(.rodata .rodata.*)
     } :rodata

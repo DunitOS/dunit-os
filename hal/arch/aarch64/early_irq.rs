@@ -732,11 +732,29 @@ impl WaitTimer {
     /// bounded interrupt qualification path, and prove a real IRQ arrived.
     /// This is not a production scheduler idle loop.
     pub(super) fn wait_irq(&self) -> Option<()> {
-        if !self.program()? || local_irq::enabled() {
+        self.wait_irq_with_limit(None)
+    }
+
+    /// While a registered static job owns a blocked timer, its finite
+    /// overall deadline also bounds the trusted idle IRQ witness. No
+    /// successful Sleep is fabricated if hardware fails to deliver.
+    pub(super) fn wait_irq_bounded(&self, overall: clock::Deadline) -> Option<()> {
+        self.wait_irq_with_limit(Some(overall))
+    }
+
+    fn wait_irq_with_limit(&self, overall: Option<clock::Deadline>) -> Option<()> {
+        if overall.is_some_and(|deadline| deadline.expired())
+            || !self.program()?
+            || local_irq::enabled()
+        {
             return None;
         }
         let before = COUNT.load(Ordering::Acquire);
         let timeout = timebase::checked_compare(counter(), frequency())?;
+        let timeout = match overall {
+            Some(deadline) => timeout.min(arm_clock::deadline_compare(deadline)?),
+            None => timeout,
+        };
         (unsafe { vectors::wait_probe(&COUNT, before, timeout) }
             && !local_irq::enabled()
             && COUNT.load(Ordering::Acquire) == before.checked_add(1)?
@@ -780,135 +798,254 @@ fn program_wait_queue() -> Option<Option<u64>> {
     }
 }
 
-fn register_wait(token: u64, deadline_ns: u64) -> Option<u64> {
-    let arm_wait::Admission::Registered(generation) = arm_wait::register(
-        arm_wait::Wait { token, deadline_ns },
-        arm_wait::checkpoint()?,
-    )?
-    else {
-        return None;
-    };
-    Some(generation)
+/// The boot qualification needs two *distinct* hardware deliveries, not
+/// just the correct coalesced completions of an already-overdue queue.
+/// A delayed host can otherwise collapse fixed absolute proof windows.
+/// Never retry an invariant violation or a partly delivered IRQ witness.
+#[derive(Clone, Copy)]
+enum QueueProofFailure {
+    Window(&'static str),
+    Invariant(&'static str),
 }
-
-fn observe_ready(token: u64, generation: u64, deadline_ns: u64) -> Option<()> {
-    let event = arm_wait::take_ready()?;
-    (event.entry.token == token
-        && event.generation == generation
-        && event.entry.deadline_ns == deadline_ns
-        && clock::monotonic_ns() >= deadline_ns)
-        .then_some(())
-}
-
-/// Native scheduler-independent registration/clockevent owner qualification.
-/// A real GIC delivery is required for every completed batch; no Process or
-/// idle scheduler is synthesized. The two equal deadlines preserve FIFO,
-/// a cancelled earliest deadline cannot complete, and an older notification
-/// checkpoint cannot park. All proof storage is bounded and pre-reserved.
-pub(super) fn prove_deadline_queue(uart: &mut impl Write) -> Option<()> {
-    if local_irq::enabled() || ERROR.load(Ordering::Acquire) != NONE {
-        return None;
-    }
-    arm_wait::begin()?;
-    let _retire = DeadlineProbeGuard;
-    let base_count = COUNT.load(Ordering::Acquire);
-    let begun = clock::monotonic_ns();
-    let earlier = begun.checked_add(50_000_000)?;
-    let first = begun.checked_add(160_000_000)?;
-    let last = begun.checked_add(400_000_000)?;
-
-    let checkpoint = arm_wait::checkpoint()?;
-    arm_wait::notify()?;
-    if arm_wait::register(
-        arm_wait::Wait {
-            token: 99,
-            deadline_ns: last,
-        },
-        checkpoint,
-    )? != arm_wait::Admission::Retry
-        || arm_wait::register(
-            arm_wait::Wait {
-                token: 99,
-                deadline_ns: begun,
-            },
-            arm_wait::checkpoint()?,
-        )? != arm_wait::Admission::Retry
-    {
-        return None;
-    }
-
-    // Program a later deadline first; introducing a closer deadline must
-    // move the genuine hardware compare earlier. Cancellation then moves
-    // it back to the earliest *live* deadline.
-    let g_last = register_wait(3, last)?;
-    let original_compare = program_wait_queue()??;
-    let g_first = register_wait(1, first)?;
-    let g_equal = register_wait(2, first)?;
-    let g_cancel = register_wait(1, earlier)?; // same token, distinct generation
-    let cancelled_compare = program_wait_queue()??;
-    if cancelled_compare >= original_compare {
-        return None;
-    }
-
-    // Force the earliest compare to expire while IRQs remain masked. Its
-    // level source may already be pending in the GIC. Cancelling by exact
-    // generation and quiescing before reprogramming must retire that expiry,
-    // not deliver a stale wake to the identically named replacement.
-    for _ in 0..100_000_000 {
-        if crate::arch::timer::expired() {
-            break;
+impl QueueProofFailure {
+    fn stage(self) -> &'static str {
+        match self {
+            Self::Window(stage) | Self::Invariant(stage) => stage,
         }
+    }
+}
+type QueueProofResult<T> = Result<T, QueueProofFailure>;
+fn queue_check(ok: bool, stage: &'static str) -> QueueProofResult<()> {
+    if ok { Ok(()) } else { Err(QueueProofFailure::Invariant(stage)) }
+}
+fn queue_value<T>(value: Option<T>, stage: &'static str) -> QueueProofResult<T> {
+    value.ok_or(QueueProofFailure::Invariant(stage))
+}
+
+/// The proof owns four finite exact generations. This table is only for
+/// cleanup/auditing, not a second deadline queue or a synthetic IRQ source.
+struct DeadlineAttempt {
+    base_count: u32,
+    live: [Option<u64>; 4],
+}
+impl DeadlineAttempt {
+    fn new() -> Self {
+        Self { base_count: COUNT.load(Ordering::Acquire), live: [None; 4] }
+    }
+
+    fn register(&mut self, token: u64, deadline_ns: u64, stage: &'static str) -> QueueProofResult<u64> {
+        let slot = queue_value(self.live.iter_mut().find(|value| value.is_none()), "proof-capacity")?;
+        let checkpoint = queue_value(arm_wait::checkpoint(), "register-checkpoint")?;
+        match queue_value(arm_wait::register(arm_wait::Wait { token, deadline_ns }, checkpoint), stage)? {
+            arm_wait::Admission::Registered(generation) => {
+                *slot = Some(generation);
+                Ok(generation)
+            }
+            // Retry is a lost setup window only when the actual deadline
+            // passed. A changed checkpoint or capacity failure is not
+            // concealed by reattempting a hardware proof.
+            arm_wait::Admission::Retry if clock::monotonic_ns() >= deadline_ns => {
+                Err(QueueProofFailure::Window(stage))
+            }
+            _ => Err(QueueProofFailure::Invariant(stage)),
+        }
+    }
+
+    fn cancel(&mut self, generation: u64, stage: &'static str) -> QueueProofResult<()> {
+        let slot = queue_value(self.live.iter_mut().find(|value| **value == Some(generation)), stage)?;
+        queue_check(arm_wait::cancel(generation) == Some(true)
+            && arm_wait::cancel(generation) == Some(false), stage)?;
+        *slot = None;
+        Ok(())
+    }
+
+    fn consume(&mut self, token: u64, generation: u64, deadline_ns: u64, stage: &'static str) -> QueueProofResult<u64> {
+        let slot = queue_value(self.live.iter_mut().find(|value| **value == Some(generation)), stage)?;
+        let event = queue_value(arm_wait::take_ready(), stage)?;
+        let observed = clock::monotonic_ns();
+        queue_check(event.entry.token == token
+            && event.generation == generation
+            && event.entry.deadline_ns == deadline_ns
+            && observed >= deadline_ns
+            && arm_wait::cancel(generation) == Some(false), stage)?;
+        *slot = None;
+        Ok(observed)
+    }
+
+    fn no_delivery(&self) -> bool {
+        !local_irq::enabled()
+            && COUNT.load(Ordering::Acquire) == self.base_count
+            && ERROR.load(Ordering::Acquire) == NONE
+    }
+
+    /// Retry only a measured, pre-delivery timing-window loss. Retire each
+    /// exact registration and clear the real masked level source; no stale
+    /// generation, ready event, IRQ or owner may survive into a new attempt.
+    fn retire_retry(&mut self) -> QueueProofResult<()> {
+        queue_check(self.no_delivery() && arm_wait::take_ready().is_none(), "retry-had-delivery")?;
+        quiesce_timer();
+        for generation in self.live.into_iter().flatten() {
+            self.cancel(generation, "retry-cancel")?;
+        }
+        self.finish(0)
+    }
+
+    fn finish(&self, deliveries: u32) -> QueueProofResult<()> {
+        queue_check(self.live.iter().all(Option::is_none)
+            && arm_wait::take_ready().is_none()
+            && COUNT.load(Ordering::Acquire) == queue_value(self.base_count.checked_add(deliveries), "count-overflow")?
+            && ERROR.load(Ordering::Acquire) == NONE
+            && !local_irq::enabled()
+            && matches!(arm_wait::rearm(), Some(arm_clock::TimerAction::Stop)), "finish-drain")?;
+        quiesce_timer();
+        queue_check(arm_wait::retire() == Some(true) && !arm_wait::active(), "finish-owner")
+    }
+}
+
+fn queue_compare(stage: &'static str) -> QueueProofResult<u64> {
+    queue_value(program_wait_queue().flatten(), stage)
+}
+
+fn queue_delivery(previous: u32, compare: u64, stage: &'static str) -> QueueProofResult<()> {
+    // Fresh bounded hardware witness for each delivery, not a timeout based
+    // on how long an unrelated earlier phase took on a loaded host.
+    let timeout = queue_value(timebase::checked_compare(counter(), frequency()), stage)?;
+    queue_check(unsafe { vectors::wait_probe(&COUNT, previous, timeout) }
+        && !local_irq::enabled()
+        && ERROR.load(Ordering::Acquire) == NONE
+        && COUNT.load(Ordering::Acquire) == queue_value(previous.checked_add(1), "count-overflow")?
+        && LAST_TICK.load(Ordering::Acquire) >= compare, stage)
+}
+
+fn deadline_queue_attempt(state: &mut DeadlineAttempt, attempt: u64, uart: &mut impl Write) -> QueueProofResult<()> {
+    let begun = clock::monotonic_ns();
+    // The later live registration is initially a far sentinel. We verify
+    // actual hardware rearm to it and only then replace its generation
+    // with a fresh near deadline for the second physical IRQ. There is no
+    // four-second sleep; this separates qualification phases from host
+    // descheduling between them without changing wait queue semantics.
+    let far = queue_value(begun.checked_add(4_000_000_000), "far-deadline")?;
+    let checkpoint = queue_value(arm_wait::checkpoint(), "initial-checkpoint")?;
+    queue_value(arm_wait::notify(), "notify-checkpoint")?;
+    if clock::monotonic_ns() >= far {
+        return Err(QueueProofFailure::Window("checkpoint-window"));
+    }
+    queue_check(arm_wait::register(arm_wait::Wait { token: 99, deadline_ns: far }, checkpoint)
+        == Some(arm_wait::Admission::Retry), "stale-checkpoint")?;
+    if clock::monotonic_ns() >= far {
+        return Err(QueueProofFailure::Window("checkpoint-window"));
+    }
+    queue_check(arm_wait::register(arm_wait::Wait { token: 99, deadline_ns: begun },
+        queue_value(arm_wait::checkpoint(), "expired-checkpoint")?)
+        == Some(arm_wait::Admission::Retry), "expired-registration")?;
+
+    let g_far = state.register(3, far, "register-far")?;
+    let original_compare = queue_compare("program-far")?;
+    // Adequate margin for an expired 50ms compare and the boot CPU's
+    // cancellation work; a verified missed setup window may retry with
+    // progressively larger, still bounded margin. The first wait itself
+    // remains within the existing one-second hardware IRQ witness.
+    let first_margin = queue_value(attempt.checked_mul(200_000_000).and_then(|v| v.checked_add(400_000_000)), "first-margin")?;
+    let first = queue_value(clock::monotonic_ns().checked_add(first_margin), "first-deadline")?;
+    if first >= far { return Err(QueueProofFailure::Window("first-vs-far")); }
+    let g_first = state.register(1, first, "register-first")?;
+    let g_equal = state.register(2, first, "register-equal")?;
+    let earlier = queue_value(clock::monotonic_ns().checked_add(50_000_000), "cancel-deadline")?;
+    if earlier >= first { return Err(QueueProofFailure::Window("cancel-vs-first")); }
+    let g_cancel = state.register(1, earlier, "register-cancel")?;
+    let cancelled_compare = queue_compare("program-cancel")?;
+    queue_check(cancelled_compare < original_compare, "cancel-compare-order")?;
+
+    // Force the actual earliest compare to expire while IRQs remain
+    // masked. Its real level PPI may now be pending. Only this exact
+    // generation is cancelled; the identically named first registration
+    // remains live and must later be selected by the real IRQ.
+    let expire_limit = queue_value(timebase::checked_compare(counter(), frequency()), "masked-expiry-limit")?;
+    for _ in 0..100_000_000 {
+        if crate::arch::timer::expired() || counter() >= expire_limit { break; }
         local_irq::relax();
     }
     let crossed = clock::monotonic_ns();
-    if crossed < earlier
-        || crossed >= first
-        || !crate::arch::timer::expired()
-        || arm_wait::take_ready().is_some()
-        || COUNT.load(Ordering::Acquire) != base_count
-        || !arm_wait::cancel(g_cancel)?
-        || arm_wait::cancel(g_cancel)?
-    {
-        return None;
-    }
-    let first_compare = program_wait_queue()??;
-    if first_compare <= cancelled_compare || first_compare >= original_compare {
-        return None;
-    }
-    let timeout = timebase::checked_compare(counter(), frequency())?;
-    if !unsafe { vectors::wait_probe(&COUNT, base_count, timeout) }
-        || ERROR.load(Ordering::Acquire) != NONE
-        || COUNT.load(Ordering::Acquire) != base_count.checked_add(1)?
-        || LAST_TICK.load(Ordering::Acquire) < first_compare
-    {
-        return None;
-    }
-    observe_ready(1, g_first, first)?;
-    observe_ready(2, g_equal, first)?;
-    if arm_wait::take_ready().is_some() {
-        return None;
-    }
-    let final_compare = crate::arch::timer::compare();
-    if final_compare <= first_compare || arm_wait::cancel(g_first)? {
-        return None;
-    }
-    if !unsafe { vectors::wait_probe(&COUNT, base_count.checked_add(1)?, timeout) }
-        || ERROR.load(Ordering::Acquire) != NONE
-        || COUNT.load(Ordering::Acquire) != base_count.checked_add(2)?
-        || LAST_TICK.load(Ordering::Acquire) < final_compare
-    {
-        return None;
-    }
-    observe_ready(3, g_last, last)?;
-    if arm_wait::take_ready().is_some()
-        || !matches!(arm_wait::rearm()?, arm_clock::TimerAction::Stop)
-    {
-        return None;
-    }
+    queue_check(crossed >= earlier && crate::arch::timer::expired()
+        && state.no_delivery() && arm_wait::take_ready().is_none(), "masked-expiry-witness")?;
+    if crossed >= first { return Err(QueueProofFailure::Window("masked-expiry-to-live-window")); }
+    state.cancel(g_cancel, "cancel-expired-generation")?;
+    let first_compare = queue_compare("program-live-first")?;
+    if clock::monotonic_ns() >= first { return Err(QueueProofFailure::Window("first-rearm-window")); }
+    queue_check(first_compare > cancelled_compare && first_compare < original_compare, "first-compare-order")?;
+
+    queue_delivery(state.base_count, first_compare, "first-actual-irq")?;
+    let first_seen = state.consume(1, g_first, first, "first-fifo-token")?;
+    state.consume(2, g_equal, first, "equal-fifo-token")?;
+    // A very long pause can legitimately coalesce the far sentinel too;
+    // this is not this two-delivery proof. Fail explicitly, don't accept
+    // a fabricated second delivery or retry after having serviced IRQs.
+    queue_check(arm_wait::take_ready().is_none(), "first-batch-extra-completion")?;
+    let far_compare = crate::arch::timer::compare();
+    queue_check(far_compare > first_compare, "actual-far-rearm")?;
+    queue_check(clock::monotonic_ns() < far, "far-rearm-window-lost")?;
+    state.cancel(g_far, "retire-far-generation")?;
     quiesce_timer();
-    if !arm_wait::retire()? {
+
+    // Re-register the same third token at a fresh absolute deadline, not
+    // one anchored to the earlier masked qualification. If setup itself
+    // is descheduled before registration, bounded local retries remain
+    // pre-delivery of this second phase and do not invent completions.
+    let mut tail = None;
+    for _ in 0..3 {
+        let deadline = queue_value(clock::monotonic_ns().checked_add(100_000_000), "tail-deadline")?;
+        queue_check(deadline < far, "tail-vs-far-window")?;
+        match state.register(3, deadline, "register-tail") {
+            Ok(generation) => { tail = Some((generation, deadline)); break; }
+            Err(QueueProofFailure::Window(_)) => continue,
+            Err(failure) => return Err(failure),
+        }
+    }
+    let (generation, last) = queue_value(tail, "tail-registration-window-exhausted")?;
+    queue_check(generation != g_far, "tail-reused-generation")?;
+    let final_compare = queue_compare("program-tail")?;
+    queue_check(final_compare > first_compare && final_compare < far_compare, "tail-compare-order")?;
+    queue_delivery(queue_value(state.base_count.checked_add(1), "count-overflow")?, final_compare, "second-actual-irq")?;
+    let last_seen = state.consume(3, generation, last, "tail-token")?;
+    state.finish(2)?;
+    queue_value(writeln!(uart,
+        "[ARM-WAIT-PROOF] attempt={} expired_masked={} cancelled_due={} first_due={} first_seen={} tail_due={} tail_seen={} IRQs=2",
+        attempt + 1, crossed, earlier, first, first_seen, last, last_seen).ok(), "proof-serial")
+}
+
+/// Native scheduler-independent registration/clockevent owner qualification.
+/// Real GIC delivery is required for each batch, equally timed records must
+/// be FIFO and an expired masked cancelled generation cannot complete. A
+/// stale notification checkpoint cannot park. No scheduler is synthesized.
+pub(super) fn prove_deadline_queue(uart: &mut impl Write) -> Option<()> {
+    for attempt in 0..3u64 {
+        if local_irq::enabled() || ERROR.load(Ordering::Acquire) != NONE || arm_wait::begin().is_none() {
+            writeln!(uart, "[ARM-WAIT-FAIL] deadline queue stage=begin attempt={}", attempt + 1).ok()?;
+            return None;
+        }
+        let _retire = DeadlineProbeGuard;
+        let mut state = DeadlineAttempt::new();
+        let result = deadline_queue_attempt(&mut state, attempt, uart);
+        let failure = match result {
+            Ok(()) => {
+                return writeln!(uart, "[Green Tea] ARM bounded wait queue: 2 GIC deliveries, 3 completions, no early/cancelled wake; FIFO, checkpoint, generation, rearm OK; no scheduler; masked expired compare cancelled").ok();
+            }
+            Err(QueueProofFailure::Window(stage)) if state.no_delivery() && attempt < 2 => {
+                match state.retire_retry() {
+                    Ok(()) => {
+                        writeln!(uart, "[ARM-WAIT-RETRY] deadline queue attempt={} stage={} zero IRQs, exact pending generations retired", attempt + 1, stage).ok()?;
+                        continue;
+                    }
+                    Err(failure) => failure,
+                }
+            }
+            Err(failure) => failure,
+        };
+        writeln!(uart,
+            "[ARM-WAIT-FAIL] deadline queue stage={} attempt={} irq_delta={:?} error={} timer_expired={} clock_ns={}",
+            failure.stage(), attempt + 1, COUNT.load(Ordering::Acquire).checked_sub(state.base_count),
+            ERROR.load(Ordering::Acquire), crate::arch::timer::expired(), clock::monotonic_ns()).ok()?;
         return None;
     }
-    // A retired owner must not break the next private EL0 watchdog.
-    writeln!(uart, "[Green Tea] ARM bounded wait queue: 2 GIC deliveries, 3 completions, no early/cancelled wake; FIFO, checkpoint, generation, rearm OK; no scheduler; masked expired compare cancelled").ok()
+    None
 }

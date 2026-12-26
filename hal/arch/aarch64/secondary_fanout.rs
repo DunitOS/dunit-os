@@ -5,7 +5,14 @@
 use super::*;
 use crate::pmm_pool::PhysicalAddress;
 use secondary_mmu::ApRoots;
+#[cfg(feature = "arm-secondary-mailbox-probe")]
+#[path = "secondary_mailbox.rs"]
+mod mailbox;
 const MAX_APS: usize = MAX_CPUS - 1;
+#[cfg(feature = "arm-secondary-mailbox-probe")]
+const MAILBOX_ROUNDS: u64 = secondary_compute::ROUNDS;
+#[cfg(not(feature = "arm-secondary-mailbox-probe"))]
+const MAILBOX_ROUNDS: u64 = 0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Phase {
@@ -42,6 +49,8 @@ impl<'p> Job<'p> {
         local: usize,
         index: usize,
         wait_ticks: u64,
+        mailbox_rounds: u64,
+        tlbi: bool,
     ) -> Option<Self> {
         if index >= MAX_APS || affinity_info(method, target) != OFF {
             return None;
@@ -51,7 +60,10 @@ impl<'p> Job<'p> {
             return None;
         }
         let sender = bsp_sender(gic)?;
-        if wait_ticks == 0 || wait_ticks > frequency().checked_mul(5)? {
+        if wait_ticks == 0
+            || wait_ticks > frequency().checked_mul(5)?
+            || mailbox_rounds > MAILBOX_ROUNDS
+        {
             return None;
         }
         let arena = pool.alloc_contiguous_below(PAGES, 1usize << 48)?;
@@ -69,6 +81,8 @@ impl<'p> Job<'p> {
                 0x44554e4954415000u64 ^ target,
             );
             context.ipi_wait_ticks = wait_ticks;
+            context.mailbox_rounds = mailbox_rounds;
+            context.async_irq_mode = cfg!(feature = "arm-secondary-async-irq-probe") as u64;
             let roots = ApRoots::prepare(
                 pool,
                 hhdm,
@@ -77,6 +91,7 @@ impl<'p> Job<'p> {
                 phys,
                 gic,
                 local,
+                tlbi.then_some(target),
             )?;
             let root_pair = roots.roots();
             roots.populate(&mut context, entry, phys, sender);
@@ -95,13 +110,7 @@ impl<'p> Job<'p> {
                         .expect("owned unpublished fanout handshake alias");
                     return None;
                 }
-                ptr::write(
-                    handshake_va as *mut Handshake,
-                    Handshake {
-                        target_mask: AtomicU64::new(0),
-                        ready: AtomicU64::new(0),
-                    },
-                );
+                ptr::write(handshake_va as *mut Handshake, Handshake::new());
                 asm!("dsb sy", options(nostack));
             }
             Some(Self {
@@ -181,6 +190,7 @@ impl<'p> Job<'p> {
             _ => None,
         }
     }
+    #[cfg(not(feature = "arm-secondary-mailbox-probe"))]
     fn directed_send(&mut self, gic: SecondaryGic) -> Option<()> {
         if self.phase != Phase::Submitted || self.sent {
             return None;
@@ -204,7 +214,7 @@ impl<'p> Job<'p> {
             _ => return None,
         };
         if ran {
-            self.roots.as_mut()?.powered_off();
+            self.roots.as_mut()?.powered_off()?;
         }
         let phys = self.arena.as_usize();
         unsafe {
@@ -214,11 +224,19 @@ impl<'p> Job<'p> {
         if translate(self.handshake_va, Probe::El1Read).is_some() {
             return None;
         }
+        #[cfg(feature = "arm-secondary-tlbi-probe")]
+        let returned_leaf = self.roots.as_ref()?.probe_retired_state();
         drop(self.roots.take());
         let snapshot = if ran {
             unsafe {
                 cache_transfer(self.va, 2 * PAGE_SIZE, false)?;
-                Some(ptr::read_volatile(self.va as *const Context))
+                let snapshot = ptr::read_volatile(self.va as *const Context);
+                #[cfg(feature = "arm-secondary-tlbi-probe")]
+                let snapshot = Context {
+                    probe_retire_state: returned_leaf,
+                    ..snapshot
+                };
+                Some(snapshot)
             }
         } else {
             None
@@ -396,10 +414,10 @@ fn prove_prepare_oom(
             PhysicalMemoryManager::new(phys.checked_add(PAGE_SIZE)?, CHILD * PAGE_SIZE, bitmap);
         let budget = frequency().checked_mul(4)?;
         let first = Job::prepare(
-            &child, hhdm, kernel, method, a.0, entry, gic, a.1, 0, budget,
+            &child, hhdm, kernel, method, a.0, entry, gic, a.1, 0, budget, 0, false,
         )?;
         let second = Job::prepare(
-            &child, hhdm, kernel, method, b.0, entry, gic, b.1, 1, budget,
+            &child, hhdm, kernel, method, b.0, entry, gic, b.1, 1, budget, 0, false,
         );
         let exhausted = second.is_none();
         if let Some(second) = second {
@@ -446,7 +464,7 @@ fn prove_abort(
     let mut jobs: [Option<Job<'_>>; 2] = [None, None];
     for (index, (target, local)) in [a, b].into_iter().enumerate() {
         let Some(job) = Job::prepare(
-            pool, hhdm, kernel, method, target, entry, gic, local, index, budget,
+            pool, hhdm, kernel, method, target, entry, gic, local, index, budget, 0, false,
         ) else {
             release_unsubmitted(&mut jobs, pool, kernel)?;
             return None;
@@ -516,6 +534,10 @@ fn prove_abort(
             && snapshot.returned_cookie == 0
             && snapshot.enabled_before & timer_bit != 0
             && snapshot.enabled_after & timer_bit == 0;
+        #[cfg(feature = "arm-secondary-async-irq-probe")]
+        let valid = valid && async_irq_witness(&snapshot, 0);
+        #[cfg(feature = "arm-secondary-rust-service-probe")]
+        let valid = valid && rust_service_witness(&snapshot, 0, 0);
         qualified &= valid;
         if !valid {
             writeln!(
@@ -571,6 +593,30 @@ pub(super) fn prove(
             (b, lb),
             uart,
         )?;
+        #[cfg(feature = "arm-secondary-mailbox-probe")]
+        mailbox::prove_replay(
+            pool,
+            hhdm,
+            kernel,
+            method,
+            entry,
+            gic,
+            (a, la),
+            (b, lb),
+            uart,
+        )?;
+        #[cfg(feature = "arm-secondary-tlbi-probe")]
+        mailbox::prove_broken_abort(
+            pool,
+            hhdm,
+            kernel,
+            method,
+            entry,
+            gic,
+            (a, la),
+            (b, lb),
+            uart,
+        )?;
     }
     let budget = frequency().checked_mul(4)?;
     let mut jobs: [Option<Job<'_>>; MAX_APS] = core::array::from_fn(|_| None);
@@ -596,7 +642,18 @@ pub(super) fn prove(
             writeln!(uart,"[Green Tea] ARM AP temporary roots: bounded child PMM OOM rollback, borrowed pages retained, no remote publication OK").ok()?;
         }
         match Job::prepare(
-            pool, hhdm, kernel, method, target, entry, gic, local, count, budget,
+            pool,
+            hhdm,
+            kernel,
+            method,
+            target,
+            entry,
+            gic,
+            local,
+            count,
+            budget,
+            MAILBOX_ROUNDS,
+            cfg!(feature = "arm-secondary-tlbi-probe"),
         ) {
             Some(job) => jobs[count] = Some(job),
             None => {
@@ -631,10 +688,19 @@ pub(super) fn prove(
     }
     let mut fanout = barrier;
     if barrier {
-        // Send every directed SGI without waiting for any completion.
-        for job in jobs.iter_mut().flatten() {
-            if job.directed_send(gic).is_none() {
-                fanout = false;
+        #[cfg(feature = "arm-secondary-mailbox-probe")]
+        {
+            // Each generation is published to every target, then sent to
+            // every target before awaiting the full reply barrier.
+            fanout = mailbox::prove_rounds(&mut jobs, method, gic, count, uart).is_some();
+        }
+        #[cfg(not(feature = "arm-secondary-mailbox-probe"))]
+        {
+            // Send every directed SGI without waiting for any completion.
+            for job in jobs.iter_mut().flatten() {
+                if job.directed_send(gic).is_none() {
+                    fanout = false;
+                }
             }
         }
     }
@@ -673,6 +739,19 @@ pub(super) fn prove(
                     ) != root_pair
                     {
                         qualified = false;
+                    }
+                    #[cfg(feature = "arm-secondary-mailbox-probe")]
+                    if !mailbox::valid_snapshot(&snapshot, cookie) {
+                        qualified = false;
+                    }
+                    #[cfg(feature = "arm-secondary-tlbi-probe")]
+                    {
+                        if snapshot.probe_checks == 7 && snapshot.probe_fault_stage == 2 {
+                            if writeln!(uart,"[Green Tea] ARM AP TLBI affinity={:#x}: actual old->fault->new RO/NX data access, ESR={:#x} FAR={:#x} old/new PA={:#x}/{:#x}",target,snapshot.probe_fault_esr,snapshot.probe_fault_far,snapshot.probe_old_pa,snapshot.probe_new_pa).is_err(){qualified=false;}
+                        } else {
+                            qualified = false;
+                            writeln!(uart,"[ARM-SECONDARY-FAIL] AP TLBI affinity={:#x} state={:#x} checks={:#x} fault-stage={} ESR={:#x} FAR={:#x}",target,snapshot.state,snapshot.probe_checks,snapshot.probe_fault_stage,snapshot.probe_fault_esr,snapshot.probe_fault_far).ok()?;
+                        }
                     }
                     if validate_snapshot(
                         &snapshot,

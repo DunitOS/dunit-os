@@ -1020,6 +1020,48 @@ mod private_read_grant_tests {
         assert_eq!(root.lock().stats().open_handles, 0);
     }
     #[test]
+    fn read_grant_aliases_retain_the_open_description_until_last_slot() {
+        use crate::descriptor_slots::{DescriptorBinding, DescriptorSlot, DescriptorSlots, DupDestination};
+        struct Entry { binding: u64, file: Arc<OpenFile> }
+        impl DescriptorBinding for Entry {
+            fn binding(&self) -> u64 { self.binding }
+            fn set_binding(&mut self, id: u64) { self.binding = id; }
+        }
+        let root = Arc::new(SpinLock::new(MemFs::new()));
+        root.lock().mkdir("/work").unwrap();
+        root.lock().add_file("/work/data", b"0123456789".to_vec());
+        let grant = ReadOnlyFileGrant::new(root.clone(), "/work/data", "/work/data").unwrap();
+        let mut slots = DescriptorSlots::new();
+        for fd in [3,4] {
+            assert!(slots.install(DescriptorSlot::new(fd).unwrap(), Entry {
+                binding: 0, file: grant.reopen().unwrap(),
+            }).is_none());
+        }
+        assert_eq!(root.lock().stats().open_handles, 3); // anchor + two actual opens
+        let mut bytes=[0;2];
+        assert_eq!(slots.get(&3).unwrap().file.read(&mut bytes), Ok(2));
+        assert_eq!(&bytes,b"01");
+        assert_eq!(slots.get(&4).unwrap().file.seek(0,1), Ok(0));
+        let prior=slots.get(&4).unwrap().binding;
+        let DupDestination::Install(slot)=slots.dup_destination(3,Some(4),3..7).unwrap() else { panic!("expected replacement") };
+        let alias=slots.get(&3).unwrap().file.clone();
+        let displaced=slots.install(slot, Entry { binding:0, file:alias }).unwrap();
+        assert_eq!(displaced.binding,prior);
+        assert!(slots.get_matching(4,prior).is_none());
+        assert_eq!(root.lock().stats().open_handles,3);
+        drop(displaced);
+        assert_eq!(root.lock().stats().open_handles,2); // replacement really closes independent handle
+        drop(slots.remove(&3));
+        assert_eq!(root.lock().stats().open_handles,2); // alias retains actual backend
+        assert_eq!(slots.get(&4).unwrap().file.read(&mut bytes),Ok(2));
+        assert_eq!(&bytes,b"23");
+        drop(slots.remove(&4));
+        assert_eq!(root.lock().stats().open_handles,1); // only anchor remains
+        drop(grant);
+        assert_eq!(root.lock().stats().open_handles,0);
+    }
+
+    #[test]
     fn grant_rejects_directory_or_device_before_open() {
         let root = Arc::new(SpinLock::new(MemFs::new()));
         root.lock().mkdir("/work").unwrap();

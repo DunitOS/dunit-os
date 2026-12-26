@@ -79,7 +79,11 @@ enum LeafBacking {
 
 #[cfg(feature = "arm-secondary-mmu-probe")]
 #[derive(Clone, Copy)]
-pub(super) enum SecondaryAccess { ReadWrite, ReadExecute, Device }
+pub(super) enum SecondaryAccess {
+    ReadWrite, ReadExecute, Device,
+    #[cfg(feature = "arm-secondary-tlbi-probe")] ReadOnly,
+    #[cfg(feature = "arm-secondary-tlbi-probe")] TableControl,
+}
 
 pub(super) struct Mmu<'a> {
     pool: &'a PhysicalMemoryManager,
@@ -637,7 +641,31 @@ impl<'a> Mmu<'a> {
             SecondaryAccess::ReadWrite => self.normal | SH_INNER | NX,
             SecondaryAccess::ReadExecute => self.normal | SH_INNER | EL1_RO | UXN,
             SecondaryAccess::Device => self.device | SH_OUTER | NX,
+            #[cfg(feature = "arm-secondary-tlbi-probe")]
+            SecondaryAccess::ReadOnly => self.normal | SH_INNER | NX | EL1_RO,
+            // Match the actual TTBR walk's normal-WBWA shareability.
+            #[cfg(feature = "arm-secondary-tlbi-probe")]
+            SecondaryAccess::TableControl => self.normal | ((self.tcr >> 12) & 3) << 8 | NX,
         }
+    }
+
+    /// Identify only a previously mapped RO/NX probe leaf, privately
+    /// owned by an unpublished AP root. Return table PA/offset and exact
+    /// old/new leaf descriptors; no generic remote mapping edit API.
+    #[cfg(feature = "arm-secondary-tlbi-probe")]
+    pub(super) fn secondary_probe_leaf(&self, va:usize, old:usize, new:usize)
+        -> Option<(usize, usize, u64, u64)> {
+        if !self.can_edit_user() || old == new || old==0 || new==0
+            || !self.pa_valid(old) || !self.pa_valid(new) { return None; }
+        let slot=self.leaf_slot(va)??;
+        let old_desc=old as u64 | self.secondary_attrs(SecondaryAccess::ReadOnly)|TABLE|AF|NG;
+        let new_desc=new as u64 | self.secondary_attrs(SecondaryAccess::ReadOnly)|TABLE|AF|NG;
+        if unsafe { slot.read_volatile() } != old_desc {return None;}
+        let addr=(slot as usize).checked_sub(self.hhdm)?;
+        let table=addr & !(PAGE_SIZE-1);
+        let offset=addr & (PAGE_SIZE-1);
+        if !self.pa_valid(table) || offset%8!=0 {return None;}
+        Some((table,offset,old_desc,new_desc))
     }
 
     /// Borrow an exclusively retained physical kernel/code/device page in a

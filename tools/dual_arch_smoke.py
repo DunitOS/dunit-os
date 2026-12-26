@@ -146,6 +146,10 @@ def boot_all(root: Path, iso: Path, evidence: Path) -> None:
         if rc:
             raise RuntimeError(f"{case.label} harness failed; inspect {harness}")
         verify_result(json.loads(summary.read_text()), case, iso)
+        if case.architecture == "aarch64":
+            from check_arm_wait_proof import verify as verify_wait_proof
+            serial=(workdir/"qemu-serial.full.log").read_text()
+            (workdir/"wait-proof.txt").write_text(verify_wait_proof(serial)+"\n")
         if digest(iso) != original:
             raise RuntimeError(f"{case.label}: boot image changed")
         print(f"[DUAL-SMOKE] {case.label} PASS {original}", flush=True)

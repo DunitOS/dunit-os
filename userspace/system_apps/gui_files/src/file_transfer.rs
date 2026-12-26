@@ -36,9 +36,24 @@ struct Hover {
     accepted: bool,
     decided: bool,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Publication {
+    CopyFiles,
+    CutFiles,
+    PreviewText,
+}
+impl Publication {
+    fn success(self) -> &'static str {
+        match self {
+            Self::CopyFiles => "Selection copied",
+            Self::CutFiles => "Cut ready; files move only on paste",
+            Self::PreviewText => "Preview copied",
+        }
+    }
+}
 #[derive(Default)]
 pub(super) struct Transfers {
-    publication: Option<(u64, bool)>,
+    publication: Option<(u64, Publication)>,
     query: Option<(u64, Destination)>,
     read: Option<Read>,
     operation: Option<Operation>,
@@ -91,22 +106,36 @@ impl Transfers {
         }
     }
     pub fn publish(&mut self, window: &mut Window, files: &mut Files, cut: bool) {
-        match files.payload(cut).and_then(|payload| {
-            window
-                .transfers()
-                .map_err(|e| transfer::Error(e.0))?
-                .publish_clipboard(
-                    payload,
-                    if cut { 3 } else { 1 },
-                    if cut {
-                        TransferAction::Move
-                    } else {
-                        TransferAction::Copy
-                    },
-                )
+        let payload = files.payload(cut);
+        let kind = if cut { Publication::CutFiles } else { Publication::CopyFiles };
+        self.publish_payload(window, files, kind, payload);
+    }
+    pub fn publish_preview(&mut self, window: &mut Window, files: &mut Files) {
+        let payload = files.preview.as_ref()
+            .ok_or(transfer::Error(dunit::errno::EINVAL))
+            .and_then(|preview| Payload::text(&preview.text));
+        self.publish_payload(window, files, Publication::PreviewText, payload);
+    }
+    fn publish_payload(
+        &mut self, window: &mut Window, files: &mut Files,
+        kind: Publication, payload: transfer::NativeResult<Payload>,
+    ) {
+        // A second key press must not discard the correlation for an earlier
+        // publication. Clipboard rejection is a normal recoverable UI error.
+        if self.publication.is_some() {
+            files.error("Clipboard", transfer::Error(dunit::errno::EBUSY));
+            return;
+        }
+        let cut = kind == Publication::CutFiles;
+        match payload.and_then(|payload| {
+            window.transfers().map_err(|e| transfer::Error(e.0))?.publish_clipboard(
+                payload,
+                if cut { 3 } else { 1 },
+                if cut { TransferAction::Move } else { TransferAction::Copy },
+            )
         }) {
             Ok(request) => {
-                self.publication = Some((request, cut));
+                self.publication = Some((request, kind));
                 files.status = "Preparing clipboard".into();
             }
             Err(error) => files.error("Clipboard", error),
@@ -501,18 +530,18 @@ impl Transfers {
                     .publication
                     .is_some_and(|(request, _)| request == m.request)
                 {
-                    let (_, cut) = self.publication.take().unwrap();
+                    let (_, kind) = self.publication.take().unwrap();
                     files.status = if m.arg0 == Status::Ok as u32 {
-                        if cut {
-                            "Cut ready; files move only on paste".into()
-                        } else {
-                            "Selection copied".into()
-                        }
+                        kind.success().into()
                     } else {
                         alloc::format!("Clipboard rejected ({})", m.arg0)
                     };
                     if m.arg0 == Status::Ok as u32 {
-                        log("gui_files: clipboard published");
+                        log(if kind == Publication::PreviewText {
+                            "gui_files: preview copied"
+                        } else {
+                            "gui_files: clipboard published"
+                        });
                     }
                 }
                 if self.source == Some(m.request) && m.arg0 != Status::Ok as u32 {

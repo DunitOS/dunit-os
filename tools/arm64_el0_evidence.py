@@ -337,7 +337,10 @@ def boot_case(root: Path, out: Path, evidence: Path, image: Path,
     report = json.loads((case / "result.json").read_text())
     if not report.get("full_serial_log") or Path(report["full_serial_log"]).resolve() != (workdir / "qemu-serial.full.log").resolve():
         raise RuntimeError(f"{name}: mismatched full serial log")
-    verify_result(report, image, (case / "qemu-serial.full.log").read_text(), spec, archive_exact=archive_exact, queue_exact=queue_exact)
+    serial = (case / "qemu-serial.full.log").read_text()
+    verify_result(report, image, serial, spec, archive_exact=archive_exact, queue_exact=queue_exact)
+    from check_arm_wait_proof import verify as verify_wait_proof
+    (case/"wait-proof.txt").write_text(verify_wait_proof(serial)+"\n")
     if digest(image) != original:
         raise RuntimeError(f"{name}: ESP bytes changed")
     # Firmware variables are disposable, while the verified complete UART and
@@ -495,7 +498,7 @@ def source_state(root: Path) -> dict:
                  "tools/test_arm64_el0_evidence.py", "tools/test_dual_arch_smoke.py", "tools/gen_abi.py",
                  "tools/test_scheduler_queue.py", "tools/test_runnable_queue_host.rs", "tools/test_scheduler_host.rs",
                  "tools/qemu_test.py", "tools/dual_arch_smoke.py", "tools/check_userspace_elf.py",
-                 "tools/check_kernel_elf.py", "tools/boot_image_validation.py"))
+                 "tools/check_kernel_elf.py", "tools/boot_image_validation.py", "tools/check_arm_wait_proof.py"))
     result["inputs_sha256"] = {str(p.relative_to(root)): digest(p) for p in sorted(files)}
     return result
 

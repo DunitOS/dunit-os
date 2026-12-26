@@ -6,6 +6,10 @@ use super::cursor::{Cursor, FRAME_BYTES, PERIOD, PERIODS, RING, SAFE_LEAD};
 use super::{controller::Controller, controller_count, select, Claim, Error};
 
 const START_LEAD: usize = RING / 2;
+// Drain additional zero-filled ring periods before global controller reset.
+// This is not producer lead: the writer has already stopped and retired
+// periods are cleared, allowing the codec FIFO to consume the true tail.
+const DRAIN_SILENCE: usize = 4 * SAFE_LEAD;
 
 static SESSION: SpinLock<Option<Result<Stream, Error>>> = SpinLock::new(None);
 
@@ -75,7 +79,7 @@ impl Stream {
     fn new() -> Result<Self, Error> {
         let (mut controller, _) = select(Controller::prepare)?;
         controller.configure_stream(&[PERIOD; PERIODS], None)?;
-        controller.enable_position_buffer();
+        controller.enable_position_buffer()?;
         Ok(Self {
             controller,
             written: 0,
@@ -173,7 +177,7 @@ impl Stream {
             if self.written == 0 {
                 return Ok(());
             }
-            self.drain_target = Some(self.written + SAFE_LEAD as u64);
+            self.drain_target = Some(self.written + DRAIN_SILENCE as u64);
             if !self.running {
                 self.start()?;
             }

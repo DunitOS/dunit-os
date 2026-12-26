@@ -2,7 +2,7 @@
 //! and address of its local vectors is PC-relative. There are deliberately
 //! no external Rust calls, shared scheduler state or allocations. Optional
 //! independently mapped high aliases are supplied by the actual AP owner.
-use super::Context;
+use super::{Context, Handshake};
 use core::{arch::global_asm, mem::offset_of};
 extern "C" {
     static green_tea_arm_secondary_entry: u8;
@@ -188,6 +188,29 @@ global_asm!(r#"
     isb
     mrs x3,PAR_EL1
     tbz x3,#0,.Lap_bad_mmu
+    // Optional distinct one-page Rust service: verify actual AP-local
+    // RX translation and denial of writes/user access before calling.
+    ldr x1,[x19,#{rust_entry}]
+    cbz x1,.Lap_no_compute_mapping
+    at s1e1r,x1
+    isb
+    mrs x3,PAR_EL1
+    tbnz x3,#0,.Lap_bad_mmu
+    and x3,x3,#0x0000fffffffff000
+    ldr x2,[x19,#{rust_phys}]
+    cmp x3,x2
+    b.ne .Lap_bad_mmu
+    at s1e1w,x1
+    isb
+    mrs x3,PAR_EL1
+    tbz x3,#0,.Lap_bad_mmu
+    at s1e0r,x1
+    isb
+    mrs x3,PAR_EL1
+    tbz x3,#0,.Lap_bad_mmu
+    mov x2,#1
+    str x2,[x19,#{rust_checks}]
+ .Lap_no_compute_mapping:
     // Switch to the actual high-half stack and CPU-local alias.
     ldr x3,[x19,#{stack_high_top}]
     ldr x19,[x19,#{ctx_high}]
@@ -408,8 +431,9 @@ global_asm!(r#"
     ret
 
  // After the actual AP high-half root and local GIC are ready, publish
- // one dedicated cache-cleaned handshake page. The BSP sends exactly one
- // directed SGI1. No shared task state, scheduler or arbitrary IPI service.
+ // one dedicated cache-cleaned handshake page. The BSP sends one
+ // directed SGI1 per admitted private generation (one when no mailbox).
+ // No shared task state, scheduler or arbitrary IPI service.
  .Lap_before_timer:
     ldr x1,[x19,#{ap_low}]
     cbz x1,.Lap_timer
@@ -430,6 +454,7 @@ global_asm!(r#"
     dc cvac,x3
     dc cvac,x4
     dsb sy
+ .Lap_ipi_wait:
     mrs x28,CNTFRQ_EL0
     cbz x28,.Lap_bad_ipi
     mrs x27,CNTVCT_EL0
@@ -440,6 +465,17 @@ global_asm!(r#"
     cmp x13,x1
     b.hi .Lap_bad_ipi
     mov x15,#0x1000000
+    ldr x0,[x19,#{async_mode}]
+    cbz x0,.Lap_ipi_poll
+    mov x0,#1
+    bl .Lap_async_wait
+    cmp x0,#1
+    b.eq .Lap_async_ipi_done
+    cbz x0,.Lap_ipi_timeout
+    b .Lap_bad_ipi
+ .Lap_async_ipi_done:
+    str x29,[x19,#{ipi_token}]
+    b .Lap_ipi_done
  .Lap_ipi_poll:
     cmp x18,#2
     b.ne .Lap_ipi_poll_v3
@@ -485,7 +521,205 @@ global_asm!(r#"
     sub x1,x1,x27
     str x1,[x19,#{ipi_elapsed}]
     cbz x1,.Lap_bad_ipi
+    // Mailbox mode is a bounded fixture, never an arbitrary command
+    // execution facility. Each completed IAR/EOI path counts one IRQ.
+    ldr x5,[x19,#{mb_rounds}]
+    cbz x5,.Lap_timer
+    cmp x5,#3
+    b.hi .Lap_bad_ipi
+    ldr x7,[x19,#{mb_irqs}]
+    add x7,x7,#1
+    str x7,[x19,#{mb_irqs}]
+    ldr x3,[x19,#{handshake_high}]
+    add x4,x3,#{mb_gen}
+    ldar x6,[x4]               // generation publishes BSP command bytes
+    ldr x0,[x19,#{rust_entry}]
+    cbnz x0,.Lap_rust_compute  // actual bounded Rust validation path
+    ldr x7,[x19,#{mb_done}]
+    add x7,x7,#1
+    cmp x6,x7
+    b.ne .Lap_bad_generation   // replay, stale, skipped: no work/ACK
+    cmp x6,x5
+    b.hi .Lap_bad_generation
+    ldr x7,[x3,#{mb_command}]
+    ldr x9,[x19,#{cookie}]
+    ror x8,x9,#51
+    eor x8,x8,x6,ror #27
+    cmp x7,x8
+    b.ne .Lap_bad_generation   // another AP's cookie/payload forbidden
+    ldr x0,[x19,#{probe_va}]
+    cbz x0,.Lap_mailbox_reply
+    bl .Lap_probe_step
+    cbz x0,.Lap_bad_probe
+    ldr x3,[x19,#{handshake_high}]
+ .Lap_mailbox_reply:
+    ror x8,x7,#11
+    mvn x8,x8
+    eor x8,x8,x9
+    eor x8,x8,x6,ror #57      // reply deliberately depends on command
+    ldr x9,[x19,#{mb_digest}]
+    eor x9,x9,x8
+    eor x9,x9,x7,ror #19
+    str x9,[x19,#{mb_digest}]
+    b .Lap_publish_mailbox
+ // AAPCS64 call into only the separately RX-mapped Rust page. Save
+ // private caller-saved state; callee may use all permitted scratch
+ // registers but has no general kernel text, allocation or global data.
+ .Lap_rust_compute:
+    ldr x7,[x3,#{mb_command}]
+    ldr x9,[x19,#{cookie}]
+    sub sp,sp,#96
+    stp x5,x6,[sp,#32]
+    stp x7,x9,[sp,#48]
+    stp x17,x18,[sp,#64]
+    mov x0,x9                  // cookie
+    ldr x1,[x19,#{mb_done}]     // completed generation
+    mov x2,x6                  // acquired published generation
+    mov x3,x7                  // command bytes
+    ldr x4,[x19,#{mb_digest}]   // previous digest
+    mov x5,sp                  // caller-owned fixed ComputeResult
+    ldr x8,[x19,#{rust_entry}]
+    blr x8                     // actual relocated no_std Rust leaf
+    ldp x5,x6,[sp,#32]
+    ldp x7,x9,[sp,#48]
+    ldp x17,x18,[sp,#64]
+    cmp x0,#1
+    b.ne .Lap_rust_reject
+    ldp x8,x10,[sp]            // only successful call initialized result
+    ldr x12,[sp,#16]           // actual PC sampled inside Rust callee
+    add sp,sp,#96
+    str x12,[x19,#{rust_pc}]
+    ldr x1,[x19,#{rust_calls}]
+    add x1,x1,#1
+    str x1,[x19,#{rust_calls}]
+    stp x8,x10,[sp,#-16]!
+    ldr x0,[x19,#{probe_va}]
+    cbz x0,.Lap_rust_probe_done
+    bl .Lap_probe_step
+    cbz x0,.Lap_rust_probe_fail
+ .Lap_rust_probe_done:
+    ldp x8,x10,[sp],#16
+    str x10,[x19,#{mb_digest}]
+    ldr x3,[x19,#{handshake_high}]
+    b .Lap_publish_mailbox
+ .Lap_rust_probe_fail:
+    add sp,sp,#16
+    b .Lap_bad_probe
+ .Lap_rust_reject:
+    add sp,sp,#96
+    ldr x1,[x19,#{rust_rejects}]
+    add x1,x1,#1
+    str x1,[x19,#{rust_rejects}]
+    b .Lap_bad_generation
+ .Lap_publish_mailbox:
+    str x6,[x19,#{mb_done}]
+    str x8,[x3,#{mb_reply}]
+    add x4,x3,#{mb_ack}
+    stlr x6,[x4]               // publish reply only after hardware EOI
+    cmp x6,x5
+    b.lo .Lap_ipi_wait
     b .Lap_timer
+
+ // Optional private leaf: gen1 read old data and BREAK; gen2 must
+ // actually fault after BSP broadcast TLBI, then MAKE exact new leaf;
+ // gen3 reads actual new data after another broadcast. No local TLBI
+ // or AP writes to any unrelated descriptor.
+ .Lap_probe_step:
+    ldr x10,[x19,#{probe_va}]
+    ldr x11,[x19,#{probe_slot}]
+    cbz x10,.Lap_probe_fail
+    cbz x11,.Lap_probe_fail
+    cmp x6,#1
+    b.eq .Lap_probe_old
+    cmp x6,#2
+    b.eq .Lap_probe_absent
+    cmp x6,#3
+    b.ne .Lap_probe_fail
+    ldr x12,[x19,#{probe_checks}]
+    cmp x12,#3
+    b.ne .Lap_probe_fail
+    ldr x12,[x11]
+    ldr x13,[x19,#{probe_new_desc}]
+    cmp x12,x13
+    b.ne .Lap_probe_fail
+    ldr x13,[x19,#{probe_new_pa}]
+    ldr x14,[x19,#{probe_new_value}]
+    str x30,[sp,#-16]!
+    bl .Lap_probe_read
+    ldr x30,[sp],#16
+    cbz x0,.Lap_probe_fail
+    mov x12,#7
+    str x12,[x19,#{probe_checks}]
+    mov x0,#1
+    ret
+ .Lap_probe_old:
+    ldr x12,[x19,#{probe_checks}]
+    cbnz x12,.Lap_probe_fail
+    ldr x12,[x11]
+    ldr x13,[x19,#{probe_old_desc}]
+    cmp x12,x13
+    b.ne .Lap_probe_fail
+    ldr x13,[x19,#{probe_old_pa}]
+    ldr x14,[x19,#{probe_old_value}]
+    str x30,[sp,#-16]!
+    bl .Lap_probe_read
+    ldr x30,[sp],#16
+    cbz x0,.Lap_probe_fail
+    str xzr,[x11]               // actual AP-owned break
+    dsb sy
+    mov x12,#1
+    str x12,[x19,#{probe_checks}]
+    mov x0,#1
+    ret
+ .Lap_probe_absent:
+    ldr x12,[x19,#{probe_checks}]
+    cmp x12,#1
+    b.ne .Lap_probe_fail
+    ldr x12,[x11]
+    cbnz x12,.Lap_probe_fail
+    ldr x12,[x19,#{probe_fault_stage}]
+    cbnz x12,.Lap_probe_fail
+    mov x12,#1
+    str x12,[x19,#{probe_fault_stage}]
+ .Lap_probe_fault_load:
+    ldr x0,[x10]                // MUST be a real EL1 translation fault
+ .Lap_probe_fault_after:
+    ldr x12,[x19,#{probe_fault_stage}]
+    cmp x12,#2
+    b.ne .Lap_probe_fail        // stale actual access succeeded: fail
+    ldr x12,[x19,#{probe_new_desc}]
+    str x12,[x11]               // make only after genuine fault witness
+    dsb sy
+    isb
+    mov x12,#3
+    str x12,[x19,#{probe_checks}]
+    mov x0,#1
+    ret
+ .Lap_probe_read:
+    // Seed/witness actual data access, then verify exact PA and rights.
+    ldr x0,[x10]
+    cmp x0,x14
+    b.ne .Lap_probe_fail
+    at s1e1r,x10
+    isb
+    mrs x0,PAR_EL1
+    tbnz x0,#0,.Lap_probe_fail
+    and x0,x0,#0x0000fffffffff000
+    cmp x0,x13
+    b.ne .Lap_probe_fail
+    at s1e1w,x10
+    isb
+    mrs x0,PAR_EL1
+    tbz x0,#0,.Lap_probe_fail
+    at s1e0r,x10
+    isb
+    mrs x0,PAR_EL1
+    tbz x0,#0,.Lap_probe_fail
+    mov x0,#1
+    ret
+ .Lap_probe_fail:
+    mov x0,#0
+    ret
 
  // Real one-shot virtual timer, acknowledged with DAIF.I still masked.
  // No shared vector or scheduler dispatch. The CPU interface itself must
@@ -503,6 +737,16 @@ global_asm!(r#"
     msr CNTV_CTL_EL0,x1
     isb
     mov x15,#0x400000
+    ldr x0,[x19,#{async_mode}]
+    cbz x0,.Lap_poll
+    mov x13,x28
+    mov x0,#2
+    bl .Lap_async_wait
+    cmp x0,#1
+    b.ne .Lap_bad_timer
+    str x29,[x19,#{token}]
+    ldr x1,[x19,#{timer_ctl}]
+    b .Lap_timer_ctl_check
  .Lap_poll:
     cmp x18,#2
     b.ne .Lap_poll_v3
@@ -531,6 +775,7 @@ global_asm!(r#"
     b.ne .Lap_bad_timer
     mrs x1,CNTV_CTL_EL0
     str x1,[x19,#{timer_ctl}]
+ .Lap_timer_ctl_check:
     mov x2,#5
     and x2,x1,x2
     cmp x2,#5
@@ -558,6 +803,12 @@ global_asm!(r#"
  .Lap_ipi_timeout:
     str x1,[x19,#{ipi_elapsed}]
     mov x16,#0x109
+    b .Lap_cleanup
+ .Lap_bad_probe:
+    mov x16,#0x10b
+    b .Lap_cleanup
+ .Lap_bad_generation:
+    mov x16,#0x10a
     b .Lap_cleanup
  .Lap_bad_ipi:
     mov x16,#0x108
@@ -625,10 +876,259 @@ global_asm!(r#"
     mov x16,#0x104
     b .Lap_poweroff
 
+ // Actual asynchronous AP IRQ wait: no IAR polling. Interrupts are
+ // enabled only after a bounded private phase and canary setup. The
+ // vector masks I in saved PSTATE before ERET, then the waiter checks
+ // canaries/SP/TPIDR and either consumes one validated token or times out.
+ .Lap_async_wait:
+    str x0,[x19,#{async_phase}]
+    str xzr,[x19,#{async_status}]
+    mov x3,#0x1357
+    mov x4,#0x2468
+    mov x8,#0x369c
+    mov x12,#0x58ab
+    mov x16,#0x7e19
+    mov x14,sp
+    msr daifclr,#2
+    isb
+ .Lap_async_spin:
+    ldr x1,[x19,#{async_status}]
+    cbnz x1,.Lap_async_delivered
+    mrs x1,CNTVCT_EL0
+    sub x1,x1,x27
+    cmp x1,x13
+    b.hs .Lap_async_deadline
+    yield
+    subs x15,x15,#1
+    b.ne .Lap_async_spin
+    msr daifset,#2
+    isb
+    ldr x1,[x19,#{async_status}]
+    cbnz x1,.Lap_async_delivered
+    mov x0,#2
+    ret
+ .Lap_async_deadline:
+    msr daifset,#2
+    isb
+    ldr x0,[x19,#{async_status}]
+    cbnz x0,.Lap_async_delivered
+    mrs x1,CNTVCT_EL0
+    sub x1,x1,x27               // actual counter deadline, not loop count
+    mov x0,#0
+    ret
+ .Lap_async_delivered:
+    msr daifset,#2
+    isb
+    ldr x0,[x19,#{async_status}]
+    cmp x0,#1
+    b.ne .Lap_async_bad
+    mov x0,#0x1357
+    cmp x3,x0
+    b.ne .Lap_async_bad
+    mov x0,#0x2468
+    cmp x4,x0
+    b.ne .Lap_async_bad
+    mov x0,#0x369c
+    cmp x8,x0
+    b.ne .Lap_async_bad
+    mov x0,#0x58ab
+    cmp x12,x0
+    b.ne .Lap_async_bad
+    mov x0,#0x7e19
+    cmp x16,x0
+    b.ne .Lap_async_bad
+    mov x0,sp
+    cmp x0,x14
+    b.ne .Lap_async_bad
+    mrs x0,TPIDR_EL1
+    cmp x0,x19
+    b.ne .Lap_async_bad
+    mrs x0,DAIF
+    tbz x0,#7,.Lap_async_bad
+    ldr x0,[x19,#{async_regs}]
+    add x0,x0,#1
+    str x0,[x19,#{async_regs}]
+    ldr x29,[x19,#{async_token}]
+    mov x0,#1
+    ret
+ .Lap_async_bad:
+    mov x0,#2
+    ret
+
+ // Only current-EL SPx IRQ vector enters here. No user trap, scheduler,
+ // shared heap or external Rust code. Preserve complete GPR frame on the
+ // AP-owned high stack, acknowledge exactly one real IRQ, and ERET.
+ .Lap_async_irq:
+    sub sp,sp,#256
+    stp x0,x1,[sp,#0]
+    stp x2,x3,[sp,#16]
+    stp x4,x5,[sp,#32]
+    stp x6,x7,[sp,#48]
+    stp x8,x9,[sp,#64]
+    stp x10,x11,[sp,#80]
+    stp x12,x13,[sp,#96]
+    stp x14,x15,[sp,#112]
+    stp x16,x17,[sp,#128]
+    stp x18,x19,[sp,#144]
+    stp x20,x21,[sp,#160]
+    stp x22,x23,[sp,#176]
+    stp x24,x25,[sp,#192]
+    stp x26,x27,[sp,#208]
+    stp x28,x29,[sp,#224]
+    str x30,[sp,#240]
+
+    mrs x0,TPIDR_EL1
+    cmp x0,x19
+    b.ne .Lap_async_trap
+    ldr x1,[x19,#{async_mode}]
+    cmp x1,#1
+    b.ne .Lap_async_trap
+    mrs x0,SPSR_EL1
+    and x1,x0,#0xf
+    cmp x1,#5
+    b.ne .Lap_async_trap
+    tbnz x0,#7,.Lap_async_trap   // actual pre-exception I unmasked
+    str x0,[x19,#{async_spsr}]
+    mov x0,sp
+    ldr x1,[x19,#{stack_high_top}]
+    sub x1,x1,#256
+    cmp x0,x1
+    b.ne .Lap_async_trap
+    str x0,[x19,#{async_sp}]
+    str x19,[x19,#{async_tpidr}]
+    ldr x0,[x19,#{async_phase}]
+    cmp x0,#1
+    b.eq .Lap_async_read
+    cmp x0,#2
+    b.ne .Lap_async_trap
+ .Lap_async_read:
+    cmp x18,#2
+    b.ne .Lap_async_read_v3
+    ldr w29,[x22,#0xc]
+    and w2,w29,#0x3ff
+    b .Lap_async_id
+ .Lap_async_read_v3:
+    cmp x18,#3
+    b.ne .Lap_async_trap
+    mrs x29,ICC_IAR1_EL1
+    and w2,w29,#0x00ffffff
+ .Lap_async_id:
+    mov x3,#2                  // default invalid delivery
+    cmp w2,#1020
+    b.lo .Lap_async_real
+    cmp w2,#1023
+    b.ls .Lap_async_return     // spurious: never EOI
+ .Lap_async_real:
+    str x29,[x19,#{async_token}]
+    ldr x1,[x19,#{async_count}]
+    add x1,x1,#1
+    str x1,[x19,#{async_count}]
+    ldr x0,[x19,#{async_phase}]
+    cmp x0,#1
+    b.ne .Lap_async_timer_id
+    cmp w2,#1
+    b.ne .Lap_async_unexpected_token
+    cmp x18,#2
+    b.ne .Lap_async_valid
+    ubfx w1,w29,#10,#3
+    ldr x0,[x19,#{ipi_sender}]
+    cmp x1,x0
+    b.ne .Lap_async_unexpected_token
+    b .Lap_async_valid
+ .Lap_async_timer_id:
+    cmp w2,w20
+    b.ne .Lap_async_unexpected_token
+    mrs x1,CNTV_CTL_EL0
+    str x1,[x19,#{timer_ctl}]
+    mov x0,#5
+    and x1,x1,x0
+    cmp x1,#5
+    b.ne .Lap_async_unexpected_token
+    msr CNTV_CTL_EL0,xzr        // stop actual level timer before EOI
+    dsb sy
+    isb
+ .Lap_async_valid:
+    mov x3,#1
+    b .Lap_async_eoi
+ .Lap_async_unexpected_token:
+    msr CNTV_CTL_EL0,xzr
+    dsb sy
+ .Lap_async_eoi:
+    cmp x18,#2
+    b.ne .Lap_async_eoi_v3
+    str w29,[x22,#0x10]
+    b .Lap_async_return
+ .Lap_async_eoi_v3:
+    msr ICC_EOIR1_EL1,x29
+    isb
+ .Lap_async_return:
+    dsb sy
+    str x3,[x19,#{async_status}]
+    mrs x0,SPSR_EL1
+    orr x0,x0,#0x80            // return masked; exactly one delivery
+    msr SPSR_EL1,x0
+    ldp x0,x1,[sp,#0]
+    ldp x2,x3,[sp,#16]
+    ldp x4,x5,[sp,#32]
+    ldp x6,x7,[sp,#48]
+    ldp x8,x9,[sp,#64]
+    ldp x10,x11,[sp,#80]
+    ldp x12,x13,[sp,#96]
+    ldp x14,x15,[sp,#112]
+    ldp x16,x17,[sp,#128]
+    ldp x18,x19,[sp,#144]
+    ldp x20,x21,[sp,#160]
+    ldp x22,x23,[sp,#176]
+    ldp x24,x25,[sp,#192]
+    ldp x26,x27,[sp,#208]
+    ldp x28,x29,[sp,#224]
+    ldr x30,[sp,#240]
+    add sp,sp,#256
+    eret
+
+ .Lap_async_trap:
+    msr daifset,#0xf
+    mov x16,#0x10c
+    b .Lap_poweroff
+
  // A physical exception must never enter the BSP vector/allocator. Record
  // actual syndrome and stop attempting the faulting device/register access.
  .Lap_trap:
     msr daifset,#0xf
+    // Only the exact private faulting LDR may resume. No generic abort
+    // recovery or protection bypass, and no register/state from EL0.
+    ldr x0,[x19,#{probe_fault_stage}]
+    cmp x0,#1
+    b.ne .Lap_unexpected_trap
+    mrs x0,ELR_EL1
+    adr x1,.Lap_probe_fault_load
+    cmp x0,x1
+    b.ne .Lap_unexpected_trap
+    mrs x0,SPSR_EL1
+    and x0,x0,#0xf
+    cmp x0,#5                  // EL1h
+    b.ne .Lap_unexpected_trap
+    mrs x0,ESR_EL1
+    ubfx x1,x0,#26,#6
+    cmp x1,#0x25               // current EL data abort
+    b.ne .Lap_unexpected_trap
+    and x1,x0,#0x3c
+    cmp x1,#4                  // translation fault level 0..3
+    b.ne .Lap_unexpected_trap
+    tbnz x0,#6,.Lap_unexpected_trap
+    tbnz x0,#10,.Lap_unexpected_trap
+    mrs x1,FAR_EL1
+    ldr x2,[x19,#{probe_va}]
+    cmp x1,x2
+    b.ne .Lap_unexpected_trap
+    str x0,[x19,#{probe_fault_esr}]
+    str x1,[x19,#{probe_fault_far}]
+    mov x0,#2
+    str x0,[x19,#{probe_fault_stage}]
+    adr x0,.Lap_probe_fault_after
+    msr ELR_EL1,x0
+    eret
+ .Lap_unexpected_trap:
     mrs x1,ESR_EL1
     str x1,[x19,#{esr}]
     mrs x1,FAR_EL1
@@ -654,6 +1154,13 @@ global_asm!(r#"
     bl .Lap_clean_page
     ldr x10,[x19,#{handshake_high}]
     bl .Lap_clean_page
+    // Local control alias may contain dirty table-line stores. Clean
+    // to PoC while translation is still enabled, before CPU_OFF.
+    ldr x10,[x19,#{probe_slot}]
+    cbz x10,.Lap_no_probe_clean
+    and x10,x10,#0xfffffffffffff000
+    bl .Lap_clean_page
+ .Lap_no_probe_clean:
     dsb sy
  .Lap_to_phys:
     adr x9,.Lap_off_phys
@@ -734,7 +1241,13 @@ global_asm!(r#"
     .size green_tea_arm_secondary_entry, .-green_tea_arm_secondary_entry
     .balign 2048
  .Lap_vectors:
-    .rept 16
+    .rept 5
+        b .Lap_trap
+        .space 124
+    .endr
+    b .Lap_async_irq            // current EL with SPx, actual IRQ
+    .space 124
+    .rept 10
         b .Lap_trap
         .space 124
     .endr
@@ -742,5 +1255,10 @@ global_asm!(r#"
  green_tea_arm_secondary_end:
  "#,
  magic=const offset_of!(Context,magic),target=const offset_of!(Context,target),stack_top=const offset_of!(Context,stack_top),conduit=const offset_of!(Context,conduit),kind=const offset_of!(Context,kind),dist=const offset_of!(Context,dist),local=const offset_of!(Context,local),timer=const offset_of!(Context,timer),cookie=const offset_of!(Context,cookie),state=const offset_of!(Context,state),obs_aff=const offset_of!(Context,observed_affinity),obs_sp=const offset_of!(Context,observed_sp),obs_tpidr=const offset_of!(Context,observed_tpidr),obs_el=const offset_of!(Context,observed_el),obs_sctlr=const offset_of!(Context,observed_sctlr),enabled_before=const offset_of!(Context,enabled_before),enabled_after=const offset_of!(Context,enabled_after),token=const offset_of!(Context,token),elapsed=const offset_of!(Context,elapsed),timer_ctl=const offset_of!(Context,timer_ctl),ret_cookie=const offset_of!(Context,returned_cookie),esr=const offset_of!(Context,esr),far=const offset_of!(Context,far),off_result=const offset_of!(Context,off_result),
- ap_low=const offset_of!(Context,ap_low),ap_high=const offset_of!(Context,ap_high),ap_tcr=const offset_of!(Context,ap_tcr),ap_mair=const offset_of!(Context,ap_mair),code_phys=const offset_of!(Context,code_phys),code_high=const offset_of!(Context,code_high),arena_phys=const offset_of!(Context,arena_phys),ctx_high=const offset_of!(Context,ctx_high),stack_high_top=const offset_of!(Context,stack_high_top),guard_high=const offset_of!(Context,guard_high),handshake_high=const offset_of!(Context,handshake_high),ipi_sender=const offset_of!(Context,ipi_sender),obs_low=const offset_of!(Context,observed_low),obs_high=const offset_of!(Context,observed_high),obs_tcr=const offset_of!(Context,observed_tcr),obs_mair=const offset_of!(Context,observed_mair),obs_ap_sctlr=const offset_of!(Context,observed_ap_sctlr),obs_high_pc=const offset_of!(Context,observed_high_pc),obs_high_sp=const offset_of!(Context,observed_high_sp),obs_high_tpidr=const offset_of!(Context,observed_high_tpidr),ap_checks=const offset_of!(Context,ap_checks),ipi_token=const offset_of!(Context,ipi_token),ipi_elapsed=const offset_of!(Context,ipi_elapsed),ipi_wait_ticks=const offset_of!(Context,ipi_wait_ticks),after_ap_sctlr=const offset_of!(Context,after_ap_sctlr)
+ ap_low=const offset_of!(Context,ap_low),ap_high=const offset_of!(Context,ap_high),ap_tcr=const offset_of!(Context,ap_tcr),ap_mair=const offset_of!(Context,ap_mair),code_phys=const offset_of!(Context,code_phys),code_high=const offset_of!(Context,code_high),arena_phys=const offset_of!(Context,arena_phys),ctx_high=const offset_of!(Context,ctx_high),stack_high_top=const offset_of!(Context,stack_high_top),guard_high=const offset_of!(Context,guard_high),handshake_high=const offset_of!(Context,handshake_high),ipi_sender=const offset_of!(Context,ipi_sender),obs_low=const offset_of!(Context,observed_low),obs_high=const offset_of!(Context,observed_high),obs_tcr=const offset_of!(Context,observed_tcr),obs_mair=const offset_of!(Context,observed_mair),obs_ap_sctlr=const offset_of!(Context,observed_ap_sctlr),obs_high_pc=const offset_of!(Context,observed_high_pc),obs_high_sp=const offset_of!(Context,observed_high_sp),obs_high_tpidr=const offset_of!(Context,observed_high_tpidr),ap_checks=const offset_of!(Context,ap_checks),ipi_token=const offset_of!(Context,ipi_token),ipi_elapsed=const offset_of!(Context,ipi_elapsed),ipi_wait_ticks=const offset_of!(Context,ipi_wait_ticks),after_ap_sctlr=const offset_of!(Context,after_ap_sctlr),
+ mb_rounds=const offset_of!(Context,mailbox_rounds),mb_done=const offset_of!(Context,mailbox_completed),mb_irqs=const offset_of!(Context,mailbox_irqs),mb_digest=const offset_of!(Context,mailbox_digest),
+ mb_command=const offset_of!(Handshake,command),mb_gen=const offset_of!(Handshake,generation),mb_reply=const offset_of!(Handshake,reply),mb_ack=const offset_of!(Handshake,ack),
+ probe_va=const offset_of!(Context,probe_va),probe_slot=const offset_of!(Context,probe_slot),probe_old_pa=const offset_of!(Context,probe_old_pa),probe_new_pa=const offset_of!(Context,probe_new_pa),probe_old_desc=const offset_of!(Context,probe_old_desc),probe_new_desc=const offset_of!(Context,probe_new_desc),probe_old_value=const offset_of!(Context,probe_old_value),probe_new_value=const offset_of!(Context,probe_new_value),probe_checks=const offset_of!(Context,probe_checks),probe_fault_stage=const offset_of!(Context,probe_fault_stage),probe_fault_esr=const offset_of!(Context,probe_fault_esr),probe_fault_far=const offset_of!(Context,probe_fault_far),
+ async_mode=const offset_of!(Context,async_irq_mode),async_phase=const offset_of!(Context,async_irq_phase),async_status=const offset_of!(Context,async_irq_status),async_token=const offset_of!(Context,async_irq_token),async_count=const offset_of!(Context,async_irq_count),async_regs=const offset_of!(Context,async_irq_regs_verified),async_spsr=const offset_of!(Context,async_irq_spsr),async_sp=const offset_of!(Context,async_irq_sp),async_tpidr=const offset_of!(Context,async_irq_tpidr),
+ rust_entry=const offset_of!(Context,rust_compute_entry),rust_phys=const offset_of!(Context,rust_compute_phys),rust_checks=const offset_of!(Context,rust_entry_checks),rust_calls=const offset_of!(Context,rust_calls),rust_rejects=const offset_of!(Context,rust_rejects),rust_pc=const offset_of!(Context,rust_observed_pc)
 );

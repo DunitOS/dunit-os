@@ -13,6 +13,117 @@ pub(super) const GUARD_HIGH: usize = STACK_HIGH - PAGE_SIZE;
 pub(super) const HANDSHAKE_HIGH: usize = 0xffff_8000_0003_0000;
 const MASK: usize = (1usize << 48) - 1;
 const MAX_MAPS: usize = 9;
+#[cfg(feature = "arm-secondary-tlbi-probe")]
+pub(super) const PROBE_HIGH: usize = 0xffff_8000_0004_0000;
+#[cfg(feature = "arm-secondary-tlbi-probe")]
+const CONTROL_HIGH: usize = 0xffff_8000_0005_0000;
+
+#[cfg(feature = "arm-secondary-tlbi-probe")]
+struct ProbeFrames<'p> {
+    pool: &'p PhysicalMemoryManager,
+    arena: crate::pmm_pool::PhysicalAddress,
+    table_va: usize,
+    slot_offset: usize,
+    old_desc: u64,
+    new_desc: u64,
+    old_value: u64,
+    new_value: u64,
+    remote: bool,
+    returned_state: u64,
+}
+#[cfg(feature = "arm-secondary-tlbi-probe")]
+impl Drop for ProbeFrames<'_> {
+    fn drop(&mut self) {
+        if !self.remote {
+            self.pool.free_contiguous(self.arena, 2);
+        }
+    }
+}
+#[cfg(feature = "arm-secondary-tlbi-probe")]
+impl<'p> ProbeFrames<'p> {
+    fn prepare(
+        pool: &'p PhysicalMemoryManager,
+        hhdm: usize,
+        high: &mut Root<'p>,
+        target: u64,
+    ) -> Option<Self> {
+        let arena = pool.alloc_contiguous_below(2, 1usize << 48)?;
+        let phys = arena.as_usize();
+        let mut probe = Self {
+            pool,
+            arena,
+            table_va: 0,
+            slot_offset: 0,
+            old_desc: 0,
+            new_desc: 0,
+            old_value: 0xa0761d6478bd642fu64 ^ target,
+            new_value: 0xe7037ed1a0b428dbu64 ^ target,
+            remote: false,
+            returned_state: 0,
+        };
+        let newer = phys.checked_add(PAGE_SIZE)?;
+        let va = hhdm.checked_add(phys)?;
+        if !translated(va, phys, 2 * PAGE_SIZE, Probe::El1Write) {
+            return None;
+        }
+        unsafe {
+            core::ptr::write_bytes(va as *mut u8, 0, 2 * PAGE_SIZE);
+            core::ptr::write_volatile(va as *mut u64, probe.old_value);
+            core::ptr::write_volatile((va + PAGE_SIZE) as *mut u64, probe.new_value);
+            cache_transfer(va, 2 * PAGE_SIZE, true)?;
+        }
+        high.map(PROBE_HIGH & MASK, phys, SecondaryAccess::ReadOnly)?;
+        let (table, offset, old_desc, new_desc) =
+            high.tree
+                .secondary_probe_leaf(PROBE_HIGH & MASK, phys, newer)?;
+        // One private, precisely validated L3 table frame, mapped RW/NX
+        // with table-walk-matching cacheability/shareability. Only the AP
+        // itself changes its single dedicated RO probe leaf while online.
+        high.map(CONTROL_HIGH & MASK, table, SecondaryAccess::TableControl)?;
+        probe.table_va = hhdm.checked_add(table)?;
+        probe.slot_offset = offset;
+        probe.old_desc = old_desc;
+        probe.new_desc = new_desc;
+        Some(probe)
+    }
+    fn populate(&self, c: &mut Context) {
+        c.probe_va = PROBE_HIGH as u64;
+        c.probe_old_pa = self.arena.as_usize() as u64;
+        c.probe_new_pa = c.probe_old_pa + PAGE_SIZE as u64;
+        c.probe_old_desc = self.old_desc;
+        c.probe_new_desc = self.new_desc;
+        c.probe_slot = (CONTROL_HIGH + self.slot_offset) as u64;
+        c.probe_old_value = self.old_value;
+        c.probe_new_value = self.new_value;
+    }
+    fn discard_initial_table_alias(&self) -> Option<()> {
+        // Already cleaned by the root walk; discard bootstrap HHDM alias
+        // before any remote AP accesses its own control alias.
+        unsafe { cache_transfer(self.table_va, PAGE_SIZE, false) }
+    }
+    fn restore_for_retirement(&mut self) -> Option<()> {
+        // Caller proved authoritative OFF; no AP can access either frame.
+        // Restore the exact recorded old mapping only for normal owner
+        // retirement. Invalid/old/new are the only admitted states.
+        unsafe {
+            cache_transfer(self.table_va, PAGE_SIZE, false)?;
+            let slot = (self.table_va + self.slot_offset) as *mut u64;
+            let value = core::ptr::read_volatile(slot);
+            self.returned_state = if value == self.old_desc {
+                1
+            } else if value == 0 {
+                2
+            } else if value == self.new_desc {
+                3
+            } else {
+                return None;
+            };
+            core::ptr::write_volatile(slot, self.old_desc);
+        }
+        Some(())
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Mapping {
     va: usize,
@@ -79,6 +190,10 @@ pub(super) struct ApRoots<'p> {
     high: Root<'p>,
     tcr: u64,
     mair: u64,
+    #[cfg(feature = "arm-secondary-rust-service-probe")]
+    compute: super::secondary_compute::ComputeImage,
+    #[cfg(feature = "arm-secondary-tlbi-probe")]
+    probe: Option<ProbeFrames<'p>>,
 }
 impl<'p> ApRoots<'p> {
     pub(super) fn prepare(
@@ -89,6 +204,7 @@ impl<'p> ApRoots<'p> {
         arena: usize,
         gic: SecondaryGic,
         local: usize,
+        #[allow(unused_variables)] probe_target: Option<u64>,
     ) -> Option<Self> {
         let mut low = Root::new(pool, hhdm)?;
         let mut high = Root::new(pool, hhdm)?;
@@ -136,13 +252,37 @@ impl<'p> ApRoots<'p> {
         let mask =
             (0x3f << 16) | (1 << 22) | (1 << 23) | (0xff << 24) | (1 << 7) | (1 << 37) | (1 << 38);
         tcr = (tcr & !mask) | (16 << 16) | (irgn << 24) | (orgn << 26) | (sh << 28) | (2 << 30);
+        #[cfg(feature = "arm-secondary-tlbi-probe")]
+        let probe = if let Some(target) = probe_target {
+            Some(ProbeFrames::prepare(pool, hhdm, &mut high, target)?)
+        } else {
+            None
+        };
+        #[cfg(feature = "arm-secondary-rust-service-probe")]
+        let compute = {
+            let image = super::secondary_compute::image()?;
+            high.map(
+                super::secondary_compute::COMPUTE_HIGH & MASK,
+                image.phys,
+                SecondaryAccess::ReadExecute,
+            )?;
+            image
+        };
         low.clean()?;
         high.clean()?;
+        #[cfg(feature = "arm-secondary-tlbi-probe")]
+        if let Some(p) = &probe {
+            p.discard_initial_table_alias()?;
+        }
         Some(Self {
             low,
             high,
             tcr,
             mair,
+            #[cfg(feature = "arm-secondary-rust-service-probe")]
+            compute,
+            #[cfg(feature = "arm-secondary-tlbi-probe")]
+            probe,
         })
     }
     pub(super) fn populate(&self, c: &mut Context, entry: usize, arena: usize, sender: u64) {
@@ -158,6 +298,16 @@ impl<'p> ApRoots<'p> {
         c.guard_high = GUARD_HIGH as u64;
         c.handshake_high = HANDSHAKE_HIGH as u64;
         c.ipi_sender = sender;
+        #[cfg(feature = "arm-secondary-rust-service-probe")]
+        {
+            c.rust_compute_entry =
+                (super::secondary_compute::COMPUTE_HIGH + self.compute.entry_offset) as u64;
+            c.rust_compute_phys = self.compute.phys as u64;
+        }
+        #[cfg(feature = "arm-secondary-tlbi-probe")]
+        if let Some(probe) = &self.probe {
+            probe.populate(c);
+        }
     }
     /// After submission the roots and all table frames remain retained,
     /// even on error paths, until the strict power transition is proven OFF.
@@ -168,10 +318,26 @@ impl<'p> ApRoots<'p> {
     pub(super) fn submitted(&mut self) {
         self.low.remote = true;
         self.high.remote = true;
+        #[cfg(feature = "arm-secondary-tlbi-probe")]
+        if let Some(probe) = &mut self.probe {
+            probe.remote = true;
+        }
     }
-    pub(super) fn powered_off(&mut self) {
+    #[cfg(feature = "arm-secondary-tlbi-probe")]
+    pub(super) fn probe_retired_state(&self) -> u64 {
+        self.probe.as_ref().map_or(0, |p| p.returned_state)
+    }
+    pub(super) fn powered_off(&mut self) -> Option<()> {
+        // If a returned probe leaf is not one of its exact expected
+        // states, retain its physical data and root ownership.
+        #[cfg(feature = "arm-secondary-tlbi-probe")]
+        if let Some(probe) = &mut self.probe {
+            probe.restore_for_retirement()?;
+            probe.remote = false;
+        }
         self.low.remote = false;
         self.high.remote = false;
+        Some(())
     }
 }
 
@@ -201,7 +367,7 @@ pub(super) fn prove_oom(
         let child =
             PhysicalMemoryManager::new(phys.checked_add(PAGE_SIZE)?, CHILD * PAGE_SIZE, bitmap);
         let data = phys.checked_add((1 + CHILD) * PAGE_SIZE)?;
-        if ApRoots::prepare(&child, hhdm, entry, entry_len, data, gic, local).is_some() {
+        if ApRoots::prepare(&child, hhdm, entry, entry_len, data, gic, local, None).is_some() {
             return None;
         }
         (child.available_memory() == CHILD * PAGE_SIZE).then_some(())

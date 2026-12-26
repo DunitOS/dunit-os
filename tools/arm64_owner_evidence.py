@@ -24,9 +24,9 @@ from boot_image_validation import extract_fat
 from check_image_profile import read_archive
 from check_userspace_elf import check
 
-NEW_FORBIDDEN = ("[ARM-APP-OWNER]", "[ARM-APP-PEER]", "[ARM-APP-CWD]", "[ARM-APP-GRANT]", "[ARM-APP-TIMER]", "[ARM-APP-ABORT]",
+NEW_FORBIDDEN = ("[ARM-APP-OWNER]", "[ARM-APP-PEER]", "[ARM-APP-CWD]", "[ARM-APP-GRANT]", "[ARM-APP-GRANT-DUP]", "[ARM-APP-SLEEP]", "[ARM-APP-SLEEP-SUMMARY]", "[ARM-APP-TIMER]", "[ARM-APP-ABORT]",
                  "[ARM-SYSTEM-FACTS]", "[ARM-WAIT-OWNER]", "[ARM-WAIT-RESULT]", "[ARM-WAIT-EFAULT]", "[Green Tea] ARM private child wait:")
-NAMES = ("native_cwd_scope", "arm64_pid_scope", "native_system_facts", "arm64_registered_clock", "arm64_child_wait", "arm64_scoped_file")
+NAMES = ("native_cwd_scope", "arm64_pid_scope", "native_system_facts", "arm64_registered_clock", "arm64_child_wait", "arm64_scoped_file", "arm64_scoped_dup", "arm64_registered_sleep")
 QUEUE_SUFFIX = " external fixtures; FIFO, stale generation rejected, retired; no scheduler"
 
 
@@ -127,9 +127,14 @@ def verified_captures(root, name, serial):
         ids,values=result
         payloads=[struct.pack("<4sIQQ6s",b"CLK1",identity,first,last,b"actual")
                   for identity,(first,last) in zip(ids,values)]
-    elif name=="arm64_scoped_file":
-        payloads=[struct.pack("<4sI16s6s",b"GRNT",identity,b"0123456789ABCDEF",b"stdin!")
+    elif name in ("arm64_scoped_file","arm64_scoped_dup"):
+        tag=b"GRNT" if name=="arm64_scoped_file" else b"DUP2"
+        payloads=[struct.pack("<4sI16s6s",tag,identity,b"0123456789ABCDEF",b"stdin!")
                   for identity in result]
+    elif name=="arm64_registered_sleep":
+        # The independent fixture validator already checks the actual owner ID,
+        # exact requested delays, hardware wake generations and payload bytes.
+        return [l for l in serial.splitlines() if l.startswith("[ARM-APP-CAPTURE]")]
     elif name=="arm64_child_wait":
         parent,child,_,_=result
         payloads=[b"CHLD"+child.to_bytes(4,"little")+b"wait!",
@@ -143,7 +148,7 @@ def verified_captures(root, name, serial):
     return captures
 
 
-def run_case(root,out,evidence,name,mode,gic,image,marker,archive,*,watchdog_mode=None):
+def run_case(root,out,evidence,name,mode,gic,image,marker,archive,*,watchdog_mode=None,sleep_budget=False):
     enabled=mode=="private"
     case=evidence/f"{name}-{mode}-gic{gic}"
     case.mkdir()
@@ -181,12 +186,18 @@ def run_case(root,out,evidence,name,mode,gic,image,marker,archive,*,watchdog_mod
     serial=(case/"qemu-serial.full.log").read_text()
     if Path(report["full_serial_log"]).resolve()!=(work/"qemu-serial.full.log").resolve():
         raise RuntimeError("unexpected serial identity")
-    if enabled and name in ("arm64_pid_scope","arm64_registered_clock","arm64_child_wait","arm64_scoped_file"):
+    if enabled and name in ("arm64_pid_scope","arm64_registered_clock","arm64_child_wait","arm64_scoped_file","arm64_scoped_dup","arm64_registered_sleep"):
         # The harness initially checks prefix, then independently compare every
         # exact captured byte against the actual selected registry's IDs.
         spec["required"]=[m for m in spec["required"] if not m.startswith("[ARM-APP-CAPTURE]")]
         spec["required"]+=verified_captures(root,name,serial)
     if enabled and name=="native_system_facts": verify_facts(serial)
+    if enabled and sleep_budget:
+        verify=importlib.util.spec_from_file_location("sleep_budget_verify",root/"tools/fixtures/arm64_registered_sleep/budget_job.py")
+        mod=importlib.util.module_from_spec(verify); verify.loader.exec_module(mod)
+        mod.verify(serial)
+        spec["required"]=[m for m in spec["required"] if not m.startswith("[ARM-APP-CAPTURE]")]
+        spec["required"] += [l for l in serial.splitlines() if l.startswith("[ARM-APP-CAPTURE]")]
     if enabled and watchdog_mode:
         # Only the deliberately selected hung/cap cases allow the specified
         # private failure. They must prove the real IRQ or exact finite trap
@@ -199,6 +210,8 @@ def run_case(root,out,evidence,name,mode,gic,image,marker,archive,*,watchdog_mod
             spec["required"]=[m for m in spec["required"] if not m.startswith("[ARM-APP-CAPTURE]")]
             spec["required"]+=captured
     verify_result(report,image,serial,spec,archive_exact=exact,queue_exact=queue)
+    from check_arm_wait_proof import verify as verify_wait_proof
+    (case/"wait-proof.txt").write_text(verify_wait_proof(serial)+"\n")
     if before!=digest(image): raise RuntimeError("owner ESP mutated")
     (work/"ovmf-vars.fd").unlink(missing_ok=True)
     print(f"[ARM-OWNER-EVIDENCE] {case.name} PASS",flush=True)
@@ -264,13 +277,19 @@ def run(root,base,out):
                     path="/app/native_registered_clock";input_path="/assets/clock-input.bin"
                     contents={path:elf.read_bytes(),input_path:b"actual"}
                     text=f"DUNIT-PRIVATE-STATIC-APP-1\n{path}\n{input_path}\n".encode()
-                elif name=="arm64_scoped_file":
+                elif name in ("arm64_scoped_file","arm64_scoped_dup"):
                     peer=job/"peer-selector.txt"
-                    path="/app/native_scoped_file";input_path="/assets/grant-input.bin"
+                    path="/app/native_scoped_file" if name=="arm64_scoped_file" else "/app/native_scoped_dup"
+                    input_path="/assets/grant-input.bin"
                     contents={path:elf.read_bytes(),input_path:b"stdin!",
                               "/work/data":b"0123456789ABCDEF","/work/secret":b"deny",
                               "/work/nested/file":b"deny","/outside/data":b"outside"}
                     text=f"DUNIT-PRIVATE-STATIC-APP-3\n{path}\n{input_path}\n/work\n/work/data\n".encode()
+                elif name=="arm64_registered_sleep":
+                    peer=job/"peer-selector.txt"
+                    path="/app/registered_sleep";input_path="/assets/sleep-input.bin"
+                    contents={path:elf.read_bytes(),input_path:b"sleep!"}
+                    text=f"DUNIT-PRIVATE-STATIC-APP-1\n{path}\n{input_path}\n".encode()
                 elif name=="arm64_pid_scope":
                     peer=job/"peer-selector.txt"
                     path="/app/native_pid_scope";input_path="/assets/pid-input.bin"
@@ -294,6 +313,27 @@ def run(root,base,out):
             for mode,gic in (("default",2),("private",2),("private",3)):
                 result["cases"][f"{name}-{mode}-gic{gic}"]=run_case(root,out,evidence,name,mode,gic,images[mode],marker,archive)
                 save()
+        name="registered-sleep-budget"
+        elf=build_fixture(root,base,out,evidence,"arm64_registered_sleep","arm64_registered_sleep_budget")
+        result["fixtures"]["arm64_registered_sleep_budget"]=digest(elf)
+        job=out/name
+        run_logged([sys.executable,str(root/"tools/fixtures/arm64_registered_sleep/budget_job.py"),"build",
+                    "--elf",str(elf),"--out-dir",str(job)],root,evidence/f"job-{name}.log")
+        archive=job/"root-archive.bin";selector=job/"selector.txt"
+        path="/app/registered_sleep_budget";input_path="/assets/sleep-input.bin"
+        if read_archive(archive.read_bytes())!={path:elf.read_bytes(),input_path:b"sleep!"} or selector.read_bytes()!=f"DUNIT-PRIVATE-STATIC-APP-1\n{path}\n{input_path}\n".encode():
+            raise RuntimeError("unexpected sleep budget archive or selector")
+        marker=json.loads((job/"markers.json").read_text())
+        images={}
+        for mode in ("default","private"):
+            image,hashes=pack(root,base,out,evidence,name,mode,elf,archive,selector)
+            images[mode]=image;result["images"][name+"-"+mode]=hashes
+        a,b=(result["images"][name+"-"+m] for m in ("default","private"))
+        if {k:v for k,v in a.items() if k!="/boot/kernel.elf"}!={k:v for k,v in b.items() if k!="/boot/kernel.elf"}:
+            raise RuntimeError("different sleep budget default/private inputs")
+        for mode,gic in (("default",2),("private",2),("private",3)):
+            result["cases"][f"{name}-{mode}-gic{gic}"]=run_case(root,out,evidence,name,mode,gic,images[mode],marker,archive,sleep_budget=True)
+            save()
         for budget_mode,binary in (("positive","arm64_entry_budget"),
                                    ("hung","arm64_hung_app"),("cap","arm64_trap_limit_app")):
             name="watchdog-"+budget_mode

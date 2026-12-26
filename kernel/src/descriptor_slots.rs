@@ -31,6 +31,14 @@ pub(crate) enum SlotError {
     Full,
 }
 
+/// The owner remains responsible for target authority/refcounts. A self
+/// duplicate is a no-op (including the original binding and CLOEXEC state).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DupDestination {
+    Same,
+    Install(DescriptorSlot),
+}
+
 /// The target-specific entry retains its own rights, open description,
 /// flags, endpoint, etc. Publishing an entry always refreshes its binding.
 pub(crate) trait DescriptorBinding {
@@ -65,6 +73,32 @@ impl<E> DescriptorSlots<E> {
             .find(|fd| !self.entries.contains_key(fd))
             .map(DescriptorSlot)
             .ok_or(SlotError::Full)
+    }
+
+    /// Plan dup/dup2 while the owner holds exclusive table access. A caller
+    /// can admit only a subrange without making any other slot transferable.
+    /// No references are cloned and no binding changes on planning failure.
+    pub(crate) fn dup_destination(
+        &self,
+        old: u32,
+        new: Option<u32>,
+        mut allowed: core::ops::Range<u32>,
+    ) -> Result<DupDestination, SlotError> {
+        if allowed.start >= allowed.end || allowed.end > MAX_DESCRIPTOR_SLOTS
+            || !allowed.contains(&old) || self.get(&old).is_none() {
+            return Err(SlotError::Invalid);
+        }
+        let slot = if let Some(new) = new {
+            if !allowed.contains(&new) { return Err(SlotError::Invalid); }
+            if new == old { return Ok(DupDestination::Same); }
+            DescriptorSlot(new)
+        } else {
+            // A full admitted subrange remains full even if another (possibly
+            // protected) slot in the larger table happens to be vacant.
+            allowed.find(|fd| !self.entries.contains_key(fd))
+                .map(DescriptorSlot).ok_or(SlotError::Full)?
+        };
+        Ok(DupDestination::Install(slot))
     }
 
     pub(crate) fn len(&self) -> usize {

@@ -18,6 +18,9 @@ use crate::{
 };
 use core::{arch::asm, fmt::Write, mem::offset_of, ptr};
 use limine::memory_map::{Entry, EntryType};
+#[cfg(feature = "arm-secondary-mailbox-probe")]
+#[path = "secondary_compute.rs"]
+mod secondary_compute;
 #[path = "secondary_entry.rs"]
 mod secondary_entry;
 #[cfg(feature = "arm-secondary-fanout-probe")]
@@ -26,8 +29,9 @@ mod secondary_fanout;
 #[cfg(feature = "arm-secondary-mmu-probe")]
 #[path = "secondary_mmu.rs"]
 mod secondary_mmu;
+use core::sync::atomic::AtomicU64;
 #[cfg(feature = "arm-secondary-mmu-probe")]
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::Ordering;
 
 const VERSION: u64 = 0x8400_0000;
 const CPU_ON: u64 = 0xc400_0003;
@@ -101,6 +105,39 @@ struct Context {
     ipi_elapsed: u64,
     ipi_wait_ticks: u64,
     after_ap_sctlr: u64,
+    mailbox_rounds: u64,
+    mailbox_completed: u64,
+    mailbox_irqs: u64,
+    mailbox_digest: u64,
+    probe_va: u64,
+    probe_old_pa: u64,
+    probe_new_pa: u64,
+    probe_old_desc: u64,
+    probe_new_desc: u64,
+    probe_slot: u64,
+    probe_old_value: u64,
+    probe_new_value: u64,
+    probe_checks: u64,
+    probe_fault_stage: u64,
+    probe_fault_esr: u64,
+    probe_fault_far: u64,
+    // BSP-only returned descriptor observation after authoritative OFF.
+    probe_retire_state: u64,
+    async_irq_mode: u64,
+    async_irq_phase: u64,
+    async_irq_status: u64,
+    async_irq_token: u64,
+    async_irq_count: u64,
+    async_irq_regs_verified: u64,
+    async_irq_spsr: u64,
+    async_irq_sp: u64,
+    async_irq_tpidr: u64,
+    rust_compute_entry: u64,
+    rust_compute_phys: u64,
+    rust_entry_checks: u64,
+    rust_calls: u64,
+    rust_rejects: u64,
+    rust_observed_pc: u64,
 }
 const _: () = {
     assert!(core::mem::size_of::<Context>() <= PAGE_SIZE);
@@ -303,11 +340,35 @@ fn wait_for_off(method: Conduit, target: u64) -> Result<(), (bool, i32)> {
     Err((transition.observed_up, last))
 }
 
-#[cfg(feature = "arm-secondary-mmu-probe")]
+/// Coherent, identically attributed AP/BSP aliases. Separate publication
+/// and reply cache lines: only BSP writes command, only AP writes reply.
+/// Padding is for locality, not a correctness assumption about CTR_EL0.
 #[repr(C, align(64))]
 struct Handshake {
     target_mask: AtomicU64,
     ready: AtomicU64,
+    _pad_ready: [u8; 48],
+    command: AtomicU64,
+    generation: AtomicU64,
+    _pad_command: [u8; 48],
+    reply: AtomicU64,
+    ack: AtomicU64,
+}
+const _: () = assert!(core::mem::size_of::<Handshake>() <= PAGE_SIZE);
+#[cfg(feature = "arm-secondary-mmu-probe")]
+impl Handshake {
+    fn new() -> Self {
+        Self {
+            target_mask: AtomicU64::new(0),
+            ready: AtomicU64::new(0),
+            _pad_ready: [0; 48],
+            command: AtomicU64::new(0),
+            generation: AtomicU64::new(0),
+            _pad_command: [0; 48],
+            reply: AtomicU64::new(0),
+            ack: AtomicU64::new(0),
+        }
+    }
 }
 #[cfg(feature = "arm-secondary-mmu-probe")]
 fn bsp_sender(gic: SecondaryGic) -> Option<u64> {
@@ -497,6 +558,7 @@ fn qualify_one(
         phys,
         gic,
         local,
+        None,
     ) {
         Some(roots) => roots,
         None => {
@@ -546,13 +608,7 @@ fn qualify_one(
                 pool.free_contiguous(arena, PAGES);
                 return None;
             }
-            ptr::write(
-                HANDSHAKE_BSP_VA as *mut Handshake,
-                Handshake {
-                    target_mask: AtomicU64::new(0),
-                    ready: AtomicU64::new(0),
-                },
-            );
+            ptr::write(HANDSHAKE_BSP_VA as *mut Handshake, Handshake::new());
             asm!("dsb sy", options(nostack));
         }
     }
@@ -579,7 +635,7 @@ fn qualify_one(
     let _ = ipi_sent;
     #[cfg(feature = "arm-secondary-mmu-probe")]
     {
-        roots.powered_off();
+        roots.powered_off()?;
         // After the AP has retired, drop the active BSP matching alias too.
         unsafe {
             if discard_initial_handshake_alias(HANDSHAKE_BSP_VA).is_none()
@@ -614,6 +670,37 @@ fn qualify_one(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(feature = "arm-secondary-async-irq-probe")]
+fn async_irq_witness(snapshot: &Context, count: u64) -> bool {
+    snapshot.async_irq_mode == 1
+        && snapshot.async_irq_count == count
+        && snapshot.async_irq_regs_verified == count
+        && if count == 0 {
+            snapshot.async_irq_spsr == 0
+                && snapshot.async_irq_sp == 0
+                && snapshot.async_irq_tpidr == 0
+        } else {
+            snapshot.async_irq_spsr & 0x8f == 5
+                && snapshot.async_irq_sp == secondary_mmu::STACK_TOP_HIGH as u64 - 256
+                && snapshot.async_irq_tpidr == secondary_mmu::CONTEXT_HIGH as u64
+        }
+}
+
+#[cfg(feature = "arm-secondary-rust-service-probe")]
+fn rust_service_witness(snapshot: &Context, accepted: u64, rejected: u64) -> bool {
+    snapshot.rust_entry_checks == 1
+        && snapshot.rust_calls == accepted
+        && snapshot.rust_rejects == rejected
+        && (secondary_compute::COMPUTE_HIGH..secondary_compute::COMPUTE_HIGH + PAGE_SIZE)
+            .contains(&(snapshot.rust_compute_entry as usize))
+        && if accepted == 0 {
+            snapshot.rust_observed_pc == 0
+        } else {
+            (secondary_compute::COMPUTE_HIGH..secondary_compute::COMPUTE_HIGH + PAGE_SIZE)
+                .contains(&(snapshot.rust_observed_pc as usize))
+        }
+}
+
 fn validate_snapshot(
     snapshot: &Context,
     result: i32,
@@ -652,6 +739,22 @@ fn validate_snapshot(
     {
         let token_id = snapshot.ipi_token & if gic.kind == 2 { 0x3ff } else { 0x00ff_ffff };
         let mci = (1 << 0) | (1 << 2) | (1 << 12);
+        #[cfg(feature = "arm-secondary-async-irq-probe")]
+        {
+            if !async_irq_witness(snapshot, snapshot.mailbox_rounds.max(1) + 1) {
+                writeln!(uart,"[ARM-SECONDARY-FAIL] AP async IRQ affinity={:#x} count={} registers={} SPSR={:#x} SP={:#x} TPIDR={:#x}",target,snapshot.async_irq_count,snapshot.async_irq_regs_verified,snapshot.async_irq_spsr,snapshot.async_irq_sp,snapshot.async_irq_tpidr).ok()?;
+                return None;
+            }
+            writeln!(uart,"[Green Tea] ARM AP async IRQ affinity={:#x}: {} actual EL1h vector IRQs, DAIF.I unmasked on entry, 31 GPR saved/restored, high SP/TPIDR verified",target,snapshot.async_irq_count).ok()?;
+        }
+        #[cfg(feature = "arm-secondary-rust-service-probe")]
+        {
+            if !rust_service_witness(snapshot, snapshot.mailbox_rounds, 0) {
+                writeln!(uart,"[ARM-SECONDARY-FAIL] AP Rust service affinity={:#x} accepted={} rejected={} checks={} PC={:#x}",target,snapshot.rust_calls,snapshot.rust_rejects,snapshot.rust_entry_checks,snapshot.rust_observed_pc).ok()?;
+                return None;
+            }
+            writeln!(uart,"[Green Tea] ARM AP Rust service affinity={:#x}: {} actual high-half no_std Rust command calls, callee PC={:#x}, isolated RX page/rights verified",target,snapshot.rust_calls,snapshot.rust_observed_pc).ok()?;
+        }
         if !ipi_sent
             || snapshot.ap_checks != 0x3f
             || snapshot.observed_low != snapshot.ap_low
@@ -718,6 +821,9 @@ pub(super) fn prove(
         return None;
     }
     let entry = code_phys(entries)?;
+    #[cfg(feature = "arm-secondary-rust-service-probe")]
+    secondary_compute::validate_image(entries)?;
+
     #[cfg(feature = "arm-secondary-fanout-probe")]
     return secondary_fanout::prove(
         topology, method, version, entry, gic, entries, dtb_lo, dtb_hi, uart_phys, mmu, pool, hhdm,

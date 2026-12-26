@@ -236,7 +236,12 @@ fn render_preview(s:&mut Surface, font:&Font, files:&Files, w:i32, h:i32) {
             let shown=fit_label(font,line,12.,(w-2*PAD) as f32);
             draw_text(s,font,PAD,60+image_height+row as i32*18,12.,&shown,files.pal.label);
         }
-        draw_text(s,font,PAD,h-8,11.,"Read-only preview  •  Ctrl+C copy text  •  Esc close",files.pal.muted);
+        let footer = if files.status.is_empty() {
+            String::from("Read-only preview  •  Ctrl+C copy text  •  Esc close")
+        } else {
+            alloc::format!("{}  •  Ctrl+C copy text  •  Esc close",files.status)
+        };
+        draw_text(s,font,PAD,h-8,11.,&fit_label(font,&footer,11.,(w-2*PAD) as f32),files.pal.muted);
     }
 }
 
@@ -751,23 +756,8 @@ fn main() -> dunit::Result<()> {
                                 files.preview = None;
                                 transition = Some(Mode::Browse);
                             } else if mods & dunit::window::KEYMOD_CTRL != 0 && input.x == 0x2e {
-                                if let Some(preview) = &files.preview {
-                                    let payload = checked(
-                                        dunit::transfer::Payload::text(&preview.text)
-                                            .map_err(|e| dunit::Error(e.0)),
-                                        "preview text",
-                                    );
-                                    checked(
-                                        checked(window.transfers(), "clipboard client")
-                                            .publish_clipboard(
-                                                payload,
-                                                1,
-                                                dunit::transfer::Action::Copy,
-                                            )
-                                            .map_err(|e| dunit::Error(e.0)),
-                                        "copy preview",
-                                    );
-                                }
+                                transfers.publish_preview(&mut window, &mut files);
+                                dirty = true;
                             }
                         }
                         Mode::Confirm => {}

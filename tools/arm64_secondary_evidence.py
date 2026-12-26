@@ -19,13 +19,72 @@ FEATURE = "arm-secondary-probe"
 AP_PREFIX = "[Green Tea] ARM PSCI secondary "
 FANOUT_FEATURE = "arm-secondary-fanout-probe"
 FANOUT_PREFIX = "[Green Tea] ARM AP fanout "
+EXTRA_FEATURES = ("", "arm-secondary-mailbox-probe", "arm-secondary-tlbi-probe",
+                  "arm-secondary-async-irq-probe", "arm-secondary-rust-service-probe")
+EXTRA_NAMES = ("", "mailbox", "tlbi", "async", "rust")
+EXTRA_PREFIXES = ("[Green Tea] ARM AP mailbox", "[Green Tea] ARM AP TLBI",
+                  "[Green Tea] ARM AP async IRQ", "[Green Tea] ARM AP Rust service")
 VIRTUAL_FEATURE = "arm-secondary-mmu-probe"
 VIRTUAL_PREFIX = "[Green Tea] ARM AP virtual affinity="
 VIRTUAL_OOM = "[Green Tea] ARM AP temporary roots: bounded child PMM OOM rollback, borrowed pages retained, no remote publication OK"
 AP_SYMBOLS = {"green_tea_arm_secondary_entry", "green_tea_arm_secondary_end"}
 
 
-def marker_spec(root: Path, enabled: bool, cpus: int, gic: int, *, virtual=False, fanout=False) -> dict:
+def extra_markers(cpus, level):
+    count=cpus-1
+    required=[]
+    if level>=1:
+        required += [EXTRA_PREFIXES[0]+" replay: two real SGI1 deliveries per AP, duplicate generation rejected after one ACK, no timer/second reply, both OFF and exact PMM reclaim"]
+        required += [EXTRA_PREFIXES[0]+f": generation={g} coherent per-AP commands and {count} hardware-directed SGI1 ACK/replies; preceding generation retired" for g in range(1,4)]
+    if level>=2:
+        required += [EXTRA_PREFIXES[1]+" broken abort: 2 actual breaks, broadcast TLBI, withheld make command, counter timeout, both OFF with invalid leaf observed and exact reclamation"]
+        required += [EXTRA_PREFIXES[1]+f": generation={g} all {count} AP-local leaf edits acknowledged; BSP VMALLE1IS complete" for g in (1,2)]
+        required += [EXTRA_PREFIXES[1]+f" affinity=0x{i:x}: actual old->fault->new RO/NX data access, ESR=0x96000007 FAR=0xffff800000040000 old/new PA=" for i in range(1,cpus)]
+    if level>=3:
+        required += [EXTRA_PREFIXES[2]+f" affinity=0x{i:x}: 4 actual EL1h vector IRQs, DAIF.I unmasked on entry, 31 GPR saved/restored, high SP/TPIDR verified" for i in range(1,cpus)]
+    if level>=4:
+        required += [EXTRA_PREFIXES[3]+f" affinity=0x{i:x}: 3 actual high-half no_std Rust command calls, callee PC=0xffff800000060" for i in range(1,cpus)]
+    return required
+
+
+def verify_extra(lines,cpus,level):
+    required=extra_markers(cpus,level)
+    if any(sum(l.startswith(m) for l in lines)!=1 for m in required):
+        raise RuntimeError("actual AP mailbox/TLBI/IRQ/Rust witness missing or duplicated")
+    for p in EXTRA_PREFIXES[level:]:
+        if any(l.startswith(p) for l in lines):
+            raise RuntimeError("unexpected AP feature marker at lower feature level")
+    if level>=1:
+        rounds=[l for l in lines if l.startswith(EXTRA_PREFIXES[0]+": generation=")]
+        if len(rounds)!=3 or [int(re.search(r"generation=(\d+)",l)[1]) for l in rounds]!=[1,2,3]:
+            raise RuntimeError("actual AP mailbox generation replay or missing round")
+    if level>=2:
+        pattern=re.compile(r"\[Green Tea\] ARM AP TLBI affinity=0x([0-9a-f]+): actual old->fault->new RO/NX data access, ESR=0x96000007 FAR=0xffff800000040000 old/new PA=(0x[0-9a-f]+)/(0x[0-9a-f]+)")
+        receipts=[pattern.fullmatch(l) for l in lines if l.startswith(EXTRA_PREFIXES[1]+" affinity=")]
+        if len(receipts)!=cpus-1 or not all(receipts):
+            raise RuntimeError("actual AP translation-fault/BBM evidence missing")
+        frames=set()
+        for i,m in enumerate(receipts,1):
+            old,new=int(m[2],16),int(m[3],16)
+            if int(m[1],16)!=i or old==new or min(old,new)<=0 or (old|new)&4095 or old in frames or new in frames:
+                raise RuntimeError("old/new AP backing not distinct and simultaneously owned")
+            frames.update((old,new))
+        broadcasts=[i for i,l in enumerate(lines) if l.startswith(EXTRA_PREFIXES[1]+": generation=")]
+        mailbox=[i for i,l in enumerate(lines) if l.startswith(EXTRA_PREFIXES[0]+": generation=")]
+        if len(broadcasts)!=2 or not broadcasts[0]<mailbox[0]<broadcasts[1]<mailbox[1]<mailbox[2]:
+            raise RuntimeError("broadcast TLBI not between break/fault/make generations")
+    if level>=4:
+        pattern=re.compile(r"\[Green Tea\] ARM AP Rust service affinity=0x([0-9a-f]+): 3 actual high-half no_std Rust command calls, callee PC=(0x[0-9a-f]+), isolated RX page/rights verified")
+        receipts=[pattern.fullmatch(l) for l in lines if l.startswith(EXTRA_PREFIXES[3]+" affinity=")]
+        if len(receipts)!=cpus-1 or not all(receipts):
+            raise RuntimeError("AP Rust isolated code entry witness missing")
+        for i,m in enumerate(receipts,1):
+            pc=int(m[2],16)
+            if int(m[1],16)!=i or not 0xffff800000060000<=pc<0xffff800000061000:
+                raise RuntimeError("AP Rust did not enter isolated RX compute leaf")
+
+
+def marker_spec(root: Path, enabled: bool, cpus: int, gic: int, *, virtual=False, fanout=False, level=0) -> dict:
     boot = json.loads((root / "tools/arm64_boot_markers.json").read_text())
     secondary = json.loads((root / "tools/arm64_secondary_markers.json").read_text())
     required = list(boot["required"]) + [f"[Green Tea] ARM CPU topology: enabled={cpus}", f"[Green Tea] ARM IRQ armed: GICv{gic}"]
@@ -49,12 +108,16 @@ def marker_spec(root: Path, enabled: bool, cpus: int, gic: int, *, virtual=False
         required += [FANOUT_PREFIX+f"ready affinity=0x{i:x} roots=" for i in range(1,cpus)]
     else:
         forbidden += [FANOUT_PREFIX]
+    if level and not fanout: raise ValueError("extended AP mechanisms require fanout")
+    required += extra_markers(cpus,level)
+    forbidden += list(EXTRA_PREFIXES[level:])
     return {"run": {"ready_marker": boot["run"]["ready_marker"]},
             "required": list(dict.fromkeys(required)), "forbidden": forbidden}
 
 
-def verify_serial(serial: str, enabled: bool, cpus: int, gic: int, *, virtual=False, fanout=False) -> None:
+def verify_serial(serial: str, enabled: bool, cpus: int, gic: int, *, virtual=False, fanout=False, level=0) -> None:
     lines = serial.splitlines()
+    verify_extra(lines,cpus,level)
     virtual_records = [line for line in lines if line.startswith(VIRTUAL_PREFIX)]
     oom = [line for line in lines if line == VIRTUAL_OOM]
     if virtual:
@@ -113,12 +176,12 @@ def verify_serial(serial: str, enabled: bool, cpus: int, gic: int, *, virtual=Fa
         raise RuntimeError("AP identity/retirement receipts disagree")
 
 
-def kernel(root, out, evidence, enabled, *, virtual=False, fanout=False):
-    name = "fanout" if fanout else ("virtual" if virtual else ("secondary" if enabled else "default"))
+def kernel(root, out, evidence, enabled, *, virtual=False, fanout=False, level=0):
+    name = EXTRA_NAMES[level] if level else ("fanout" if fanout else ("virtual" if virtual else ("secondary" if enabled else "default")))
     env = cargo_env(out / "target-kernel")
     command = ["cargo", "build", "--locked", "--release", "--no-default-features", "--target", KERNEL_TARGET]
     if enabled:
-        command += ["--features", FANOUT_FEATURE if fanout else (VIRTUAL_FEATURE if virtual else FEATURE)]
+        command += ["--features", EXTRA_FEATURES[level] if level else (FANOUT_FEATURE if fanout else (VIRTUAL_FEATURE if virtual else FEATURE))]
     run_logged(command, root / "kernel", evidence / f"build-{name}.log", env=env)
     elf = out / f"kernel-{name}.elf"
     lib = Path(env["CARGO_TARGET_DIR"]) / KERNEL_TARGET / "release/libkernel.a"
@@ -127,6 +190,13 @@ def kernel(root, out, evidence, enabled, *, virtual=False, fanout=False):
     syms = {line.split()[-1] for line in subprocess.check_output(["nm", "-g", "--defined-only", str(elf)], text=True).splitlines() if line.split()}
     if syms & AP_SYMBOLS != (AP_SYMBOLS if enabled else set()):
         raise RuntimeError("secondary trampoline feature mismatch")
+    if level==4:
+        objdump=shutil.which("llvm-objdump")
+        if not objdump:
+            sysroot=Path(subprocess.check_output(["rustc","--print","sysroot"],text=True).strip())
+            host=next(l.split(": ",1)[1] for l in subprocess.check_output(["rustc","-vV"],text=True).splitlines() if l.startswith("host: "))
+            objdump=str(sysroot/"lib/rustlib"/host/"bin/llvm-objdump")
+        run_logged([sys.executable,str(root/"tools/test_arm_secondary_compute_elf.py"),str(elf),"--objdump",objdump],root,evidence/"rust-compute-elf.log")
     return elf
 
 
@@ -140,12 +210,15 @@ def run(root, out):
     summary = {"status":"incomplete", "cases":{}, "kernels":{}}
     try:
         run_logged([sys.executable,str(root/"tools/test_arm_smp_dt.py")],root,evidence/"host-topology.log")
+        run_logged([sys.executable,str(root/"tools/test_arm_secondary_compute.py")],root,evidence/"host-rust-compute.log")
         prepare_limine(root)
         loader = root/"limine/BOOTAA64.EFI"
         check_efi(loader.read_bytes(), "aarch64")
-        for enabled, virtual, fanout, cases in ((False,False,False,((1,2),(4,2))), (True,False,False,((4,2),(8,3))), (True,True,False,((4,2),(8,3))), (True,True,True,((4,2),(8,3)))):
-            name = "fanout" if fanout else ("virtual" if virtual else ("secondary" if enabled else "default"))
-            elf = kernel(root,out,evidence,enabled,virtual=virtual,fanout=fanout)
+        modes=[(False,False,False,0,((1,2),(4,2))), (True,False,False,0,((4,2),(8,3))), (True,True,False,0,((4,2),(8,3))), (True,True,True,0,((4,2),(8,3)))]
+        modes += [(True,True,True,level,((4,2),(8,3))) for level in range(1,5)]
+        for enabled, virtual, fanout, level, cases in modes:
+            name = EXTRA_NAMES[level] if level else ("fanout" if fanout else ("virtual" if virtual else ("secondary" if enabled else "default")))
+            elf = kernel(root,out,evidence,enabled,virtual=virtual,fanout=fanout,level=level)
             summary["kernels"][name] = digest(elf)
             media = out/f"media-{name}"
             run_logged([sys.executable,str(root/"tools/arm64_boot_image.py"),"--out-dir",str(media),"--loader",str(loader),"--kernel",str(elf)],root,evidence/f"pack-{name}.log")
@@ -159,7 +232,7 @@ def run(root, out):
                 label = f"{name}-{cpus}-gic{gic}"
                 case = evidence/label; case.mkdir()
                 work = out/"work"/label
-                spec = marker_spec(root,enabled,cpus,gic,virtual=virtual,fanout=fanout)
+                spec = marker_spec(root,enabled,cpus,gic,virtual=virtual,fanout=fanout,level=level)
                 marker = case/"markers.json"; marker.write_text(json.dumps(spec,indent=2)+"\n")
                 cmd = [sys.executable,str(root/"tools/qemu_test.py"),"--arch","aarch64","--disk",str(image),"--uefi","--accel","tcg","--qmp-transport","stdio","--cpus",str(cpus),"--qemu-arg=-machine",f"--qemu-arg=gic-version={gic}","--markers-file",str(marker),"--workdir",str(work),"--post-boot-delay","0","--boot-timeout","180","--timeout","240","--json"]
                 (case/"command.json").write_text(json.dumps(cmd)+"\n")
@@ -171,7 +244,9 @@ def run(root, out):
                 if ret or not result.get("ok") or not result.get("markers_checked") or result.get("missing_markers")!=[] or result.get("forbidden_hits")!=[] or digest(image)!=image_sha:
                     raise RuntimeError(f"{label}: native secondary marker/media mismatch")
                 serial = (case/"qemu-serial.full.log").read_text()
-                verify_serial(serial,enabled,cpus,gic,virtual=virtual,fanout=fanout)
+                verify_serial(serial,enabled,cpus,gic,virtual=virtual,fanout=fanout,level=level)
+                from check_arm_wait_proof import verify as verify_wait_proof
+                (case/"wait-proof.txt").write_text(verify_wait_proof(serial)+"\n")
                 summary["cases"][label] = {"iso_sha256":image_sha,"result_sha256":digest(case/"result.json"),"serial_sha256":digest(case/"qemu-serial.full.log")}
                 (work/"ovmf-vars.fd").unlink(missing_ok=True)
                 print(f"[ARM-SECONDARY-EVIDENCE] {label} PASS",flush=True)

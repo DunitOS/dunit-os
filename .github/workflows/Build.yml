@@ -2,7 +2,7 @@ name: Build Dunit OS
 
 on:
   push:
-    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services, review/runtime-platform, review/g3-recovery, review/runtime-owners, review/native-owner-scope, review/native-child-runtime]
+    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services, review/runtime-platform, review/g3-recovery, review/runtime-owners, review/native-owner-scope, review/native-child-runtime, review/native-next-core]
   workflow_dispatch:
 
 permissions:
@@ -146,12 +146,18 @@ jobs:
           python3 tools/test_arm_lazy_fault.py
           cargo fetch --manifest-path kernel/Cargo.toml --locked --target aarch64-unknown-none
           python3 tools/test_arm_smp_dt.py
+          python3 tools/test_arm_secondary_compute.py
           rustc --edition=2021 --test tools/test_arm_switch_host.rs -o /tmp/dunit-arm-switch-host
           /tmp/dunit-arm-switch-host
           rustc --edition=2021 --test tools/test_task_identity_host.rs -o /tmp/dunit-task-identity-host
           /tmp/dunit-task-identity-host
           python3 tools/test_xhci_host.py
           python3 tools/test_i2c_hid_host.py
+          rustc --edition=2021 --test tools/test_hda_ownership_host.rs -o /tmp/dunit-hda-ownership-host
+          /tmp/dunit-hda-ownership-host
+          rustc --edition=2021 --test tools/test_hda_cursor_host.rs -o /tmp/dunit-hda-cursor-host
+          /tmp/dunit-hda-cursor-host
+          python3 tools/test_hda_timer_trace.py
           python3 tools/test_net.py
           python3 tools/test_net_harness.py
           python3 tools/test_x509_purpose.py
