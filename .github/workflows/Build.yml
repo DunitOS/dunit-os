@@ -2,7 +2,7 @@ name: Build Dunit OS
 
 on:
   push:
-    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services, review/runtime-platform, review/g3-recovery, review/runtime-owners]
+    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services, review/runtime-platform, review/g3-recovery, review/runtime-owners, review/native-owner-scope]
   workflow_dispatch:
 
 permissions:

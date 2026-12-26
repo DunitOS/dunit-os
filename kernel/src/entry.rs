@@ -27,9 +27,13 @@ mod native_call;
 #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", feature = "arm-el0-probe")))]
 mod native_services;
 #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", feature = "arm-el0-probe")))]
+mod native_system_stats;
+#[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", feature = "arm-el0-probe")))]
 mod native_read;
 #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", feature = "arm-el0-probe")))]
 mod native_file_meta;
+#[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", feature = "arm-el0-probe")))]
+mod native_cwd;
 #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", feature = "arm-el0-probe")))]
 mod native_write;
 #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", feature = "arm-el0-probe")))]

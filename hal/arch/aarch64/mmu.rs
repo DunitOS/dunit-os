@@ -73,7 +73,13 @@ enum LeafBacking {
     BorrowedDevice,
     BorrowedUser,
     Reserved,
+    #[cfg(feature = "arm-secondary-mmu-probe")]
+    BorrowedKernel,
 }
+
+#[cfg(feature = "arm-secondary-mmu-probe")]
+#[derive(Clone, Copy)]
+pub(super) enum SecondaryAccess { ReadWrite, ReadExecute, Device }
 
 pub(super) struct Mmu<'a> {
     pool: &'a PhysicalMemoryManager,
@@ -623,6 +629,72 @@ impl<'a> Mmu<'a> {
             asm!("dsb sy", "ic iallu", "dsb sy", "isb", options(nostack));
         }
         Some(())
+    }
+
+    #[cfg(feature = "arm-secondary-mmu-probe")]
+    fn secondary_attrs(&self, access:SecondaryAccess)->u64 {
+        match access {
+            SecondaryAccess::ReadWrite => self.normal | SH_INNER | NX,
+            SecondaryAccess::ReadExecute => self.normal | SH_INNER | EL1_RO | UXN,
+            SecondaryAccess::Device => self.device | SH_OUTER | NX,
+        }
+    }
+
+    /// Borrow an exclusively retained physical kernel/code/device page in a
+    /// private, unpublished AP root. VA is a *walk key* (TTBR1 callers strip
+    /// only the sign-extension high 16 bits). No EL0 or writable-executable
+    /// leaf is admitted by this closed access enum. Caller owns the physical
+    /// backing and must not edit the root while the remote PE can use it.
+    #[cfg(feature = "arm-secondary-mmu-probe")]
+    pub(super) unsafe fn map_secondary_borrowed(&mut self, va:usize, phys:usize, access:SecondaryAccess)->Option<()> {
+        if !self.can_edit_user() || phys==0{return None;}
+        self.map(va,phys,self.secondary_attrs(access))
+    }
+    #[cfg(feature = "arm-secondary-mmu-probe")]
+    pub(super) unsafe fn unmap_secondary_borrowed(&mut self, va:usize, phys:usize, access:SecondaryAccess)->Option<()> {
+        if !self.can_edit_user(){return None;}
+        let expected=phys as u64 | self.secondary_attrs(access)|TABLE|AF|NG;
+        if self.leaf(va)?!=expected{return None;}
+        self.unmap_leaf(va,phys,LeafBacking::BorrowedKernel)
+    }
+    /// The one BSP/AP live handshake page: same normal-WBWA,
+    /// inner-shareable RW/NX descriptor as the AP alias, never a user map.
+    /// The active root borrows RAM still retained by the outer AP owner.
+    #[cfg(feature = "arm-secondary-mmu-probe")]
+    pub(super) unsafe fn map_secondary_handshake(&mut self,va:usize,phys:usize)->Option<()> {
+        if !self.active || current_root()!=self.root || phys==0{return None;}
+        self.map(va,phys,self.secondary_attrs(SecondaryAccess::ReadWrite))
+    }
+    #[cfg(feature = "arm-secondary-mmu-probe")]
+    pub(super) unsafe fn unmap_secondary_handshake(&mut self,va:usize,phys:usize)->Option<()> {
+        if !self.active || current_root()!=self.root{return None;}
+        let expected=phys as u64 | self.secondary_attrs(SecondaryAccess::ReadWrite)|TABLE|AF|NG;
+        if self.leaf(va)?!=expected{return None;}
+        self.unmap_leaf(va,phys,LeafBacking::BorrowedKernel)
+    }
+    #[cfg(feature = "arm-secondary-mmu-probe")]
+    pub(super) unsafe fn release_empty_secondary_root(&mut self)->Option<()> {
+        if !self.can_edit_user() || self.root==0{return None;}
+        let base=self.direct(self.root)?;
+        if (0..512).any(|i|base.add(i).read_volatile()!=0){return None;}
+        self.pool.free_frame(PhysicalAddress(self.root));self.root=0;Some(())
+    }
+    /// Clean every private translation table to PoC before publishing its
+    /// physical root to the MMU/cache-disabled PE. Do not visit leaf data.
+    #[cfg(feature = "arm-secondary-mmu-probe")]
+    pub(super) fn clean_secondary_tables(&self,mut clean:impl FnMut(usize,usize)->Option<()>)->Option<()> {
+        if !self.can_edit_user(){return None;}
+        fn visit(tree:&Mmu<'_>,table:usize,level:usize,clean:&mut impl FnMut(usize,usize)->Option<()>)->Option<()> {
+            let base=tree.direct(table)?;
+            if level<3 {
+                for i in 0..512 {
+                    let value=unsafe{base.add(i).read_volatile()};
+                    if value!=0{visit(tree,tree.child(value)?,level+1,clean)?;}
+                }
+            }
+            clean(base as usize,PAGE_SIZE)
+        }
+        visit(self,self.root,0,&mut clean)
     }
 
     /// Map an explicitly validated firmware peripheral page, not RAM. Caller

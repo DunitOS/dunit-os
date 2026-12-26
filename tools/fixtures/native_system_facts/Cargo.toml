@@ -1,0 +1,8 @@
+[package]
+name = "native_system_facts"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+libdunit = { path = "../../../userspace/libdunit" }
+[profile.release]
+panic = "abort"

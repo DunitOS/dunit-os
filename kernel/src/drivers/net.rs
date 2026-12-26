@@ -14,7 +14,10 @@ const PCI_IO_SPACE: u16 = 1;
 const PCI_MEMORY_SPACE: u16 = 1 << 1;
 const PCI_BUS_MASTER: u16 = 1 << 2;
 const PCI_INTX_DISABLE: u16 = 1 << 10;
-const E1000_MMIO_MAP_SIZE: usize = 0x20000;
+const E1000_MMIO_BAR_MIN: usize = 0x20000;
+// Only the mandatory legacy register header through GCR2 is touched. Actual
+// full BAR sizing is deferred until controller reset and BME-off at claim.
+const E1000_MMIO_HEADER: usize = 0x6000;
 const E1000_STATUS: usize = 0x0008;
 const E1000_RAL0: usize = 0x5400;
 const E1000_RAH0: usize = 0x5404;
@@ -177,6 +180,7 @@ enum ProbeError {
     NoResetBar,
     MmioMap,
     InvalidRegisters,
+    PciOwnership,
 }
 
 impl ProbeError {
@@ -189,6 +193,7 @@ impl ProbeError {
             Self::NoResetBar => "no-reset-bar",
             Self::MmioMap => "mmio-map",
             Self::InvalidRegisters => "invalid-registers",
+            Self::PciOwnership => "unconfirmed-pci-ownership",
         }
     }
 }
@@ -242,19 +247,21 @@ fn probe_e1000(dev: PciDevice) -> Result<ProbeResult, ProbeError> {
     })
 }
 
-fn find_mmio_bar(dev: PciDevice) -> Result<u64, ProbeError> {
-    let info = pci::read_bar_info(dev, 0);
-    let address = match info.bar {
+fn assigned_e1000_bar(dev: PciDevice) -> Result<(PciBar, u64), ProbeError> {
+    let bar = pci::read_assigned_memory_bar(dev, 0).ok_or(ProbeError::NoMmioBar)?;
+    let address = match bar {
         PciBar::Memory32(address) => u64::from(address),
         PciBar::Memory64(address) => address,
         PciBar::Io(_) | PciBar::None => return Err(ProbeError::NoMmioBar),
     };
-    if info.size < E1000_MMIO_MAP_SIZE as u64 || address == 0 || address & 0xfff != 0
-        || address.checked_add(E1000_MMIO_MAP_SIZE as u64).is_none_or(|end| end > 1 << 52)
+    // Supported Intel profiles have a naturally aligned 128 KiB minimum
+    // register BAR. Before sizing, access only the class-defined header.
+    if address == 0 || address & (E1000_MMIO_BAR_MIN as u64 - 1) != 0
+        || address.checked_add(E1000_MMIO_HEADER as u64).is_none_or(|end| end > 1 << 52)
     {
         return Err(ProbeError::NoMmioBar);
     }
-    Ok(address)
+    Ok((bar, address))
 }
 
 fn driver_name(kind: NicKind) -> &'static str {
@@ -308,6 +315,7 @@ mod virtio_net;
 struct MappedRegisters {
     base: usize,
     physical: u64,
+    assigned: PciBar,
     device: PciDevice,
     original_command: u16,
     reset_port: Option<u16>,
@@ -315,50 +323,49 @@ struct MappedRegisters {
 }
 impl MappedRegisters {
     fn open(device: PciDevice) -> Result<Self, ProbeError> {
-        let original_command = pci::command(device);
-        if original_command == u16::MAX {
+        // Discovery cannot reset/poll before clock initialization. It must not
+        // issue sizing writes or disturb a function with firmware message IRQs.
+        if !pci::message_interrupts_disabled(device) {
+            return Err(ProbeError::UnsupportedInterrupts);
+        }
+        let original = pci::command(device);
+        if original == u16::MAX { return Err(ProbeError::InvalidRegisters); }
+        // Preserve the established discovery contract: never leave ambient
+        // firmware mastering on while there is no authorized queue owner.
+        let original_command = original & !PCI_BUS_MASTER;
+        if !pci::set_command_checked(device, original_command) {
+            let _ = pci::set_command_checked(device, original_command & !(PCI_IO_SPACE | PCI_MEMORY_SPACE));
+            return Err(ProbeError::PciOwnership);
+        }
+        if original & (PCI_MEMORY_SPACE | PCI_BUS_MASTER) == PCI_BUS_MASTER {
             return Err(ProbeError::InvalidRegisters);
         }
-        let original_command = original_command & !PCI_BUS_MASTER;
-        // BAR sizing also runs with firmware DMA disabled.
-        pci::set_command(device, original_command);
-        let observed = pci::command(device);
-        if observed == u16::MAX || observed & PCI_BUS_MASTER != 0 {
-            return Err(ProbeError::InvalidRegisters);
-        }
-        let physical = find_mmio_bar(device)?;
+        let (assigned, physical) = assigned_e1000_bar(device)?;
         let legacy = device.device_id != 0x10d3;
         // QEMU 8254x leaves indexed I/O unimplemented and resets through BAR0.
         let qemu_legacy = legacy
             && pci::read_config(device.bus, device.device, device.function, 0x2c) == 0x1100_1af4;
         let reset_port = if legacy && !qemu_legacy {
-            let info = pci::read_bar_info(device, 1);
-            match info.bar {
-                PciBar::Io(port) if info.size >= 8 && (1..=0xfff8).contains(&port) => Some(port as u16),
-                _ => return Err(ProbeError::NoResetBar),
+            // Legacy hardware reset has a mandatory 8-byte indexed I/O
+            // header. No destructive BAR probe precedes the reset itself.
+            let port = pci::read_assigned_io_bar(device, 1).ok_or(ProbeError::NoResetBar)?;
+            if port & 7 != 0 || !(1..=0xfff8).contains(&port) {
+                return Err(ProbeError::NoResetBar);
             }
+            Some(port as u16)
         } else {
             None
         };
-        pci::set_command(device, original_command | PCI_MEMORY_SPACE);
-        let observed = pci::command(device);
-        if observed == u16::MAX || observed & (PCI_MEMORY_SPACE | PCI_BUS_MASTER) != PCI_MEMORY_SPACE {
-            pci::set_command(device, original_command);
-            return Err(ProbeError::InvalidRegisters);
+        if !pci::set_command_checked(device, original_command | PCI_MEMORY_SPACE) {
+            return Err(if pci::set_command_checked(device, original_command) {
+                ProbeError::InvalidRegisters
+            } else { ProbeError::PciOwnership });
         }
-        match vmm::map_mmio_region(physical as usize, E1000_MMIO_MAP_SIZE) {
-            Some(base) => Ok(Self {
-                base,
-                physical,
-                device,
-                original_command,
-                reset_port,
-                qemu_legacy,
-            }),
-            None => {
-                pci::set_command(device, original_command);
-                Err(ProbeError::MmioMap)
-            }
+        match vmm::map_mmio_region(physical as usize, E1000_MMIO_HEADER) {
+            Some(base) => Ok(Self { base, physical, assigned, device, original_command, reset_port, qemu_legacy }),
+            None => Err(if pci::set_command_checked(device, original_command) {
+                ProbeError::MmioMap
+            } else { ProbeError::PciOwnership }),
         }
     }
 
@@ -369,7 +376,7 @@ impl MappedRegisters {
         }
         pci::set_command(self.device, command | PCI_INTX_DISABLE);
         let observed = pci::command(self.device);
-        if observed == u16::MAX {
+        if observed == u16::MAX || observed & (PCI_MEMORY_SPACE | PCI_BUS_MASTER) != PCI_MEMORY_SPACE {
             return false;
         }
         // PCI 2.2 devices may leave this bit hardwired to zero. Their MAC
@@ -393,9 +400,34 @@ impl e1000::Registers for MappedRegisters {
             return false;
         }
         let requested = if enabled { command | PCI_BUS_MASTER } else { command & !PCI_BUS_MASTER };
-        pci::set_command(self.device, requested);
+        pci::set_command_checked(self.device, requested)
+    }
+    fn validate_resources(&mut self) -> bool {
+        // The driver observed MAC reset and explicitly disabled mastering.
+        // On any probe/restore failure, do not re-enable an unverified decode.
+        let restore = self.original_command;
+        self.original_command &= !(PCI_IO_SPACE | PCI_MEMORY_SPACE | PCI_BUS_MASTER);
+        let Some(info) = pci::probe_quiesced_memory_bar(self.device, 0, self.assigned) else { return false; };
+        if info.size < E1000_MMIO_BAR_MIN as u64 { return false; }
+        if let Some(port) = self.reset_port {
+            let Some(info) = pci::probe_quiesced_io_bar(self.device, 1, u32::from(port)) else { return false; };
+            if info.size < 8 { return false; }
+        }
+        self.original_command = restore;
+        serial_write("[NET:e1000] verified BAR after reset; BME off\r\n");
+        true
+    }
+    fn quarantine(&mut self) {
+        let off = self.original_command & !(PCI_IO_SPACE | PCI_MEMORY_SPACE | PCI_BUS_MASTER);
+        // Older PCI 2.2 Intel controllers may have a hardwired-zero PCI INTx
+        // mask bit. Disable the decodes and master regardless, preserving the
+        // observed mask if supported; the MAC IMC was masked during reset.
+        pci::set_command(self.device, off | PCI_INTX_DISABLE);
         let observed = pci::command(self.device);
-        observed != u16::MAX && (observed & PCI_BUS_MASTER != 0) == enabled
+        self.original_command = off | (observed & PCI_INTX_DISABLE);
+        if observed == u16::MAX || observed & (PCI_IO_SPACE | PCI_MEMORY_SPACE | PCI_BUS_MASTER) != 0 {
+            serial_write("[NET:e1000] PCI quarantine command unconfirmed\r\n");
+        }
     }
     fn reset_legacy(&mut self, value: u32) -> bool {
         if self.qemu_legacy {
@@ -407,18 +439,15 @@ impl e1000::Registers for MappedRegisters {
         if command == u16::MAX {
             return false;
         }
-        pci::set_command(self.device, command | PCI_IO_SPACE);
-        let observed = pci::command(self.device);
-        if observed == u16::MAX || observed & PCI_IO_SPACE == 0 {
-            pci::set_command(self.device, command);
+        if !pci::set_command_checked(self.device, command | PCI_IO_SPACE) {
+            let _ = pci::set_command_checked(self.device, command);
             return false;
         }
         unsafe {
             crate::hal::hal_outl(port, 0);
             crate::hal::hal_outl(port + 4, value);
         }
-        pci::set_command(self.device, command);
-        true
+        pci::set_command_checked(self.device, command)
     }
     fn now_ns(&self) -> u64 {
         crate::clock::monotonic_ns()
@@ -427,8 +456,10 @@ impl e1000::Registers for MappedRegisters {
 impl Drop for MappedRegisters {
     fn drop(&mut self) {
         // Never restore ambient firmware DMA without a vetted queue owner.
-        pci::set_command(self.device, self.original_command);
-        let _ = vmm::unmap_mmio_region(self.base, E1000_MMIO_MAP_SIZE);
+        if !pci::set_command_checked(self.device, self.original_command) {
+            serial_write("[NET:e1000] PCI command cleanup unconfirmed\r\n");
+        }
+        let _ = vmm::unmap_mmio_region(self.base, E1000_MMIO_HEADER);
     }
 }
 

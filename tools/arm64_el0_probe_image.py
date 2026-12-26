@@ -12,12 +12,14 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--stack", type=Path, help="Optional external native initial-stack fixture")
     parser.add_argument("--clock", type=Path, help="Optional external shared ClockGetTime fixture")
+    parser.add_argument("--system-facts", type=Path, help="Optional external complete-SystemStats refusal and real resource/clock qualification")
     parser.add_argument("--read", type=Path, help="Optional external shared VFS Read fixture")
     parser.add_argument("--archive", type=Path, help="Optional DUNITRD1 test root archive")
     parser.add_argument("--write", type=Path, help="Optional external private MemFS Write fixture")
     parser.add_argument("--file-meta", type=Path, help="Optional external owned VFS Seek/Fstat fixture")
     parser.add_argument("--vm-fault", type=Path, help="Optional external nonpresent/guard/borrowed EL0 fixture")
     parser.add_argument("--static-app", type=Path, help="Optional trusted VFS static-app selector (private only)")
+    parser.add_argument("--static-app-peer", type=Path, help="Optional explicit second private VFS static-app selector")
     parser.add_argument("--switch-a", type=Path, help="Optional first external native switch fixture")
     parser.add_argument("--switch-b", type=Path, help="Optional second external native switch fixture")
     parser.add_argument("--sleep-a", type=Path, help="Optional first external native Sleep fixture")
@@ -38,6 +40,10 @@ def main():
         if not args.clock.is_file():
             parser.error("clock must be a regular file")
         labels.append(("clock", "dunit-el0-clock"))
+    if args.system_facts is not None:
+        if not args.system_facts.is_file() or args.archive is None:
+            parser.error("system-facts requires a regular fixture and real data root archive")
+        labels.append(("system_facts", "dunit-el0-system-facts"))
     if args.read is not None:
         if not args.read.is_file():
             parser.error("read must be a regular file")
@@ -66,6 +72,10 @@ def main():
         if not args.static_app.is_file() or args.archive is None:
             parser.error("static-app requires a selector file and real data root archive")
         labels.append(("static_app", "dunit-private-static-app"))
+    if args.static_app_peer is not None:
+        if not args.static_app_peer.is_file() or args.static_app is None or args.archive is None or args.fsck_volume is not None:
+            parser.error("static-app-peer requires a regular selector, primary selector and root archive, without a shared Fsck grant")
+        labels.append(("static_app_peer", "dunit-private-static-app-peer"))
     if (args.switch_a is None) != (args.switch_b is None):
         parser.error("two-root switch qualification requires both external ELFs")
     if args.switch_a is not None:
@@ -89,6 +99,8 @@ def main():
             return "root-archive.bin"
         if name == "static_app":
             return "static-app-selector.txt"
+        if name == "static_app_peer":
+            return "static-app-peer-selector.txt"
         if name == "fsck_volume":
             return "fsck-volume.bin"
         return f"{name}.elf"

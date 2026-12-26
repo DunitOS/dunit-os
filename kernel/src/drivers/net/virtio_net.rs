@@ -6,16 +6,18 @@ use super::receive::RxQueue;
 use super::rings::{Counters, Error};
 use crate::clock::monotonic_ns;
 use crate::virtio_split_ring::{before_notify, Layout, Memory, DESC_BYTES};
-use crate::drivers::pci::{self, PciBar, PciDevice};
+use crate::drivers::pci::{self, PciDevice};
 use crate::hal::{hal_inb, hal_inl, hal_inw, hal_outb, hal_outl, hal_outw};
 use core::ptr::{copy_nonoverlapping, read_volatile, write_bytes, write_volatile};
 use core::sync::atomic::{fence, Ordering};
 use dunit_packet_abi::{MAX_FRAME_LEN, MAX_RECORDS, MIN_FRAME_LEN};
 
 const PCI_IO_ENABLE: u16 = 1;
+const PCI_MEMORY_ENABLE: u16 = 1 << 1;
 const PCI_BUS_MASTER: u16 = 1 << 2;
 const PCI_INTX_DISABLE: u16 = 1 << 10;
 const PORT_BYTES: u32 = 28;
+const MIN_IO_BAR_ALIGNMENT: u32 = 32; // power-of-two aperture covering the required legacy layout
 
 const DEVICE_FEATURES: u16 = 0;
 const GUEST_FEATURES: u16 = 4;
@@ -71,37 +73,37 @@ impl Ports {
         {
             return Err(StartError::Device);
         }
-        let command = pci::command(device);
-        if command == u16::MAX {
+        // The known legacy common header (offsets 0..19) is mandatory, so
+        // status/queue PFN may be used at the assigned I/O address before size
+        // probing. No device-specific config is touched until size is checked.
+        let base = pci::read_assigned_io_bar(device, 0).ok_or(StartError::Device)?;
+        if base & (MIN_IO_BAR_ALIGNMENT - 1) != 0 || base > u32::from(u16::MAX) + 1 - PORT_BYTES {
             return Err(StartError::Device);
         }
-        let restore_command = command & !PCI_BUS_MASTER;
-        let mut ports = Self {
-            device,
-            base: 0,
-            restore_command,
-        };
-        if !ports.bus_master(false) {
+        let command = pci::command(device);
+        if command == u16::MAX || command & (PCI_IO_ENABLE | PCI_BUS_MASTER) == PCI_BUS_MASTER {
+            return Err(StartError::Device);
+        }
+        let mut ports = Self { device, base: base as u16, restore_command: Self::off_command(command) };
+        // Do not disable inherited mastering until reset has stopped the device.
+        if !pci::set_command_checked(device, command | PCI_IO_ENABLE | PCI_INTX_DISABLE) {
             return Err(StartError::Quarantined);
         }
-        let bar = pci::read_bar_info(device, 0);
-        let PciBar::Io(base) = bar.bar else {
-            return Err(StartError::Device);
-        };
-        if base == 0
-            || base > u32::from(u16::MAX) + 1 - PORT_BYTES
-            || bar.size < u64::from(PORT_BYTES)
-        {
-            return Err(StartError::Device);
+        if !ports.quiesce() { return Err(StartError::Quarantined); }
+        // A failed probe may include unconfirmed BAR restoration. Do not
+        // let a subsequent session claim a potentially relocated resource.
+        let bar = pci::probe_quiesced_io_bar(device, 0, base).ok_or(StartError::Quarantined)?;
+        if bar.size < u64::from(PORT_BYTES) { return Err(StartError::Device); }
+        if ports.read8(DEVICE_STATUS) != 0 || !ports.queues_clear() {
+            return Err(StartError::Quarantined);
         }
-        ports.base = base as u16;
-        let enabled = PCI_IO_ENABLE | PCI_INTX_DISABLE;
-        pci::set_command(device, restore_command | enabled);
-        let readback = pci::command(device);
-        if readback == u16::MAX || readback & (enabled | PCI_BUS_MASTER) != enabled {
-            return Err(StartError::Device);
-        }
+        ports.restore_command = command & !PCI_BUS_MASTER;
+        crate::serial_write("[NET:virtio] inherited reset, BME off, PFNs clear; verified I/O BAR\r\n");
         Ok(ports)
+    }
+
+    fn off_command(command: u16) -> u16 {
+        (command | PCI_INTX_DISABLE) & !(PCI_IO_ENABLE | PCI_MEMORY_ENABLE | PCI_BUS_MASTER)
     }
 
     fn read8(&self, offset: u16) -> u8 {
@@ -147,9 +149,7 @@ impl Ports {
             return false;
         }
         let master = if enabled { PCI_BUS_MASTER } else { 0 };
-        pci::set_command(self.device, (command & !PCI_BUS_MASTER) | master);
-        let readback = pci::command(self.device);
-        readback != u16::MAX && readback & PCI_BUS_MASTER == master
+        pci::set_command_checked(self.device, (command & !PCI_BUS_MASTER) | master)
     }
 
     fn reset(&self) -> bool {
@@ -168,16 +168,33 @@ impl Ports {
         false
     }
 
-    fn queue_size(&self, index: u16) -> usize {
+    fn select_queue(&self, index: u16) -> bool {
         self.write16(QUEUE_SELECT, index);
-        usize::from(self.read16(QUEUE_SIZE))
+        self.read16(QUEUE_SELECT) == index
+    }
+
+    fn queues_clear(&self) -> bool {
+        [RX_QUEUE, TX_QUEUE].iter().all(|&index| self.select_queue(index) && self.read32(QUEUE_PFN) == 0)
+    }
+
+    fn quiesce(&mut self) -> bool {
+        let reset = self.reset();
+        let stopped = self.bus_master(false);
+        if reset && stopped && self.queues_clear() && self.read8(DEVICE_STATUS) == 0 {
+            true
+        } else {
+            self.restore_command = Self::off_command(self.restore_command);
+            false
+        }
+    }
+
+    fn queue_size(&self, index: u16) -> Result<usize, StartError> {
+        if !self.select_queue(index) { return Err(StartError::Device); }
+        Ok(usize::from(self.read16(QUEUE_SIZE)))
     }
 
     fn install(&self, index: u16, queue: &Queue) -> bool {
-        self.write16(QUEUE_SELECT, index);
-        if self.read32(QUEUE_PFN) != 0 {
-            return false;
-        }
+        if !self.select_queue(index) || self.read32(QUEUE_PFN) != 0 { return false; }
         self.write32(QUEUE_PFN, queue.pfn);
         self.read32(QUEUE_PFN) == queue.pfn
     }
@@ -190,7 +207,9 @@ impl Ports {
 
 impl Drop for Ports {
     fn drop(&mut self) {
-        pci::set_command(self.device, self.restore_command);
+        if !pci::set_command_checked(self.device, self.restore_command) {
+            crate::serial_write("[NET:virtio] PCI command cleanup unconfirmed\r\n");
+        }
     }
 }
 
@@ -349,13 +368,15 @@ impl Queue {
         Ok(())
     }
 
-    fn complete(&mut self) -> Result<Option<(usize, usize)>, Error> {
+    fn complete(&mut self, max_written: usize) -> Result<Option<(usize, usize)>, Error> {
         let Some(completion) = (unsafe { self.ring.completion(self.used_idx, self.in_flight) })
             .map_err(|_| Error::Completion)? else {
             return Ok(None);
         };
         let slot = completion.id as usize / 2;
-        if completion.id & 1 != 0 || slot >= self.layout.slots || !self.posted[slot] {
+        if completion.id & 1 != 0 || slot >= self.layout.slots || !self.posted[slot]
+            || completion.length as usize > max_written
+        {
             return Err(Error::Completion);
         }
         self.used_idx = self.used_idx.wrapping_add(1);
@@ -389,25 +410,32 @@ pub(super) struct Controller {
 impl Controller {
     pub(super) fn start(device: PciDevice) -> Result<Self, StartError> {
         let mut ports = Ports::open(device)?;
-        if !ports.reset() {
-            ports.restore_command |= PCI_INTX_DISABLE;
-            return Err(StartError::Quarantined);
-        }
-        ports.write8(DEVICE_STATUS, ACKNOWLEDGE);
-        ports.write8(DEVICE_STATUS, ACKNOWLEDGE | DRIVER);
-        let offered = ports.read32(DEVICE_FEATURES);
-        if offered == u32::MAX || offered & FEATURE_MAC == 0 {
-            return Err(StartError::Device);
-        }
-        let features = offered & (FEATURE_MAC | FEATURE_STATUS);
-        let mac = ports.mac().ok_or(StartError::Device)?;
-        ports.write32(GUEST_FEATURES, features);
-        let mut rx = Queue::allocate(ports.queue_size(RX_QUEUE))?;
-        let mut tx = Queue::allocate(ports.queue_size(TX_QUEUE))?;
-        let pending = RxQueue::allocate(MAX_RECORDS).ok_or(StartError::NoMemory)?;
-        for slot in 0..rx.layout.slots {
-            rx.post(slot, MAX_FRAME_LEN, true).map_err(|_| StartError::Device)?;
-        }
+        // Nothing reaches the device until queue pointers are installed. Even
+        // a pre-publication negotiation/OOM failure resets and confirms the
+        // transport again before another session may attempt to claim it.
+        let prepared = (|| {
+            ports.write8(DEVICE_STATUS, ACKNOWLEDGE);
+            if ports.read8(DEVICE_STATUS) != ACKNOWLEDGE { return Err(StartError::Device); }
+            ports.write8(DEVICE_STATUS, ACKNOWLEDGE | DRIVER);
+            if ports.read8(DEVICE_STATUS) != ACKNOWLEDGE | DRIVER { return Err(StartError::Device); }
+            let offered = ports.read32(DEVICE_FEATURES);
+            if offered == u32::MAX || offered & FEATURE_MAC == 0 { return Err(StartError::Device); }
+            let features = offered & (FEATURE_MAC | FEATURE_STATUS);
+            let mac = ports.mac().ok_or(StartError::Device)?;
+            ports.write32(GUEST_FEATURES, features);
+            if ports.read32(GUEST_FEATURES) != features { return Err(StartError::Device); }
+            let mut rx = Queue::allocate(ports.queue_size(RX_QUEUE)?)?;
+            let tx = Queue::allocate(ports.queue_size(TX_QUEUE)?)?;
+            let pending = RxQueue::allocate(MAX_RECORDS).ok_or(StartError::NoMemory)?;
+            for slot in 0..rx.layout.slots {
+                rx.post(slot, MAX_FRAME_LEN, true).map_err(|_| StartError::Device)?;
+            }
+            Ok((rx, tx, pending, mac, features))
+        })();
+        let (mut rx, mut tx, pending, mac, features) = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => return Err(if ports.quiesce() { error } else { StartError::Quarantined }),
+        };
 
         rx.dma.publish();
         tx.dma.publish();
@@ -457,12 +485,9 @@ impl Controller {
         let mut completed = [0; MAX_RECORDS];
         let mut completed_count = 0;
         for _ in 0..self.rx.layout.slots {
-            let Some((slot, written)) = self.rx.complete()? else {
+            let Some((slot, written)) = self.rx.complete(BUFFER_BYTES)? else {
                 break;
             };
-            if written > BUFFER_BYTES {
-                return Err(Error::Completion);
-            }
             let address = self.rx.buffer_address(slot);
             let length = written.saturating_sub(HEADER_BYTES);
             let valid = length >= ETHERNET_HEADER_BYTES
@@ -504,7 +529,9 @@ impl Controller {
     fn drain_tx(&mut self) -> Result<(), Error> {
         let mut progress = false;
         for _ in 0..self.tx.layout.slots {
-            let Some(_) = self.tx.complete()? else { break };
+            // All TX descriptors are device-readable, never writable; a
+            // nonzero used length cannot be a legitimate completion.
+            let Some(_) = self.tx.complete(0)? else { break };
             self.counters.tx_completed += 1;
             progress = true;
         }
@@ -564,6 +591,12 @@ impl Hardware for Controller {
         if !(MIN_FRAME_LEN..=MAX_FRAME_LEN).contains(&frame.len()) {
             return Err(Error::InvalidLength);
         }
+        if !self.device_ready() {
+            self.failed = true;
+            self.tx_errors += 1;
+            let _ = self.ports.bus_master(false);
+            return Err(Error::Completion);
+        }
         let Some(slot) = self.tx.free_slot() else {
             self.counters.tx_full += 1;
             return Err(Error::Full);
@@ -609,9 +642,7 @@ impl Hardware for Controller {
             return self.state == DmaState::Retired;
         }
         self.failed = true;
-        let reset = self.ports.reset();
-        let stopped = self.ports.bus_master(false);
-        if reset && stopped {
+        if self.ports.quiesce() {
             fence(Ordering::SeqCst);
             // Both queue addresses have been reset and PCI can no longer DMA.
             unsafe {
@@ -619,10 +650,11 @@ impl Hardware for Controller {
                 self.tx.dma.retire_after_reset();
             }
             self.state = DmaState::Retired;
+            crate::serial_write("[NET:virtio] reset confirmed, BME off, PFNs clear; DMA retired\r\n");
             true
         } else {
-            self.ports.restore_command |= PCI_INTX_DISABLE;
             self.state = DmaState::Quarantined;
+            crate::serial_write("[NET:virtio] DMA quarantined after unconfirmed reset or PFN clear\r\n");
             false
         }
     }

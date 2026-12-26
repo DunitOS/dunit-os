@@ -35,13 +35,19 @@ if [ -n "${artifacts[1]}" ]; then native+=(--extern "native=${artifacts[1]}"); f
 if [ -n "${artifacts[3]}" ]; then manifest+=(--extern "dunit_app_manifest=${artifacts[3]}"); fi
 cat > "$test_dir/libdunit.rs" <<'RS'
 pub use native::{getenv, DirEntry, FileStat, FILE_TYPE_FILE, FILE_TYPE_DIRECTORY,
-    ENOENT, EFBIG, EINVAL, OPEN_READ,
+    ENOENT, EFBIG, EINVAL, EACCES, EEXIST, EIO, ENOSPC, ENOTDIR, EPERM,
+    OPEN_READ, OPEN_CREATE, OPEN_WRITE,
     KEYMOD_SHIFT, KEYMOD_CTRL, KEYMOD_ALT, KEYMOD_SUPER};
 pub fn mkdir(_: &str)->isize {panic!("unexpected I/O")}
 pub fn open(_: &str,_:usize)->isize {panic!("unexpected I/O")}
 pub fn read(_:usize,_:&mut[u8])->isize {panic!("unexpected I/O")}
 pub fn close(_:usize)->isize {panic!("unexpected I/O")}
 pub fn write_string(_: &str,_:&str)->Result<(),isize> {panic!("unexpected I/O")}
+pub fn write(_:usize,_:&[u8])->isize {panic!("unexpected I/O")}
+pub fn fsync(_:usize)->isize {panic!("unexpected I/O")}
+pub fn rename(_: &str,_:&str)->isize {panic!("unexpected I/O")}
+pub fn unlink(_: &str)->isize {panic!("unexpected I/O")}
+pub fn get_pid()->u32 {panic!("unexpected I/O")}
 pub fn println(_: &str) {panic!("unexpected I/O")}
 pub fn readdir(path: &str,_:&mut[DirEntry])->isize {
     assert_eq!(path,"/system/share/dunit/apps");

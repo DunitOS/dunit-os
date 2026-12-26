@@ -106,12 +106,27 @@ pub(crate) fn parse_apps(text: &str) -> (Applications, bool) {
     parse_apps_seeded(text, &Applications::baseline())
 }
 pub(crate) fn parse_apps_seeded(text: &str, base: &Applications) -> (Applications, bool) {
+    let (apps, source) = parse_apps_with_source(text, base);
+    (apps, source.registry)
+}
+
+/// Record actual declarations, independently of entries inherited from the
+/// installed catalog. A resolved registry alone says nothing about whether
+/// the source was intended to replace the desktop's composition.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ApplicationSource {
+    pub registry: bool,
+    pub launch_model: bool,
+}
+
+pub(crate) fn parse_apps_with_source(text: &str, base: &Applications) -> (Applications, ApplicationSource) {
     let mut apps = base.apps.clone();
     let mut saw_apps = false;
     let mut dock_ids: Vec<String> = Vec::new();
     let mut launcher_ids: Vec<String> = Vec::new();
     let mut startup_ids: Vec<String> = Vec::new();
     let (mut have_dock, mut have_launcher, mut have_startup) = (false, false, false);
+    let mut have_terminal = false;
     let mut workspaces = base.workspaces;
     let mut self_test = base.self_test;
     let mut terminal = base.terminal.clone();
@@ -160,6 +175,7 @@ pub(crate) fn parse_apps_seeded(text: &str, base: &Applications) -> (Application
             have_dock = true;
         } else if section == "launcher" && key == "terminal" {
             terminal = Some(String::from(unquote(rhs)));
+            have_terminal = true;
         } else if section == "launcher" && key == "entries" {
             launcher_ids = parse_str_array(rhs);
             have_launcher = true;
@@ -177,7 +193,7 @@ pub(crate) fn parse_apps_seeded(text: &str, base: &Applications) -> (Application
 
     if apps.is_empty() {
         // Caller resolves an omitted registry from the canonical data document.
-        return (Applications::baseline(), false);
+        return (Applications::baseline(), ApplicationSource::default());
     }
 
     // Fill any label left empty from the (possibly overridden) name.
@@ -230,7 +246,10 @@ pub(crate) fn parse_apps_seeded(text: &str, base: &Applications) -> (Application
             workspaces,
             self_test,
         },
-        saw_apps,
+        ApplicationSource {
+            registry: saw_apps,
+            launch_model: have_dock || have_launcher || have_startup || have_terminal,
+        },
     )
 }
 

@@ -1,6 +1,7 @@
 //! Physical PSCI entry, linked into the same Rust kernel image. Every branch
 //! and address of its local vectors is PC-relative. There are deliberately
-//! no high-half addresses, Rust calls, shared scheduler state or allocations.
+//! no external Rust calls, shared scheduler state or allocations. Optional
+//! independently mapped high aliases are supplied by the actual AP owner.
 use super::Context;
 use core::{arch::global_asm, mem::offset_of};
 extern "C" {
@@ -81,6 +82,132 @@ global_asm!(r#"
     b.ne .Lap_bad_context
     mov x4,#1
     str x4,[x19,#{state}]
+    ldr x1,[x19,#{ap_low}]
+    cbz x1,.Lap_after_mmu
+    // Independently populated, PoC-cleaned physical translation roots.
+    // All current instruction/context/stack addresses are identity mapped
+    // before enabling translation. Never install BSP TTBR1.
+    ldr x2,[x19,#{ap_high}]
+    ldr x3,[x19,#{ap_tcr}]
+    ldr x4,[x19,#{ap_mair}]
+    cbz x2,.Lap_bad_mmu
+    dsb sy
+    msr MAIR_EL1,x4
+    msr TCR_EL1,x3
+    msr TTBR0_EL1,x1
+    msr TTBR1_EL1,x2
+    isb
+    tlbi vmalle1                // local to this AP, not BSP broadcast
+    dsb sy
+    isb
+    ic iallu
+    dsb sy
+    isb
+    mrs x3,SCTLR_EL1
+    orr x3,x3,#1
+    orr x3,x3,#4
+    orr x3,x3,#0x1000
+    msr SCTLR_EL1,x3
+    isb
+    mrs x3,SCTLR_EL1
+    str x3,[x19,#{obs_ap_sctlr}]
+    mrs x1,TTBR0_EL1
+    str x1,[x19,#{obs_low}]
+    mrs x2,TTBR1_EL1
+    str x2,[x19,#{obs_high}]
+    mrs x1,TCR_EL1
+    str x1,[x19,#{obs_tcr}]
+    mrs x2,MAIR_EL1
+    str x2,[x19,#{obs_mair}]
+    adr x9,.Lap_high_entry
+    ldr x10,[x19,#{code_phys}]
+    sub x9,x9,x10
+    ldr x10,[x19,#{code_high}]
+    add x9,x9,x10
+    br x9
+ .Lap_high_entry:
+    adr x9,.Lap_vectors
+    msr VBAR_EL1,x9
+    isb
+    adr x9,.Lap_high_entry
+    str x9,[x19,#{obs_high_pc}]
+    // Actual AT witnesses: RX code read maps its exact physical bytes,
+    // writes to it fault; high context and stack map the owned data,
+    // EL0 is denied, and the high stack guard is genuinely absent.
+    ldr x1,[x19,#{code_high}]
+    at s1e1r,x1
+    isb
+    mrs x3,PAR_EL1
+    tbnz x3,#0,.Lap_bad_mmu
+    and x3,x3,#0x0000fffffffff000
+    ldr x2,[x19,#{code_phys}]
+    cmp x3,x2
+    b.ne .Lap_bad_mmu
+    at s1e1w,x1
+    isb
+    mrs x3,PAR_EL1
+    tbz x3,#0,.Lap_bad_mmu
+    ldr x1,[x19,#{ctx_high}]
+    at s1e1w,x1
+    isb
+    mrs x3,PAR_EL1
+    tbnz x3,#0,.Lap_bad_mmu
+    and x3,x3,#0x0000fffffffff000
+    ldr x2,[x19,#{arena_phys}]
+    cmp x3,x2
+    b.ne .Lap_bad_mmu
+    at s1e0r,x1
+    isb
+    mrs x3,PAR_EL1
+    tbz x3,#0,.Lap_bad_mmu
+    ldr x1,[x19,#{stack_high_top}]
+    sub x1,x1,#1
+    at s1e1w,x1
+    isb
+    mrs x3,PAR_EL1
+    tbnz x3,#0,.Lap_bad_mmu
+    and x3,x3,#0x0000fffffffff000
+    add x2,x2,#1,lsl#12
+    cmp x3,x2
+    b.ne .Lap_bad_mmu
+    ldr x1,[x19,#{guard_high}]
+    at s1e1r,x1
+    isb
+    mrs x3,PAR_EL1
+    tbz x3,#0,.Lap_bad_mmu
+    ldr x1,[x19,#{handshake_high}]
+    at s1e1w,x1
+    isb
+    mrs x3,PAR_EL1
+    tbnz x3,#0,.Lap_bad_mmu
+    and x3,x3,#0x0000fffffffff000
+    add x2,x2,#1,lsl#12
+    cmp x3,x2
+    b.ne .Lap_bad_mmu
+    at s1e0w,x1
+    isb
+    mrs x3,PAR_EL1
+    tbz x3,#0,.Lap_bad_mmu
+    // Switch to the actual high-half stack and CPU-local alias.
+    ldr x3,[x19,#{stack_high_top}]
+    ldr x19,[x19,#{ctx_high}]
+    mov sp,x3
+    msr TPIDR_EL1,x19
+    mrs x4,TPIDR_EL1
+    cmp x4,x19
+    b.ne .Lap_bad_mmu
+    str x4,[x19,#{obs_high_tpidr}]
+    mov x4,sp
+    str x4,[x19,#{obs_high_sp}]
+    stp x19,x3,[sp,#-16]!
+    ldp x5,x6,[sp],#16
+    cmp x5,x19
+    b.ne .Lap_bad_mmu
+    cmp x6,x3
+    b.ne .Lap_bad_mmu
+    mov x1,#0x3f
+    str x1,[x19,#{ap_checks}]
+ .Lap_after_mmu:
     ldr x20,[x19,#{timer}]
     cmp x20,#16
     b.lo .Lap_bad_context
@@ -129,6 +256,8 @@ global_asm!(r#"
     mov x23,x21                // banked local register base
     bl .Lap_config_ppi
     cbz w0,.Lap_bad_gic
+    bl .Lap_config_ipi
+    cbz w0,.Lap_bad_gic
     mov w1,#0xff
     str w1,[x22,#4]             // GICC_PMR
     str wzr,[x22,#8]            // BPR
@@ -138,7 +267,7 @@ global_asm!(r#"
     isb
     ldr w1,[x22,#0]
     tbz w1,#0,.Lap_bad_gic
-    b .Lap_timer
+    b .Lap_before_timer
 
  // GICv3: exact DT/affinity-discovered redistributor for this PE; no
  // writes to GICD_CTLR, global SPI configuration or the BSP redistributor.
@@ -191,6 +320,8 @@ global_asm!(r#"
     str w1,[x23,#0x80]         // timer Group1
     bl .Lap_config_ppi
     cbz w0,.Lap_bad_gic
+    bl .Lap_config_ipi
+    cbz w0,.Lap_bad_gic
     bl .Lap_rwp
     cbz w0,.Lap_bad_gic
     mrs x1,ICC_CTLR_EL1
@@ -204,7 +335,37 @@ global_asm!(r#"
     isb
     mrs x1,ICC_IGRPEN1_EL1
     tbz x1,#0,.Lap_bad_gic
-    b .Lap_timer
+    b .Lap_before_timer
+
+ // Directed private SGI1 admission in this PE only; physical-only proof
+ // leaves its original SGI configuration alone.
+ .Lap_config_ipi:
+    ldr x1,[x19,#{ap_low}]
+    cbz x1,.Lap_ipi_config_ok
+    ldr w1,[x23,#0x80]
+    cmp x18,#2
+    b.ne .Lap_ipi_config_v3
+    bic w1,w1,#2
+    str w1,[x23,#0x80]
+    mov w1,#0xff00
+    str w1,[x23,#0xf10]         // banked CPENDSGIR0, SGI1 only
+    b .Lap_ipi_config_common
+ .Lap_ipi_config_v3:
+    orr w1,w1,#2
+    str w1,[x23,#0x80]
+    mov w1,#2
+    str w1,[x23,#0x280]
+ .Lap_ipi_config_common:
+    mov w1,#0x80
+    strb w1,[x23,#0x401]
+    mov w1,#2
+    str w1,[x23,#0x100]
+    dsb sy
+    ldr w1,[x23,#0x100]
+    tbz w1,#1,.Lap_helper_fail
+ .Lap_ipi_config_ok:
+    mov w0,#1
+    ret
 
  // Local PPI setup helper, leaf routine, no shared memory or stack use.
  .Lap_config_ppi:
@@ -245,6 +406,79 @@ global_asm!(r#"
  .Lap_rwp_ok:
     mov w0,#1
     ret
+
+ // After the actual AP high-half root and local GIC are ready, publish
+ // one dedicated cache-cleaned handshake page. The BSP sends exactly one
+ // directed SGI1. No shared task state, scheduler or arbitrary IPI service.
+ .Lap_before_timer:
+    ldr x1,[x19,#{ap_low}]
+    cbz x1,.Lap_timer
+    ldr x3,[x19,#{handshake_high}]
+    mov x1,xzr
+    cmp x18,#2
+    b.ne .Lap_publish_ipi_ready
+    ldrb w1,[x21,#0x800]         // banked real GICv2 CPU target mask
+    cbz w1,.Lap_bad_ipi
+    sub w2,w1,#1
+    tst w1,w2
+    b.ne .Lap_bad_ipi
+ .Lap_publish_ipi_ready:
+    stlr x1,[x3]
+    ldr x2,[x19,#{cookie}]
+    add x4,x3,#8
+    stlr x2,[x4]
+    dc cvac,x3
+    dc cvac,x4
+    dsb sy
+    mrs x28,CNTFRQ_EL0
+    cbz x28,.Lap_bad_ipi
+    mrs x27,CNTVCT_EL0
+    mov x15,#0x400000
+ .Lap_ipi_poll:
+    cmp x18,#2
+    b.ne .Lap_ipi_poll_v3
+    ldr w29,[x22,#0xc]
+    and w2,w29,#0x3ff
+    b .Lap_ipi_id
+ .Lap_ipi_poll_v3:
+    mrs x29,ICC_IAR1_EL1
+    and w2,w29,#0x00ffffff
+ .Lap_ipi_id:
+    cmp w2,#1020
+    b.lo .Lap_ipi_ack
+    cmp w2,#1023
+    b.hi .Lap_ipi_ack
+    mrs x1,CNTVCT_EL0
+    sub x1,x1,x27
+    cmp x1,x28
+    b.hs .Lap_bad_ipi
+    subs x15,x15,#1
+    b.ne .Lap_ipi_poll
+    b .Lap_bad_ipi
+ .Lap_ipi_ack:
+    mov x17,#1
+    str x29,[x19,#{ipi_token}]
+    cmp w2,#1
+    b.ne .Lap_bad_ipi
+    cmp x18,#2
+    b.ne .Lap_ipi_ack_v3
+    ubfx w1,w29,#10,#3          // actual SGI sender CPU interface
+    ldr x2,[x19,#{ipi_sender}]
+    cmp x1,x2
+    b.ne .Lap_bad_ipi
+    str w29,[x22,#0x10]
+    b .Lap_ipi_done
+ .Lap_ipi_ack_v3:
+    msr ICC_EOIR1_EL1,x29
+    isb
+ .Lap_ipi_done:
+    dsb sy
+    mov x17,xzr
+    mrs x1,CNTVCT_EL0
+    sub x1,x1,x27
+    str x1,[x19,#{ipi_elapsed}]
+    cbz x1,.Lap_bad_ipi
+    b .Lap_timer
 
  // Real one-shot virtual timer, acknowledged with DAIF.I still masked.
  // No shared vector or scheduler dispatch. The CPU interface itself must
@@ -311,6 +545,12 @@ global_asm!(r#"
  .Lap_bad_timer:
     mov x16,#0x103
     b .Lap_cleanup
+ .Lap_bad_mmu:
+    mov x16,#0x107
+    b .Lap_cleanup
+ .Lap_bad_ipi:
+    mov x16,#0x108
+    b .Lap_cleanup
 
  // Stop the actual timer before EOI. Only the exact acknowledged token
  // is deactivated. Disable just this PE's timer and this CPU interface.
@@ -343,8 +583,16 @@ global_asm!(r#"
  .Lap_v3_mask:
     msr ICC_IGRPEN1_EL1,xzr
     isb
+    ldr x1,[x19,#{ap_low}]
+    cbz x1,.Lap_v3_timer_mask
+    orr w1,w26,#2
+    str w1,[x23,#0x180]
+    str w1,[x23,#0x280]
+    b .Lap_v3_mask_wait
+ .Lap_v3_timer_mask:
     str w26,[x23,#0x180]
     str w26,[x23,#0x280]
+ .Lap_v3_mask_wait:
     dsb sy
     bl .Lap_rwp
     cbz w0,.Lap_cleanup_failed
@@ -377,6 +625,73 @@ global_asm!(r#"
     mov x16,#0x105
     b .Lap_poweroff
  .Lap_poweroff:
+    ldr x1,[x19,#{ap_low}]
+    cbz x1,.Lap_poweroff_record
+    mrs x1,SCTLR_EL1
+    tbz x1,#0,.Lap_poweroff_record
+    // Clean the active high aliases before switching to identity aliases.
+    // Every context/stack/handshake page remains AP-owned until OFF.
+    tbz x19,#63,.Lap_to_phys
+    mrs x1,CTR_EL0
+    ubfx x1,x1,#16,#4
+    mov x2,#4
+    lsl x14,x2,x1
+    mov x10,x19
+    bl .Lap_clean_page
+    ldr x10,[x19,#{stack_high_top}]
+    sub x10,x10,#1,lsl#12
+    bl .Lap_clean_page
+    ldr x10,[x19,#{handshake_high}]
+    bl .Lap_clean_page
+    dsb sy
+ .Lap_to_phys:
+    adr x9,.Lap_off_phys
+    tbz x9,#63,.Lap_off_phys
+    ldr x10,[x19,#{code_high}]
+    sub x9,x9,x10
+    ldr x10,[x19,#{code_phys}]
+    add x9,x9,x10
+    br x9
+ .Lap_off_phys:
+    ldr x19,[x19,#{arena_phys}]
+    ldr x1,[x19,#{stack_top}]
+    mov sp,x1
+    msr TPIDR_EL1,x19
+    adr x9,.Lap_vectors
+    msr VBAR_EL1,x9
+    isb
+    mrs x1,CTR_EL0
+    ubfx x1,x1,#16,#4
+    mov x2,#4
+    lsl x14,x2,x1
+    mov x10,x19
+    bl .Lap_clean_page
+    add x10,x19,#1,lsl#12
+    bl .Lap_clean_page
+    add x10,x19,#2,lsl#12
+    bl .Lap_clean_page
+    dsb sy
+    mrs x1,SCTLR_EL1
+    bic x1,x1,#1
+    bic x1,x1,#4
+    bic x1,x1,#0x1000
+    msr SCTLR_EL1,x1
+    isb
+    tlbi vmalle1
+    dsb sy
+    isb
+    mrs x1,SCTLR_EL1
+    str x1,[x19,#{after_ap_sctlr}]
+    b .Lap_poweroff_record
+ .Lap_clean_page:
+    add x11,x10,#1,lsl#12
+ .Lap_clean_line:
+    dc civac,x10
+    add x10,x10,x14
+    cmp x10,x11
+    b.lo .Lap_clean_line
+    ret
+ .Lap_poweroff_record:
     cmp x16,#2
     b.ne .Lap_record
     ldr x1,[x19,#{cookie}]
@@ -415,5 +730,6 @@ global_asm!(r#"
     .global green_tea_arm_secondary_end
  green_tea_arm_secondary_end:
  "#,
- magic=const offset_of!(Context,magic),target=const offset_of!(Context,target),stack_top=const offset_of!(Context,stack_top),conduit=const offset_of!(Context,conduit),kind=const offset_of!(Context,kind),dist=const offset_of!(Context,dist),local=const offset_of!(Context,local),timer=const offset_of!(Context,timer),cookie=const offset_of!(Context,cookie),state=const offset_of!(Context,state),obs_aff=const offset_of!(Context,observed_affinity),obs_sp=const offset_of!(Context,observed_sp),obs_tpidr=const offset_of!(Context,observed_tpidr),obs_el=const offset_of!(Context,observed_el),obs_sctlr=const offset_of!(Context,observed_sctlr),enabled_before=const offset_of!(Context,enabled_before),enabled_after=const offset_of!(Context,enabled_after),token=const offset_of!(Context,token),elapsed=const offset_of!(Context,elapsed),timer_ctl=const offset_of!(Context,timer_ctl),ret_cookie=const offset_of!(Context,returned_cookie),esr=const offset_of!(Context,esr),far=const offset_of!(Context,far),off_result=const offset_of!(Context,off_result)
+ magic=const offset_of!(Context,magic),target=const offset_of!(Context,target),stack_top=const offset_of!(Context,stack_top),conduit=const offset_of!(Context,conduit),kind=const offset_of!(Context,kind),dist=const offset_of!(Context,dist),local=const offset_of!(Context,local),timer=const offset_of!(Context,timer),cookie=const offset_of!(Context,cookie),state=const offset_of!(Context,state),obs_aff=const offset_of!(Context,observed_affinity),obs_sp=const offset_of!(Context,observed_sp),obs_tpidr=const offset_of!(Context,observed_tpidr),obs_el=const offset_of!(Context,observed_el),obs_sctlr=const offset_of!(Context,observed_sctlr),enabled_before=const offset_of!(Context,enabled_before),enabled_after=const offset_of!(Context,enabled_after),token=const offset_of!(Context,token),elapsed=const offset_of!(Context,elapsed),timer_ctl=const offset_of!(Context,timer_ctl),ret_cookie=const offset_of!(Context,returned_cookie),esr=const offset_of!(Context,esr),far=const offset_of!(Context,far),off_result=const offset_of!(Context,off_result),
+ ap_low=const offset_of!(Context,ap_low),ap_high=const offset_of!(Context,ap_high),ap_tcr=const offset_of!(Context,ap_tcr),ap_mair=const offset_of!(Context,ap_mair),code_phys=const offset_of!(Context,code_phys),code_high=const offset_of!(Context,code_high),arena_phys=const offset_of!(Context,arena_phys),ctx_high=const offset_of!(Context,ctx_high),stack_high_top=const offset_of!(Context,stack_high_top),guard_high=const offset_of!(Context,guard_high),handshake_high=const offset_of!(Context,handshake_high),ipi_sender=const offset_of!(Context,ipi_sender),obs_low=const offset_of!(Context,observed_low),obs_high=const offset_of!(Context,observed_high),obs_tcr=const offset_of!(Context,observed_tcr),obs_mair=const offset_of!(Context,observed_mair),obs_ap_sctlr=const offset_of!(Context,observed_ap_sctlr),obs_high_pc=const offset_of!(Context,observed_high_pc),obs_high_sp=const offset_of!(Context,observed_high_sp),obs_high_tpidr=const offset_of!(Context,observed_high_tpidr),ap_checks=const offset_of!(Context,ap_checks),ipi_token=const offset_of!(Context,ipi_token),ipi_elapsed=const offset_of!(Context,ipi_elapsed),after_ap_sctlr=const offset_of!(Context,after_ap_sctlr)
 );

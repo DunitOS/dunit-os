@@ -2,7 +2,7 @@ name: Native cross-architecture bootstrap smoke
 
 on:
   push:
-    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services, review/runtime-platform, review/g3-recovery, review/runtime-owners]
+    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services, review/runtime-platform, review/g3-recovery, review/runtime-owners, review/native-owner-scope]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -121,6 +121,10 @@ jobs:
           set -o pipefail
           mkdir -p build
           python3 tools/arm64_el0_evidence.py 2>&1 | tee build/arm64-el0-evidence.log
+      - name: Verify native owner scopes and actual SystemFacts
+        run: |
+          set -o pipefail
+          python3 tools/arm64_owner_evidence.py 2>&1 | tee build/arm64-owner-evidence.log
       - name: Preserve private mechanism evidence (not a release)
         if: always()
         uses: actions/upload-artifact@v4
@@ -130,6 +134,9 @@ jobs:
             build/arm64-el0-evidence.log
             build/arm64-el0-evidence/arm64-el0-private-evidence.zip
             build/arm64-el0-evidence/evidence/**
+            build/arm64-owner-evidence.log
+            build/arm64-owner-evidence/arm64-owner-evidence.zip
+            build/arm64-owner-evidence/evidence/**
           if-no-files-found: warn
           retention-days: 7
 
@@ -147,7 +154,7 @@ jobs:
         uses: dtolnay/rust-toolchain@nightly
         with:
           components: rust-src, llvm-tools-preview
-      - name: Verify native PSCI topology, AP local timers and CPU_OFF
+      - name: Verify native PSCI, AP timers, private translations, directed SGI and CPU_OFF
         run: |
           set -o pipefail
           mkdir -p build

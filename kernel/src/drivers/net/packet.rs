@@ -69,9 +69,12 @@ impl Backend {
             NicKind::E1000 => {
                 let chip = e1000::Chip::from_pci(device.vendor_id, device.device_id)
                     .ok_or(StartError::Device)?;
-                let mut registers = MappedRegisters::open(device).map_err(|_| StartError::Device)?;
+                let mut registers = MappedRegisters::open(device).map_err(|error| {
+                    if error == super::ProbeError::PciOwnership { StartError::Quarantined } else { StartError::Device }
+                })?;
                 if !registers.mask_legacy_irq() {
-                    return Err(StartError::Device);
+                    e1000::Registers::quarantine(&mut registers);
+                    return Err(StartError::Quarantined);
                 }
                 e1000::Controller::start_packet(registers, chip).map(Self::Intel).map_err(|error| {
                     match error {

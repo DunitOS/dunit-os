@@ -63,7 +63,9 @@ fn returned_task_blocks_other_selection_until_real_publication_boundary() {
     let b = add(&mut scope, &count);
     assert_ne!(a, b);
     assert!(scope.ready(a) && scope.ready(b));
+    assert!(scope.returned_identity().is_none());
     return_slice(&mut scope, a);
+    assert_eq!(scope.returned_identity(), Some(a));
     assert!(!scope.ready(a) && !scope.ready(b));
     assert!(scope.entry_owner(b).is_none());
     assert!(scope.returned_resources_mut(a).is_some());
@@ -71,7 +73,9 @@ fn returned_task_blocks_other_selection_until_real_publication_boundary() {
     assert!(scope.resources(a).is_none() && scope.resources(b).is_none());
     assert!(scope.publish_ready(b).is_none());
     scope.publish_ready(a).unwrap();
+    assert!(scope.returned_identity().is_none());
     return_slice(&mut scope, b);
+    assert_eq!(scope.returned_identity(), Some(b));
     scope.publish_ready(b).unwrap();
     assert!(scope.ready(a) && scope.ready(b));
     assert!(!scope.retired());
@@ -91,8 +95,13 @@ fn terminal_cleanup_fence_owns_backing_and_result_consumes_once() {
     let a = add(&mut scope, &count);
     let b = add(&mut scope, &count);
     return_slice(&mut scope, a);
+    assert_eq!(scope.returned_identity(), Some(a));
+    assert!(scope.retiring_resources_mut(a).is_none());
     assert!(scope.close_selected(b, 9).is_none());
     scope.close_selected(a, 51).unwrap();
+    assert!(scope.returned_identity().is_none());
+    assert!(scope.retiring_resources_mut(b).is_none());
+    assert!(scope.retiring_resources_mut(a).is_some());
     assert!(!scope.ready(b));
     assert!(scope.entry_owner(b).is_none());
     assert!(scope.finish_retirement(b).is_none());
@@ -110,6 +119,7 @@ fn terminal_cleanup_fence_owns_backing_and_result_consumes_once() {
         (a, 51, 1, 0)
     );
     assert_eq!(count.load(Ordering::SeqCst), 1); // real destructor before result
+    assert!(scope.retiring_resources_mut(a).is_none());
     assert_eq!(scope.exit_snapshot(a), Some(report));
     assert_eq!(scope.exit_snapshot(a), Some(report));
     assert_eq!(scope.consume_exit(a), Some(report));

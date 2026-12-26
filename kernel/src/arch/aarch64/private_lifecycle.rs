@@ -342,6 +342,19 @@ impl<R> SwitchScope<'_, R> {
         Some((&mut r.execution, r.resources.as_mut()?))
     }
 
+    /// Identity of the actual live owner returned by HAL, not a caller
+    /// provided number, queue observation or arbitrary registry lookup.
+    /// The private native GetPid service uses this only on a validated SVC.
+    pub(crate) fn returned_identity(&self) -> Option<TaskIdentity> {
+        let id = self.0.selected?;
+        let r = self.0.tasks.get(id)?;
+        (r.execution.state == TaskState::Running
+            && r.execution.returned.is_some()
+            && !r.execution.fence.finalizing()
+            && r.resources.is_some())
+        .then_some(id)
+    }
+
     /// Trusted handling of the actual selected Returned trap only.
     pub(crate) fn returned_resources_mut(&mut self, id: TaskIdentity) -> Option<&mut R> {
         if self.0.selected != Some(id) {
@@ -432,6 +445,25 @@ impl<R> SwitchScope<'_, R> {
         Some(())
     }
 
+    /// Trusted post-terminal cleanup of the exact selected owner, still
+    /// fenced against hardware admission and exit publication. Capture
+    /// reads/close may touch real private descriptor backends here; the
+    /// registry itself still owns and ultimately drops all backing.
+    pub(crate) fn retiring_resources_mut(&mut self, id: TaskIdentity) -> Option<&mut R> {
+        if self.0.selected != Some(id) {
+            return None;
+        }
+        let r = self.0.tasks.get_mut(id)?;
+        if r.execution.state != TaskState::Dead
+            || !r.execution.fence.finalizing()
+            || r.exit_pending.is_none()
+            || r.exit.is_some()
+        {
+            return None;
+        }
+        r.resources.as_mut()
+    }
+
     /// Registry, not a caller's assertion, performs resource retirement.
     /// Drop backing before releasing the cleanup fence and publishing exit.
     pub(crate) fn finish_retirement(&mut self, id: TaskIdentity) -> Option<TaskExit> {
@@ -456,7 +488,7 @@ impl<R> SwitchScope<'_, R> {
     }
 
     /// Only the private session scope has result authority; it is not a
-    /// user-facing GetPid/Wait ABI. No result while admission is closed but
+    /// user-facing Wait ABI. No result while admission is closed but
     /// backing remains owned. Snapshot is non-consuming.
     pub(crate) fn exit_snapshot(&self, id: TaskIdentity) -> Option<TaskExit> {
         let r = self.0.tasks.get(id)?;

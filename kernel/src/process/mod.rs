@@ -229,7 +229,7 @@ pub struct Process {
     /// mutating TerminalDiag verbs (blkwrite/mkfs/mount/install).
     pub privileged: bool,
     pub is_kernel: bool,
-    pub cwd: String,
+    pub(crate) cwd: crate::native_cwd::WorkingDirectory,
     pub status: Option<ProcessExitStatus>,
     address_space: Option<Arc<SpinLock<AddressSpace>>>,
     kernel_stack: Option<Arc<KernelStack>>,
@@ -312,7 +312,7 @@ impl Process {
             clear_child_tid: 0,
             privileged: false,
             is_kernel,
-            cwd: String::from("/"),
+            cwd: crate::native_cwd::WorkingDirectory::root(),
             status: None,
             address_space: None,
             kernel_stack: None,
@@ -364,7 +364,7 @@ impl Process {
             clear_child_tid: 0,
             privileged: false,
             is_kernel: false,
-            cwd: String::from("/"),
+            cwd: crate::native_cwd::WorkingDirectory::root(),
             status: None,
             address_space: Some(
                 Arc::new(SpinLock::new(AddressSpace::new().map_err(|_| ProcessError::AddressSpaceCreateFailed)?)),

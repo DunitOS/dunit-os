@@ -33,6 +33,8 @@ pub(crate) struct SecondaryGic {
     pub(crate) kind: u32,
     pub(crate) timer_intid: u32,
     pub(crate) dist: usize,
+    #[cfg(feature = "arm-secondary-mmu-probe")]
+    pub(crate) dist_va: usize,
     pub(crate) local: usize,
     pub(crate) local_size: usize,
     pub(crate) redistributor_stride: usize,
@@ -41,7 +43,7 @@ pub(crate) struct SecondaryGic {
 impl Config {
     #[cfg(feature = "arm-secondary-probe")]
     pub(crate) fn secondary_info(self) -> SecondaryGic {
-        SecondaryGic { kind: if self.kind==Kind::V2 {2} else {3}, timer_intid:self.timer_intid, dist:self.dist, local:self.local, local_size:self.local_size, redistributor_stride:self.redistributor_stride }
+        SecondaryGic { kind: if self.kind==Kind::V2 {2} else {3}, timer_intid:self.timer_intid, dist:self.dist, #[cfg(feature = "arm-secondary-mmu-probe")] dist_va:DIST, local:self.local, local_size:self.local_size, redistributor_stride:self.redistributor_stride }
     }
     /// Exact pages, not an assumed identity mapping or the whole redistributor
     /// region. On GICv3 the first redistributor must later match MPIDR_EL1.

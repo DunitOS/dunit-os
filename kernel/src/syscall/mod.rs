@@ -41,43 +41,6 @@ pub struct TerminalCursorInfo {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct SystemStats {
-    pub process_total: u64,
-    pub process_prepared: u64,
-    pub process_ready: u64,
-    pub process_running: u64,
-    pub process_blocked: u64,
-    pub process_dead: u64,
-    pub process_reaped: u64,
-    pub pmm_total_bytes: u64,
-    pub pmm_free_bytes: u64,
-    pub pmm_used_bytes: u64,
-    pub heap_total_bytes: u64,
-    pub heap_free_bytes: u64,
-    pub heap_used_bytes: u64,
-    pub heap_free_blocks: u64,
-    pub ipc_queue_count: u64,
-    pub ipc_queued_messages: u64,
-    pub ipc_shared_regions: u64,
-    pub ipc_max_queue_messages: u64,
-    pub fs_files: u64,
-    pub fs_directories: u64,
-    pub fs_bytes: u64,
-    pub fs_open_handles: u64,
-    pub uptime_ticks: u64,
-    pub uptime_available: u64,
-    pub net_total_nics: u64,
-    pub net_supported_nics: u64,
-    pub net_mmio_ready_nics: u64,
-    pub net_mac_ready_nics: u64,
-    /// Timer frequency in Hz (`clock::TICKS_PER_SECOND`). Exposed so userspace
-    /// (e.g. `dsh uptime`) can convert `uptime_ticks` to wall time WITHOUT
-    /// duplicating the kernel's tick-rate invariant — single source of truth.
-    pub uptime_hz: u64,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
 pub struct UserDirEntry {
     pub name: [u8; 64],
     pub name_len: usize,
@@ -124,7 +87,7 @@ pub(crate) const USER_SPACE_END: u64 = 0x0000_7FFF_FFFF_FFFF;
 const MAX_FD: u32 = crate::descriptor_slots::MAX_DESCRIPTOR_SLOTS;
 use crate::native_read::{self, ReadRequest, MAX_USER_COPY, vfs_error_to_errno};
 use crate::native_file_meta::{self, StatRequest, user_file_type};
-const MAX_USER_PATH: usize = 256;
+const MAX_USER_PATH: usize = crate::native_cwd::MAX_PATH_BYTES;
 // Upper bound on how many directory entries one readdir() call may request. The
 // kernel-side scratch is heap-allocated to exactly the requested capacity, so
 // this only bounds that allocation; it is large enough that `dsh` (which asks
@@ -350,7 +313,7 @@ fn dispatch_native_call(call: NativeCall) -> i64 {
         Syscall::Chdir => sys_chdir(arg0 as *const u8, arg1 as usize),
         Syscall::Yield => sys_yield(),
         Syscall::GetTerminalCursor => sys_get_terminal_cursor(arg0 as *mut TerminalCursorInfo),
-        Syscall::GetSystemStats => sys_get_system_stats(arg0 as *mut SystemStats),
+        Syscall::GetSystemStats => sys_get_system_stats(arg0 as *mut u8),
         Syscall::Readdir => sys_readdir(
             arg0 as *const u8,
             arg1 as usize,
@@ -1704,59 +1667,11 @@ fn sys_abi_query(query: usize, arg: usize) -> i64 {
     }
 }
 
-fn sys_get_system_stats(info: *mut SystemStats) -> i64 {
-    let process = crate::process::process_stats();
-    let (pmm_total, pmm_free) = match crate::memory::pmm::get_pmm() {
-        Some(pmm) => (pmm.total_memory() as u64, pmm.available_memory() as u64),
-        None => (0, 0),
-    };
-    let heap = crate::allocator::heap_stats();
-    let ipc = crate::ipc::ipc_stats();
-    let fs = crate::fs::vfs::root_memfs_stats();
-    let net = crate::drivers::net::snapshot();
-    let stats = SystemStats {
-        process_total: process.total,
-        process_prepared: process.prepared,
-        process_ready: process.ready,
-        process_running: process.running,
-        process_blocked: process.blocked,
-        process_dead: process.dead,
-        process_reaped: process.reaped,
-        pmm_total_bytes: pmm_total,
-        pmm_free_bytes: pmm_free,
-        pmm_used_bytes: pmm_total.saturating_sub(pmm_free),
-        heap_total_bytes: heap.total_bytes,
-        heap_free_bytes: heap.free_bytes,
-        heap_used_bytes: heap.used_bytes,
-        heap_free_blocks: heap.free_blocks,
-        ipc_queue_count: ipc.queue_count,
-        ipc_queued_messages: ipc.queued_messages,
-        ipc_shared_regions: ipc.shared_regions,
-        ipc_max_queue_messages: ipc.max_queue_messages,
-        fs_files: fs.files,
-        fs_directories: fs.directories,
-        fs_bytes: fs.bytes,
-        fs_open_handles: fs.open_handles,
-        uptime_ticks: crate::interrupts::timer_ticks(),
-        uptime_available: 1,
-        // Discovery-only: these counts reflect PCI NIC probing, not a working
-        // network stack (there is no packet I/O yet). See drivers::net.
-        net_total_nics: net.total_nics as u64,
-        net_supported_nics: net.supported_nics as u64,
-        net_mmio_ready_nics: net.mmio_ready_nics as u64,
-        net_mac_ready_nics: net.mac_ready_nics as u64,
-        uptime_hz: crate::clock::TICKS_PER_SECOND,
-    };
-    let bytes = unsafe {
-        core::slice::from_raw_parts(
-            &stats as *const SystemStats as *const u8,
-            core::mem::size_of::<SystemStats>(),
-        )
-    };
-    if let Err(error) = copy_buffer_to_user(info as *mut u8, bytes) {
-        return error;
-    }
-    0
+fn sys_get_system_stats(info: *mut u8) -> i64 {
+    use crate::native_system_stats::{self, CompleteSystemStats};
+    native_system_stats::report(Some(CompleteSystemStats::sample_x86()), |bytes| {
+        copy_buffer_to_user(info, bytes)
+    })
 }
 
 fn sys_get_key() -> i64 {
@@ -2060,27 +1975,11 @@ fn sys_wait_process(pid: u32, status: *mut WaitStatus) -> i64 {
 }
 
 fn sys_getcwd(buf: *mut u8, len: usize) -> i64 {
-    if len == 0 {
+    if len == 0 { return EINVAL; }
+    let Some(cwd) = crate::process::with_current_process(|process| process.cwd.clone()) else {
         return EINVAL;
-    }
-
-    let cwd = match crate::process::with_current_process(|process| process.cwd.clone()) {
-        Some(value) => value,
-        None => return EINVAL,
     };
-
-    if cwd.len() >= len {
-        return ENAMETOOLONG;
-    }
-
-    if let Err(error) = copy_buffer_to_user(buf, cwd.as_bytes()) {
-        return error;
-    }
-    if let Err(error) = copy_buffer_to_user(unsafe { buf.add(cwd.len()) }, &[0]) {
-        return error;
-    }
-
-    cwd.len() as i64
+    cwd.report(len, |bytes| copy_buffer_to_user(buf, bytes))
 }
 
 fn sys_yield() -> i64 {
@@ -2148,25 +2047,21 @@ fn sys_thread_join(tid: u64, status: *mut WaitStatus) -> i64 {
 }
 
 fn sys_chdir(path: *const u8, path_len: usize) -> i64 {
-    let path = match copy_string_from_user_len(path, path_len, MAX_USER_PATH) {
+    let path = match crate::native_cwd::copy_user_path(path_len, |len| copy_buffer_from_user(path, len)) {
         Ok(path) => path,
         Err(error) => return error,
     };
-
-    let cwd = match crate::process::with_current_process(|process| process.cwd.clone()) {
-        Some(value) => value,
-        None => return EINVAL,
+    let Some(cwd) = crate::process::with_current_process(|process| process.cwd.clone()) else {
+        return EINVAL;
     };
-
     let normalized = match resolve_directory_path(&cwd, &path) {
         Ok(path) => path,
         Err(error) => return error,
     };
-
     crate::process::with_current_process_mut(|process| {
-            process.cwd = normalized;
-            0
-        }).unwrap_or(EINVAL)
+        process.cwd = normalized;
+        0
+    }).unwrap_or(EINVAL)
 }
 
 fn sys_get_pid() -> i64 {
@@ -2200,14 +2095,10 @@ fn resolve_exec_path(cwd: &str, path: &str) -> Result<String, i64> {
     Ok(normalized)
 }
 
-fn resolve_directory_path(cwd: &str, path: &str) -> Result<String, i64> {
-    let normalized = crate::fs::vfs::normalize_path(path, cwd).map_err(vfs_error_to_errno)?;
-    if crate::fs::vfs::stat_path(&normalized).map_err(vfs_error_to_errno)?.file_type
-        != crate::fs::vfs::FileType::Directory
-    {
-        return Err(ENOTDIR);
-    }
-    Ok(normalized)
+fn resolve_directory_path(
+    cwd: &crate::native_cwd::WorkingDirectory, path: &str,
+) -> Result<crate::native_cwd::WorkingDirectory, i64> {
+    cwd.resolve(path, |normalized| crate::fs::vfs::stat_path(normalized).map_err(vfs_error_to_errno))
 }
 
 fn sys_sleep(ms: u64) -> i64 {

@@ -2,7 +2,7 @@
 
 The opt-in `arm-el0-probe` kernel can now admit a real static Minimal
 application from the mounted immutable VFS archive. This is separate from
-the external trap-fixture lane and is not a production Process, PID,
+the external trap-fixture lane and is not a production Process/PID table,
 scheduler, interactive shell, ambient terminal, or ABI advertisement.
 The explicitly tagged private Limine selector contains two paths; no
 application name or expected output is compiled into the kernel. Missing
@@ -14,11 +14,14 @@ snapshot operation; the shared ELF decoder validates machine, static
 load policy, W^X, entry and program headers. Actual detached ARM user
 page tables are built and the common initial stack supplies canonical
 argv[0], argc, argv/envp and auxv, with the explicit early static no-libc
-randomness policy (no fabricated AT_RANDOM). The shared execution owner
-holds the returned admission across actual SVC validation, checked copies
-and mapping operations until successful terminal cleanup or failure.
-The real owner is exclusive on the bootstrap CPU; the existing watchdog
-and a 128-trap bound stop a non-completing workload.
+randomness policy (no fabricated AT_RANDOM). The same scoped task
+registry as the two-root and Sleep qualifications owns the actual frame, user address space, descriptor table, directory,
+arena and optional checked immutable Fsck grant. Prepare and Ready precede
+hardware entry; the registry derives the selected frame/root and retains
+the exact Returned admission across SVC validation. The owner is exclusive
+on the bootstrap CPU; existing watchdog and 128-trap bound stop a
+non-completing workload. The registry publishes its one-shot terminal
+result only after actual resource destruction.
 
 The common native Mmap request validates the exact existing x86 syscall
 argument rules before file/anonymous handling. x86 still delegates to
@@ -41,8 +44,10 @@ actual byte-for-byte capture after guest exit. The shared Read/Write
 requests and real checked user-copy mechanisms run on the detached root
 while the trusted boot table is active; descriptor numbers outside
 these three slots do not grant any access. Capture writes are bounded
-to 16 KiB per stream. Other syscall IDs return ENOSYS; no PID or ABI
-query is synthesized. The fixture checks actual guard, cursor, capture
+to 16 KiB per stream. The existing GetPid call returns only the actual
+selected Returned owner's nonzero identity, checked to fit the existing SDK's u32 result.
+It grants no Process lookup, kill, wait or global statistics. Unavailable
+syscall IDs return ENOSYS; no ABI query is synthesized. The fixture checks actual guard, cursor, capture
 size, stream closure, root physical-frame baseline, VFS open-description
 and backing-handle baseline before retiring the lifecycle fence. Output
 is hex-encoded only after actual capture reads; the host checks the
@@ -68,3 +73,46 @@ private workload. Only the selected package's controlled single-owner
 execution is qualified; the other real Minimal ELFs remain validated
 images until their required services and actual process ownership are
 ported.
+
+The task's working directory is now an owned canonical value shared with the
+actual x86 Process field, clone/inheritance, SpawnArgs Chdir action and native
+GetCwd/Chdir. GetCwd emits path plus NUL through one checked owner-bound copy
+and returns path byte count (excluding NUL). An invalid final page causes no
+partial path write. Chdir parses a bounded owned path, validates the normalized
+candidate against a real directory, and commits only on success.
+
+The original opt-in selector V1 starts in the actual namespace root and does
+not admit Chdir. A V2 private selector additionally carries one trusted,
+canonical non-root startup directory and explicitly grants **directory
+metadata checks only** within that subtree. Normalize before checking the
+component boundary; attempted escapes return EACCES without outside lookup.
+This is not a chroot or a new general filesystem policy: V2 admits no
+ambient Open, arbitrary Stat, process lookup or other rights. The existing actual stdin and private
+stdout/stderr descriptions remain the only stream grants. Dropping the owner
+retires the working directory alongside the other resources. Ordinary x86
+processes retain their existing namespace semantics.
+
+The external `tools/fixtures/native_cwd_scope` application checks exact
+GetCwd count, trailing NUL, untouched output tail, zero/short/invalid buffers,
+a page-straddling bad terminator, relative/absolute paths, invalid UTF-8/NUL,
+missing/file-as-directory errors, and scoped boundary rejection. The same
+source on ordinary x86 exercises a real relative file open, inherited cwd,
+child-only SpawnArgs Chdir, rollback of an invalid child directory, and unchanged
+parent state. Neither path fabricates
+a PID or system-wide process statistics.
+For ordinary x86 qualification, pass `--x86-base <terminal root archive>`
+to the same fixture generator; it validates the native ELF, refuses path
+collisions and emits the command markers without a private ARM selector.
+The x86 harness must check the actual command serial span for any user fault
+and the two child waits with normal exit status.
+
+An optional explicit private peer selector can admit a second bounded
+static job into the same empty, retired registry, after the first actual
+result was consumed. It cannot inherit a shared Fsck grant. The
+`arm64_pid_scope` external SDK executable is admitted twice with the
+same verified image/input and independently observes its own changed
+nonzero identity, actual stdin, cwd, anonymous heap and captured stdout.
+A host evidence checker compares both guest byte transcripts with the
+exact registry identities and verifies distinct retirement; neither the
+expected app path nor a PID constant is compiled into the kernel.
+This is not a general process spawn, PID namespace, or scheduler.

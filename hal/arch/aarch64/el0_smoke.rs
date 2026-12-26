@@ -25,6 +25,7 @@ use crate::{
     native_read::{self, ReadRequest},
     native_file_meta::{self, StatRequest},
     native_services,
+    native_system_stats,
     native_write::{self, WriteRequest},
     pmm_pool::PhysicalMemoryManager,
     user_vm::UserBounds,
@@ -35,6 +36,9 @@ use limine::memory_map::Entry;
 
 // This fixture consumes the same native syscall decoding/errno definitions
 // as x86 production. Decoding an ID does not implement the service.
+#[path = "system_stats_smoke.rs"]
+mod system_stats_smoke;
+
 const EXPECTED_ARGS: [u64; 6] = [
     0x1122334455667788,
     0x2233445566778899,
@@ -50,6 +54,7 @@ enum Expected {
     Timeout,
     Stack,
     Clock,
+    SystemFacts,
     Read,
     Write,
     FileMeta,
@@ -194,6 +199,9 @@ fn trial(
     // Declare the exclusive owner before all backing, so failure drops
     // real resources before the final cleanup fence is released.
     let mut lifecycle = vectors::PrivateExecution::acquire()?;
+    if matches!(expected, Expected::SystemFacts) {
+        system_stats_smoke::run(pool, uart)?;
+    }
     let before = pool.available_memory();
     let read_grant = if matches!(expected, Expected::Read | Expected::FileMeta) {
         let open_before = vfs::get_vfs()?.open_file_count();
@@ -291,6 +299,7 @@ fn trial(
     let mut unsupported = false;
     let mut done = false;
     let mut clock_results = [0u8; 4];
+    let mut unavailable_stats = 0u8;
     let mut read_results = [0u8; 4];
     let mut write_results = [0u8; 5];
     let mut stat_results = [0u8; 3];
@@ -298,7 +307,7 @@ fn trial(
     // New private service fixtures have larger bounded trap sequences.
     // Preserve the original four-trap limit for all older fixtures.
     let max_traps = match expected {
-        Expected::Clock => 10,
+        Expected::Clock | Expected::SystemFacts => 10,
         Expected::Read | Expected::Write => 11,
         Expected::FileMeta => 24,
         _ => 4,
@@ -496,7 +505,21 @@ fn trial(
                         }
                         return None;
                     }
-                    if matches!(expected, Expected::Clock) {
+                    if matches!(expected, Expected::Clock | Expected::SystemFacts) {
+                        if matches!(expected, Expected::SystemFacts)
+                            && decoded == Some(Syscall::GetSystemStats)
+                        {
+                            // Only the common resource subset and a private
+                            // task registry exist. The full fixed wire cannot
+                            // be populated. Real common refusal must not copy.
+                            let result = native_system_stats::report(None, |bytes| {
+                                space.copy_to_user(args[0] as usize, bytes).ok_or(EFAULT)
+                            });
+                            if result != ENOSYS { return None; }
+                            unavailable_stats = unavailable_stats.checked_add(1)?;
+                            frame.set_result_bits(result as u64);
+                            continue;
+                        }
                         if decoded == Some(Syscall::ClockGetTime) {
                             // This is an owned, detached user root; use real
                             // shared ClockGetTime and checked user RAM copy,
@@ -527,7 +550,16 @@ fn trial(
                             frame.set_result_bits(result as u64);
                             continue;
                         }
-                        if decoded == Some(Syscall::Exit)
+                        if matches!(expected, Expected::SystemFacts)
+                            && decoded == Some(Syscall::Exit) && args[0] == 58
+                            && unavailable_stats == 2 && clock_results == [2, 1, 1, 1]
+                        {
+                            writeln!(uart, "[Green Tea] ARM EL0 native system facts: incomplete SystemStats ENOSYS twice, no partial wire; real monotonic progress; EINVAL/UTC EOPNOTSUPP/EFAULT Exit(58)").ok()?;
+                            done = true;
+                            break;
+                        }
+                        if matches!(expected, Expected::Clock)
+                            && decoded == Some(Syscall::Exit)
                             && args[0] == 44
                             && clock_results == [2, 1, 1, 4]
                         {
@@ -706,6 +738,7 @@ pub(super) fn run(
     };
     let stack = optional(b"dunit-el0-stack")?;
     let clock = optional(b"dunit-el0-clock")?;
+    let system_facts = optional(b"dunit-el0-system-facts")?;
     let read = optional(b"dunit-el0-read")?;
     let write = optional(b"dunit-el0-write")?;
     let file_meta = optional(b"dunit-el0-file-meta")?;
@@ -715,6 +748,7 @@ pub(super) fn run(
         Some((timeout, Expected::Timeout)),
         stack.map(|data| (data, Expected::Stack)),
         clock.map(|data| (data, Expected::Clock)),
+        system_facts.map(|data| (data, Expected::SystemFacts)),
         read.map(|data| (data, Expected::Read)),
         write.map(|data| (data, Expected::Write)),
         file_meta.map(|data| (data, Expected::FileMeta)),

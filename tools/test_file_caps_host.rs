@@ -3,8 +3,13 @@
 extern crate alloc;
 #[allow(dead_code)]
 #[path = "../kernel/src/native_call.rs"] mod native_call;
+#[allow(dead_code)]
+#[path = "../kernel/src/allocator_core.rs"] mod stat_allocator_core;
+mod allocator { pub use crate::stat_allocator_core::KernelHeapStats; }
+#[path = "../kernel/src/native_system_stats.rs"] mod native_system_stats;
 #[path = "../kernel/src/native_read.rs"] mod native_read;
 #[path = "../kernel/src/native_file_meta.rs"] mod native_file_meta;
+#[path = "../kernel/src/native_cwd.rs"] mod native_cwd;
 #[path = "../kernel/src/native_write.rs"] mod native_write;
 #[allow(dead_code)]
 #[path = "../kernel/src/arch/mod.rs"]
@@ -315,4 +320,41 @@ fn installed_namespace_switch_is_atomic_and_tmp_has_no_synthetic_base_tree() {
     assert_eq!(vfs.stat_at("/", "/tmp/source/old").err(), Some(E::NotFound));
     assert_eq!(vfs.stat_at("/", "/tmp/app").err(), Some(E::NotFound));
     assert!(vfs.create_at("/", "/tmp/volatile-file").is_ok());
+}
+
+#[test]
+fn native_cwd_owns_snapshot_and_resolves_against_real_vfs() {
+    use native_cwd::WorkingDirectory;
+    use native_call::numbers::{EACCES, EFAULT, EINVAL, ENAMETOOLONG, ENOENT, ENOTDIR};
+    let _up = KERNEL.lock().unwrap();
+    let mut v = tree();
+    let root = WorkingDirectory::root();
+    let parent = root.resolve("/tmp/source", |p| v.stat_at("/", p).map_err(native_read::vfs_error_to_errno)).unwrap();
+    let inherited = parent.clone();
+    let child = inherited.resolve("../dest", |p| v.stat_at("/", p).map_err(native_read::vfs_error_to_errno)).unwrap();
+    assert_eq!(parent.as_str(), "/tmp/source");
+    assert_eq!(child.as_str(), "/tmp/dest");
+    assert_eq!(child.resolve("../source/old", |p| v.stat_at("/", p).map_err(native_read::vfs_error_to_errno)), Err(ENOTDIR));
+    assert_eq!(child.resolve("missing", |p| v.stat_at("/", p).map_err(native_read::vfs_error_to_errno)), Err(ENOENT));
+    assert_eq!(child.resolve("../source", |_| Err(EACCES)), Err(EACCES));
+    assert_eq!(child.as_str(), "/tmp/dest");
+    let mut bytes=[0xa5; 32];
+    assert_eq!(parent.report(0, |_| panic!("zero length copies")), EINVAL);
+    assert_eq!(parent.report(parent.len(), |_| panic!("short buffer copies")), ENAMETOOLONG);
+    assert_eq!(parent.report(bytes.len(), |b| { bytes[..b.len()].copy_from_slice(b); Ok(()) }), parent.len() as i64);
+    assert_eq!(&bytes[..parent.len()+1], b"/tmp/source\0");
+    assert!(bytes[parent.len()+1..].iter().all(|b| *b==0xa5));
+    assert_eq!(parent.report(32, |b| { assert_eq!(b, b"/tmp/source\0"); Err(EFAULT) }), EFAULT);
+}
+
+#[test]
+fn native_cwd_path_wire_preserves_validated_bound_and_errors() {
+    use native_call::numbers::{EFAULT, EINVAL, ENAMETOOLONG};
+    assert_eq!(native_cwd::copy_user_path(257, |_| panic!("oversized path copied")), Err(ENAMETOOLONG));
+    assert_eq!(native_cwd::copy_user_path(3, |_| Ok(vec![b'a', 0, b'b'])), Err(EINVAL));
+    assert_eq!(native_cwd::copy_user_path(1, |_| Ok(vec![0xff])), Err(EINVAL));
+    assert_eq!(native_cwd::copy_user_path(1, |_| Ok(vec![])), Err(EFAULT));
+    assert_eq!(native_cwd::copy_user_path(1, |_| Err(EFAULT)), Err(EFAULT));
+    assert_eq!(native_cwd::copy_user_path(0, |_| Ok(vec![])).unwrap(), "");
+    assert_eq!(native_cwd::copy_user_path(256, |n| Ok(vec![b'x'; n])).unwrap().len(), 256);
 }

@@ -1640,6 +1640,33 @@ fn quiesced_memory_probe_does_not_restore_decode_after_bad_mask_or_address() {
     }
 }
 
+#[test]
+fn quiesced_io_probe_requires_master_off_decode_off_and_real_aligned_extent() {
+    let _test = TEST_LOCK.lock().unwrap();
+    use drivers::pci::*;
+    for (cmd, sticky, mask, valid, probes) in [(7, 0, 0xffffffe1, false, 0),
+        (3, 1, 0xffffffe1, false, 0), (3, 0, 0xffffffe1, true, 1),
+        (3, 0, 0xffffffa1, false, 1)] {
+        reset();
+        {
+            let mut h = HARDWARE.lock().unwrap();
+            h.config.insert(0x80000004, 0xa0000000 | cmd);
+            h.config.insert(0x80000010, 0xc101);
+            h.masks.insert(0x80000010, mask);
+            h.pci_sticky_command = sticky;
+        }
+        let dev = pci_device(0);
+        assert_eq!(read_assigned_io_bar(dev, 0), Some(0xc100));
+        assert!(probe_quiesced_io_bar(dev, 0, 0xc200).is_none());
+        let outcome = probe_quiesced_io_bar(dev, 0, 0xc100);
+        assert_eq!(outcome, valid.then_some(PciBarInfo { bar: PciBar::Io(0xc100), size: 32 }));
+        let h = HARDWARE.lock().unwrap();
+        assert_eq!(h.pci_mask_writes, probes);
+        assert_eq!(h.config[&0x80000010], 0xc101);
+        assert_eq!(h.config[&0x80000004] & 0xffff0000, 0xa0000000);
+    }
+}
+
 mod initrd {
     include!("../kernel/src/initrd.rs");
     fn archive() -> &'static [u8] {

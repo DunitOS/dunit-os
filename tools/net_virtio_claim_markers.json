@@ -1,0 +1,108 @@
+{
+  "description": "Private native transitional VirtIO-net ownership and actual isolated Ethernet wire/restart fixture. No desktop claim; original full GUI net_live gate is unchanged.",
+  "run": {
+    "net_live": true,
+    "ready_marker": "[INIT] start: PID 1 userspace service manager",
+    "actions": [
+      {
+        "wait_marker": "[NET:virtio] reset confirmed, BME off, PFNs clear; DMA retired",
+        "occurrences": 2,
+        "timeout": 120
+      },
+      {
+        "wait_marker": "[NETD-FIXTURE] fresh session after supervised restart",
+        "timeout": 120
+      }
+    ]
+  },
+  "required": [
+    {
+      "marker": "[INIT] supervising 1 boot service(s)",
+      "claim": "only the trusted boot catalog declared the packet service",
+      "source": "userspace/system_apps/init/src/main.rs"
+    },
+    {
+      "marker": "[INIT] netd: network grant delivered",
+      "claim": "init granted narrowed authority and delivered its handle to the child",
+      "source": "userspace/system_apps/init/src/main.rs"
+    },
+    {
+      "marker": "[NETD-FIXTURE] child cannot inherit packet authority",
+      "claim": "nested child could not use its parent's queue fd, device handle or root grant",
+      "source": "userspace/system_apps/netd_fixture/src/main.rs"
+    },
+    {
+      "marker": "[NETD-FIXTURE] native authority, faults, ARP, ICMP and UDP DNS passed",
+      "claim": "descriptor duplication, rights attenuation, malformed TX and RX faults, followed by decoded wire replies",
+      "source": "userspace/system_apps/netd_fixture/src/main.rs"
+    },
+    {
+      "marker": "[NETD-FIXTURE] TCP DNS fallback after truncated UDP and SYN loss passed",
+      "claim": "TCP retransmission, split framed response and final close after a valid truncated UDP reply",
+      "source": "userspace/system_apps/netd_fixture/src/dns_tcp.rs"
+    },
+    {
+      "marker": "[NETD-FIXTURE] DNS NXDOMAIN cached from SOA across record types",
+      "claim": "a wire NXDOMAIN with SOA and OPT satisfies the same name for a different record type without a second query",
+      "source": "userspace/system_apps/netd_fixture/src/main.rs"
+    },
+    {
+      "marker": "[NETD-FIXTURE] DNS secondary answered after primary SERVFAIL",
+      "claim": "wire SERVFAIL triggers ARP and a fresh DNS query to the alternate address",
+      "source": "userspace/system_apps/netd_fixture/src/main.rs"
+    },
+    {
+      "marker": "[NETD-FIXTURE] TCP listener echoed two interleaved streams and closed",
+      "claim": "listener demultiplexed two concurrent opens, echoed distinct streams and retired both after half-close",
+      "source": "userspace/system_apps/netd_fixture/src/tcp_listener.rs"
+    },
+    {
+      "marker": "[INIT] netd: exited code=7 (failure)",
+      "claim": "the first instance exited while owning the queue",
+      "source": "userspace/system_apps/init/src/main.rs"
+    },
+    {
+      "marker": "[INIT] netd: restart (1/1)",
+      "claim": "init supervised the failure within its manifest restart budget",
+      "source": "userspace/system_apps/init/src/main.rs"
+    },
+    {
+      "marker": "[NETD-FIXTURE] fresh session after supervised restart",
+      "claim": "the fresh process repeated verified Ethernet exchanges with fresh authority",
+      "source": "userspace/system_apps/netd_fixture/src/main.rs"
+    },
+    {
+      "marker": "[NETD-FIXTURE] stale queue revoked with EPIPE and HANGUP",
+      "claim": "closing the last device capability revoked its still-open packet descriptor",
+      "source": "userspace/system_apps/netd_fixture/src/main.rs"
+    },
+    {
+      "marker": "[NET:virtio] inherited reset, BME off, PFNs clear; verified I/O BAR",
+      "claim": "legacy checked acquisition after transport reset",
+      "source": "kernel/src/drivers/net/virtio_net.rs"
+    },
+    {
+      "marker": "[NET] packet queue driver=virtio-net mode=poll",
+      "claim": "native legacy VirtIO packet path",
+      "source": "kernel/src/drivers/net/packet.rs"
+    },
+    {
+      "marker": "[NET:virtio] reset confirmed, BME off, PFNs clear; DMA retired",
+      "claim": "supervised reset and backing retirement",
+      "source": "kernel/src/drivers/net/virtio_net.rs"
+    }
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[INIT] PANIC in init",
+    "[NETD-FIXTURE] FAIL",
+    {
+      "marker": "[USER-FAULT]",
+      "after": "[INIT] start: PID 1 userspace service manager",
+      "why": "boot smoke deliberately tests user page faults before supervisor launch"
+    },
+    "[INIT] netd: restart budget exhausted",
+    "[NET:virtio] DMA quarantined",
+    "[NET:virtio] PCI command cleanup unconfirmed"
+  ]
+}

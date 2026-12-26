@@ -20,6 +20,11 @@ use core::{arch::asm, fmt::Write, mem::offset_of, ptr};
 use limine::memory_map::{Entry, EntryType};
 #[path = "secondary_entry.rs"]
 mod secondary_entry;
+#[cfg(feature = "arm-secondary-mmu-probe")]
+#[path = "secondary_mmu.rs"]
+mod secondary_mmu;
+#[cfg(feature = "arm-secondary-mmu-probe")]
+use core::sync::atomic::{AtomicU64, Ordering};
 
 const VERSION: u64 = 0x8400_0000;
 const CPU_ON: u64 = 0xc400_0003;
@@ -28,13 +33,20 @@ const AFFINITY_INFO: u64 = 0xc400_0004;
 const FEATURES: u64 = 0x8400_000a;
 const OFF: i32 = 1;
 const MAGIC: u64 = 0x4754_4150;
-const PAGES: usize = 2;
+const PAGES: usize = if cfg!(feature = "arm-secondary-mmu-probe") {
+    3
+} else {
+    2
+};
 const RD_SCRATCH: usize = 0x24000;
+#[cfg(feature = "arm-secondary-mmu-probe")]
+const HANDSHAKE_BSP_VA: usize = 0x25000;
 
 /// The physical entry's only writable storage. It uses no global kernel
 /// pointer, no HHDM, no shared cache line with the running BSP. The BSP
 /// does not inspect this payload until PSCI reports that PE is OFF.
 #[repr(C, align(64))]
+#[derive(Default)]
 struct Context {
     magic: u64,
     target: u64,
@@ -60,6 +72,31 @@ struct Context {
     esr: u64,
     far: u64,
     off_result: u64,
+    // Zero root selects the already verified physical-only path.
+    ap_low: u64,
+    ap_high: u64,
+    ap_tcr: u64,
+    ap_mair: u64,
+    code_phys: u64,
+    code_high: u64,
+    arena_phys: u64,
+    ctx_high: u64,
+    stack_high_top: u64,
+    guard_high: u64,
+    handshake_high: u64,
+    ipi_sender: u64,
+    observed_low: u64,
+    observed_high: u64,
+    observed_tcr: u64,
+    observed_mair: u64,
+    observed_ap_sctlr: u64,
+    observed_high_pc: u64,
+    observed_high_sp: u64,
+    observed_high_tpidr: u64,
+    ap_checks: u64,
+    ipi_token: u64,
+    ipi_elapsed: u64,
+    after_ap_sctlr: u64,
 }
 const _: () = {
     assert!(core::mem::size_of::<Context>() <= PAGE_SIZE);
@@ -105,6 +142,18 @@ unsafe fn cache_transfer(va: usize, bytes: usize, clean: bool) -> Option<()> {
         } else {
             asm!("dc ivac, {}",in(reg)va+off,options(nostack));
         }
+    }
+    asm!("dsb sy", options(nostack));
+    Some(())
+}
+#[cfg(feature = "arm-secondary-mmu-probe")]
+unsafe fn discard_initial_handshake_alias(va: usize) -> Option<()> {
+    let line = cache_line()?;
+    if va % PAGE_SIZE != 0 {
+        return None;
+    }
+    for off in (0..PAGE_SIZE).step_by(line) {
+        asm!("dc civac, {}",in(reg)va+off,options(nostack));
     }
     asm!("dsb sy", options(nostack));
     Some(())
@@ -224,6 +273,7 @@ fn code_phys(entries: &[&Entry]) -> Option<usize> {
     }
     Some(phys)
 }
+#[cfg(not(feature = "arm-secondary-mmu-probe"))]
 fn wait_for_off(method: Conduit, target: u64) -> Result<(), (bool, i32)> {
     let start = counter();
     let Some(budget) = frequency().checked_mul(5) else {
@@ -249,6 +299,122 @@ fn wait_for_off(method: Conduit, target: u64) -> Result<(), (bool, i32)> {
     Err((transition.observed_up, last))
 }
 
+#[cfg(feature = "arm-secondary-mmu-probe")]
+#[repr(C, align(64))]
+struct Handshake {
+    target_mask: AtomicU64,
+    ready: AtomicU64,
+}
+#[cfg(feature = "arm-secondary-mmu-probe")]
+fn bsp_sender(gic: SecondaryGic) -> Option<u64> {
+    if translate(gic.dist_va, Probe::El1Write) != Some(gic.dist)
+        || translate(gic.dist_va, Probe::El0Read).is_some()
+    {
+        return None;
+    }
+    if gic.kind == 2 {
+        let mask = unsafe { ptr::read_volatile((gic.dist_va + 0x800) as *const u8) };
+        if !mask.is_power_of_two() {
+            return None;
+        }
+        Some(mask.trailing_zeros() as u64)
+    } else if gic.kind == 3 {
+        Some(u64::MAX)
+    } else {
+        None
+    }
+}
+#[cfg(feature = "arm-secondary-mmu-probe")]
+fn send_ipi(gic: SecondaryGic, target: u64, mask: u64, sender: u64) -> Option<()> {
+    if local_irq::enabled() {
+        return None;
+    }
+    if gic.kind == 2 {
+        // GICD_ITARGETSR0 is banked; the target AP reported its actual
+        // CPU interface's one-hot mask, not a guessed MPIDR index.
+        if mask > 0xff
+            || !mask.is_power_of_two()
+            || sender >= 8
+            || mask == (1 << sender)
+            || translate(gic.dist_va, Probe::El1Write) != Some(gic.dist)
+        {
+            return None;
+        }
+        unsafe {
+            asm!("dsb sy", options(nostack));
+            ptr::write_volatile((gic.dist_va + 0xf00) as *mut u32, ((mask as u32) << 16) | 1);
+            asm!("dsb sy", "isb", options(nostack));
+        }
+    } else if gic.kind == 3 {
+        let aff0 = target & 0xff;
+        if aff0 >= 16 || mask != 0 {
+            return None;
+        }
+        // Directed SGI1 Group1: Aff3/Aff2/Aff1 from actual MPIDR, no IRM
+        // broadcast or range-selector guessing.
+        let value = (((target >> 32) & 0xff) << 48)
+            | (((target >> 16) & 0xff) << 32)
+            | (1 << 24)
+            | (((target >> 8) & 0xff) << 16)
+            | (1 << aff0);
+        unsafe {
+            asm!("dsb ishst","msr ICC_SGI1R_EL1, {}","isb",in(reg)value,options(nostack));
+        }
+    } else {
+        return None;
+    }
+    Some(())
+}
+#[cfg(feature = "arm-secondary-mmu-probe")]
+fn wait_for_ipi_and_off(
+    method: Conduit,
+    target: u64,
+    gic: SecondaryGic,
+    sender: u64,
+    va: usize,
+    cookie: u64,
+) -> Result<bool, (bool, i32)> {
+    let start = counter();
+    let Some(budget) = frequency().checked_mul(5) else {
+        return Err((false, -1));
+    };
+    let mut transition = PowerTransition::default();
+    let mut last = -1;
+    let mut sent = false;
+    let mut rejected = false;
+    let handshake = unsafe { &*(va as *const Handshake) };
+    for _ in 0..5_000_000 {
+        last = affinity_info(method, target);
+        match transition.observe(last) {
+            Ok(true) => return Ok(sent),
+            Ok(false) => {}
+            Err(()) => return Err((transition.observed_up, last)),
+        }
+        if transition.observed_up && !sent && !rejected {
+            // The dedicated BSP and AP aliases have exactly matching
+            // normal WBWA/inner-shareable attributes, and the AP is the
+            // only writer after release. STLR + Acquire is a real coherent
+            // handshake; never invalidate a potentially dirty live line.
+            let ready = handshake.ready.load(Ordering::Acquire);
+            if ready == cookie {
+                let mask = handshake.target_mask.load(Ordering::Acquire);
+                if send_ipi(gic, target, mask, sender).is_some() {
+                    sent = true;
+                } else {
+                    rejected = true;
+                }
+            } else if ready != 0 {
+                rejected = true;
+            }
+        }
+        if counter().wrapping_sub(start) >= budget {
+            return Err((transition.observed_up, last));
+        }
+        local_irq::relax();
+    }
+    Err((transition.observed_up, last))
+}
+
 fn qualify_one(
     method: Conduit,
     target: u64,
@@ -257,6 +423,7 @@ fn qualify_one(
     local: usize,
     pool: &PhysicalMemoryManager,
     hhdm: usize,
+    _kernel_mmu: &mut Mmu<'_>,
     uart: &mut impl Write,
 ) -> Option<()> {
     if affinity_info(method, target) != OFF {
@@ -279,7 +446,31 @@ fn qualify_one(
         return None;
     };
     let context = va as *mut Context;
-    let stack_top = phys.checked_add(PAGES * PAGE_SIZE)?;
+    let stack_top = phys.checked_add(2 * PAGE_SIZE)?;
+    #[cfg(feature = "arm-secondary-mmu-probe")]
+    let sender = match bsp_sender(gic) {
+        Some(sender) => sender,
+        None => {
+            pool.free_contiguous(arena, PAGES);
+            return None;
+        }
+    };
+    #[cfg(feature = "arm-secondary-mmu-probe")]
+    let mut roots = match secondary_mmu::ApRoots::prepare(
+        pool,
+        hhdm,
+        entry,
+        secondary_entry::extent().1 - secondary_entry::extent().0,
+        phys,
+        gic,
+        local,
+    ) {
+        Some(roots) => roots,
+        None => {
+            pool.free_contiguous(arena, PAGES);
+            return None;
+        }
+    };
     let cookie = 0x4455_4e49_5441_5000u64 ^ target;
     unsafe {
         ptr::write_bytes(va as *mut u8, 0, PAGES * PAGE_SIZE);
@@ -310,25 +501,97 @@ fn qualify_one(
                 esr: 0,
                 far: 0,
                 off_result: 0,
+                ipi_token: u64::MAX,
+                ..Context::default()
             },
         );
-        if cache_transfer(va, PAGES * PAGE_SIZE, true).is_none() {
+        #[cfg(feature = "arm-secondary-mmu-probe")]
+        {
+            roots.populate(&mut *context, entry, phys, sender);
+        }
+        if cache_transfer(va, 2 * PAGE_SIZE, true).is_none() {
+            #[cfg(feature = "arm-secondary-mmu-probe")]
+            drop(roots);
             pool.free_contiguous(arena, PAGES);
             return None;
+        }
+        #[cfg(feature = "arm-secondary-mmu-probe")]
+        {
+            // No HHDM accesses to the handshake page while the AP is live.
+            // Drop dirty initial HHDM alias before installing the matching
+            // normal-cacheable coherent alias in the active BSP root.
+            let hand_phys = phys + 2 * PAGE_SIZE;
+            if discard_initial_handshake_alias(va + 2 * PAGE_SIZE).is_none()
+                || _kernel_mmu
+                    .map_secondary_handshake(HANDSHAKE_BSP_VA, hand_phys)
+                    .is_none()
+            {
+                drop(roots);
+                pool.free_contiguous(arena, PAGES);
+                return None;
+            }
+            if translate(HANDSHAKE_BSP_VA, Probe::El1Write) != Some(hand_phys)
+                || translate(HANDSHAKE_BSP_VA, Probe::El0Read).is_some()
+            {
+                _kernel_mmu
+                    .unmap_secondary_handshake(HANDSHAKE_BSP_VA, hand_phys)
+                    .expect("owned handshake alias");
+                drop(roots);
+                pool.free_contiguous(arena, PAGES);
+                return None;
+            }
+            ptr::write(
+                HANDSHAKE_BSP_VA as *mut Handshake,
+                Handshake {
+                    target_mask: AtomicU64::new(0),
+                    ready: AtomicU64::new(0),
+                },
+            );
+            asm!("dsb sy", options(nostack));
         }
     }
     // PSCI owns the PE power transition. No BSP reads/writes of its shared
     // physical payload and no reuse until firmware confirms actual OFF.
+    #[cfg(feature = "arm-secondary-mmu-probe")]
+    roots.submitted();
     let result = psci(method, CPU_ON, target, entry as u64, phys as u64);
-    if let Err((seen_up, last)) = wait_for_off(method, target) {
-        // Intentionally retained until shutdown: a late/pending PE may
-        // still reference the physical context/stack. This is not a leak
-        // hidden by a fake success. The bounded proof fails closed.
-        writeln!(uart,"[ARM-SECONDARY-FAIL] affinity={:#x} CPU_ON={} observed_up={} last_state={} not confirmed OFF; physical pages retained at {:#x}",target,result,seen_up,last,phys).ok()?;
-        return None;
+    #[cfg(feature = "arm-secondary-mmu-probe")]
+    let wait = wait_for_ipi_and_off(method, target, gic, sender, HANDSHAKE_BSP_VA, cookie);
+    #[cfg(not(feature = "arm-secondary-mmu-probe"))]
+    let wait = wait_for_off(method, target).map(|_| false);
+    let ipi_sent = match wait {
+        Err((seen_up, last)) => {
+            // Intentionally retained until shutdown: a late/pending PE may
+            // still reference the physical context/stack. This is not a leak
+            // hidden by a fake success. The bounded proof fails closed.
+            writeln!(uart,"[ARM-SECONDARY-FAIL] affinity={:#x} CPU_ON={} observed_up={} last_state={} not confirmed OFF; physical pages retained at {:#x}",target,result,seen_up,last,phys).ok()?;
+            return None;
+        }
+        Ok(sent) => sent,
+    };
+    #[cfg(not(feature = "arm-secondary-mmu-probe"))]
+    let _ = ipi_sent;
+    #[cfg(feature = "arm-secondary-mmu-probe")]
+    {
+        roots.powered_off();
+        // After the AP has retired, drop the active BSP matching alias too.
+        unsafe {
+            if discard_initial_handshake_alias(HANDSHAKE_BSP_VA).is_none()
+                || _kernel_mmu
+                    .unmap_secondary_handshake(HANDSHAKE_BSP_VA, phys + 2 * PAGE_SIZE)
+                    .is_none()
+            {
+                return None;
+            }
+        }
+        if translate(HANDSHAKE_BSP_VA, Probe::El1Read).is_some() {
+            return None;
+        }
+        drop(roots);
     }
     let snapshot = unsafe {
-        if cache_transfer(va, PAGES * PAGE_SIZE, false).is_none() {
+        if cache_transfer(va, 2 * PAGE_SIZE, false).is_none() {
+            pool.free_contiguous(arena, PAGES);
             return None;
         }
         ptr::read_volatile(context)
@@ -356,6 +619,31 @@ fn qualify_one(
     {
         writeln!(uart,"[ARM-SECONDARY-FAIL] affinity={:#x} CPU_ON={} state={:#x} el={:#x} sctlr={:#x} seen={:#x} sp={:#x} tpidr={:#x} enable={:#x}/{:#x} token={:#x} ticks={} ctl={:#x} esr={:#x} far={:#x} off={:#x}",target,result,snapshot.state,snapshot.observed_el,snapshot.observed_sctlr,snapshot.observed_affinity,snapshot.observed_sp,snapshot.observed_tpidr,snapshot.enabled_before,snapshot.enabled_after,snapshot.token,snapshot.elapsed,snapshot.timer_ctl,snapshot.esr,snapshot.far,snapshot.off_result).ok()?;
         return None;
+    }
+    #[cfg(feature = "arm-secondary-mmu-probe")]
+    {
+        let token_id = snapshot.ipi_token & if gic.kind == 2 { 0x3ff } else { 0x00ff_ffff };
+        let mci = (1 << 0) | (1 << 2) | (1 << 12);
+        if !ipi_sent
+            || snapshot.ap_checks != 0x3f
+            || snapshot.observed_low != snapshot.ap_low
+            || snapshot.observed_high != snapshot.ap_high
+            || snapshot.observed_tcr != snapshot.ap_tcr
+            || snapshot.observed_mair != snapshot.ap_mair
+            || snapshot.observed_ap_sctlr & mci != mci
+            || snapshot.after_ap_sctlr & mci != 0
+            || snapshot.observed_high_sp != secondary_mmu::STACK_TOP_HIGH as u64
+            || snapshot.observed_high_tpidr != secondary_mmu::CONTEXT_HIGH as u64
+            || (snapshot.observed_high_pc as usize) < secondary_mmu::CODE_HIGH
+            || (snapshot.observed_high_pc as usize) >= secondary_mmu::CODE_HIGH + 2 * PAGE_SIZE
+            || token_id != 1
+            || snapshot.ipi_elapsed == 0
+            || (gic.kind == 2 && (snapshot.ipi_token >> 10) & 7 != sender)
+        {
+            writeln!(uart,"[ARM-SECONDARY-FAIL] AP MMU/IPI checks={:#x} sent={} roots={:#x}/{:#x} sctlr={:#x}/{:#x} pc/sp/tpidr={:#x}/{:#x}/{:#x} ipi={:#x} ticks={}",snapshot.ap_checks,ipi_sent,snapshot.observed_low,snapshot.observed_high,snapshot.observed_ap_sctlr,snapshot.after_ap_sctlr,snapshot.observed_high_pc,snapshot.observed_high_sp,snapshot.observed_high_tpidr,snapshot.ipi_token,snapshot.ipi_elapsed).ok()?;
+            return None;
+        }
+        writeln!(uart,"[Green Tea] ARM AP virtual affinity={:#x}: independent TTBR0/TTBR1, high RX PC/stack/TPIDR, AT guard and EL0 denial; GICv{} directed SGI1 ACK/EOI, token={:#x}, private roots reclaimed; roots={:#x}/{:#x} pc/sp/tpidr={:#x}/{:#x}/{:#x} ipi_ticks={}",target,gic.kind,snapshot.ipi_token,snapshot.observed_low,snapshot.observed_high,snapshot.observed_high_pc,snapshot.observed_high_sp,snapshot.observed_high_tpidr,snapshot.ipi_elapsed).ok()?;
     }
     writeln!(uart,"[Green Tea] ARM PSCI secondary affinity={:#x} EL1 physical stack/TPIDR verified; GICv{} timer ACK/EOI intid={} ticks={}; CPU_OFF confirmed, frames reclaimed",target,gic.kind,token_id,snapshot.elapsed).ok()
 }
@@ -406,7 +694,19 @@ pub(super) fn prove(
     let mut count = 0;
     for target in topology.secondaries() {
         let local = gic_local(target, gic, entries, dtb_lo, dtb_hi, uart_phys, mmu)?;
-        qualify_one(method, target, entry, gic, local, pool, hhdm, uart)?;
+        #[cfg(feature = "arm-secondary-mmu-probe")]
+        if count == 0 {
+            secondary_mmu::prove_oom(
+                pool,
+                hhdm,
+                entry,
+                secondary_entry::extent().1 - secondary_entry::extent().0,
+                gic,
+                local,
+            )?;
+            writeln!(uart,"[Green Tea] ARM AP temporary roots: bounded child PMM OOM rollback, borrowed pages retained, no remote publication OK").ok()?;
+        }
+        qualify_one(method, target, entry, gic, local, pool, hhdm, mmu, uart)?;
         count += 1;
     }
     if count != topology.count() - 1 || pool.available_memory() != before {

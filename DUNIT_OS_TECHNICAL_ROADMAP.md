@@ -100,6 +100,20 @@ session is x86_64; an ARM bootstrap is not yet a release desktop.
   CPU_ON/OFF, per-CPU EL1 stack/TLS identity, local timer interrupt ACK/EOI,
   and exact reclamation. Native tests cover four CPUs on GICv2 and eight on
   GICv3. Default boots remain BSP-only; this is not live SMP scheduling.
+- [x] Opt-in sequential secondary AP with private high-half translation:
+  independent TTBR0/TTBR1, real high PC/SP/TPIDR, guard and EL0 denial,
+  directed SGI1 ACK/EOI and local timer IRQ; exact power-off and MMU-root
+  reclamation. Native GICv2/GICv3 and a prepublication OOM rollback test;
+  default boots still do not bring up APs.
+- [x] Opt-in native registered application identity: repeated admissions
+  of the same SDK ELF return distinct actual task IDs even when physical
+  roots are reused, and retire real FD/CWD/root/frame ownership before
+  reaping. Scope remains private; no ordinary ARM Process admission.
+- [x] Common current-directory and resource fact mechanisms: actual owned
+  VFS namespace in x86 and narrow private ARM metadata, real PMM/heap/root
+  counts and clock on both architectures. Complete SystemStats on x86 is
+  retained; ARM refuses incomplete global process/IPC/NIC facts rather
+  than inventing zero values or claiming dufetch support.
 - [ ] ARM native process lifecycle: normal ELF admission, task/FD ownership,
   dispatch and exit/reap, context switching, scheduling, IPC and wait sets.
   Private opt-in EL0 evidence is not a standard user session.

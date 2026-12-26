@@ -114,6 +114,10 @@ pub(super) trait Registers {
     /// handles the different reset transport of the QEMU PCI models.
     fn reset_legacy(&mut self, value: u32) -> bool;
     fn bus_master(&mut self, enabled: bool) -> bool;
+    /// Driver reset and BME-off must precede destructive PCI resource sizing.
+    fn validate_resources(&mut self) -> bool;
+    /// Permanently disable untrusted device decodes/mastering on this owner.
+    fn quarantine(&mut self);
     fn now_ns(&self) -> u64;
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,6 +245,31 @@ fn reset(io: &mut impl Registers, chip: Chip) -> bool {
     io.read(STATUS) != u32::MAX
 }
 
+const RING_REGISTERS: [usize; 10] = [RDBAL, RDBAH, RDLEN, RDH, RDT, TDBAL, TDBAH, TDLEN, TDH, TDT];
+
+fn engines_stopped(io: &mut impl Registers) -> bool {
+    io.read(RCTL) & 2 == 0 && io.read(TCTL) & 2 == 0
+}
+
+/// The reset and PCI master-off proof must precede clearing old ring pointers.
+/// Posted MMIO writes are observed before any backing can be released or a
+/// fresh owner can publish addresses. A readback of all ones never qualifies.
+fn clear_ring_registers(io: &mut impl Registers) -> bool {
+    if !engines_stopped(io) { return false; }
+    for offset in RING_REGISTERS { io.write(offset, 0); }
+    io.read(STATUS) != u32::MAX && engines_stopped(io)
+        && RING_REGISTERS.iter().all(|&offset| io.read(offset) == 0)
+}
+
+fn publish_ring_registers(io: &mut impl Registers, rx: u64, tx: u64) -> bool {
+    if !engines_stopped(io) { return false; }
+    let values = [rx as u32, (rx >> 32) as u32, (COUNT * 16) as u32, 0, (COUNT - 1) as u32,
+        tx as u32, (tx >> 32) as u32, (COUNT * 16) as u32, 0, 0];
+    for (&offset, &value) in RING_REGISTERS.iter().zip(values.iter()) { io.write(offset, value); }
+    io.read(STATUS) != u32::MAX && engines_stopped(io)
+        && RING_REGISTERS.iter().zip(values).all(|(&offset, value)| io.read(offset) == value)
+}
+
 fn configure_82574(io: &mut impl Registers) -> Result<(), Error> {
     let filter = io.read(RFCTL);
     let tx = io.read(TXDCTL);
@@ -299,6 +328,7 @@ pub(super) struct Controller<R: Registers> {
     chip: Chip,
     rings: Rings,
     armed: bool,
+    quarantined: bool,
     failed: bool,
     mac: [u8; 6],
     restore_phy: Option<u16>,
@@ -329,11 +359,18 @@ impl<R: Registers> Controller<R> {
     }
 
     fn start_mode(mut io: R, chip: Chip, mode: Mode) -> Result<Self, Error> {
-        if !chip.supports_pci_mode(io.read(STATUS)) {
+        let status = io.read(STATUS);
+        if status == u32::MAX || !chip.supports_pci_mode(status) {
             return Err(Error::Registers);
         }
         if !reset(&mut io, chip) {
+            let _ = io.bus_master(false);
+            io.quarantine();
             return Err(Error::Reset);
+        }
+        if !io.bus_master(false) || !io.validate_resources() || !clear_ring_registers(&mut io) {
+            io.quarantine();
+            return Err(Error::Stop);
         }
         if chip == Chip::I82574L {
             configure_82574(&mut io)?;
@@ -370,6 +407,7 @@ impl<R: Registers> Controller<R> {
             chip,
             rings,
             armed: false,
+            quarantined: false,
             failed: false,
             mac,
             restore_phy: None,
@@ -386,22 +424,14 @@ impl<R: Registers> Controller<R> {
         };
         let rx = device.rings.rx_physical();
         let tx = device.rings.tx_physical();
-        for (offset, value) in [
-            (RDBAL, rx as u32),
-            (RDBAH, (rx >> 32) as u32),
-            (RDLEN, (COUNT * 16) as u32),
-            (RDH, 0),
-            (RDT, (COUNT - 1) as u32),
-            (TDBAL, tx as u32),
-            (TDBAH, (tx >> 32) as u32),
-            (TDLEN, (COUNT * 16) as u32),
-            (TDH, 0),
-            (TDT, 0),
-        ] {
-            device.io.write(offset, value);
-        }
+        // Once a pointer may be visible to hardware, ordinary Drop must never
+        // reclaim its backing, even if a subsequent register write fails.
         device.rings.publish();
         device.armed = true;
+        if !publish_ring_registers(&mut device.io, rx, tx) {
+            device.stop()?;
+            return Err(Error::Registers);
+        }
         if !device.io.bus_master(true) {
             device.stop()?;
             return Err(Error::BusMaster);
@@ -437,7 +467,10 @@ impl<R: Registers> Controller<R> {
             .io
             .write(TCTL, 2 | (1 << 3) | (15 << 4) | (63 << 12) | (1 << 24));
         device.io.write(RCTL, 2 | (1 << 4) | (1 << 15) | (1 << 26));
-        let _ = device.io.read(STATUS); // flush posted setup writes
+        if device.io.read(STATUS) == u32::MAX {
+            device.stop()?;
+            return Err(Error::Registers);
+        } // flush posted setup writes
         #[cfg(any(feature = "boot-smoke-tests", test))]
         {
             device.ready_at = device.io.now_ns().saturating_add(RX_STARTUP_NS);
@@ -470,6 +503,7 @@ impl<R: Registers> Controller<R> {
     }
 
     pub(super) fn resume_irq(&mut self) {
+        if self.failed || !self.armed { return; }
         self.io.write(IMS, INTERRUPTS);
         // Descriptor completion can arrive while causes are masked. Keep the
         // drain bounded without requiring a new wire edge for pending data.
@@ -486,7 +520,7 @@ impl<R: Registers> Controller<R> {
     /// The external diagnostic services its dedicated IRQ directly.
     #[cfg(any(feature = "boot-smoke-tests", test))]
     pub fn handle_irq(&mut self) -> bool {
-        if !self.armed || self.pending.is_none() {
+        if !self.armed || self.failed || self.pending.is_none() {
             return false;
         }
         let cause = self.io.read(ICR);
@@ -520,22 +554,31 @@ impl<R: Registers> Controller<R> {
         self.service_rings(cause);
     }
 
+    fn fail(&mut self) {
+        self.failed = true;
+        self.mask_irq();
+        // Best effort now, and require reset + PCI readback on stop. DMA
+        // stays published until that owner confirms all pointer retirement.
+        let _ = self.io.bus_master(false);
+    }
+
     fn service_rings(&mut self, cause: u32) {
-        let Some(pending) = self.pending.as_mut() else { return; };
+        if !self.armed || self.failed || self.pending.is_none() { return; }
         if cause == u32::MAX {
-            self.failed = true;
-            return;
-        }
-        if self.failed {
+            self.fail();
             return;
         }
         if cause & (1 << 6) != 0 {
             self.rx_overruns += 1;
-            self.failed = self.mode != Mode::Packet;
+            if self.mode != Mode::Packet {
+                self.fail();
+                return;
+            }
         }
         if self.rings.complete().is_err() {
             self.tx_errors += 1;
-            self.failed = true;
+            self.fail();
+            return; // never recycle an RX descriptor on a failed session
         }
         let (minimum, maximum) = if self.mode == Mode::Packet {
             (MIN_FRAME_LEN, MAX_FRAME_LEN)
@@ -543,20 +586,22 @@ impl<R: Registers> Controller<R> {
             (0, 128)
         };
         for _ in 0..COUNT {
+            let pending = self.pending.as_mut().unwrap();
             let tail = match pending.next_buffer() {
                 Some(buffer) => self.rings.receive(&mut buffer[..maximum]),
                 None => self.rings.receive(&mut []),
             };
             let Some((tail, result)) = tail else { break; };
-            self.io.write(RDT, tail);
             match result {
                 Ok(length) if length >= minimum => pending.commit(length),
                 Ok(_) => {
                     self.rings.counters.rx_dropped += 1;
-                    self.failed |= self.mode != Mode::Packet;
+                    if self.mode != Mode::Packet { self.fail(); return; }
                 }
-                Err(_) => self.failed |= self.mode != Mode::Packet,
+                Err(_) if self.mode != Mode::Packet => { self.fail(); return; }
+                Err(_) => (), // production packet drops remain recoverable
             }
+            self.io.write(RDT, tail);
         }
     }
 
@@ -565,6 +610,7 @@ impl<R: Registers> Controller<R> {
     }
 
     pub fn link_up(&mut self) -> bool {
+        if self.failed || !self.armed { return false; }
         let status = self.io.read(STATUS);
         status != u32::MAX && status & (1 << 1) != 0
     }
@@ -586,7 +632,7 @@ impl<R: Registers> Controller<R> {
     }
 
     pub fn tx_ready(&self) -> bool {
-        self.rings.tx_ready()
+        self.armed && !self.failed && self.rings.tx_ready()
     }
 
     pub fn rx_frame(&self, index: usize) -> Option<&[u8]> {
@@ -600,6 +646,7 @@ impl<R: Registers> Controller<R> {
     }
 
     pub fn submit_packet(&mut self, frame: &[u8]) -> Result<(), RingError> {
+        if !self.armed || self.failed { return Err(RingError::Completion); }
         let tail = self.rings.submit(frame)?;
         self.io.write(TDT, tail);
         Ok(())
@@ -624,21 +671,21 @@ impl<R: Registers> Controller<R> {
     /// exclusively through handle_irq, so polling cannot conceal missing IRQs.
     #[cfg(any(feature = "boot-smoke-tests", test))]
     pub fn external_progress(&mut self, sequence: usize) -> Result<bool, Error> {
-        if self.failed { return Err(Error::Receive); }
+        if self.failed || !self.armed { return Err(Error::Receive); }
         let Some(frame) = self.rx_frame(0) else { return Ok(false); };
         if frame.len() != FRAME_SIZE || frame[..6] != self.mac
             || frame[6..12] != HOST_MAC || frame[12..14] != [0x88, 0xb5]
-        { self.failed = true; return Err(Error::Payload); }
+        { self.fail(); return Err(Error::Payload); }
         for (index, byte) in frame[14..].iter().enumerate() {
             let sent = (sequence as u8).wrapping_mul(37).wrapping_add(index as u8);
-            if *byte != (sent ^ 0xa5) { self.failed = true; return Err(Error::Payload); }
+            if *byte != (sent ^ 0xa5) { self.fail(); return Err(Error::Payload); }
         }
         self.consume_rx(1);
         Ok(true)
     }
     #[cfg(any(feature = "boot-smoke-tests", test))]
     pub fn external_complete(&self) -> Result<bool, Error> {
-        if self.failed { return Err(Error::Receive); }
+        if self.failed || !self.armed { return Err(Error::Receive); }
         let c = &self.rings.counters;
         Ok(self.irq_count > 0 && self.rx_frame(0).is_none()
             && c.tx_packets == TEST_PACKETS as u64 && c.tx_completed == TEST_PACKETS as u64
@@ -654,9 +701,7 @@ impl<R: Registers> Controller<R> {
             return Err(Error::Stop);
         }
         let result = self.run_packets();
-        if result.is_err() {
-            self.failed = true;
-        }
+        if result.is_err() { self.fail(); }
         result
     }
     #[cfg(any(feature = "boot-smoke-tests", test))]
@@ -730,24 +775,28 @@ impl<R: Registers> Controller<R> {
         }
     }
     pub fn stop(&mut self) -> Result<(), Error> {
-        if !self.armed {
-            return Ok(());
-        }
+        // An unconfirmed retirement is permanent for this owner. Drop cannot
+        // perform another reset or silently reclaim a quarantined allocation.
+        if self.quarantined { return Err(Error::Stop); }
+        if !self.armed { return Ok(()); }
         self.failed = true;
-        // Do not free pages merely because RX/TX enable bits cleared. Reset
-        // completion and PCI bus-master disable must both be observed.
         let reset_done = reset(&mut self.io, self.chip);
         let mastering_disabled = self.io.bus_master(false);
-        let readback = self.io.read(STATUS);
-        let phy_restored = self.restore_phy.is_none_or(|phy| write_phy(&mut self.io, phy).is_ok());
-        if !reset_done || !mastering_disabled || readback == u32::MAX || !phy_restored {
+        // Clear all owned descriptor bases/lengths/heads/tails only after
+        // reset, master-off and stopped engines have been observed.
+        let pointers_cleared = reset_done && mastering_disabled && clear_ring_registers(&mut self.io);
+        let phy_restored = pointers_cleared
+            && self.restore_phy.is_none_or(|phy| write_phy(&mut self.io, phy).is_ok());
+        if !pointers_cleared || !phy_restored {
+            self.quarantined = true;
+            self.io.quarantine();
+            crate::serial_write("[NET:e1000] DMA quarantined after unconfirmed stop or ring clear\r\n");
             return Err(Error::Stop);
         }
-        unsafe {
-            self.rings.retire_after_reset();
-        }
+        unsafe { self.rings.retire_after_reset(); }
         self.armed = false;
         self.restore_phy = None;
+        crate::serial_write("[NET:e1000] reset, BME off, ring pointers clear; DMA retired\r\n");
         Ok(())
     }
 }

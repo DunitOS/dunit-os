@@ -1,0 +1,13 @@
+{
+  "run": {"ready_marker": "[Green Tea] ARM EL0 fixture proof:"},
+  "required": [
+    "[Green Tea] ARM EL0 initial stack: libdunit argc/argv/envp/auxv/PHDR readback Exit(43); AAPCS64 SP aligned",
+    "[Green Tea] ARM EL0 defined AbiQuery remains unsupported: ENOSYS",
+    "[ARM-SYSTEM-FACTS] actual PMM frame delta=4096 reclaimed;",
+    "no complete Process/IPC/NIC report",
+    "[Green Tea] ARM EL0 native system facts: incomplete SystemStats ENOSYS twice, no partial wire; real monotonic progress; EINVAL/UTC EOPNOTSUPP/EFAULT Exit(58)",
+    "[Green Tea] ARM EL0 common runnable queue: 6 external fixtures; FIFO, stale generation rejected, retired; no scheduler",
+    "[Green Tea] ARM EL0 fixture proof: SVC/resume/fault/timeout/reentry/reclaim; no scheduler"
+  ],
+  "forbidden": ["[PANIC]", "[ARM-EXCEPTION]", "[ARM-IRQ-FAIL]", "[ARM-EL0-FAIL]"]
+}

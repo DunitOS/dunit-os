@@ -30,8 +30,12 @@ a Live ISO may use RAM. Ordinary theme/layout settings remain session RAM.
 
 Settings source editors preserve the active document, shell/binding/rule tables
 and independent diagnostics. Full-desktop imports/source-editor saves require a
-complete `[application.ID]` registry. Theme overlays merge through a separate
-validator. The Desktop profiles page activates a checked user profile;
+valid resolved application registry and explicit composition in the source:
+`[application.ID]` declarations, application selection lists or launcher adapter,
+or a validated explicit panel/component tree. An installed manifest catalog can
+supply the registry without repeating app metadata, but cannot by itself turn
+scalar/theme-only source into a complete desktop replacement. Theme overlays
+merge through a separate validator. The Desktop profiles page activates a checked user profile;
 `setup import-user /absolute/profile.toml` does the same. `setup import-desktop`
 retains the active-document workflow. These are source editors, not a graphical
 panel designer. Global font paths and component font sizes are configurable.

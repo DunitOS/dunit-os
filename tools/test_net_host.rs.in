@@ -60,6 +60,16 @@ mod memory {
 #[path = "@ROOT@/kernel/src/drivers/net/receive.rs"] mod receive;
 #[path = "@ROOT@/kernel/src/drivers/net/e1000.rs"] mod e1000;
 
+fn serial_write(_: &str) {}
+#[derive(Default)]
+struct Trace {
+    reset_writes: usize,
+    validations: usize,
+    master_enables: usize,
+    quarantines: usize,
+    rx_tail_writes: usize,
+    tx_tail_writes: usize,
+}
 #[derive(Default)]
 struct Device {
     registers: std::collections::BTreeMap<usize,u32>,
@@ -74,6 +84,13 @@ struct Device {
     hang_tx: bool,
     corrupt: bool,
     fail_disable: bool,
+    invalid_resources: bool,
+    bad_publish: bool,
+    stuck_clear_after_start: bool,
+    tx_error: bool,
+    master_enabled: bool,
+    master_ever_enabled: bool,
+    trace: std::rc::Rc<std::cell::RefCell<Trace>>,
     phy: u16,
     rx_ready_at: u64,
     external: bool,
@@ -105,7 +122,7 @@ impl Device {
                 let len = std::ptr::read(tx.add(8) as *const u16) as usize;
                 let dst = std::ptr::read(rx as *const usize) as *mut u8;
                 if !can_receive {
-                    std::ptr::write_volatile(tx.add(12),1);
+                    std::ptr::write_volatile(tx.add(12),if self.tx_error { 3 } else { 1 });
                     self.tx_head=(self.tx_head+1)%rings::COUNT;
                     continue;
                 }
@@ -118,7 +135,7 @@ impl Device {
                 if self.corrupt {*dst.add(40) ^= 1;}
                 std::ptr::write(rx.add(8) as *mut u16,len as u16);
                 std::ptr::write_volatile(rx.add(12),3);
-                std::ptr::write_volatile(tx.add(12),1);
+                std::ptr::write_volatile(tx.add(12),if self.tx_error { 3 } else { 1 });
             }
             self.tx_head=(self.tx_head+1)%rings::COUNT;
             self.rx_head=(self.rx_head+1)%rings::COUNT;
@@ -132,6 +149,12 @@ impl e1000::Registers for Device {
         *self.registers.get(&offset).unwrap_or(&0)
     }
     fn write(&mut self, offset: usize, value: u32) {
+        if offset == 0x2818 { self.trace.borrow_mut().rx_tail_writes += 1; }
+        if offset == 0x3818 { self.trace.borrow_mut().tx_tail_writes += 1; }
+        // Independent pointer readback failure injection while the engine is
+        // stopped: ignore a nonzero publish or zero clear at selected register.
+        if (offset == 0x2808 && value != 0 && self.bad_publish)
+            || (matches!(offset, 0x2800 | 0x2804) && value == 0 && self.stuck_clear_after_start && self.master_ever_enabled) { return; }
         if offset==0xd0 { self.irq_mask |= value; }
         if offset==0xd8 { self.irq_mask &= !value; }
         if offset==0xc8 { *self.registers.entry(0xc0).or_insert(0) |= value; }
@@ -146,6 +169,7 @@ impl e1000::Registers for Device {
                 assert_ne!(self.registers[&0x0f00] & (1 << 5), 0, "reset must own MDIO");
             }
             self.resets+=1;
+            self.trace.borrow_mut().reset_writes += 1;
             self.registers.insert(offset,if self.stuck_reset || (self.stuck_after_start && self.resets>1) {value} else {value & !(1<<26)});
             self.tx_head=0;self.rx_head=0;
         } else {self.registers.insert(offset,value);}
@@ -157,7 +181,31 @@ impl e1000::Registers for Device {
         self.write(0, value);
         true
     }
-    fn bus_master(&mut self, enabled: bool) -> bool {enabled || !self.fail_disable}
+    fn bus_master(&mut self, enabled: bool) -> bool {
+        if !enabled && self.fail_disable && self.master_ever_enabled { return false; }
+        if enabled {
+            assert_ne!(self.address(0x2800), 0);
+            assert_ne!(self.address(0x3800), 0);
+            assert_eq!(self.registers[&0x2808], (rings::COUNT * 16) as u32);
+            assert_eq!(self.registers[&0x3808], (rings::COUNT * 16) as u32);
+            assert_eq!(self.registers[&0x100] & 2, 0);
+            assert_eq!(self.registers[&0x400] & 2, 0);
+            self.master_ever_enabled = true;
+            self.trace.borrow_mut().master_enables += 1;
+        }
+        self.master_enabled = enabled;
+        true
+    }
+    fn validate_resources(&mut self) -> bool {
+        assert!(!self.master_enabled);
+        assert!(self.resets != 0, "BAR sizing only after actual reset");
+        self.trace.borrow_mut().validations += 1;
+        !self.invalid_resources
+    }
+    fn quarantine(&mut self) {
+        self.trace.borrow_mut().quarantines += 1;
+        if !self.fail_disable { self.master_enabled = false; }
+    }
     fn now_ns(&self) -> u64 {let value=self.now.get();self.now.set(value+1_000_000);value}
 }
 
@@ -409,4 +457,73 @@ fn pcie_82574_waits_for_nvm_and_polls_legacy_descriptors_without_interrupts() {
     controller.stop().unwrap();
     drop(controller);
     assert_eq!(PAGES.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn invalid_post_reset_resource_and_pointer_publication_never_enable_dma() {
+    use e1000::{Chip, Controller, Error};
+    let mut model=Device::new(); model.invalid_resources=true;
+    let trace=model.trace.clone();
+    assert!(matches!(Controller::start_packet(model,Chip::I82540Em),Err(Error::Stop)));
+    assert_eq!(trace.borrow().validations, 1);
+    assert_eq!(trace.borrow().master_enables, 0);
+    assert_eq!(trace.borrow().quarantines, 1);
+    assert_eq!(PAGES.load(Ordering::SeqCst),0);
+    let mut model=Device::new(); model.bad_publish=true;
+    let trace=model.trace.clone();
+    assert!(matches!(Controller::start_packet(model,Chip::I82540Em),Err(Error::Registers)));
+    assert_eq!(trace.borrow().master_enables, 0);
+    assert_eq!(trace.borrow().reset_writes, 2);
+    assert_eq!(trace.borrow().quarantines, 0);
+    assert_eq!(PAGES.load(Ordering::SeqCst),0);
+}
+
+#[test]
+fn unconfirmed_ring_clear_is_permanently_quarantined_without_drop_retry() {
+    use e1000::{Chip, Controller, Error};
+    let mut model=Device::new(); model.stuck_clear_after_start=true;
+    let trace=model.trace.clone();
+    let mut driver=Controller::start_packet(model,Chip::I82540Em).unwrap();
+    assert_eq!(driver.stop(),Err(Error::Stop));
+    assert_eq!(driver.stop(),Err(Error::Stop));
+    assert!(!driver.tx_ready());
+    assert_eq!(driver.submit_packet(&[0x42;60]),Err(rings::Error::Completion));
+    assert_ne!(driver.registers().address(0x2800),0);
+    assert!(!driver.registers().master_enabled);
+    assert_eq!(trace.borrow().reset_writes,2);
+    drop(driver);
+    assert_eq!(trace.borrow().reset_writes,2,"Drop cannot retry quarantined state");
+    assert_eq!(trace.borrow().quarantines,1);
+    assert!(PAGES.load(Ordering::SeqCst)>0);
+    memory::pmm::release_quarantine();
+}
+
+#[test]
+fn fatal_completion_or_missing_device_masks_dma_and_never_reposts_rx() {
+    use e1000::{Chip, Controller};
+    for unavailable in [false,true] {
+        let mut model=Device::new(); model.external=true; model.no_transform=true; model.tx_error=!unavailable;
+        let trace=model.trace.clone(); let time=model.now.clone();
+        let mut driver=Controller::start_packet(model,Chip::I82540Em).unwrap();
+        time.set(driver.ready_at());
+        driver.enable_irq();
+        driver.submit_packet(&[0x42;60]).unwrap();
+        let rx_tail=trace.borrow().rx_tail_writes;
+        let tx_tail=trace.borrow().tx_tail_writes;
+        if unavailable { driver.service_irq(u32::MAX); } else { driver.poll_packet(); }
+        assert!(driver.failed());
+        assert!(!driver.tx_ready());
+        assert!(!driver.registers().master_enabled);
+        assert_eq!(driver.registers().irq_mask,0);
+        assert_eq!(driver.counters().tx_completed,0);
+        assert!(driver.rx_frame(0).is_none());
+        assert_eq!(trace.borrow().rx_tail_writes,rx_tail);
+        assert_eq!(driver.submit_packet(&[0x24;60]),Err(rings::Error::Completion));
+        assert_eq!(trace.borrow().tx_tail_writes,tx_tail);
+        driver.stop().unwrap();
+        let final_tail=trace.borrow().tx_tail_writes;
+        assert_eq!(driver.submit_packet(&[0x24;60]),Err(rings::Error::Completion));
+        assert_eq!(trace.borrow().tx_tail_writes,final_tail);
+        drop(driver);assert_eq!(PAGES.load(Ordering::SeqCst),0);
+    }
 }

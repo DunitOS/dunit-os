@@ -1,5 +1,5 @@
 //! Opt-in native static application admission from the real read-only VFS.
-//! No Process, PID, scheduler, ambient stdout, or general syscall policy.
+//! No global Process/PID table, scheduler, ambient stdout or general syscall policy.
 //! Trusted fixture metadata selects paths; the kernel contains no app names.
 use super::{
     archive_handoff,
@@ -13,13 +13,15 @@ use crate::{
     elf_decoder::{Architecture, ElfDecoder},
     fs::{memfs::MemFs, owner_refs::OwnerRefs, vfs::{self, FileHandle, FileSystem, OpenFile, OpenFlags, VfsError}},
     initial_stack::{self, StackAbi, StackImage, StackRandom},
-    native_call::{numbers::{Syscall, EBADF, EFAULT, EINVAL, ENOMEM, ENOSYS}, CallSite},
+    native_call::{numbers::{Syscall, EBADF, EFAULT, EINVAL, ENOMEM, ENOSYS, EACCES}, CallSite},
+    native_cwd::{self, WorkingDirectory},
     native_mmap::MmapRequest,
     native_fsck::{self, FsckRequest},
     native_read::{self, ReadRequest},
     native_write::{self, WriteRequest},
     pmm_pool::PhysicalMemoryManager,
     task_context::UserControlContext,
+    task_identity::TaskIdentity,
     user_vm::{UserBounds, PAGE_SIZE, USER_MMAP_BASE},
 };
 use alloc::{sync::Arc, vec::Vec};
@@ -34,24 +36,82 @@ const MAX_TRAPS: usize = 128;
 const HEAP_BASE: usize = USER_MMAP_BASE;
 const HEAP_END: usize = HEAP_BASE + 8 * 1024 * 1024;
 
-fn selected_paths(bytes: &[u8]) -> Option<(&str, &str)> {
+struct Selection<'a> {
+    image: &'a str,
+    input: &'a str,
+    cwd: Option<&'a str>,
+}
+
+fn selected_paths(bytes: &[u8]) -> Option<Selection<'_>> {
     if bytes.len() > MAX_SELECTOR || bytes.contains(&0) {
         return None;
     }
     let text = core::str::from_utf8(bytes).ok()?;
     let mut lines = text.lines();
-    if lines.next()? != "DUNIT-PRIVATE-STATIC-APP-1" {
-        return None;
-    }
+    let version = lines.next()?;
     let image = lines.next()?;
     let input = lines.next()?;
-    if lines.next().is_some() || ![image, input].iter().all(|p| {
+    // V1 admits the original redirected stream job, starting in actual
+    // namespace root. V2 additionally grants read-only directory metadata
+    // lookup within a single trusted, canonical startup subtree.
+    let cwd = match version {
+        "DUNIT-PRIVATE-STATIC-APP-1" => None,
+        "DUNIT-PRIVATE-STATIC-APP-2" => Some(lines.next()?),
+        _ => return None,
+    };
+    if lines.next().is_some() || ![Some(image), Some(input), cwd].into_iter().flatten().all(|p| {
         p.starts_with('/') && p.len() <= crate::exec_limits::MAX_ITEM_BYTES
             && p.bytes().all(|b| b.is_ascii_graphic())
     }) {
         return None;
     }
-    Some((image, input))
+    Some(Selection { image, input, cwd })
+}
+
+/// Scoped actual working directory alongside this execution's stream grants.
+/// V1 has a real root cwd but no Chdir service. V2's original subtree stays
+/// immutable even as the owner moves within it. No arbitrary file lookup.
+struct DirectoryOwner {
+    current: WorkingDirectory,
+    scope: Option<WorkingDirectory>,
+}
+impl DirectoryOwner {
+    fn open(requested: Option<&str>) -> Option<Self> {
+        let root = WorkingDirectory::root();
+        let startup = root.resolve(requested.unwrap_or("/"), |path| {
+            vfs::stat_path(path).map_err(native_read::vfs_error_to_errno)
+        }).ok()?;
+        // Never allow a noncanonical, ambiguous or whole-namespace V2 grant.
+        if requested.is_some_and(|path| path == "/" || path != startup.as_str()) {
+            return None;
+        }
+        let scope = requested.map(|_| startup.clone());
+        Some(Self { current: startup, scope })
+    }
+
+    fn chdir(&mut self, space: &UserAddressSpace<'_>, args: [u64; 6]) -> i64 {
+        let Some(scope) = &self.scope else { return ENOSYS; };
+        let path = match native_cwd::copy_user_path(args[1] as usize, |len| {
+            let mut bytes = Vec::new();
+            bytes.try_reserve_exact(len).map_err(|_| ENOMEM)?;
+            bytes.resize(len, 0);
+            if len != 0 { space.copy_from_user(args[0] as usize, &mut bytes).ok_or(EFAULT)?; }
+            Ok(bytes)
+        }) {
+            Ok(path) => path,
+            Err(error) => return error,
+        };
+        match self.current.resolve(&path, |normalized| {
+            let base = scope.as_str();
+            if normalized != base && !normalized.strip_prefix(base).is_some_and(|suffix| suffix.starts_with('/')) {
+                return Err(EACCES);
+            }
+            vfs::stat_path(normalized).map_err(native_read::vfs_error_to_errno)
+        }) {
+            Ok(candidate) => { self.current = candidate; 0 }
+            Err(error) => error,
+        }
+    }
 }
 
 /// Actual target authorities remain task-local. Numeric slot bindings and
@@ -273,35 +333,59 @@ fn print_capture(uart: &mut impl Write, name: &str, bytes: &[u8]) -> Option<()> 
     writeln!(uart).ok()
 }
 
-fn run_selected(
-    image_path: &str, input_path: &str, fsck_volume: Option<&[u8]>, pool: &PhysicalMemoryManager,
-    kernel: &Mmu<'_>, hhdm: usize, uart: &mut impl Write,
-) -> Option<()> {
-    // Must outlive ALL address-space/stream/vector resources, including
-    // failures. TrialScope is declared after those resources.
-    let mut lifecycle = vectors::PrivateExecution::acquire()?;
+/// The actual owned task resource, not a detached proof-side slot. The
+/// registry controls both admission and this exact backing's destruction.
+struct RegisteredApp<'a> {
+    space: UserAddressSpace<'a>,
+    frame: ExceptionFrame,
+    streams: Streams,
+    directory: DirectoryOwner,
+    arena: Arena,
+    volume: Option<&'static [u8]>,
+}
+impl vectors::SwitchResources for RegisteredApp<'_> {
+    fn root_and_frame(&mut self) -> Option<(usize, &mut ExceptionFrame)> {
+        Some((self.space.root(), &mut self.frame))
+    }
+}
+
+fn run_selected<'a>(
+    session: &mut vectors::SwitchSession<RegisteredApp<'a>>,
+    selection: Selection<'_>,
+    fsck_volume: Option<&'static [u8]>,
+    pool: &'a PhysicalMemoryManager,
+    kernel: &Mmu<'_>,
+    hhdm: usize,
+    uart: &mut impl Write,
+) -> Option<TaskIdentity> {
     let open_before = vfs::get_vfs()?.open_file_count();
     let handles_before = vfs::root_memfs_stats().open_handles;
-    let (canonical, image) = vfs::read_exec_image("/", image_path, MAX_IMAGE_BYTES).ok()?;
-    let mut streams = Streams::open(input_path)?;
+    let (canonical, image) = vfs::read_exec_image("/", selection.image, MAX_IMAGE_BYTES).ok()?;
+    let streams = Streams::open(selection.input)?;
+    let directory = DirectoryOwner::open(selection.cwd)?;
     let decoder = ElfDecoder::parse(&image, Architecture::Aarch64).ok()?;
-    let plan = decoder.bounded_static_plan(USER_START..USER_END, STACK_START..STACK_TOP, MAX_IMAGE_BYTES).ok()?;
+    let plan = decoder
+        .bounded_static_plan(
+            USER_START..USER_END,
+            STACK_START..STACK_TOP,
+            MAX_IMAGE_BYTES,
+        )
+        .ok()?;
     for segment in plan.segments() {
         let segment = segment.ok()?;
         if segment.pages.start < HEAP_END && HEAP_BASE < segment.pages.end {
             return None;
         }
     }
-    // Snapshot allocation and stream setup are kernel heap ownership.
-    // The single-BSP probe may grow the shared kernel heap while running.
-    // Committed heap backing stays in the allocator for reuse; measure
-    // private address-space reclamation net of that exact page-aligned growth.
+    // Preserve the actual PMM measurement net of any page-aligned committed
+    // kernel-heap growth. The registry owns root, frame, streams and cwd.
     let before = pool.available_memory();
     let heap_before = crate::allocator::heap_stats().total_bytes;
     let mut space = unsafe { UserAddressSpace::load_static(pool, hhdm, &plan)? };
     let args = [canonical.as_bytes()];
     let stack = initial_stack::plan(
-        plan.stack(), StackAbi::Aarch64,
+        plan.stack(),
+        StackAbi::Aarch64,
         StackImage {
             entry: plan.entry(),
             phent: decoder.header().phentsize,
@@ -310,59 +394,190 @@ fn run_selected(
             header_bytes: plan.program_headers().bytes,
             interpreter_base: None,
         },
-        &args, &[] as &[&[u8]], StackRandom::EarlyStaticNoLibc,
-    ).ok()?;
-    let regs = stack.write_to(&mut space, |space, range| {
-        for p in ((range.start & !(PAGE_SIZE-1))..range.end).step_by(PAGE_SIZE) {
-            if space.page(p).map(|p| p.1) != Some(UserAccess::ReadWrite) { return Err(()); }
-        }
-        Ok(())
-    }, |space,a,b| space.copy_to_user(a,b).ok_or(())).ok()?;
-    if space.page(GUARD_START).is_some() { return None; }
-    let mut frame = ExceptionFrame::new_user(plan.entry(), regs.rsp,
-        [regs.argc as u64, regs.argv as u64, regs.envp as u64, 0,0,0]);
-    let mut arena = Arena { next: HEAP_BASE, mappings: 0 };
+        &args,
+        &[] as &[&[u8]],
+        StackRandom::EarlyStaticNoLibc,
+    )
+    .ok()?;
+    let regs = stack
+        .write_to(
+            &mut space,
+            |space, range| {
+                for p in ((range.start & !(PAGE_SIZE - 1))..range.end).step_by(PAGE_SIZE) {
+                    if space.page(p).map(|p| p.1) != Some(UserAccess::ReadWrite) {
+                        return Err(());
+                    }
+                }
+                Ok(())
+            },
+            |space, a, b| space.copy_to_user(a, b).ok_or(()),
+        )
+        .ok()?;
+    if space.page(GUARD_START).is_some() {
+        return None;
+    }
+    let frame = ExceptionFrame::new_user(
+        plan.entry(),
+        regs.rsp,
+        [
+            regs.argc as u64,
+            regs.argv as u64,
+            regs.envp as u64,
+            0,
+            0,
+            0,
+        ],
+    );
+    let root = space.root();
+    let app = RegisteredApp {
+        space,
+        frame,
+        streams,
+        directory,
+        arena: Arena {
+            next: HEAP_BASE,
+            mappings: 0,
+        },
+        volume: fsck_volume,
+    };
+
     let mut reads = 0;
     let mut writes = 0;
     let mut unsupported = 0;
+    let mut cwd_reads = 0;
+    let mut cwd_changes = 0;
+    let mut pid_reads = 0;
     let mut fsck_report = None;
     let mut fsck_calls = 0;
     let mut exit = None;
+    // Scope closes admissions first on failure; watchdog retires before
+    // outer session drops actual registered resources. No app can exist
+    // as a runnable context without the registry and its identity.
     let watchdog = Watchdog::arm()?;
-    let mut execution = lifecycle.scope();
+    let mut execution = session.scope();
+    let id = execution.prepare(app)?;
+    // The existing libdunit GetPid wrapper is u32. Do not silently truncate
+    // a kernel identity even though private bootstrap admissions are finite.
+    u32::try_from(id.raw()).ok()?;
+    if execution.ready(id) || execution.returned_identity().is_some() {
+        return None;
+    }
+    execution.publish_prepared(id)?;
+    writeln!(
+        uart,
+        "[ARM-APP-OWNER] prepared id={} TTBR0={:#x} image={}",
+        id.raw(),
+        root,
+        canonical
+    )
+    .ok()?;
+
     for _ in 0..MAX_TRAPS {
-        if space.page(frame.elr as usize)?.1 != UserAccess::ReadExecute
-            || space.page((frame.sp_el0 as usize).checked_sub(1)?)?.1 != UserAccess::ReadWrite
-        { return None; }
-        let trap = unsafe { vectors::run_el0_owned(&mut execution, &mut frame, space.root(), kernel.root())? };
-        if trap == TrapKind::Irq {
-            watchdog.consume_irq(&mut frame)?;
-            writeln!(uart,"[ARM-APP-FAIL] bounded watchdog caught").ok()?;
+        {
+            let app = execution.resources(id)?;
+            if app.space.root() != root
+                || app.space.page(app.frame.elr as usize)?.1 != UserAccess::ReadExecute
+                || app
+                    .space
+                    .page((app.frame.sp_el0 as usize).checked_sub(1)?)?
+                    .1
+                    != UserAccess::ReadWrite
+            {
+                return None;
+            }
+        }
+        let trap = unsafe { vectors::run_el0_switch(&mut execution, id, kernel.root())? };
+        let actual = execution.returned_identity()?;
+        if actual != id {
             return None;
         }
-        if trap != TrapKind::Sync { return None; }
+        let app = execution.returned_resources_mut(actual)?;
+        let RegisteredApp {
+            space,
+            frame,
+            streams,
+            directory,
+            arena,
+            volume,
+        } = app;
+        if trap == TrapKind::Irq {
+            watchdog.consume_irq(frame)?;
+            writeln!(uart, "[ARM-APP-FAIL] bounded watchdog caught").ok()?;
+            return None;
+        }
+        if trap != TrapKind::Sync {
+            return None;
+        }
         let site = CallSite::arm_svc(frame.esr, frame.spsr, frame.elr, frame.sp_el0, &frame.x)?;
-        if space.page(site.instruction_pc as usize)?.1 != UserAccess::ReadExecute { return None; }
+        if space.page(site.instruction_pc as usize)?.1 != UserAccess::ReadExecute {
+            return None;
+        }
         let args = site.call.args();
         let result = match site.call.decode() {
-            Some(Syscall::Exit) => { exit = Some(args[0] as i32); break; }
-            Some(Syscall::Read) => { reads += 1; stream_read(&mut space, &streams, args) }
-            Some(Syscall::Write) => { writes += 1; stream_write(&space, &mut streams, args) }
-            Some(Syscall::Mmap) => MmapRequest::validate(args[0] as usize,args[1] as usize,args[2] as u32,args[3] as u32)
-                .and_then(|r| arena.map(&mut space,r)).unwrap_or_else(|e| e),
-            Some(Syscall::Fsck) if fsck_volume.is_some() => {
+            Some(Syscall::Exit) => {
+                exit = Some(args[0] as i32);
+                break;
+            }
+            Some(Syscall::GetPid) => {
+                // Read the selected returned record's actual identity. It
+                // remains stable across SVCs, and cannot name another task.
+                pid_reads += 1;
+                i64::from(u32::try_from(actual.raw()).ok()?)
+            }
+            Some(Syscall::Read) => {
+                reads += 1;
+                stream_read(space, streams, args)
+            }
+            Some(Syscall::Write) => {
+                writes += 1;
+                stream_write(space, streams, args)
+            }
+            Some(Syscall::GetCwd) => {
+                let result = directory.current.report(args[1] as usize, |bytes| {
+                    space.copy_to_user(args[0] as usize, bytes).ok_or(EFAULT)
+                });
+                if result >= 0 {
+                    cwd_reads += 1;
+                }
+                result
+            }
+            Some(Syscall::Chdir) if directory.scope.is_some() => {
+                let result = directory.chdir(space, args);
+                if result == 0 {
+                    cwd_changes += 1;
+                }
+                result
+            }
+            Some(Syscall::Mmap) => MmapRequest::validate(
+                args[0] as usize,
+                args[1] as usize,
+                args[2] as u32,
+                args[3] as u32,
+            )
+            .and_then(|r| arena.map(space, r))
+            .unwrap_or_else(|e| e),
+            Some(Syscall::Fsck) if volume.is_some() => {
                 let request = FsckRequest::validate(args[0], |address, count| {
-                    let span = UserBounds::new(USER_START).span(address as usize, count).ok_or(EFAULT)?;
-                    if span.pages().any(|page| space.page(page).map(|p| p.1) != Some(UserAccess::ReadWrite)) {
+                    let span = UserBounds::new(USER_START)
+                        .span(address as usize, count)
+                        .ok_or(EFAULT)?;
+                    if span
+                        .pages()
+                        .any(|page| space.page(page).map(|p| p.1) != Some(UserAccess::ReadWrite))
+                    {
                         return Err(EFAULT);
                     }
                     Ok(())
                 });
-                match request.and_then(|request| request.report(
-                    || crate::fs::dunitfs::check_partition_snapshot(fsck_volume.unwrap())
-                        .map_err(native_fsck::checker_errno),
-                    |address, bytes| space.copy_to_user(address as usize, bytes).ok_or(EFAULT),
-                )) {
+                match request.and_then(|request| {
+                    request.report(
+                        || {
+                            crate::fs::dunitfs::check_partition_snapshot(volume.unwrap())
+                                .map_err(native_fsck::checker_errno)
+                        },
+                        |address, bytes| space.copy_to_user(address as usize, bytes).ok_or(EFAULT),
+                    )
+                }) {
                     Ok(report) => {
                         fsck_calls += 1;
                         fsck_report = Some(report);
@@ -371,78 +586,152 @@ fn run_selected(
                     Err(error) => error,
                 }
             }
-            _ => { unsupported += 1; ENOSYS }
+            _ => {
+                unsupported += 1;
+                ENOSYS
+            }
         };
         frame.set_result_bits(result as u64);
+        execution.publish_ready(actual)?;
     }
-    // Actual output on success or error; the harness matches the captured
-    // bytes, not a kernel-generated fake app transcript.
-    drop(execution);
+
+    let code = exit?;
+    execution.close_selected(id, code)?;
+    if execution.exit_snapshot(id).is_some()
+        || execution.consume_exit(id).is_some()
+        || execution.returned_identity().is_some()
+    {
+        return None;
+    }
     drop(watchdog);
-    drop(space);
+    // Capture and explicitly close the real owned descriptor table while
+    // the exact selected task is Dead but still fenced. The resource
+    // stays in its registry until registry-owned actual destruction.
+    let app = execution.retiring_resources_mut(id)?;
+    let out = app.streams.output(0)?;
+    let err = app.streams.output(1)?;
+    app.streams.close()?;
+    let mappings = app.arena.mappings;
+    let mapped_bytes = app.arena.next - HEAP_BASE;
+    let volume_size = app.volume.map(|bytes| bytes.len());
+    if app.directory.scope.is_some() {
+        writeln!(uart,"[ARM-APP-CWD] actual directory owner: gets={} changes={} final={}; scoped metadata only, no Process",
+            cwd_reads,cwd_changes,app.directory.current.as_str()).ok()?;
+    }
+    let report = execution.finish_retirement(id)?;
+    if report.id != id
+        || report.code != code
+        || report.lifecycle.returns != report.lifecycle.resumes.checked_add(1)?
+    {
+        return None;
+    }
     let after = pool.available_memory();
     let heap_after = crate::allocator::heap_stats().total_bytes;
-    let growth = heap_after.checked_sub(heap_before).and_then(|bytes| usize::try_from(bytes).ok());
-    if growth.filter(|bytes| bytes % PAGE_SIZE == 0)
-        .and_then(|bytes| before.checked_sub(bytes)) != Some(after)
+    let growth = heap_after
+        .checked_sub(heap_before)
+        .and_then(|bytes| usize::try_from(bytes).ok());
+    if growth
+        .filter(|bytes| bytes % PAGE_SIZE == 0)
+        .and_then(|bytes| before.checked_sub(bytes))
+        != Some(after)
     {
         writeln!(uart,"[ARM-APP-FAIL] PMM actual root cleanup before={} after={} heap_before={} heap_after={}",before,after,heap_before,heap_after).ok()?;
         return None;
     }
-    writeln!(uart,"[ARM-APP-PMM] root frames reclaimed; committed heap growth={} bytes",growth?).ok()?;
-    let out = streams.output(0)?;
-    let err = streams.output(1)?;
-    streams.close()?;
-    drop(streams);
-    writeln!(uart,"[ARM-APP-FD] common descriptor table: 3 authentic slot bindings retired; stale identities rejected; no Process").ok()?;
-
     if vfs::get_vfs()?.open_file_count() != open_before
         || vfs::root_memfs_stats().open_handles != handles_before
-    { return None; }
-    let report = lifecycle.finish_cleanup()?;
-    if report.returns != report.resumes + 1 { return None; }
-    let code = exit?;
-    print_capture(uart,"stdout",&out)?;
-    print_capture(uart,"stderr",&err)?;
-    // A selected read-only diagnostics job may legitimately return degraded
-    // or unrecoverable; require its actual delivered report to agree with exit.
-    // The usual static program still needs actual stdin and a normal exit.
+    {
+        return None;
+    }
+    if execution.exit_snapshot(id) != Some(report)
+        || execution.consume_exit(id) != Some(report)
+        || execution.consume_exit(id).is_some()
+        || execution.resources(id).is_some()
+        || !execution.retired()
+    {
+        return None;
+    }
+
+    writeln!(
+        uart,
+        "[ARM-APP-PMM] root frames reclaimed; committed heap growth={} bytes",
+        growth?
+    )
+    .ok()?;
+    writeln!(uart,"[ARM-APP-FD] common descriptor table: 3 authentic slot bindings retired; stale identities rejected; no Process").ok()?;
+    writeln!(uart,"[ARM-APP-OWNER] retired id={} Exit({}) getpid_calls={}; actual root/frame/streams/cwd retired, one-shot result",id.raw(),code,pid_reads).ok()?;
+    print_capture(uart, "stdout", &out)?;
+    print_capture(uart, "stderr", &err)?;
     let verified_workload = if let Some(report) = fsck_report {
-        fsck_volume.is_some() && fsck_calls == 1 && code == report.verdict.code() as i32
+        volume_size.is_some() && fsck_calls == 1 && code == report.verdict.code() as i32
     } else {
-        fsck_volume.is_none() && code == 0 && reads != 0
+        volume_size.is_none() && code == 0 && reads != 0
     };
-    if !verified_workload || unsupported != 0 || arena.mappings == 0 || writes == 0 {
-        writeln!(uart,"[ARM-APP-FAIL] incomplete runtime behavior: Exit({}) unsupported={} maps={} reads={} writes={}",code,unsupported,arena.mappings,reads,writes).ok()?;
+    if !verified_workload || unsupported != 0 || mappings == 0 || writes == 0 {
+        writeln!(uart,"[ARM-APP-FAIL] incomplete runtime behavior: Exit({}) unsupported={} maps={} reads={} writes={}",code,unsupported,mappings,reads,writes).ok()?;
         return None;
     }
     if let Some(report) = fsck_report {
         writeln!(uart,"[Green Tea] ARM private read-only Fsck: volume_bytes={} verdict={} generation={} nodes={}/{} corrupt={} bitmap_errors={}; actual report delivered; no mounted disk or writes",
-            fsck_volume?.len(), report.verdict.code(), report.generation, report.nodes_ok, report.nodes_total, report.nodes_corrupt, report.bitmap_errors).ok()?;
+            volume_size?,report.verdict.code(),report.generation,report.nodes_ok,report.nodes_total,report.nodes_corrupt,report.bitmap_errors).ok()?;
     }
     writeln!(uart,"[Green Tea] ARM private VFS static application: image={} bytes={} argc={} mapped_heap={} bytes={} reads={} writes={} unsupported={} Exit({}); actual root and streams reclaimed; returns={} resumes={}",
-        canonical,image.len(),regs.argc,arena.mappings,arena.next-HEAP_BASE,reads,writes,unsupported,code,report.returns,report.resumes).ok()?;
-    // Only the opt-in qualification caller can select the workload. Its
-    // actual successful runtime behavior is checked independently in the
-    // external proof, not by an app-name/expected-output match in kernel.
-    Some(())
+        canonical,image.len(),regs.argc,mappings,mapped_bytes,reads,writes,unsupported,code,report.lifecycle.returns,report.lifecycle.resumes).ok()?;
+    Some(id)
 }
 
 /// Missing private selector = no application admission. Any invalid or
 /// ambiguous selector/extent fails the opt-in qualification closed.
 pub(super) fn run(
-    entries: &[&Entry], pool: &PhysicalMemoryManager, kernel: &Mmu<'_>, hhdm: usize,
+    entries: &[&Entry],
+    pool: &PhysicalMemoryManager,
+    kernel: &Mmu<'_>,
+    hhdm: usize,
     uart: &mut impl Write,
 ) -> Option<()> {
-    let selector = archive_handoff::probe_module(b"dunit-private-static-app", entries, hhdm, |va,pa,len| {
-        mmu::translated(va,pa,len,Probe::El1Read)
-    }).ok()?;
+    let selector =
+        archive_handoff::probe_module(b"dunit-private-static-app", entries, hhdm, |va, pa, len| {
+            mmu::translated(va, pa, len, Probe::El1Read)
+        })
+        .ok()?;
     // A real immutable partition snapshot is an explicit additional grant,
     // carried by checked external module bytes. Never lookup any mounted disk.
-    let volume = archive_handoff::probe_module(b"dunit-private-fsck-volume", entries, hhdm, |va,pa,len| {
-        mmu::translated(va,pa,len,Probe::El1Read)
-    }).ok()?;
-    let Some(selector) = selector else { return volume.is_none().then_some(()); };
-    let (image,input) = selected_paths(selector)?;
-    run_selected(image,input,volume,pool,kernel,hhdm,uart)
+    let volume = archive_handoff::probe_module(
+        b"dunit-private-fsck-volume",
+        entries,
+        hhdm,
+        |va, pa, len| mmu::translated(va, pa, len, Probe::El1Read),
+    )
+    .ok()?;
+    // Optional second trusted selector is a private finite peer job,
+    // never an ambient spawn API. It uses the same registry after the
+    // first actual owner is consumed and may reuse physical/storage slots.
+    let peer = archive_handoff::probe_module(
+        b"dunit-private-static-app-peer",
+        entries,
+        hhdm,
+        |va, pa, len| mmu::translated(va, pa, len, Probe::El1Read),
+    )
+    .ok()?;
+    let Some(selector) = selector else {
+        return (volume.is_none() && peer.is_none()).then_some(());
+    };
+    if peer.is_some() && volume.is_some() {
+        return None;
+    }
+    let selection = selected_paths(selector)?;
+    let peer = match peer {
+        Some(bytes) => Some(selected_paths(bytes)?),
+        None => None,
+    };
+    let mut session = vectors::SwitchSession::acquire()?;
+    let first = run_selected(&mut session, selection, volume, pool, kernel, hhdm, uart)?;
+    if let Some(peer) = peer {
+        let second = run_selected(&mut session, peer, None, pool, kernel, hhdm, uart)?;
+        if second.raw() <= first.raw() {
+            return None;
+        }
+        writeln!(uart,"[ARM-APP-PEER] same registry retired independently: first={} second={}, distinct kernel identities",first.raw(),second.raw()).ok()?;
+    }
+    Some(())
 }

@@ -59,3 +59,32 @@ providers. Its SDK PID wrapper converts a negative syscall return to
 u32; fabricating a PID or global process/scheduler counts would produce
 a misleading report. That is a genuine future dependency, not an
 unsupported success stub added here.
+
+## System information contract
+
+The existing fixed `GetSystemStats` record contains 29 u64 words, including
+the global process census, IPC queue/capacity counters, network discovery,
+physical and heap memory, published root filesystem and uptime. It has no
+per-provider availability flag (only uptime). The shared resource
+observation now obtains PMM total/free in one pool snapshot, real shared
+allocator counters, the actual published root MemFS and the compatibility
+monotonic clock. x86 combines these with its actual Process/IPC/NIC providers
+and serializes exactly the existing 232-byte ABI.
+
+ARM does **not** substitute a private task census for global process counts,
+or invent zero values for unported providers. A complete report is
+unavailable and the native syscall returns ENOSYS without writing to the
+user buffer. The explicit optional `--system-facts` private qualification
+checks actual PMM frame allocation/reclaim, heap owned bytes and root
+open-handle deltas, and moving hardware-derived uptime. Its external
+SDK-linked ELF checks the incomplete SystemStats refusal and unchanged
+sentinel, independently successful monotonic ClockGetTime and its errors.
+It is not a general Process or system information service.
+
+The ordinary unchanged dufetch application still requires complete
+SystemStats and a genuine task identity; it must not be reported working on
+ARM until both are actually provided. Its optional display query does not
+grant display ownership. The native x86 fixture additionally checks the full
+SDK wire, real root read/open/close counter changes and a complete
+cross-page EFAULT. The existing x86 application remains valid regression
+evidence; no syscall numbers, rights, report format or app code changed.

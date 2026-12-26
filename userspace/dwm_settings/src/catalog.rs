@@ -94,3 +94,74 @@ pub fn validate_installed_document(text: &str) -> Result<crate::Config, ConfigEr
     crate::validation::validate_syntax(text)?;
     crate::validate_seeded_document(text, &load()?)
 }
+
+/// Complete import admission using the same installed catalog and resolver.
+/// Unlike a compatibility resolution, this requires actual composition intent.
+pub(crate) fn validate_complete_installed_document(text: &str) -> Result<crate::Config, ConfigError> {
+    crate::validation::validate_syntax(text)?;
+    crate::validate_complete_seeded_document(text, &load()?)
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+
+    fn manifest() -> Application {
+        dunit_app_manifest::parse(r#"schema_version=1
+[application]
+id="example.monitor"
+name="Manifest Monitor"
+kind="gui"
+binary="gui_stat"
+icon="/assets/icons/monitor.rgba"
+capabilities=[]
+"#).unwrap()
+    }
+
+    #[test]
+    fn seeded_registry_never_turns_scalar_or_noncomposition_document_into_full_import() {
+        let base = entries(&[manifest()]).unwrap();
+        for text in [
+            "[theme]\nmenu=\"#123456\"",
+            "[meta]\nschema_version=2\n[theme]\nmenu=\"#123456\"\n[dock] # no selection",
+            "[meta]\nschema_version=2",
+            "[diagnostics]\nperformance=true",
+            "[workspaces]\ncount=3",
+            "[startup]\nself_test=false",
+            "[shell]\nstylesheet=\"/assets/dwm/shell.dss\"",
+            "[rules.example]\napp=\"*\"\nwidth=320",
+            "# [application.fake]\n[theme]\nmenu=\"#123456\"\n# [dock]\n# entries=[]",
+        ] {
+            // Exactly the previous import predicate: runtime validity and a
+            // nonempty model, which is deliberately still legal for legacy
+            // active documents and merged scalar saves.
+            let runtime = crate::validate_seeded_document(text, &base).unwrap();
+            assert!(runtime.valid && !runtime.apps.apps.is_empty(), "{text}");
+            let error = crate::validate_complete_seeded_document(text, &base).err().unwrap();
+            assert_eq!(error.field, "application");
+            assert!(error.reason.contains("use theme overlay"), "{text}");
+        }
+    }
+
+    #[test]
+    fn manifest_only_composition_and_legacy_registry_remain_valid_full_documents() {
+        let base = entries(&[manifest()]).unwrap();
+        let selected = "[meta]\nschema_version=2\n[dock]\nentries=[\"example.monitor\"]\n[launcher]\nentries=[]\n[startup]\nentries=[]";
+        let config = crate::validate_complete_seeded_document(selected, &base).unwrap();
+        assert_eq!(config.apps.dock.len(), 1);
+        assert!(config.apps.launcher.is_empty() && config.apps.startup.is_empty());
+        assert_eq!(config.apps.apps[config.apps.dock[0]].id, "example.monitor");
+        for text in [
+            "[dock]\nentries=[]",
+            "[launcher]\nterminal=\"/app/gui_terminal\"",
+            "[panels.top]\nchildren=[\"clock\"]\n[components.clock]\nkind=\"clock\"",
+            "[application.example.monitor]\nname=\"Custom presentation\"",
+        ] {
+            assert!(crate::validate_complete_seeded_document(text, &base).is_ok(), "{text}");
+        }
+        assert!(crate::validate_complete_seeded_document("[application.legacy]\nname=\"Legacy\"", &Applications::baseline()).is_ok());
+        assert!(crate::validate_complete_seeded_document("[dock]\nentries=[\"missing\"]", &base).is_err());
+        assert!(crate::validate_complete_seeded_document("[panels.top]\nchildren=[\"missing\"]", &base).is_err());
+        assert!(crate::validate_complete_seeded_document("[panels.top]\nchildren=[\"clock\"]\n[components.clock]\nkind=\"clock\"", &Applications::baseline()).is_err());
+    }
+}

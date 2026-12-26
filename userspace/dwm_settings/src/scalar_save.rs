@@ -46,7 +46,7 @@ pub(super) fn save_to(source: &str, patch: &str) -> bool {
     let Ok(result) = apply_scalar_overlay(source, patch) else {
         return false;
     };
-    crate::save_document(&result).is_ok()
+    crate::save_merged_document(&result).is_ok()
 }
 
 /// Persist only fields the caller changed, not a complete Settings snapshot.

@@ -208,6 +208,49 @@ fn decode_bar(config: &mut ConfigPorts, dev: PciDevice, index: u8) -> PciBar {
     }
 }
 
+/// Read the assigned I/O address of a function without sizing a live BAR.
+/// A legacy device may use only its class-defined fixed register header until
+/// its reset has completed and PCI mastering is disabled.
+pub fn read_assigned_io_bar(dev: PciDevice, index: u8) -> Option<u32> {
+    assigned_io_bar(&mut CONFIG.lock(), dev, index)
+}
+
+fn assigned_io_bar(config: &mut ConfigPorts, dev: PciDevice, index: u8) -> Option<u32> {
+    let offset = low_bar_offset(config, dev, index)?;
+    let raw = config.read(dev.bus, dev.device, dev.function, offset);
+    (raw != u32::MAX && raw & 3 == 1 && raw & !3 != 0).then_some(raw & !3)
+}
+
+/// The legacy I/O equivalent of probe_quiesced_memory_bar. The caller must
+/// first reset its controller and establish that no firmware DMA is active.
+pub fn probe_quiesced_io_bar(dev: PciDevice, index: u8, expected: u32) -> Option<PciBarInfo> {
+    let mut config = CONFIG.lock();
+    let address = assigned_io_bar(&mut config, dev, index)?;
+    if address != expected { return None; }
+    let command = config.read(dev.bus, dev.device, dev.function, 0x04) as u16;
+    if command == u16::MAX || command & COMMAND_BUS_MASTER != 0 { return None; }
+    let off = command & !(COMMAND_IO_SPACE | COMMAND_MEMORY_SPACE | COMMAND_BUS_MASTER);
+    config.command(dev, off);
+    if config.read(dev.bus, dev.device, dev.function, 0x04) as u16 != off { return None; }
+    let offset = 0x10 + index * 4;
+    config.write(dev.bus, dev.device, dev.function, offset, u32::MAX);
+    let mask = config.read(dev.bus, dev.device, dev.function, offset);
+    config.write(dev.bus, dev.device, dev.function, offset, address | 1);
+    if config.read(dev.bus, dev.device, dev.function, offset) != address | 1 { return None; }
+    let size = (!(mask & !3)).wrapping_add(1);
+    if mask & 3 != 1 || size < 4 || !size.is_power_of_two()
+        || address & (size - 1) != 0 || u64::from(address) + u64::from(size) > 1 << 32
+    {
+        return None;
+    }
+    config.command(dev, command);
+    if config.read(dev.bus, dev.device, dev.function, 0x04) as u16 != command {
+        config.command(dev, off);
+        return None;
+    }
+    Some(PciBarInfo { bar: PciBar::Io(address), size: u64::from(size) })
+}
+
 /// Decode a firmware-assigned, non-prefetchable endpoint register BAR without
 /// modifying configuration. Reject a high half, unsupported type or absent BAR.
 /// The result has no size guarantee: callers may use only the mandatory fixed
@@ -216,18 +259,20 @@ pub fn read_assigned_memory_bar(dev: PciDevice, index: u8) -> Option<PciBar> {
     assigned_memory_bar(&mut CONFIG.lock(), dev, index).map(|(bar, _, _)| bar)
 }
 
-fn assigned_memory_bar(config: &mut ConfigPorts, dev: PciDevice, index: u8) -> Option<(PciBar, u32, Option<u32>)> {
-    if index >= 6 || dev.header_type & 0x7f != 0 {
-        return None;
-    }
+fn low_bar_offset(config: &mut ConfigPorts, dev: PciDevice, index: u8) -> Option<u8> {
+    if index >= 6 || dev.header_type & 0x7f != 0 { return None; }
     let mut slot = 0;
     while slot < index {
         let raw = config.read(dev.bus, dev.device, dev.function, 0x10 + slot * 4);
         if raw == u32::MAX { return None; }
         slot += if raw & 7 == 4 { 2 } else { 1 };
     }
-    if slot != index { return None; }
-    let low = config.read(dev.bus, dev.device, dev.function, 0x10 + index * 4);
+    (slot == index).then_some(0x10 + index * 4)
+}
+
+fn assigned_memory_bar(config: &mut ConfigPorts, dev: PciDevice, index: u8) -> Option<(PciBar, u32, Option<u32>)> {
+    let offset = low_bar_offset(config, dev, index)?;
+    let low = config.read(dev.bus, dev.device, dev.function, offset);
     if low == u32::MAX || low & 9 != 0 { return None; }
     let (bar, high) = match low & 6 {
         0 => (PciBar::Memory32(low & !15), None),

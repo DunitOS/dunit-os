@@ -4,6 +4,7 @@
 mod virtio_split_ring;
 use std::sync::{Mutex,atomic::{AtomicBool,AtomicU16,AtomicUsize,Ordering}};
 static COMMAND:AtomicU16=AtomicU16::new(0);
+static STICKY_MASTER: AtomicBool = AtomicBool::new(false);
 static WRITES:Mutex<Vec<u16>>=Mutex::new(Vec::new());
 static MMIO:AtomicUsize=AtomicUsize::new(0);
 static PCIX_MMIO:AtomicUsize=AtomicUsize::new(0);
@@ -33,10 +34,10 @@ mod sync {
 mod drivers {
     pub mod registry {pub enum DeviceClass{Network}pub fn register(_: &str,_:DeviceClass,_:&str){}}
     pub mod pci {
-        use crate::{COMMAND,EXTRA_DEVICES,PCIX_BAR,WRITES,Ordering};
+        use crate::{COMMAND,EXTRA_DEVICES,PCIX_BAR,WRITES,STICKY_MASTER,Ordering};
         #[derive(Clone,Copy)]pub struct PciDevice{pub bus:u8,pub device:u8,pub function:u8,pub class_code:u8,pub subclass:u8,pub prog_if:u8,pub vendor_id:u16,pub device_id:u16,pub interrupt_line:u8,pub interrupt_pin:u8,pub capabilities:PciCapabilities}
         #[derive(Clone,Copy)]pub struct PciCapabilities{pub first_pointer:u8,pub count:u8,pub has_msix:bool}
-        pub enum PciBar{Memory32(u32),Memory64(u64),Io(u32),None}
+        #[derive(Clone,Copy,Debug,PartialEq,Eq)]pub enum PciBar{Memory32(u32),Memory64(u64),Io(u32),None}
         pub struct PciBarInfo{pub bar:PciBar,pub size:u64}
         pub fn scan(mut callback: impl FnMut(PciDevice)) {
             let controller = PciDevice {
@@ -58,17 +59,25 @@ mod drivers {
                 _ => PciBar::None,
             }
         }
-        pub fn read_bar_info(device:PciDevice,index:u8)->PciBarInfo{
-            assert_eq!(command(device)&4,0);
-            PciBarInfo{bar:read_bar_decoded(device,index),size:if index==0{0x20000}else{0}}
-        }
+        pub fn read_bar_info(_:PciDevice,_:u8)->PciBarInfo{panic!("Intel discovery must not perform destructive BAR sizing")}
+        pub fn read_assigned_memory_bar(device:PciDevice,index:u8)->Option<PciBar>{match read_bar_decoded(device,index){bar @ PciBar::Memory32(_) | bar @ PciBar::Memory64(_)=>Some(bar),_=>None}}
+        pub fn probe_quiesced_memory_bar(_:PciDevice,_:u8,_:PciBar)->Option<PciBarInfo>{panic!("no controller reset in early discovery fixture")}
+
+        pub fn read_assigned_io_bar(_:PciDevice,_:u8)->Option<u32>{None}
+        pub fn probe_quiesced_io_bar(_:PciDevice,_:u8,_:u32)->Option<PciBarInfo>{panic!("no VirtIO device in this Intel discovery fixture")}
+        pub fn set_command_checked(device:PciDevice,value:u16)->bool{set_command(device,value);command(device)==value}
         pub fn read_config(_:u8,device:u8,_:u8,offset:u8)->u32{if offset==0x2c && device != 3{0x11001af4}else{0}}
         pub fn write_config(_: u8, _: u8, _: u8, _: u8, _: u32) {
             panic!("discovery must not write PCI configuration outside the command register")
         }
         pub fn message_interrupts_disabled(device: PciDevice) -> bool { device.device != 1 }
         pub fn command(_:PciDevice)->u16{COMMAND.load(Ordering::SeqCst)}
-        pub fn set_command(_:PciDevice,value:u16){WRITES.lock().unwrap().push(value);COMMAND.store(value,Ordering::SeqCst);}
+        pub fn set_command(device:PciDevice,value:u16){
+            assert_ne!(device.device,1,"MSI-enabled Intel discovery must not touch PCI command");
+            WRITES.lock().unwrap().push(value);
+            let sticky=if STICKY_MASTER.load(Ordering::SeqCst){COMMAND.load(Ordering::SeqCst)&4}else{0};
+            COMMAND.store(value|sticky,Ordering::SeqCst);
+        }
     }
 }
 mod clock {
@@ -147,7 +156,8 @@ mod memory {
     pub mod vmm {
         pub fn phys_to_virt(_: usize) -> usize { unreachable!() }
         use crate::{MMIO,MAP_FAIL,UNMAPS,COMMAND,Ordering,PCIX_BAR,PCIX_MMIO};
-        pub fn map_mmio_region(physical: usize, _: usize) -> Option<usize> {
+        pub fn map_mmio_region(physical: usize, bytes: usize) -> Option<usize> {
+            assert_eq!(bytes, 0x6000, "map only the mandatory register header");
             assert_eq!(COMMAND.load(Ordering::SeqCst) & 4, 0, "discovery must not enable DMA");
             if MAP_FAIL.load(Ordering::SeqCst) {
                 return None;
@@ -262,7 +272,7 @@ fn discovery_skips_intel_controllers_which_cannot_open_a_packet_queue() {
     let snapshot = net::snapshot();
     assert_eq!(snapshot.total_nics, 4);
     assert_eq!(snapshot.mac_ready_nics, 1);
-    assert_eq!(UNMAPS.load(Ordering::SeqCst), 3);
+    assert_eq!(UNMAPS.load(Ordering::SeqCst), 2, "MSI-enabled controller must be refused before mapping");
     let info = net::packet::info(0, 0).unwrap();
     assert_eq!(info.mac, [0x52, 0x54, 0, 0x12, 0x34, 0x56]);
     assert_eq!(net::packet::supports(1), Err(syscall::EOPNOTSUPP));
@@ -271,4 +281,21 @@ fn discovery_skips_intel_controllers_which_cannot_open_a_packet_queue() {
         let failure = format!("[NET] probe failed kind=e1000 error={reason}\r\n");
         assert!(serial.contains(&failure), "missing probe failure {reason}");
     }
+}
+
+#[test]
+fn unconfirmed_master_disable_never_maps_or_publishes_intel_device() {
+    let _guard = DISCOVERY_LOCK.lock().unwrap();
+    COMMAND.store(0x107, Ordering::SeqCst);
+    STICKY_MASTER.store(true, Ordering::SeqCst);
+    UNMAPS.store(0, Ordering::SeqCst);
+    net::init();
+    STICKY_MASTER.store(false, Ordering::SeqCst);
+    let snapshot=net::snapshot();
+    assert_eq!(snapshot.total_nics,1);
+    assert_eq!(snapshot.mmio_ready_nics,0);
+    assert_eq!(snapshot.mac_ready_nics,0);
+    assert_eq!(net::packet::supports(0),Err(syscall::EOPNOTSUPP));
+    assert_eq!(UNMAPS.load(Ordering::SeqCst),0);
+    assert_ne!(COMMAND.load(Ordering::SeqCst)&4,0);
 }

@@ -88,7 +88,12 @@ The pure helpers `scalar_changes` and `apply_scalar_overlay` let callers stage
 and inspect a patch. Overlay field ownership comes from the existing serializer,
 not a second setting-name schema. Partial import validation uses the same edit
 rules as before; it does not require an application registry. Complete document
-imports retain their separate registry-aware validation.
+imports retain their separate registry-aware validation and require explicit
+application registry/selection/launcher or shell composition declarations. A
+registry inherited solely from installed manifests does not grant full-replacement
+intent to a scalar/theme-only file. Sparse saves of an already valid legacy
+manifest-backed document still merge its actual source rather than requiring
+new composition declarations.
 
 The source patcher keeps table order, leading comments, unrelated assignments,
 application registry, panels, components and other independent tables. It

@@ -123,7 +123,7 @@ impl ExecStart {
             }
             let mut table = process_table();
             let index = eligibility(&table, &process, self.pid, &self.task)?;
-            if process.cwd != self.cwd || process.fd_table.len() != self.descriptors.len()
+            if process.cwd.as_str() != self.cwd || process.fd_table.len() != self.descriptors.len()
                 || !process.address_space.as_ref().is_some_and(|space| Arc::ptr_eq(space, &active))
                 || !process.fd_table.iter().zip(&self.descriptors)
                     .all(|((&fd, entry), snapshot)| Descriptor::new(fd, entry) == *snapshot)

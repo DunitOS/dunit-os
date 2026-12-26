@@ -978,8 +978,7 @@ pub fn load_system_config()->Config{
 }
 /// Activate a complete user profile while retaining the system document.
 pub fn save_user_document(text:&str)->Result<(),ConfigError>{
-    let config=validate_installed_document(text)?;
-    if !config.valid{return Err(ConfigError{line:0,field:"application".into(),reason:"user profile requires a complete application registry"});}
+    catalog::validate_complete_installed_document(text)?;
     config_store::save_user(text).map_err(|_|ConfigError{line:0,field:USER_CONFIG_PATH.into(),reason:"could not write user profile"})
 }
 
@@ -1175,12 +1174,33 @@ pub fn validate_document(text: &str) -> Result<Config, ConfigError> {
 }
 
 fn validate_seeded_document(text: &str, base: &Applications) -> Result<Config, ConfigError> {
+    resolve_seeded_source(text, base).map(|(config, _)| config)
+}
+
+fn resolve_seeded_source(text: &str, base: &Applications) -> Result<(Config, applications::ApplicationSource), ConfigError> {
     validation::validate_with_apps(text, base)?;
     let mut settings = Settings::defaults();
     settings.from_file = true;
     parse_into(text, &mut settings);
-    let (apps, saw_apps) = parse_apps_seeded(text, base);
-    resolve_config(text, settings, apps, saw_apps || !base.apps.is_empty())
+    let (apps, source) = applications::parse_apps_with_source(text, base);
+    let config = resolve_config(text, settings, apps, source.registry || !base.apps.is_empty())?;
+    Ok((config, source))
+}
+
+// Full replacement is distinct from resolving a current/legacy document or
+// merging a scalar overlay. Manifest defaults must not turn a theme-only file
+// into an apparent complete desktop. The parser's actual source declarations
+// and resolved shell tree are the evidence, not the inherited registry size.
+fn validate_complete_seeded_document(text: &str, base: &Applications) -> Result<Config, ConfigError> {
+    let (config, source) = resolve_seeded_source(text, base)?;
+    if !config.valid || config.apps.apps.is_empty() {
+        return Err(ConfigError { line: 0, field: "application".into(), reason: "full desktop document requires a valid application registry" });
+    }
+    if !source.registry && !source.launch_model && !config.shell.explicit {
+        return Err(ConfigError { line: 0, field: "application".into(),
+            reason: "full desktop document requires explicit application selection, registry, or shell composition; use theme overlay" });
+    }
+    Ok(config)
 }
 
 /// Load editable source exactly as stored. Missing system source falls back to
@@ -1202,9 +1222,7 @@ pub fn load_document_from(path: &str) -> Result<String, ConfigError> {
     let source = read_file_checked(path).map_err(|_| ConfigError {
         line: 0, field: String::new(), reason: "could not read complete desktop document",
     })?;
-    if !validate_installed_document(&source)?.valid {
-        return Err(ConfigError { line: 0, field: String::new(), reason: "full desktop import requires an application registry" });
-    }
+    catalog::validate_complete_installed_document(&source)?;
     Ok(source)
 }
 
@@ -1212,9 +1230,21 @@ pub fn load_document_from(path: &str) -> Result<String, ConfigError> {
 /// caller's complete source preserves comments and tables edited by Settings.
 /// No runtime state is mutated here; the existing reload validates its candidate.
 pub fn save_document(text: &str) -> Result<(), ConfigError> {
+    catalog::validate_complete_installed_document(text)?;
+    write_document_bytes(text)
+}
+
+// Private only: the scalar-save path has already merged a validated patch
+// into the current complete/legacy source, retaining all unrelated fields.
+// A legacy manifest-backed source may legitimately omit composition tables;
+// do not impose new full-import intent requirements on that sparse update.
+fn save_merged_document(text: &str) -> Result<(), ConfigError> {
     if !validate_installed_document(text)?.valid {
-        return Err(ConfigError { line: 0, field: String::from("application"), reason: "full desktop document requires an application registry" });
+        return Err(ConfigError { line: 0, field: "application".into(), reason: "desktop document requires a valid application registry" });
     }
+    write_document_bytes(text)
+}
+fn write_document_bytes(text: &str) -> Result<(), ConfigError> {
     write_active_config(text).map_err(|_| ConfigError {
         line: 0, field: String::new(), reason: "could not write desktop configuration",
     })
