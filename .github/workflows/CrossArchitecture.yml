@@ -59,7 +59,10 @@ jobs:
             --qmp-transport stdio --qemu-arg=-device --qemu-arg=virtio-rng-pci,disable-modern=on,disable-legacy=off \
             --markers-file tools/virtio_rng_markers.json --workdir build/dual-arch-smoke/evidence/x86-rng \
             --post-boot-delay 0 --boot-timeout 120 --timeout 150 --json \
-            2>&1 | tee build/dual-arch-smoke/evidence/x86-rng-run.json
+            | tee build/dual-arch-smoke/evidence/x86-rng-run.json
+          python3 tools/check_virtio_rng_evidence.py --self-test
+          python3 tools/check_virtio_rng_evidence.py --report build/dual-arch-smoke/evidence/x86-rng-run.json \
+            --serial build/dual-arch-smoke/evidence/x86-rng/qemu-serial.full.log
           # OVMF may consume the RNG before kernel boot; SeaBIOS reaches the
           # actual driver timeout with this intentionally exhausted device.
           python3 tools/qemu_test.py --iso "$iso" --accel tcg \
