@@ -418,14 +418,29 @@ pub(super) fn prove(config: Config, uart: &mut impl Write) -> Option<()> {
     .ok()
 }
 
-/// Private test-only deadline for one user execution *session*. The timer
-/// may run across several SVC traps, but there is only one kernel owner.
+/// Private test-only deadline. Existing detached qualification callers may
+/// use a whole-session deadline; the ordinary registered static runner
+/// uses a distinct watchdog for each actual EL0 entry.
 #[cfg(feature = "arm-el0-probe")]
 pub(super) struct Watchdog {
     before: u32,
 }
 #[cfg(feature = "arm-el0-probe")]
 impl Watchdog {
+    pub(super) const ENTRY_LIMIT_NS:u64=250_000_000;
+
+    /// Called only at the final checked HAL entry boundary. A short SVC
+    /// releases this timer before kernel service work, while a nonreturning
+    /// user slice still has its original 250 ms maximum. The job-wide
+    /// absolute deadline is also enforced using checked raw-tick conversion.
+    pub(super) fn arm_entry(overall:clock::Deadline)->Option<EntryWatchdog>{
+        let started_ns=arm_clock::now()?;
+        let due_ns=started_ns.checked_add(Self::ENTRY_LIMIT_NS)?.min(overall.at_ns());
+        if due_ns<=started_ns{return None;}
+        let compare=arm_clock::deadline_compare(clock::Deadline::at(due_ns))?;
+        Some(EntryWatchdog { timer:Self::arm_at(compare)?,started_ns,due_ns })
+    }
+
     pub(super) fn arm() -> Option<Self> {
         let freq = frequency();
         if freq < 4 {
@@ -476,6 +491,24 @@ impl Watchdog {
             .then_some(())
     }
 }
+/// The actual per-entry timer guard; dropping it quiesces the hardware
+/// through Watchdog::drop. Only a genuine GIC ACK/EOI at/after the recorded
+/// monotonic deadline may be called a user-entry watchdog timeout.
+#[cfg(feature="arm-el0-probe")]
+pub(super) struct EntryWatchdog {
+    timer:Watchdog,
+    pub(super) started_ns:u64,
+    pub(super) due_ns:u64,
+}
+#[cfg(feature="arm-el0-probe")]
+impl EntryWatchdog {
+    pub(super) fn consume_irq(&self,frame:&mut ExceptionFrame)->Option<u64>{
+        self.timer.consume_irq(frame)?;
+        let observed=arm_clock::now()?;
+        (observed>=self.due_ns).then_some(observed)
+    }
+}
+
 fn quiesce_timer() {
     // IRQs must be masked in the owned boot translation root. Stop the
     // level source and clear a late latched timer expiry.

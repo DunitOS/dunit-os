@@ -201,6 +201,13 @@ impl Rings {
     pub fn tx_ready(&self) -> bool {
         self.queued < COUNT - 1 && !self.busy[self.tx_next]
     }
+    /// Observe only the completion bit of hardware-owned outstanding TX
+    /// descriptors. Ownership and counters still advance only in `complete`.
+    pub fn tx_completion_ready(&self) -> bool {
+        self.busy.iter().enumerate().any(|(index, busy)| *busy && unsafe {
+            core::ptr::read_volatile(core::ptr::addr_of!((*self.tx(index)).status)) & DD != 0
+        })
+    }
     pub fn rx_ready(&self) -> bool {
         unsafe {
             core::ptr::read_volatile(core::ptr::addr_of!((*self.rx(self.rx_next)).status)) & DD != 0

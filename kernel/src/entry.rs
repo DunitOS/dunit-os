@@ -19,6 +19,8 @@ pub(crate) mod task_lifecycle;
 #[cfg(any(target_arch="x86_64",feature="arm-el0-probe",test))]
 pub(crate) mod task_identity;
 #[cfg(any(target_arch="x86_64",feature="arm-el0-probe",test))]
+pub(crate) mod native_wait_status;
+#[cfg(any(target_arch="x86_64",feature="arm-el0-probe",test))]
 pub(crate) mod runnable_queue;
 // Native call numbers and register envelopes do not grant any service. ARM
 // compiles the boundary only for its private, opt-in EL0 qualification today.

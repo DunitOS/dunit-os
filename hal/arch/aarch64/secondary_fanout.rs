@@ -1,0 +1,703 @@
+//! Bounded simultaneous AP readiness and directed IPI fanout. All roots,
+//! physical contexts/stacks and matching BSP handshake aliases are distinct
+//! and retained before submitting any CPU_ON. No normal SMP scheduler/heap
+//! or cross-CPU task dispatch is admitted by this private qualification.
+use super::*;
+use crate::pmm_pool::PhysicalAddress;
+use secondary_mmu::ApRoots;
+const MAX_APS: usize = MAX_CPUS - 1;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Phase {
+    Prepared,
+    Submitted,
+    Off,
+    Uncertain,
+}
+struct Job<'p> {
+    target: u64,
+    arena: PhysicalAddress,
+    va: usize,
+    handshake_va: usize,
+    cookie: u64,
+    sender: u64,
+    roots: Option<ApRoots<'p>>,
+    root_pair: (usize, usize),
+    result: i32,
+    phase: Phase,
+    transition: PowerTransition,
+    mask: Option<u64>,
+    sent: bool,
+}
+impl<'p> Job<'p> {
+    #[allow(clippy::too_many_arguments)]
+    fn prepare(
+        pool: &'p PhysicalMemoryManager,
+        hhdm: usize,
+        kernel: &mut Mmu<'_>,
+        method: Conduit,
+        target: u64,
+        entry: usize,
+        gic: SecondaryGic,
+        local: usize,
+        index: usize,
+        wait_ticks: u64,
+    ) -> Option<Self> {
+        if index >= MAX_APS || affinity_info(method, target) != OFF {
+            return None;
+        }
+        let handshake_va = HANDSHAKE_BSP_VA.checked_add(index * PAGE_SIZE)?;
+        if handshake_va >= 0x30000 || translate(handshake_va, Probe::El1Read).is_some() {
+            return None;
+        }
+        let sender = bsp_sender(gic)?;
+        if wait_ticks == 0 || wait_ticks > frequency().checked_mul(5)? {
+            return None;
+        }
+        let arena = pool.alloc_contiguous_below(PAGES, 1usize << 48)?;
+        let phys = arena.as_usize();
+        let result = (|| {
+            let va = hhdm
+                .checked_add(phys)
+                .filter(|v| translated(*v, phys, PAGES * PAGE_SIZE, Probe::El1Write))?;
+            let mut context = make_context(
+                method,
+                target,
+                gic,
+                local,
+                phys.checked_add(2 * PAGE_SIZE)?,
+                0x44554e4954415000u64 ^ target,
+            );
+            context.ipi_wait_ticks = wait_ticks;
+            let roots = ApRoots::prepare(
+                pool,
+                hhdm,
+                entry,
+                secondary_entry::extent().1 - secondary_entry::extent().0,
+                phys,
+                gic,
+                local,
+            )?;
+            let root_pair = roots.roots();
+            roots.populate(&mut context, entry, phys, sender);
+            unsafe {
+                ptr::write_bytes(va as *mut u8, 0, PAGES * PAGE_SIZE);
+                ptr::write(va as *mut Context, context);
+                cache_transfer(va, 2 * PAGE_SIZE, true)?;
+                discard_initial_handshake_alias(va + 2 * PAGE_SIZE)?;
+                let hand_phys = phys + 2 * PAGE_SIZE;
+                kernel.map_secondary_handshake(handshake_va, hand_phys)?;
+                if translate(handshake_va, Probe::El1Write) != Some(hand_phys)
+                    || translate(handshake_va, Probe::El0Read).is_some()
+                {
+                    kernel
+                        .unmap_secondary_handshake(handshake_va, hand_phys)
+                        .expect("owned unpublished fanout handshake alias");
+                    return None;
+                }
+                ptr::write(
+                    handshake_va as *mut Handshake,
+                    Handshake {
+                        target_mask: AtomicU64::new(0),
+                        ready: AtomicU64::new(0),
+                    },
+                );
+                asm!("dsb sy", options(nostack));
+            }
+            Some(Self {
+                target,
+                arena,
+                va,
+                handshake_va,
+                cookie: 0x44554e4954415000u64 ^ target,
+                sender,
+                roots: Some(roots),
+                root_pair,
+                result: -1,
+                phase: Phase::Prepared,
+                transition: PowerTransition::default(),
+                mask: None,
+                sent: false,
+            })
+        })();
+        // If any allocation/validation fails before mapping the BSP alias,
+        // root RAII retires its complete published prefix first. No remote
+        // CPU_ON has been submitted; owned arena can safely be returned.
+        if result.is_none() {
+            pool.free_contiguous(arena, PAGES);
+        }
+        result
+    }
+    fn submit(&mut self, method: Conduit, entry: usize) -> Option<()> {
+        if self.phase != Phase::Prepared || affinity_info(method, self.target) != OFF {
+            return None;
+        }
+        self.roots.as_mut()?.submitted();
+        self.phase = Phase::Submitted;
+        self.result = psci(
+            method,
+            CPU_ON,
+            self.target,
+            entry as u64,
+            self.arena.as_usize() as u64,
+        );
+        (self.result == 0).then_some(())
+    }
+    fn poll(&mut self, method: Conduit) -> Option<i32> {
+        match self.phase {
+            Phase::Off => Some(OFF),
+            Phase::Prepared | Phase::Uncertain => None,
+            Phase::Submitted => {
+                let state = affinity_info(method, self.target);
+                match self.transition.observe(state) {
+                    Ok(true) => {
+                        self.phase = Phase::Off;
+                        Some(state)
+                    }
+                    Ok(false) => Some(state),
+                    Err(()) => {
+                        self.phase = Phase::Uncertain;
+                        None
+                    }
+                }
+            }
+        }
+    }
+    fn ready(&mut self, method: Conduit) -> Option<bool> {
+        if self.phase != Phase::Submitted || self.result != 0 {
+            return None;
+        }
+        if self.poll(method)? != 0 {
+            return (self.phase == Phase::Submitted).then_some(false);
+        }
+        let handshake = unsafe { &*(self.handshake_va as *const Handshake) };
+        match handshake.ready.load(Ordering::Acquire) {
+            0 => Some(false),
+            ready if ready == self.cookie => {
+                let mask = handshake.target_mask.load(Ordering::Acquire);
+                self.mask = Some(mask);
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+    fn directed_send(&mut self, gic: SecondaryGic) -> Option<()> {
+        if self.phase != Phase::Submitted || self.sent {
+            return None;
+        }
+        send_ipi(gic, self.target, self.mask?, self.sender)?;
+        self.sent = true;
+        Some(())
+    }
+    /// Call only after no submission or the original strict power transition
+    /// actually reached OFF. Drop matching BSP alias and private table roots
+    /// before releasing the three physical pages. A live/uncertain job
+    /// must never run this method.
+    fn retire(
+        mut self,
+        pool: &PhysicalMemoryManager,
+        kernel: &mut Mmu<'_>,
+    ) -> Option<Option<Context>> {
+        let ran = match self.phase {
+            Phase::Off => true,
+            Phase::Prepared => false,
+            _ => return None,
+        };
+        if ran {
+            self.roots.as_mut()?.powered_off();
+        }
+        let phys = self.arena.as_usize();
+        unsafe {
+            discard_initial_handshake_alias(self.handshake_va)?;
+            kernel.unmap_secondary_handshake(self.handshake_va, phys + 2 * PAGE_SIZE)?;
+        }
+        if translate(self.handshake_va, Probe::El1Read).is_some() {
+            return None;
+        }
+        drop(self.roots.take());
+        let snapshot = if ran {
+            unsafe {
+                cache_transfer(self.va, 2 * PAGE_SIZE, false)?;
+                Some(ptr::read_volatile(self.va as *const Context))
+            }
+        } else {
+            None
+        };
+        pool.free_contiguous(self.arena, PAGES);
+        Some(snapshot)
+    }
+}
+
+/// The prepared owners are physically distinct (roots, stack/context and
+/// handshake pages); no AP roots or user addresses are shared. Immutable
+/// code and explicitly mapped hardware controllers are the only intentional
+/// aliases among APs.
+fn independent(jobs: &[Option<Job<'_>>]) -> bool {
+    for (i, slot) in jobs.iter().enumerate() {
+        let Some(a) = slot else {
+            continue;
+        };
+        let start = a.arena.as_usize();
+        let end = start + PAGES * PAGE_SIZE;
+        if a.root_pair.0 == a.root_pair.1 {
+            return false;
+        }
+        for (j, other) in jobs.iter().enumerate() {
+            let Some(b) = other else {
+                continue;
+            };
+            let bs = b.arena.as_usize();
+            let be = bs + PAGES * PAGE_SIZE;
+            if [a.root_pair.0, a.root_pair.1]
+                .into_iter()
+                .any(|r| (bs..be).contains(&r))
+            {
+                return false;
+            }
+            if i != j
+                && (a.target == b.target
+                    || a.handshake_va == b.handshake_va
+                    || start < be && bs < end
+                    || [a.root_pair.0, a.root_pair.1]
+                        .into_iter()
+                        .any(|r| r == b.root_pair.0 || r == b.root_pair.1))
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+fn route_valid(jobs: &[Option<Job<'_>>], gic: SecondaryGic) -> bool {
+    let mut masks = 0u64;
+    for job in jobs.iter().flatten() {
+        let Some(mask) = job.mask else {
+            return false;
+        };
+        if gic.kind == 2 {
+            if mask > 0xff
+                || !mask.is_power_of_two()
+                || job.sender >= 8
+                || mask == 1 << job.sender
+                || masks & mask != 0
+            {
+                return false;
+            }
+            masks |= mask;
+        } else if gic.kind != 3 || mask != 0 || job.target & 0xff >= 16 {
+            return false;
+        }
+    }
+    true
+}
+fn all_ready(jobs: &mut [Option<Job<'_>>], method: Conduit, gic: SecondaryGic) -> bool {
+    let start = counter();
+    let Some(budget) = frequency().checked_mul(3) else {
+        return false;
+    };
+    for _ in 0..3_000_000 {
+        let mut ready = true;
+        for job in jobs.iter_mut().flatten() {
+            match job.ready(method) {
+                Some(true) => {}
+                Some(false) => ready = false,
+                None => return false,
+            }
+        }
+        if ready {
+            // Every real AP published its hardware-ready cookie, and is
+            // still firmware ON here. No directed SGI has been sent to
+            // release any of these bounded AP waiting loops. A second ON
+            // sample and all-AP route preflight gate the entire fanout.
+            if jobs.iter().flatten().any(|j| j.sent) {
+                return false;
+            }
+            for job in jobs.iter_mut().flatten() {
+                if job.poll(method) != Some(0) {
+                    return false;
+                }
+            }
+            return route_valid(jobs, gic);
+        }
+        if counter().wrapping_sub(start) >= budget {
+            return false;
+        }
+        local_irq::relax();
+    }
+    false
+}
+fn wait_all_off(jobs: &mut [Option<Job<'_>>], method: Conduit) -> bool {
+    let start = counter();
+    let Some(budget) = frequency().checked_mul(6) else {
+        return false;
+    };
+    for _ in 0..6_000_000 {
+        let mut pending = false;
+        let mut uncertain = false;
+        for job in jobs.iter_mut().flatten() {
+            if job.phase == Phase::Submitted {
+                job.poll(method);
+            }
+            pending |= job.phase == Phase::Submitted;
+            uncertain |= job.phase == Phase::Uncertain;
+        }
+        if !pending {
+            return !uncertain;
+        }
+        if counter().wrapping_sub(start) >= budget {
+            return false;
+        }
+        local_irq::relax();
+    }
+    false
+}
+fn release_unsubmitted(
+    jobs: &mut [Option<Job<'_>>],
+    pool: &PhysicalMemoryManager,
+    kernel: &mut Mmu<'_>,
+) -> Option<()> {
+    for job in jobs.iter_mut() {
+        if let Some(job) = job.take() {
+            if job.phase != Phase::Prepared {
+                return None;
+            }
+            job.retire(pool, kernel)?;
+        }
+    }
+    Some(())
+}
+
+/// Actual bounded multi-job preparation failure. One complete AP
+/// owner/active BSP alias fits the 20-frame child PMM; a second cannot.
+/// Neither is submitted, and retiring the successful prefix must leave
+/// no page-table/data/handshake owner and restore the whole child arena.
+#[allow(clippy::too_many_arguments)]
+fn prove_prepare_oom(
+    pool: &PhysicalMemoryManager,
+    hhdm: usize,
+    kernel: &mut Mmu<'_>,
+    method: Conduit,
+    entry: usize,
+    gic: SecondaryGic,
+    a: (u64, usize),
+    b: (u64, usize),
+) -> Option<()> {
+    const CHILD: usize = 20;
+    let before = pool.available_memory();
+    let arena = pool.alloc_contiguous(CHILD + 1)?;
+    let phys = arena.as_usize();
+    let tested = (|| {
+        let va = hhdm.checked_add(phys)?;
+        if !translated(va, phys, (CHILD + 1) * PAGE_SIZE, Probe::El1Write) {
+            return None;
+        }
+        let bitmap = unsafe { core::slice::from_raw_parts_mut(va as *mut u8, CHILD.div_ceil(8)) };
+        let child =
+            PhysicalMemoryManager::new(phys.checked_add(PAGE_SIZE)?, CHILD * PAGE_SIZE, bitmap);
+        let budget = frequency().checked_mul(4)?;
+        let first = Job::prepare(
+            &child, hhdm, kernel, method, a.0, entry, gic, a.1, 0, budget,
+        )?;
+        let second = Job::prepare(
+            &child, hhdm, kernel, method, b.0, entry, gic, b.1, 1, budget,
+        );
+        let exhausted = second.is_none();
+        if let Some(second) = second {
+            second.retire(&child, kernel)?;
+        }
+        first.retire(&child, kernel)?;
+        (exhausted
+            && child.available_memory() == CHILD * PAGE_SIZE
+            && translate(HANDSHAKE_BSP_VA, Probe::El1Read).is_none()
+            && translate(HANDSHAKE_BSP_VA + PAGE_SIZE, Probe::El1Read).is_none())
+        .then_some(())
+    })();
+    // No CPU_ON was ever submitted; only release the tested child arena
+    // if both BSP aliases are confirmed absent. Otherwise fail closed.
+    if translate(HANDSHAKE_BSP_VA, Probe::El1Read).is_some()
+        || translate(HANDSHAKE_BSP_VA + PAGE_SIZE, Probe::El1Read).is_some()
+    {
+        return None;
+    }
+    pool.free_contiguous(arena, CHILD + 1);
+    tested?;
+    (pool.available_memory() == before).then_some(())
+}
+
+/// Real abort after publication: both APs actually enter their independently
+/// owned virtual context, advertise hardware readiness and wait for SGI1.
+/// Send neither SGI. Each local counter deadline (not a synthetic return or
+/// a host timer) must expire, then each PE disables its local IRQ delivery
+/// and powers itself OFF. Only strict OFF authorizes retirement.
+#[allow(clippy::too_many_arguments)]
+fn prove_abort(
+    pool: &PhysicalMemoryManager,
+    hhdm: usize,
+    kernel: &mut Mmu<'_>,
+    method: Conduit,
+    entry: usize,
+    gic: SecondaryGic,
+    a: (u64, usize),
+    b: (u64, usize),
+    uart: &mut impl Write,
+) -> Option<()> {
+    let before = pool.available_memory();
+    let budget = frequency();
+    let mut jobs: [Option<Job<'_>>; 2] = [None, None];
+    for (index, (target, local)) in [a, b].into_iter().enumerate() {
+        let Some(job) = Job::prepare(
+            pool, hhdm, kernel, method, target, entry, gic, local, index, budget,
+        ) else {
+            release_unsubmitted(&mut jobs, pool, kernel)?;
+            return None;
+        };
+        jobs[index] = Some(job);
+    }
+    if !independent(&jobs) {
+        release_unsubmitted(&mut jobs, pool, kernel)?;
+        return None;
+    }
+    let submitted = jobs
+        .iter_mut()
+        .flatten()
+        .all(|job| job.submit(method, entry).is_some());
+    let mut qualified = submitted && all_ready(&mut jobs, method, gic);
+    // Deliberately withhold every directed SGI, including on the error path.
+    if !wait_all_off(&mut jobs, method) {
+        core::mem::forget(jobs);
+        writeln!(
+            uart,
+            "[ARM-SECONDARY-FAIL] AP abort OFF not confirmed; all group resources retained"
+        )
+        .ok()?;
+        return None;
+    }
+    let timer_bit = 1u64 << gic.timer_intid;
+    let mci = (1 << 0) | (1 << 2) | (1 << 12);
+    for slot in &mut jobs {
+        let job = slot.take()?;
+        let target = job.target;
+        let result = job.result;
+        let phys = job.arena.as_usize();
+        let roots = job.root_pair;
+        qualified &= !job.sent;
+        let Some(snapshot) = job.retire(pool, kernel)? else {
+            qualified = false;
+            continue;
+        };
+        let observed = (
+            snapshot.observed_low as usize,
+            snapshot.observed_high as usize,
+        );
+        let valid = result == 0
+            && snapshot.state == 0x109
+            && snapshot.magic == MAGIC
+            && snapshot.target == target
+            && snapshot.observed_affinity == target
+            && snapshot.observed_sp as usize == phys + 2 * PAGE_SIZE
+            && snapshot.observed_tpidr as usize == phys
+            && snapshot.observed_el == 4
+            && snapshot.observed_sctlr & (mci | (1 << 25)) == 0
+            && snapshot.ap_checks == 0x3f
+            && observed == roots
+            && snapshot.observed_tcr == snapshot.ap_tcr
+            && snapshot.observed_mair == snapshot.ap_mair
+            && snapshot.observed_ap_sctlr & mci == mci
+            && snapshot.after_ap_sctlr & mci == 0
+            && snapshot.observed_high_sp == secondary_mmu::STACK_TOP_HIGH as u64
+            && snapshot.observed_high_tpidr == secondary_mmu::CONTEXT_HIGH as u64
+            && (secondary_mmu::CODE_HIGH..secondary_mmu::CODE_HIGH + 2 * PAGE_SIZE)
+                .contains(&(snapshot.observed_high_pc as usize))
+            && snapshot.ipi_token == u64::MAX
+            && snapshot.ipi_wait_ticks == budget
+            && snapshot.ipi_elapsed >= budget
+            && snapshot.token == u64::MAX
+            && snapshot.elapsed == 0
+            && snapshot.returned_cookie == 0
+            && snapshot.enabled_before & timer_bit != 0
+            && snapshot.enabled_after & timer_bit == 0;
+        qualified &= valid;
+        if !valid {
+            writeln!(
+                uart,
+                "[ARM-SECONDARY-FAIL] AP abort affinity={:#x} state={:#x} SGI={:#x} ticks={}/{} timer={:#x} enable={:#x}/{:#x} roots={:#x}/{:#x}",
+                target, snapshot.state, snapshot.ipi_token, snapshot.ipi_elapsed, budget,
+                snapshot.token, snapshot.enabled_before, snapshot.enabled_after, observed.0, observed.1
+            ).ok()?;
+        }
+    }
+    if !qualified || pool.available_memory() != before {
+        return None;
+    }
+    writeln!(
+        uart,
+        "[Green Tea] ARM AP fanout abort: 2 actual ON/ready, withheld SGIs, counter timeout without ACK, both CPU_OFF and exact group reclaim OK"
+    ).ok()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn prove(
+    topology: Topology,
+    method: Conduit,
+    version: i32,
+    entry: usize,
+    gic: SecondaryGic,
+    entries: &[&Entry],
+    dtb_lo: u64,
+    dtb_hi: u64,
+    uart_phys: usize,
+    kernel: &mut Mmu<'_>,
+    pool: &PhysicalMemoryManager,
+    hhdm: usize,
+    uart: &mut impl Write,
+) -> Option<()> {
+    let baseline = pool.available_memory();
+    if topology.count() >= 3 {
+        let mut ids = topology.secondaries();
+        let a = ids.next()?;
+        let b = ids.next()?;
+        let la = gic_local(a, gic, entries, dtb_lo, dtb_hi, uart_phys, kernel)?;
+        let lb = gic_local(b, gic, entries, dtb_lo, dtb_hi, uart_phys, kernel)?;
+        prove_prepare_oom(pool, hhdm, kernel, method, entry, gic, (a, la), (b, lb))?;
+        writeln!(uart,"[Green Tea] ARM AP fanout ownership: bounded multi-job preparation OOM rollback; no CPU_ON, exact prefix/alias reclaim OK").ok()?;
+        prove_abort(
+            pool,
+            hhdm,
+            kernel,
+            method,
+            entry,
+            gic,
+            (a, la),
+            (b, lb),
+            uart,
+        )?;
+    }
+    let budget = frequency().checked_mul(4)?;
+    let mut jobs: [Option<Job<'_>>; MAX_APS] = core::array::from_fn(|_| None);
+    let mut count = 0;
+    // Complete preparation of all owned AP resources before any CPU_ON.
+    for target in topology.secondaries() {
+        let local = match gic_local(target, gic, entries, dtb_lo, dtb_hi, uart_phys, kernel) {
+            Some(local) => local,
+            None => {
+                release_unsubmitted(&mut jobs, pool, kernel)?;
+                return None;
+            }
+        };
+        if count == 0 {
+            secondary_mmu::prove_oom(
+                pool,
+                hhdm,
+                entry,
+                secondary_entry::extent().1 - secondary_entry::extent().0,
+                gic,
+                local,
+            )?;
+            writeln!(uart,"[Green Tea] ARM AP temporary roots: bounded child PMM OOM rollback, borrowed pages retained, no remote publication OK").ok()?;
+        }
+        match Job::prepare(
+            pool, hhdm, kernel, method, target, entry, gic, local, count, budget,
+        ) {
+            Some(job) => jobs[count] = Some(job),
+            None => {
+                release_unsubmitted(&mut jobs, pool, kernel)?;
+                return None;
+            }
+        }
+        count += 1;
+    }
+    if count != topology.count() - 1 || !independent(&jobs) {
+        release_unsubmitted(&mut jobs, pool, kernel)?;
+        return None;
+    }
+    let mut submitted = true;
+    for job in jobs.iter_mut().flatten() {
+        if job.submit(method, entry).is_none() {
+            submitted = false;
+            break;
+        }
+    }
+    let mut barrier = submitted && all_ready(&mut jobs, method, gic);
+    if barrier {
+        // This is the actual simultaneous-online witness. All peers have
+        // distinct owned table/arena/handshake frames and real ready/ON
+        // observations, and no SGI has released any peer yet.
+        if writeln!(uart,"[Green Tea] ARM AP fanout barrier: {} distinct high-half roots/stacks/handshakes, all firmware ON and GIC ready before any SGI",count).is_err(){barrier=false;}
+        // Every reported root/arena is distinct while all actual APs are
+        // waiting; their later hardware snapshots must match the owners.
+        for job in jobs.iter().flatten() {
+            if writeln!(uart,"[Green Tea] ARM AP fanout ready affinity={:#x} roots={:#x}/{:#x} arena={:#x} BSP handshake={:#x} target_mask={:#x}",job.target,job.root_pair.0,job.root_pair.1,job.arena.as_usize(),job.handshake_va,job.mask.unwrap_or(u64::MAX)).is_err(){barrier=false;}
+        }
+    }
+    let mut fanout = barrier;
+    if barrier {
+        // Send every directed SGI without waiting for any completion.
+        for job in jobs.iter_mut().flatten() {
+            if job.directed_send(gic).is_none() {
+                fanout = false;
+            }
+        }
+    }
+    let stopped = wait_all_off(&mut jobs, method);
+    if !stopped {
+        // At least one submitted PE lacks authoritative OFF. Retain the
+        // entire group of roots/arenas/aliases, including siblings, and
+        // stop rather than let the PMM recycle any of them beneath a PE.
+        // Off jobs still have Root.remote set until explicit retirement;
+        // prepared roots' automatic Drop is also suppressed on this path
+        // to retain the entire group's resources consistently, even if
+        // the subsequent diagnostic write fails.
+        core::mem::forget(jobs);
+        writeln!(
+            uart,
+            "[ARM-SECONDARY-FAIL] AP fanout OFF not confirmed; all group resources retained"
+        )
+        .ok()?;
+        return None;
+    }
+    let mut qualified = fanout;
+    for slot in &mut jobs {
+        if let Some(job) = slot.take() {
+            let target = job.target;
+            let phys = job.arena.as_usize();
+            let sender = job.sender;
+            let cookie = job.cookie;
+            let result = job.result;
+            let sent = job.sent;
+            let root_pair = job.root_pair;
+            match job.retire(pool, kernel)? {
+                Some(snapshot) => {
+                    if (
+                        snapshot.observed_low as usize,
+                        snapshot.observed_high as usize,
+                    ) != root_pair
+                    {
+                        qualified = false;
+                    }
+                    if validate_snapshot(
+                        &snapshot,
+                        result,
+                        sent,
+                        target,
+                        phys,
+                        phys + 2 * PAGE_SIZE,
+                        cookie,
+                        gic,
+                        sender,
+                        uart,
+                    )
+                    .is_none()
+                    {
+                        qualified = false;
+                    }
+                }
+                None => qualified = false,
+            }
+        }
+    }
+    if !qualified || pool.available_memory() != baseline {
+        return None;
+    }
+    writeln!(uart,"[Green Tea] ARM AP fanout complete: {} simultaneously ON before directed SGIs, all actual high-half/SGI/timer witnesses and CPU_OFF, exact group PMM reclaim",count).ok()?;
+    writeln!(uart,"[Green Tea] ARM PSCI secondary proof: powered on/off={} firmware={:#x} conduit={:?}; local timer ACK/EOI and exact PMM reclaim; BSP-only runtime",count,version,method).ok()
+}

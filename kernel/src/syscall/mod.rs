@@ -126,12 +126,7 @@ static SYSCALL_FS_SMOKE_OK: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "boot-smoke-tests")]
 static SYSCALL_FS_SEMANTICS_OK: AtomicBool = AtomicBool::new(false);
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct WaitStatus {
-    pub kind: i32,
-    pub code: i32,
-}
+pub use crate::native_wait_status::WaitStatus;
 
 #[cfg(feature = "boot-smoke-tests")]
 #[repr(align(4096))]
@@ -1960,14 +1955,7 @@ fn sys_wait_process(pid: u32, status: *mut WaitStatus) -> i64 {
         "[WAIT] pid={} kind={} code={}\n",
         wait_record.pid.0, wait_status.kind, wait_status.code
     ));
-    let bytes = unsafe {
-        core::slice::from_raw_parts(
-            &wait_status as *const WaitStatus as *const u8,
-            core::mem::size_of::<WaitStatus>(),
-        )
-    };
-
-    if let Err(error) = copy_buffer_to_user(status as *mut u8, bytes) {
+    if let Err(error) = copy_buffer_to_user(status as *mut u8, &wait_status.bytes()) {
         return error;
     }
 
@@ -2040,8 +2028,7 @@ fn sys_thread_join(tid: u64, status: *mut WaitStatus) -> i64 {
         kind: exit.kind_code(),
         code: exit.exit_code(),
     };
-    let bytes=unsafe {core::slice::from_raw_parts(&result as *const WaitStatus as *const u8,core::mem::size_of::<WaitStatus>())};
-    if let Err(error)=copy_buffer_to_user(status as *mut u8,bytes) {return error;}
+    if let Err(error)=copy_buffer_to_user(status as *mut u8,&result.bytes()) {return error;}
     syscall_log!("[THREAD] joined tid={} kind={} code={}\r\n", tid, result.kind, result.code);
     tid as i64
 }

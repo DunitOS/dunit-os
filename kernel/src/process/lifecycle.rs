@@ -694,30 +694,21 @@ pub fn wait_for_child(requested_pid: ProcessId) -> Result<WaitRecord, ProcessErr
         // but none has finished; ECHILD (NotChild) when there is no matching child
         // at all — including a specific pid that is not our child, which POSIX
         // requires to be ECHILD rather than ENOENT.
-        let mut child_index = None;
-        let mut matched_any = false;
-        for (index, record) in table.iter().enumerate() {
-            if record.parent != Some(parent_pid) || !record.waitable {
-                continue;
-            }
-            if requested_pid.0 != 0 && record.pid != requested_pid {
-                continue;
-            }
-            matched_any = true;
+        let matching = table.iter().enumerate().filter(|(_,record)| {
+            record.parent == Some(parent_pid) && record.waitable
+                && (requested_pid.0 == 0 || record.pid == requested_pid)
+        }).map(|(index,record)| {
             let finished = !record.execution.busy() && !execution::group_entered(&table, record.pid)
                 && ((record.status.is_some() && record.has_run)
                 || (record.state == ProcessState::Prepared && !record.has_run));
-            if finished {
-                child_index = Some(index);
-                break;
+            (index,finished)
+        });
+        let index = crate::native_wait_status::select_ready(matching).map_err(|error| {
+            match error {
+                crate::native_wait_status::ChildWaitError::NotReady => ProcessError::NotRunnable,
+                crate::native_wait_status::ChildWaitError::NoChild => ProcessError::NotChild,
             }
-        }
-
-        let index = match child_index {
-            Some(index) => index,
-            None if matched_any => return Err(ProcessError::NotRunnable),
-            None => return Err(ProcessError::NotChild),
-        };
+        })?;
 
         let record = &table[index];
         let (kind, code) = match record.status {

@@ -3,6 +3,8 @@
 //! Actual ERET/IRQ/ELF behavior is independently qualified in QEMU.
 #[path = "../kernel/src/execution_admission.rs"]
 mod execution_admission;
+#[path = "../kernel/src/native_wait_status.rs"]
+mod native_wait_status;
 #[path = "../kernel/src/arch/aarch64/private_lifecycle.rs"]
 mod private_lifecycle;
 #[path = "../kernel/src/task_identity.rs"]
@@ -227,4 +229,78 @@ fn blocked_owner_requires_exact_consumed_generation_and_cannot_reenter() {
     assert!(c.raw() > a.raw() && c.raw() > b.raw());
     assert!(newer.entry_owner(a).is_none() && newer.entry_owner(b).is_none());
     assert!(newer.wake(a, 2).is_none());
+}
+
+#[test]
+fn actual_parent_authority_holds_child_result_until_exact_consumption() {
+    use native_wait_status::ChildWaitError;
+    let _serial = SERIAL.lock().unwrap();
+    let count = Arc::new(AtomicUsize::new(0));
+    let mut session = SwitchSession::<Backing>::acquire().unwrap();
+    let mut scope = session.scope();
+    let parent = add(&mut scope, &count);
+    let child = scope.prepare_child(parent, Backing(count.clone())).unwrap();
+    scope.publish_prepared(child).unwrap();
+    assert_eq!(
+        scope.child_exit_for_current(0),
+        Err(ChildWaitError::NoChild)
+    ); // no current returned task
+    return_slice(&mut scope, parent);
+    assert_eq!(
+        scope.child_exit_for_current(0),
+        Err(ChildWaitError::NotReady)
+    );
+    assert_eq!(
+        scope.child_exit_for_current(child.raw() as u32),
+        Err(ChildWaitError::NotReady)
+    );
+    assert_eq!(
+        scope.child_exit_for_current(parent.raw() as u32),
+        Err(ChildWaitError::NoChild)
+    );
+    assert!(scope.close_selected(parent, 1).is_none()); // no fabricated reparent/orphan policy
+    scope.publish_ready(parent).unwrap();
+
+    return_slice(&mut scope, child);
+    assert_eq!(
+        scope.child_exit_for_current(0),
+        Err(ChildWaitError::NoChild)
+    );
+    assert_eq!(
+        scope.child_exit_for_current(parent.raw() as u32),
+        Err(ChildWaitError::NoChild)
+    );
+    scope.close_selected(child, 37).unwrap();
+    assert!(scope.exit_snapshot(child).is_none());
+    assert!(scope.consume_exit(child).is_none());
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    let exit = scope.finish_retirement(child).unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert_eq!((exit.id, exit.code), (child, 37));
+    assert!(scope.consume_exit(child).is_none()); // trusted generic reaper cannot steal child result
+    assert!(scope.consume_child_exit_for_current(exit).is_none()); // no selected parent
+
+    return_slice(&mut scope, parent);
+    assert_eq!(scope.child_exit_for_current(0), Ok(exit));
+    assert_eq!(scope.child_exit_for_current(child.raw() as u32), Ok(exit));
+    assert_eq!(scope.child_exit_for_current(0), Ok(exit)); // observation is non-consuming
+    let mut wrong = exit;
+    wrong.code = 0;
+    assert!(scope.consume_child_exit_for_current(wrong).is_none());
+    assert_eq!(scope.child_exit_for_current(0), Ok(exit));
+    assert_eq!(scope.consume_child_exit_for_current(exit), Some(exit));
+    assert_eq!(
+        scope.child_exit_for_current(0),
+        Err(ChildWaitError::NoChild)
+    );
+    assert_eq!(
+        scope.child_exit_for_current(child.raw() as u32),
+        Err(ChildWaitError::NoChild)
+    );
+    assert!(scope.consume_child_exit_for_current(exit).is_none());
+    scope.close_selected(parent, 0).unwrap();
+    let result = scope.finish_retirement(parent).unwrap();
+    assert_eq!(scope.consume_exit(parent), Some(result));
+    assert!(scope.retired());
+    assert_eq!(count.load(Ordering::SeqCst), 2);
 }

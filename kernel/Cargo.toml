@@ -34,6 +34,8 @@ arm-el0-probe = []
 arm-secondary-probe = []
 # Private AP virtual context and directed SGI qualification.
 arm-secondary-mmu-probe = ["arm-secondary-probe"]
+# Private simultaneous AP virtual-context and directed SGI fanout qualification.
+arm-secondary-fanout-probe = ["arm-secondary-mmu-probe"]
 # Private display-master fixed VirGL experiments, disabled in normal kernel.
 private-g3-virgl = []
 g3-reset-fixture = ["private-g3-virgl"]

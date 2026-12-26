@@ -34,9 +34,7 @@ fn fixture(document:&str)->App{
     static CACHE:std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeMap<String,Cache>>>=std::sync::OnceLock::new();
     let mut cache=CACHE.get_or_init(||std::sync::Mutex::new(std::collections::BTreeMap::new())).lock().unwrap();
     let (previews,icons)=cache.entry(document.into()).or_insert_with(||{
-        let previews=THEMES.iter().map(|(_,source)|dwm_settings::apply_overlay(&s,source).ok().map(|candidate|settings_view::ThemePreview{
-            theme:candidate.theme,sdk_theme:candidate.desktop.sdk_theme.as_str().into(),artwork:settings_art::preview(&candidate)
-        })).collect();
+        let previews=THEMES.iter().map(|(_,source)|dwm_settings::apply_overlay(&s,source).ok().map(|candidate|settings_view::ThemePreview::new(&candidate,None))).collect();
         (previews,settings_art::sidebar_icons(&s))
     }).clone();
     let full=THEMES.iter().map(|(_,source)|dwm_settings::validate_document(source).is_ok_and(|c|c.valid&&!c.apps.apps.is_empty())).collect();
@@ -128,8 +126,8 @@ fn native_pointer_hit_activates_entire_sidebar_and_theme_tile(){
 #[test]
 fn actual_theme_card_palette_and_light_theme_are_not_mocked(){
     let mut a=fixture(DOCUMENT);
-    assert_eq!(a.theme_previews[2].as_ref().unwrap().theme.menu,0xfff8f9fc);
-    assert_eq!(a.theme_previews[3].as_ref().unwrap().theme.menu,0xff252527);
+    assert_eq!(a.theme_previews[2].as_ref().unwrap().candidate.theme.menu,0xfff8f9fc);
+    assert_eq!(a.theme_previews[3].as_ref().unwrap().candidate.theme.menu,0xff252527);
     let mut r=renderer(&mut a,DOCUMENT);let app=Application::new(a).unwrap();r.render_application(&app,W,H).unwrap();
     let dark=r.pixels().to_vec();
     let patch=dwm_settings::normalize_overlay(&fixture(DOCUMENT).s,THEMES[2].1).unwrap();
@@ -202,4 +200,73 @@ fn glass_controls_render_and_save_as_validated_scalar_changes(){
     }
     render.render_application(&app,W,H).unwrap();
     assert!(has(app.view(),"content1"));
+}
+
+fn find<'a>(view:&'a View<Message>,key:&str)->Option<&'a View<Message>> {
+    if view.key()==key { return Some(view); }
+    view.children().iter().find_map(|child|find(child,key))
+}
+#[test]
+fn theme_selection_rejects_same_colors_with_different_wallpaper_and_geometry() {
+    let patch=dwm_settings::normalize_overlay(&fixture(DOCUMENT).s,THEMES[2].1).unwrap();
+    let selected=dwm_settings::apply_scalar_overlay(DOCUMENT,&patch).unwrap();
+    let a=fixture(&selected);
+    assert!(find(&a.view(),"overlay2").unwrap().classes().iter().any(|c|c=="preview-picked"));
+
+    for change in [
+        r#"[desktop]
+wallpaper = "/assets/wallpapers/wallpaper.bmp"
+"#,
+        "[layout]\npanel_h = 40\n",
+        "[effects]\ncorner_radius = 18\n",
+    ] {
+        let changed=dwm_settings::apply_scalar_overlay(&selected,change).unwrap();
+        let b=fixture(&changed);
+        assert!(b.s.theme==a.s.theme && b.s.desktop.sdk_theme==a.s.desktop.sdk_theme);
+        assert!(!find(&b.view(),"overlay2").unwrap().classes().iter().any(|c|c=="preview-picked"),
+                "theme card incorrectly selected after {change}");
+    }
+}
+
+#[test]
+fn theme_preview_inherits_latest_unassigned_panel_position() {
+    // The light overlay owns selected values but does not choose panel.pos.
+    // Regeneration must pick up the actual edited base, not stale card art.
+    let patch=dwm_settings::normalize_overlay(&fixture(DOCUMENT).s,THEMES[2].1).unwrap();
+    let selected=dwm_settings::apply_scalar_overlay(DOCUMENT,&patch).unwrap();
+    let first=fixture(&selected);
+    let next_source=dwm_settings::apply_scalar_overlay(&selected,"[panel]\npos = \"left\"\n").unwrap();
+    let next=fixture(&next_source);
+    let old=first.theme_previews[2].as_ref().unwrap();
+    let new=next.theme_previews[2].as_ref().unwrap();
+    assert!(old.matches_current(&first.s) && new.matches_current(&next.s));
+    assert_ne!(old.artwork.as_ref().unwrap().rgba(),new.artwork.as_ref().unwrap().rgba());
+}
+
+#[test]
+fn unchanged_resolved_theme_reuses_actual_art_but_changed_inputs_repaint() {
+    use alloc::sync::Arc;
+    let base=fixture(DOCUMENT).s;
+    let candidate=dwm_settings::apply_overlay(&base,THEMES[2].1).unwrap();
+    let first=settings_view::ThemePreview::new(&candidate,None);
+    // Changing an explicitly assigned field does not change the candidate.
+    // Updating selection must not re-decode the candidate wallpaper/icons.
+    let mut active=candidate;active.effects.blur=!candidate.effects.blur;
+    let same=dwm_settings::apply_overlay(&active,THEMES[2].1).unwrap();
+    let second=settings_view::ThemePreview::new(&same,Some(&first));
+    assert!(Arc::ptr_eq(first.artwork.as_ref().unwrap(),second.artwork.as_ref().unwrap()));
+    assert!(!second.matches_current(&active));
+    assert!(second.matches_current(&candidate));
+
+    // An inherited panel position changes the real candidate and pixels.
+    active.panel.pos=dwm_settings::Edge::Left;
+    let changed=dwm_settings::apply_overlay(&active,THEMES[2].1).unwrap();
+    let third=settings_view::ThemePreview::new(&changed,Some(&second));
+    assert!(!Arc::ptr_eq(second.artwork.as_ref().unwrap(),third.artwork.as_ref().unwrap()));
+    assert_ne!(second.artwork.as_ref().unwrap().rgba(),third.artwork.as_ref().unwrap().rgba());
+
+    // Manual refresh bypasses cache even when paths/values are unchanged.
+    let fresh=settings_view::ThemePreview::new(&changed,None);
+    assert!(!Arc::ptr_eq(third.artwork.as_ref().unwrap(),fresh.artwork.as_ref().unwrap()));
+    assert_eq!(third.artwork.as_ref().unwrap().rgba(),fresh.artwork.as_ref().unwrap().rgba());
 }

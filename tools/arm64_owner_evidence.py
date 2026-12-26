@@ -24,9 +24,9 @@ from boot_image_validation import extract_fat
 from check_image_profile import read_archive
 from check_userspace_elf import check
 
-NEW_FORBIDDEN = ("[ARM-APP-OWNER]", "[ARM-APP-PEER]", "[ARM-APP-CWD]",
-                 "[ARM-SYSTEM-FACTS]")
-NAMES = ("native_cwd_scope", "arm64_pid_scope", "native_system_facts")
+NEW_FORBIDDEN = ("[ARM-APP-OWNER]", "[ARM-APP-PEER]", "[ARM-APP-CWD]", "[ARM-APP-GRANT]", "[ARM-APP-TIMER]", "[ARM-APP-ABORT]",
+                 "[ARM-SYSTEM-FACTS]", "[ARM-WAIT-OWNER]", "[ARM-WAIT-RESULT]", "[ARM-WAIT-EFAULT]", "[Green Tea] ARM private child wait:")
+NAMES = ("native_cwd_scope", "arm64_pid_scope", "native_system_facts", "arm64_registered_clock", "arm64_child_wait", "arm64_scoped_file")
 QUEUE_SUFFIX = " external fixtures; FIFO, stale generation rejected, retired; no scheduler"
 
 
@@ -46,22 +46,23 @@ def verify_source(root, base, provenance):
         raise RuntimeError("base archive changed")
 
 
-def build_fixture(root, base, out, evidence, name):
+def build_fixture(root, base, out, evidence, name, binary=None):
+    binary = binary or name
     command = ["cargo", "rustc", "--locked", "--release", "--manifest-path",
-               str(root/"tools/fixtures"/name/"Cargo.toml"), "--bin", name,
+               str(root/"tools/fixtures"/name/"Cargo.toml"), "--bin", binary,
                "--target", USER_TARGET, "-Z", "build-std=core,alloc",
                "-Z", "build-std-features=compiler-builtins-mem", "--",
                "-C", "link-arg=-z", "-C", "link-arg=max-page-size=0x1000",
                "-C", "link-arg=-z", "-C", "link-arg=noexecstack"]
     target = base/"target-fixtures"
-    run_logged(command, root, evidence/f"build-{name}.log", env=cargo_env(target))
-    dest = out/f"{name}.elf"
-    shutil.copyfile(target/USER_TARGET/"release"/name,dest)
+    run_logged(command, root, evidence/f"build-{binary}.log", env=cargo_env(target))
+    dest = out/f"{binary}.elf"
+    shutil.copyfile(target/USER_TARGET/"release"/binary,dest)
     check(dest.read_bytes(), architecture="aarch64")
     return dest
 
 
-def pack(root, base, out, evidence, name, mode, elf, archive, selector=None, peer=None):
+def pack(root, base, out, evidence, name, mode, elf, archive, selector=None, peer=None, child=None):
     media = out/f"media-{name}-{mode}"
     loader = root/"limine/BOOTAA64.EFI"
     kernel = base/f"kernel-{mode}.elf"
@@ -75,6 +76,8 @@ def pack(root, base, out, evidence, name, mode, elf, archive, selector=None, pee
         modules.append(("static-app-selector.txt","dunit-private-static-app",selector,"static-app"))
     if peer:
         modules.append(("static-app-peer-selector.txt","dunit-private-static-app-peer",peer,"static-app-peer"))
+    if child:
+        modules.append(("static-app-child-selector.txt","dunit-private-static-app-child",child,"static-app-child"))
     args = [arg for _,_,p,flag in modules for arg in ("--"+flag,str(p))]
     run_logged([sys.executable,str(root/"tools/arm64_el0_probe_image.py"),
                 "--out-dir",str(media),"--loader",str(loader),"--kernel",str(kernel),*args],
@@ -112,19 +115,35 @@ def verify_facts(serial):
         raise RuntimeError("resource snapshot delta/clock accounting mismatch")
 
 
-def pid_captures(root, serial):
-    spec=importlib.util.spec_from_file_location("pid_verify",root/"tools/fixtures/arm64_pid_scope/verify_log.py")
+def verified_captures(root, name, serial):
+    import struct
+    spec=importlib.util.spec_from_file_location("owner_verify",root/"tools/fixtures"/name/"verify_log.py")
     mod=importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-    ids,_=mod.verify(serial)
+    result=mod.verify(serial)
+    if name=="arm64_pid_scope":
+        ids,_=result
+        payloads=[b"PID1"+identity.to_bytes(4,"little")+b"native" for identity in ids]
+    elif name=="arm64_registered_clock":
+        ids,values=result
+        payloads=[struct.pack("<4sIQQ6s",b"CLK1",identity,first,last,b"actual")
+                  for identity,(first,last) in zip(ids,values)]
+    elif name=="arm64_scoped_file":
+        payloads=[struct.pack("<4sI16s6s",b"GRNT",identity,b"0123456789ABCDEF",b"stdin!")
+                  for identity in result]
+    elif name=="arm64_child_wait":
+        parent,child,_,_=result
+        payloads=[b"CHLD"+child.to_bytes(4,"little")+b"wait!",
+                  b"PARN"+parent.to_bytes(4,"little")+child.to_bytes(4,"little")
+                  +(0).to_bytes(4,"little")+(37).to_bytes(4,"little")+b"wait!"]
+    else: raise ValueError("unrecognized independently verified capture")
     captures=[]
-    for identity in ids:
-        payload=b"PID1"+identity.to_bytes(4,"little")+b"native"
-        captures += ["[ARM-APP-CAPTURE] stdout bytes=14 hex="+payload.hex(),
+    for payload in payloads:
+        captures += [f"[ARM-APP-CAPTURE] stdout bytes={len(payload)} hex="+payload.hex(),
                      "[ARM-APP-CAPTURE] stderr bytes=0 hex="]
     return captures
 
 
-def run_case(root,out,evidence,name,mode,gic,image,marker,archive):
+def run_case(root,out,evidence,name,mode,gic,image,marker,archive,*,watchdog_mode=None):
     enabled=mode=="private"
     case=evidence/f"{name}-{mode}-gic{gic}"
     case.mkdir()
@@ -134,7 +153,9 @@ def run_case(root,out,evidence,name,mode,gic,image,marker,archive):
            f"[Green Tea] AArch64 archive ELF map/copy/permissions/destroy: images={sum(p.startswith('/app/') for p in content)}")
     queue=PRIVATE_QUEUE_PREFIX+(" 7" if name=="native_system_facts" else " 5")+QUEUE_SUFFIX
     required=boot["required"]+list(exact)+[f"[Green Tea] ARM IRQ armed: GICv{gic}"]
-    forbidden=boot["forbidden"]+["[ARM-APP-FAIL]"]
+    forbidden=list(boot["forbidden"])
+    if not (enabled and watchdog_mode in ("hung","cap")):
+        forbidden += ["[ARM-APP-FAIL]"]
     if enabled:
         required += marker["required"]+[queue]
         forbidden += marker["forbidden"]
@@ -160,12 +181,23 @@ def run_case(root,out,evidence,name,mode,gic,image,marker,archive):
     serial=(case/"qemu-serial.full.log").read_text()
     if Path(report["full_serial_log"]).resolve()!=(work/"qemu-serial.full.log").resolve():
         raise RuntimeError("unexpected serial identity")
-    if enabled and name=="arm64_pid_scope":
+    if enabled and name in ("arm64_pid_scope","arm64_registered_clock","arm64_child_wait","arm64_scoped_file"):
         # The harness initially checks prefix, then independently compare every
         # exact captured byte against the actual selected registry's IDs.
         spec["required"]=[m for m in spec["required"] if not m.startswith("[ARM-APP-CAPTURE]")]
-        spec["required"]+=pid_captures(root,serial)
+        spec["required"]+=verified_captures(root,name,serial)
     if enabled and name=="native_system_facts": verify_facts(serial)
+    if enabled and watchdog_mode:
+        # Only the deliberately selected hung/cap cases allow the specified
+        # private failure. They must prove the real IRQ or exact finite trap
+        # bound and post-drop resource reclaim, not a successful synthetic exit.
+        verify=importlib.util.spec_from_file_location("watchdog_verify",root/"tools/fixtures/arm64_app_watchdog/verify_log.py")
+        mod=importlib.util.module_from_spec(verify); verify.loader.exec_module(mod)
+        mod.verify(serial,watchdog_mode)
+        if watchdog_mode=="positive":
+            captured=[l for l in serial.splitlines() if l.startswith("[ARM-APP-CAPTURE]")]
+            spec["required"]=[m for m in spec["required"] if not m.startswith("[ARM-APP-CAPTURE]")]
+            spec["required"]+=captured
     verify_result(report,image,serial,spec,archive_exact=exact,queue_exact=queue)
     if before!=digest(image): raise RuntimeError("owner ESP mutated")
     (work/"ovmf-vars.fd").unlink(missing_ok=True)
@@ -187,15 +219,20 @@ def run(root,base,out):
         result["base_provenance_sha256"]=digest(prov_path)
         result["source"]=source_state(root)
         extra=[Path(__file__),root/"tools/arm64_system_facts_markers.json"]
-        for name in NAMES:
+        for name in (*NAMES,"arm64_app_watchdog"):
             extra.extend(p for p in (root/"tools/fixtures"/name).rglob("*")
                          if p.is_file() and not p.is_symlink() and "target" not in p.parts
                          and "__pycache__" not in p.parts)
         result["owner_inputs_sha256"]={str(p.relative_to(root)):digest(p) for p in sorted(extra)}
         for name in NAMES:
-            elf=build_fixture(root,base,out,evidence,name)
+            selector=peer=child=None
+            if name=="arm64_child_wait":
+                elf=build_fixture(root,base,out,evidence,name,"arm64_wait_parent")
+                child_elf=build_fixture(root,base,out,evidence,name,"arm64_wait_child")
+                result["fixtures"]["arm64_wait_child"]=digest(child_elf)
+            else:
+                elf=build_fixture(root,base,out,evidence,name)
             result["fixtures"][name]=digest(elf)
-            selector=peer=None
             if name=="native_system_facts":
                 archive=base/"fixtures/root-archive.bin"
                 marker=json.loads((root/"tools/arm64_system_facts_markers.json").read_text())
@@ -210,30 +247,75 @@ def run(root,base,out):
                     "[Green Tea] ARM EL0 shared ClockGetTime: monotonic progress; EINVAL, UTC EOPNOTSUPP, four EFAULT; guest readback and no partial copy Exit(44)"]
             else:
                 job=out/name
+                args=["--parent",str(elf),"--child",str(child_elf)] if name=="arm64_child_wait" else ["--elf",str(elf)]
                 run_logged([sys.executable,str(root/"tools/fixtures"/name/"make_job.py"),
-                            "--elf",str(elf),"--out-dir",str(job)],root,evidence/f"job-{name}.log")
+                            *args,"--out-dir",str(job)],root,evidence/f"job-{name}.log")
                 archive=job/"root-archive.bin";selector=job/"selector.txt"
-                peer=job/"peer-selector.txt" if name=="arm64_pid_scope" else None
                 marker=json.loads((job/"markers.json").read_text())
-                expected=(b"native" if peer else b"cwd123")
-                path=("/app/native_pid_scope" if peer else "/app/native_cwd_scope")
-                input_path=("/assets/pid-input.bin" if peer else "/assets/cwd-input.bin")
-                contents={path:elf.read_bytes(),input_path:expected}
-                if not peer: contents.update({"/work/nested/file":b"data","/work-other/file":b"outside"})
+                if name=="arm64_child_wait":
+                    child=job/"child-selector.txt"
+                    path="/app/native_wait_parent";input_path="/assets/wait-input.bin"
+                    contents={path:elf.read_bytes(),"/app/native_wait_child":child_elf.read_bytes(),input_path:b"wait!"}
+                    text=f"DUNIT-PRIVATE-STATIC-APP-1\n{path}\n{input_path}\n".encode()
+                    if child.read_bytes()!=f"DUNIT-PRIVATE-STATIC-APP-1\n/app/native_wait_child\n{input_path}\n".encode():
+                        raise RuntimeError("unexpected child scope selector")
+                elif name=="arm64_registered_clock":
+                    peer=job/"peer-selector.txt"
+                    path="/app/native_registered_clock";input_path="/assets/clock-input.bin"
+                    contents={path:elf.read_bytes(),input_path:b"actual"}
+                    text=f"DUNIT-PRIVATE-STATIC-APP-1\n{path}\n{input_path}\n".encode()
+                elif name=="arm64_scoped_file":
+                    peer=job/"peer-selector.txt"
+                    path="/app/native_scoped_file";input_path="/assets/grant-input.bin"
+                    contents={path:elf.read_bytes(),input_path:b"stdin!",
+                              "/work/data":b"0123456789ABCDEF","/work/secret":b"deny",
+                              "/work/nested/file":b"deny","/outside/data":b"outside"}
+                    text=f"DUNIT-PRIVATE-STATIC-APP-3\n{path}\n{input_path}\n/work\n/work/data\n".encode()
+                elif name=="arm64_pid_scope":
+                    peer=job/"peer-selector.txt"
+                    path="/app/native_pid_scope";input_path="/assets/pid-input.bin"
+                    contents={path:elf.read_bytes(),input_path:b"native"}
+                    text=f"DUNIT-PRIVATE-STATIC-APP-1\n{path}\n{input_path}\n".encode()
+                else:
+                    path="/app/native_cwd_scope";input_path="/assets/cwd-input.bin"
+                    contents={path:elf.read_bytes(),input_path:b"cwd123","/work/nested/file":b"data","/work-other/file":b"outside"}
+                    text=f"DUNIT-PRIVATE-STATIC-APP-2\n{path}\n{input_path}\n/work\n".encode()
                 if read_archive(archive.read_bytes())!=contents:
                     raise RuntimeError("unexpected owner archive inputs")
-                text=(f"DUNIT-PRIVATE-STATIC-APP-{'1' if peer else '2'}\n{path}\n{input_path}\n"+("" if peer else "/work\n")).encode()
                 if selector.read_bytes()!=text or (peer and peer.read_bytes()!=text):
                     raise RuntimeError("unexpected scope selector")
             images={}
             for mode in ("default","private"):
-                image,hashes=pack(root,base,out,evidence,name,mode,elf,archive,selector,peer)
+                image,hashes=pack(root,base,out,evidence,name,mode,elf,archive,selector,peer,child)
                 images[mode]=image;result["images"][name+"-"+mode]=hashes
             a,b=(result["images"][name+"-"+m] for m in ("default","private"))
             if {k:v for k,v in a.items() if k!="/boot/kernel.elf"}!={k:v for k,v in b.items() if k!="/boot/kernel.elf"}:
                 raise RuntimeError("different private/default inputs")
             for mode,gic in (("default",2),("private",2),("private",3)):
                 result["cases"][f"{name}-{mode}-gic{gic}"]=run_case(root,out,evidence,name,mode,gic,images[mode],marker,archive)
+                save()
+        for budget_mode,binary in (("positive","arm64_entry_budget"),
+                                   ("hung","arm64_hung_app"),("cap","arm64_trap_limit_app")):
+            name="watchdog-"+budget_mode
+            elf=build_fixture(root,base,out,evidence,"arm64_app_watchdog",binary)
+            result["fixtures"][binary]=digest(elf)
+            job=out/name
+            run_logged([sys.executable,str(root/"tools/fixtures/arm64_app_watchdog/make_job.py"),
+                        "--elf",str(elf),"--mode",budget_mode,"--out-dir",str(job)],root,evidence/f"job-{name}.log")
+            archive=job/"root-archive.bin";selector=job/"selector.txt"
+            path="/app/entry_budget_"+budget_mode; input_path="/assets/budget-input.bin"
+            if read_archive(archive.read_bytes())!={path:elf.read_bytes(),input_path:b"watchdog"} or selector.read_bytes()!=f"DUNIT-PRIVATE-STATIC-APP-1\n{path}\n{input_path}\n".encode():
+                raise RuntimeError("unexpected watchdog archive or selector")
+            marker=json.loads((job/"markers.json").read_text())
+            images={}
+            for mode in ("default","private"):
+                image,hashes=pack(root,base,out,evidence,name,mode,elf,archive,selector)
+                images[mode]=image;result["images"][name+"-"+mode]=hashes
+            a,b=(result["images"][name+"-"+m] for m in ("default","private"))
+            if {k:v for k,v in a.items() if k!="/boot/kernel.elf"}!={k:v for k,v in b.items() if k!="/boot/kernel.elf"}:
+                raise RuntimeError("different watchdog default/private inputs")
+            for mode,gic in (("default",2),("private",2),("private",3)):
+                result["cases"][f"{name}-{mode}-gic{gic}"]=run_case(root,out,evidence,name,mode,gic,images[mode],marker,archive,watchdog_mode=budget_mode)
                 save()
         result["status"]="passed"
     finally:

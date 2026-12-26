@@ -1,0 +1,117 @@
+{
+  "description": "Disposable QEMU q35 82540EM native TX DMA-stop fault (no external network peer). QMP pauses guest, verifies selected device and live command, disables only guest BME, resumes, and requires fail-closed TX deadline + real driver retirement.",
+  "run": {
+    "ready_marker": "[INIT] start: PID 1 userspace service manager",
+    "actions": [
+      {
+        "wait_marker": "[NET] packet queue driver=e1000 mode=intx",
+        "timeout": 45,
+        "poll_ms": 5
+      },
+      {
+        "execute": "stop"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "o/w 0xcf8 0x80001000"
+        }
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/w 0xcfc"
+        },
+        "expect_return_contains": "0x100e8086"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "o/w 0xcf8 0x80001004"
+        }
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/h 0xcfc"
+        },
+        "expect_return_contains": "0x0107"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "o/h 0xcfc 0x0103"
+        }
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/h 0xcfc"
+        },
+        "expect_return_contains": "0x0103"
+      },
+      {
+        "execute": "cont"
+      },
+      {
+        "wait_marker": "[NET:e1000] TX completion stalled; session failed, DMA retained",
+        "timeout": 45,
+        "poll_ms": 5
+      },
+      {
+        "wait_marker": "[NET:e1000] reset, BME off, ring pointers clear; DMA retired",
+        "timeout": 45,
+        "poll_ms": 5
+      },
+      {
+        "wait_marker": "[INIT] netd: exited code=1 (failure)",
+        "timeout": 30,
+        "poll_ms": 5
+      },
+      {
+        "wait_marker": "[INIT] netd: restart (1/1)",
+        "timeout": 30,
+        "poll_ms": 5
+      },
+      {
+        "wait_marker": "[NET] packet queue driver=e1000 mode=intx",
+        "occurrences": 2,
+        "timeout": 30,
+        "poll_ms": 5
+      }
+    ]
+  },
+  "required": [
+    {
+      "marker": "[NET] pci nic 00:02.0 vendor=8086 device=100e kind=e1000",
+      "claim": "the exact disposable QEMU function",
+      "source": "kernel/src/drivers/net.rs"
+    },
+    {
+      "marker": "[NET:e1000] TX completion stalled; session failed, DMA retained",
+      "claim": "native missing TX completion reaches bounded fail-closed deadline",
+      "source": "kernel/src/drivers/net/e1000.rs"
+    },
+    {
+      "marker": "[NET:e1000] reset, BME off, ring pointers clear; DMA retired",
+      "claim": "owner performs confirmed reset and clears old DMA pointers before retirement",
+      "source": "kernel/src/drivers/net/e1000.rs"
+    },
+    {
+      "marker": "[INIT] netd: exited code=1 (failure)",
+      "claim": "the blocked native packet client wakes and exits on a failed queue, rather than hanging until its RX deadline",
+      "source": "userspace/system_apps/init/src/main.rs"
+    },
+    {
+      "marker": "[INIT] netd: restart (1/1)",
+      "claim": "normal configured service restart budget remains applicable",
+      "source": "userspace/system_apps/init/src/main.rs"
+    }
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[USER-FAULT]",
+    "[NET:e1000] DMA quarantined",
+    "[NETD-FIXTURE] native authority, faults, ARP, ICMP and UDP DNS passed"
+  ]
+}

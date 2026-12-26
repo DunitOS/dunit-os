@@ -520,13 +520,36 @@ pub(crate) unsafe fn run_el0_switch<R:SwitchResources>(
     run_el0_inner(owner,frame,root,boot_root)
 }
 
+/// Private static runner arms its bounded entry timer at the final HAL
+/// entry boundary, after all root/frame/permission checks. Other callers
+/// retain their existing timer ownership and use the no-op wrapper.
+#[cfg(feature = "arm-el0-probe")]
+pub(crate) unsafe fn run_el0_switch_with_entry<R:SwitchResources,T>(
+    scope:&mut SwitchScope<'_,R>,
+    id:crate::task_identity::TaskIdentity,
+    boot_root:usize,
+    before_entry:impl FnOnce()->Option<T>,
+)->Option<(TrapKind,T)>{
+    let (owner,resource)=scope.entry_owner(id)?;
+    let (root,frame)=resource.root_and_frame()?;
+    run_el0_inner_with_entry(owner,frame,root,boot_root,before_entry)
+}
+
 #[cfg(feature = "arm-el0-probe")]
 unsafe fn run_el0_inner(
+    owner:&mut PrivateExecution,frame:&mut ExceptionFrame,user_root:usize,boot_root:usize,
+)->Option<TrapKind>{
+    run_el0_inner_with_entry(owner,frame,user_root,boot_root,||Some(())).map(|(trap,())|trap)
+}
+
+#[cfg(feature = "arm-el0-probe")]
+unsafe fn run_el0_inner_with_entry<T>(
     owner: &mut PrivateExecution,
     frame: &mut ExceptionFrame,
     user_root: usize,
     boot_root: usize,
-) -> Option<TrapKind> {
+    before_entry:impl FnOnce()->Option<T>,
+) -> Option<(TrapKind,T)> {
     use core::sync::atomic::Ordering;
     let active_root: usize;
     let mask: u64;
@@ -586,6 +609,14 @@ unsafe fn run_el0_inner(
         owner.abandon_reservation(ticket);
         return None;
     }
+    // The timer begins here, not during image/registry preparation or
+    // kernel handling of a previous SVC. IRQs remain masked in EL1.
+    let Some(entry_guard)=before_entry() else {
+        asm!("msr CNTKCTL_EL1, {timer}","msr SCTLR_EL1, {control}","isb",
+            timer=in(reg)cntkctl,control=in(reg)sctlr,options(nostack));
+        owner.abandon_reservation(ticket);
+        return None;
+    };
     owner.start_slice(ticket);
     let outcome = green_tea_arm_enter_el0(frame, user_root, boot_root);
     // Exact kernel continuation restored with IRQs masked. Recover original
@@ -600,11 +631,12 @@ unsafe fn run_el0_inner(
     // the assembly continuation have been restored, even on an unknown trap.
     assert_eq!(crate::bootstrap::heap_runtime::cpu_index(), cpu);
     owner.returned_slice(ticket);
-    Some(match outcome {
+    let trap=match outcome {
         1 => TrapKind::Sync,
         2 => TrapKind::Irq,
         3 => TrapKind::Fiq,
         4 => TrapKind::SError,
         _ => return None,
-    })
+    };
+    Some((trap,entry_guard))
 }

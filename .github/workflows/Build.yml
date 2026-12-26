@@ -2,7 +2,7 @@ name: Build Dunit OS
 
 on:
   push:
-    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services, review/runtime-platform, review/g3-recovery, review/runtime-owners, review/native-owner-scope]
+    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services, review/runtime-platform, review/g3-recovery, review/runtime-owners, review/native-owner-scope, review/native-child-runtime]
   workflow_dispatch:
 
 permissions:
@@ -69,6 +69,9 @@ jobs:
           python3 tools/test_shell_style_source.py
           python3 tools/test_shellprobe_report.py
           python3 tools/test_gui_protocol_source.py
+          python3 tools/test_sdk_process.py
+          rustc --edition=2021 --test tools/test_native_wait_status_host.rs -o /tmp/dunit-native-wait-status-test
+          /tmp/dunit-native-wait-status-test
           python3 tools/test_play_mix_host.py
           rustc --edition=2021 --test tools/test_memory_host.rs -o /tmp/dunit-memory-test
           /tmp/dunit-memory-test
@@ -141,6 +144,7 @@ jobs:
           python3 tools/test_parking.py
           python3 tools/test_scheduler_queue.py
           python3 tools/test_arm_lazy_fault.py
+          cargo fetch --manifest-path kernel/Cargo.toml --locked --target aarch64-unknown-none
           python3 tools/test_arm_smp_dt.py
           rustc --edition=2021 --test tools/test_arm_switch_host.rs -o /tmp/dunit-arm-switch-host
           /tmp/dunit-arm-switch-host

@@ -231,6 +231,7 @@ pub(crate) struct TaskExit {
 struct TaskRecord<R> {
     // Drop actual backing before the execution cleanup fence on abort.
     resources: Option<R>,
+    parent: Option<TaskIdentity>,
     execution: PrivateExecution,
     wait: Option<u64>,
     exit_pending: Option<i32>,
@@ -268,6 +269,32 @@ impl<R> SwitchScope<'_, R> {
     /// failed bounded insertion cannot publish a runnable owner. Caller
     /// explicitly publishes readiness after its admission checks.
     pub(crate) fn prepare(&mut self, resources: R) -> Option<TaskIdentity> {
+        self.prepare_record(None, resources)
+    }
+
+    /// The trusted private loader explicitly admits a bounded child of an
+    /// already-owned live parent. No guest Spawn or global process tree.
+    pub(crate) fn prepare_child(
+        &mut self,
+        parent: TaskIdentity,
+        resources: R,
+    ) -> Option<TaskIdentity> {
+        let r = self.0.tasks.get(parent)?;
+        if self.0.selected.is_some()
+            || !matches!(r.execution.state, TaskState::Prepared | TaskState::Ready)
+            || r.execution.fence.busy()
+            || r.resources.is_none()
+        {
+            return None;
+        }
+        self.prepare_record(Some(parent), resources)
+    }
+
+    fn prepare_record(
+        &mut self,
+        parent: Option<TaskIdentity>,
+        resources: R,
+    ) -> Option<TaskIdentity> {
         if self.0.selected.is_some() {
             return None;
         }
@@ -276,6 +303,7 @@ impl<R> SwitchScope<'_, R> {
             .tasks
             .insert(TaskRecord {
                 resources: Some(resources),
+                parent,
                 execution: PrivateExecution::new(self.0.gate.cpu, None),
                 wait: None,
                 exit_pending: None,
@@ -433,7 +461,7 @@ impl<R> SwitchScope<'_, R> {
     /// Terminal trap is still fenced. The exit code stays private until
     /// the actual registered backing is destroyed and finalization retires.
     pub(crate) fn close_selected(&mut self, id: TaskIdentity, code: i32) -> Option<()> {
-        if self.0.selected != Some(id) {
+        if self.0.selected != Some(id) || self.0.tasks.iter().any(|(_, r)| r.parent == Some(id)) {
             return None;
         }
         let r = self.0.tasks.get_mut(id)?;
@@ -501,10 +529,48 @@ impl<R> SwitchScope<'_, R> {
         r.exit
     }
 
+    /// Native nonblocking WaitProcess in a real selected Returned parent.
+    /// No arbitrary parent ID from the caller: the selected owner's identity
+    /// is the authority. Only the matching live child membership counts.
+    pub(crate) fn child_exit_for_current(
+        &self,
+        requested: u32,
+    ) -> Result<TaskExit, crate::native_wait_status::ChildWaitError> {
+        use crate::native_wait_status::{select_ready, ChildWaitError};
+        let parent = self.returned_identity().ok_or(ChildWaitError::NoChild)?;
+        let matching = self
+            .0
+            .tasks
+            .iter()
+            .filter(|(id, r)| {
+                r.parent == Some(parent) && (requested == 0 || id.raw() == u64::from(requested))
+            })
+            .map(|(id, _)| (id, self.exit_snapshot(id).is_some()));
+        let id = select_ready(matching)?;
+        self.exit_snapshot(id).ok_or(ChildWaitError::NotReady)
+    }
+
+    /// Consume exactly the prior terminal observation after a successful
+    /// checked status copy to the selected parent's own root. BSP private
+    /// scope has no concurrent registry mutation between those steps; the
+    /// child membership and complete report are still revalidated.
+    pub(crate) fn consume_child_exit_for_current(
+        &mut self,
+        expected: TaskExit,
+    ) -> Option<TaskExit> {
+        let parent = self.returned_identity()?;
+        let r = self.0.tasks.get(expected.id)?;
+        if r.parent != Some(parent) || self.exit_snapshot(expected.id) != Some(expected) {
+            return None;
+        }
+        drop(self.0.tasks.remove(expected.id)?);
+        Some(expected)
+    }
+
     /// Consume the exact terminal record once. The empty slot may be
     /// reused, but the stale ID remains invalid even in a later session.
     pub(crate) fn consume_exit(&mut self, id: TaskIdentity) -> Option<TaskExit> {
-        if self.0.selected.is_some() {
+        if self.0.selected.is_some() || self.0.tasks.get(id)?.parent.is_some() {
             return None;
         }
         let exit = self.exit_snapshot(id)?;

@@ -20,6 +20,7 @@ def main():
     parser.add_argument("--vm-fault", type=Path, help="Optional external nonpresent/guard/borrowed EL0 fixture")
     parser.add_argument("--static-app", type=Path, help="Optional trusted VFS static-app selector (private only)")
     parser.add_argument("--static-app-peer", type=Path, help="Optional explicit second private VFS static-app selector")
+    parser.add_argument("--static-app-child", type=Path, help="Optional explicit private wait-child VFS selector")
     parser.add_argument("--switch-a", type=Path, help="Optional first external native switch fixture")
     parser.add_argument("--switch-b", type=Path, help="Optional second external native switch fixture")
     parser.add_argument("--sleep-a", type=Path, help="Optional first external native Sleep fixture")
@@ -76,6 +77,10 @@ def main():
         if not args.static_app_peer.is_file() or args.static_app is None or args.archive is None or args.fsck_volume is not None:
             parser.error("static-app-peer requires a regular selector, primary selector and root archive, without a shared Fsck grant")
         labels.append(("static_app_peer", "dunit-private-static-app-peer"))
+    if args.static_app_child is not None:
+        if not args.static_app_child.is_file() or args.static_app is None or args.archive is None or args.static_app_peer is not None or args.fsck_volume is not None:
+            parser.error("static-app-child requires a regular selector, primary selector and root archive, without peer or Fsck grants")
+        labels.append(("static_app_child", "dunit-private-static-app-child"))
     if (args.switch_a is None) != (args.switch_b is None):
         parser.error("two-root switch qualification requires both external ELFs")
     if args.switch_a is not None:
@@ -101,6 +106,8 @@ def main():
             return "static-app-selector.txt"
         if name == "static_app_peer":
             return "static-app-peer-selector.txt"
+        if name == "static_app_child":
+            return "static-app-child-selector.txt"
         if name == "fsck_volume":
             return "fsck-volume.bin"
         return f"{name}.elf"

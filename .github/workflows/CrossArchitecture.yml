@@ -2,7 +2,7 @@ name: Native cross-architecture bootstrap smoke
 
 on:
   push:
-    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services, review/runtime-platform, review/g3-recovery, review/runtime-owners, review/native-owner-scope]
+    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services, review/runtime-platform, review/g3-recovery, review/runtime-owners, review/native-owner-scope, review/native-child-runtime]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -158,6 +158,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p build
+          cargo fetch --manifest-path kernel/Cargo.toml --locked --target aarch64-unknown-none
           python3 tools/arm64_secondary_evidence.py 2>&1 | tee build/arm64-secondary-evidence.log
       - name: Preserve private secondary mechanism evidence (not a release)
         if: always()

@@ -28,7 +28,7 @@ static SESSIONS: SpinLock<[Owner; MAX_NICS]> = SpinLock::new([
     Owner::idle(),
     Owner::idle(),
 ]);
-static POLLED_SESSIONS: AtomicUsize = AtomicUsize::new(0);
+static ACTIVE_SESSIONS: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum StartError {
@@ -309,9 +309,7 @@ pub(crate) fn open(index: usize) -> Result<u64, i64> {
                 route,
                 rx_reserved: false,
             });
-            if polled {
-                POLLED_SESSIONS.fetch_add(1, Ordering::Release);
-            }
+            ACTIVE_SESSIONS.fetch_add(1, Ordering::Release);
             crate::serial_write("[NET] packet queue driver=");
             crate::serial_write(super::driver_name(reference.kind));
             crate::serial_write(if polled { " mode=poll\r\n" } else { " mode=intx\r\n" });
@@ -360,9 +358,8 @@ fn stop(generation: u64) -> Result<(), i64> {
                 intel.mask_irq();
             }
             sources[slot] = None;
-        } else {
-            POLLED_SESSIONS.fetch_sub(1, Ordering::Release);
         }
+        ACTIVE_SESSIONS.fetch_sub(1, Ordering::Release);
         session
     };
     crate::process::wake_poll_waiters();
@@ -463,18 +460,37 @@ pub(super) fn service_irqs() {
 }
 
 pub(super) fn service_polls() {
-    if POLLED_SESSIONS.load(Ordering::Acquire) == 0 {
+    if ACTIVE_SESSIONS.load(Ordering::Acquire) == 0 {
         return;
     }
     let Some(mut owners) = SESSIONS.try_lock() else { return };
     let mut notify = false;
-    for owner in owners.iter_mut() {
+    for (slot, owner) in owners.iter_mut().enumerate() {
         let State::Active(session) = &mut owner.state else { continue };
-        if session.route.is_some() || session.controller.hardware().failed() {
-            continue;
-        }
+        if session.controller.hardware().failed() { continue; }
         let before = session.ready();
-        session.controller.hardware_mut().poll();
+        if session.route.is_none() {
+            session.controller.hardware_mut().poll();
+        } else if let Backend::Intel(intel) = &mut session.controller {
+            if !intel.watchdog_due() { continue; }
+            // Same session -> source lock order as open, IRQ drain and stop.
+            // Never consume a normal latched cause as watchdog evidence; the
+            // pending deferred IRQ will service it at its usual boundary.
+            let cause = {
+                let sources = IRQ_SOURCES.lock();
+                if sources[slot].as_ref().is_none_or(|source| source.cause != 0) {
+                    continue;
+                }
+                intel.latch_watchdog()
+            };
+            intel.service_watchdog(cause);
+            let sources = IRQ_SOURCES.lock();
+            if sources[slot].as_ref().is_some_and(|source| source.cause == 0)
+                && !intel.failed()
+            {
+                intel.resume_irq();
+            }
+        }
         notify |= session.ready() & !before != 0;
     }
     drop(owners);

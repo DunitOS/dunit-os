@@ -120,6 +120,99 @@ impl Drop for OpenFile {
     }
 }
 
+/// A trusted private read-only file authority: pinned backend, exact
+/// canonical name and actual open-file incarnation. Later opens cannot
+/// consult the global namespace or adopt an unrelated replacement.
+#[cfg(any(test, all(target_arch = "aarch64", feature = "arm-el0-probe")))]
+pub(crate) struct ReadOnlyFileGrant {
+    anchor: OpenFile,
+    canonical: String,
+    relative: String,
+    identity: u64,
+}
+
+#[cfg(any(test, all(target_arch = "aarch64", feature = "arm-el0-probe")))]
+impl ReadOnlyFileGrant {
+    fn new(fs: Backend, relative: &str, canonical: &str) -> Result<Self> {
+        let mut name = String::new();
+        name.try_reserve_exact(canonical.len()).map_err(|_| VfsError::OutOfMemory)?;
+        name.push_str(canonical);
+        let mut local = String::new();
+        local.try_reserve_exact(relative.len()).map_err(|_| VfsError::OutOfMemory)?;
+        local.push_str(relative);
+        let (anchor, identity) = Self::open_regular(fs, &local, None)?;
+        Ok(Self { anchor, canonical: name, relative: local, identity })
+    }
+
+    /// Check kind and actual backend identity while the same backend is
+    /// locked. Never open a device/directory or leave a rejected handle
+    /// open. The ARM namespace is read-only; this also fails closed in a
+    /// host test on an unrelated replacement in a mutable backend.
+    fn open_regular(fs: Backend, relative: &str, expected: Option<u64>) -> Result<(OpenFile, u64)> {
+        let (handle, identity) = {
+            let mut backend = fs.lock();
+            match backend.stat(relative)?.file_type {
+                FileType::File => {}
+                FileType::Directory => return Err(VfsError::IsADirectory),
+                FileType::Device => return Err(VfsError::PermissionDenied),
+            }
+            let handle = backend.open(relative, OpenFlags::READ)?;
+            let verified = (|| {
+                if backend.stat_handle(handle)?.file_type != FileType::File {
+                    return Err(VfsError::PermissionDenied);
+                }
+                let identity = backend.cache_identity(handle).ok_or(VfsError::Unsupported)?;
+                if expected.is_some_and(|id| id != identity) {
+                    return Err(VfsError::PermissionDenied);
+                }
+                Ok(identity)
+            })();
+            match verified {
+                Ok(identity) => (handle, identity),
+                Err(error) => {
+                    backend.close(handle)?;
+                    return Err(error);
+                }
+            }
+        };
+        Ok((OpenFile { fs, handle,
+            #[cfg(target_arch = "x86_64")]
+            append: AtomicBool::new(false),
+        }, identity))
+    }
+
+    /// A user path is only a name for this already-authorized object. No
+    /// lookup is performed for any unauthorized name (existing or missing).
+    pub(crate) fn authorize(&self, cwd: &str, path: &str) -> Result<()> {
+        let mut buffer = [0; 256];
+        if normalize_path_into(path, cwd, &mut buffer)? == self.canonical {
+            Ok(())
+        } else {
+            Err(VfsError::PermissionDenied)
+        }
+    }
+
+    /// A genuinely independent backend description and cursor, not a global
+    /// FD number. The pinned backend/anchor remain owned by this grant.
+    pub(crate) fn reopen(&self) -> Result<Arc<OpenFile>> {
+        let (file, _) = Self::open_regular(self.anchor.fs.clone(), &self.relative, Some(self.identity))?;
+        Ok(Arc::new(file))
+    }
+
+    pub(crate) fn stat(&self) -> Result<FileStat> { self.anchor.stat() }
+}
+
+#[cfg(any(test, all(target_arch = "aarch64", feature = "arm-el0-probe")))]
+pub(crate) fn grant_read_file(canonical: &str) -> Result<ReadOnlyFileGrant> {
+    let mut buffer = [0; 256];
+    let path = normalize_path_into(canonical, "/", &mut buffer)?;
+    if path != canonical { return Err(VfsError::InvalidPath); }
+    // Obtain the selected backend under the namespace guard, then do real
+    // file admission without holding that guard across backend I/O.
+    let (backend, relative) = get_vfs().ok_or(VfsError::IoError)?.resolve_normalized(path)?;
+    ReadOnlyFileGrant::new(backend, relative, path)
+}
+
 /// Authority to read the immutable System root of a published v1 session.
 /// This is not a namespace lookup: later aliases and unrelated mounts cannot
 /// change which backend these reads use.
@@ -883,4 +976,57 @@ fn run_backend_ownership_smoke() -> Result<()> {
     drop(file);
     if weak.upgrade().is_some() { return Err(VfsError::IoError); }
     Ok(())
+}
+
+
+#[cfg(test)]
+mod private_read_grant_tests {
+    use super::*;
+    #[test]
+    fn exact_grant_has_independent_real_cursors_and_rejects_replaced_incarnation() {
+        let root = Arc::new(SpinLock::new(MemFs::new()));
+        root.lock().mkdir("/work").unwrap();
+        root.lock().add_file("/work/data", b"0123456789".to_vec());
+        root.lock().add_file("/work/secret", b"ungranted".to_vec());
+        let backend: Backend = root.clone();
+        let grant = ReadOnlyFileGrant::new(backend, "/work/data", "/work/data").unwrap();
+        assert_eq!(root.lock().stats().open_handles, 1);
+        assert_eq!(grant.authorize("/work", "./data"), Ok(()));
+        assert_eq!(grant.authorize("/work", "../work//data"), Ok(()));
+        assert_eq!(grant.authorize("/work", "secret"), Err(VfsError::PermissionDenied));
+        assert_eq!(grant.authorize("/work", "missing"), Err(VfsError::PermissionDenied));
+        let a = grant.reopen().unwrap();
+        let b = grant.reopen().unwrap();
+        assert_eq!(root.lock().stats().open_handles, 3);
+        assert_eq!(grant.stat().unwrap(), FileStat { file_type: FileType::File, size: 10 });
+        let mut bytes = [0; 2];
+        assert_eq!(a.read(&mut bytes), Ok(2));
+        assert_eq!(&bytes, b"01");
+        assert_eq!(a.seek(6, 0), Ok(6));
+        assert_eq!(b.read(&mut bytes), Ok(2));
+        assert_eq!(&bytes, b"01");
+        assert_eq!(a.read(&mut bytes), Ok(2));
+        assert_eq!(&bytes, b"67");
+        drop(a);
+        drop(b);
+        assert_eq!(root.lock().stats().open_handles, 1);
+        // Existing live anchor stays attached to the original real object.
+        root.lock().rename("/work/data", "/work/old").unwrap();
+        root.lock().add_file("/work/data", b"replacement".to_vec());
+        assert!(matches!(grant.reopen(), Err(VfsError::PermissionDenied)));
+        assert_eq!(grant.stat().unwrap().size, 10);
+        assert_eq!(root.lock().stats().open_handles, 1);
+        drop(grant);
+        assert_eq!(root.lock().stats().open_handles, 0);
+    }
+    #[test]
+    fn grant_rejects_directory_or_device_before_open() {
+        let root = Arc::new(SpinLock::new(MemFs::new()));
+        root.lock().mkdir("/work").unwrap();
+        root.lock().add_device("/dev/grant-test");
+        let backend: Backend = root.clone();
+        assert!(matches!(ReadOnlyFileGrant::new(backend.clone(), "/work", "/work"), Err(VfsError::IsADirectory)));
+        assert!(matches!(ReadOnlyFileGrant::new(backend, "/dev/grant-test", "/dev/grant-test"), Err(VfsError::PermissionDenied)));
+        assert_eq!(root.lock().stats().open_handles, 0);
+    }
 }

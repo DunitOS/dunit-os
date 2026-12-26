@@ -36,40 +36,48 @@ pub fn apply_scalar_overlay(document: &str, overlay: &str) -> Result<String, &'s
     Ok(result)
 }
 
-pub(super) fn save_to(source: &str, patch: &str) -> bool {
-    if !crate::validate_installed_document(source).is_ok_and(|config| config.valid) {
-        return false;
+pub(super) fn save_to(source: &str, patch: &str) -> Option<Settings> {
+    let current = crate::validate_installed_document(source).ok()?;
+    if !current.valid {
+        return None;
     }
     if patch.is_empty() {
-        return true;
+        return Some(current.settings);
     }
-    let Ok(result) = apply_scalar_overlay(source, patch) else {
-        return false;
-    };
-    crate::save_merged_document(&result).is_ok()
+    drop(current);
+    let result = apply_scalar_overlay(source, patch).ok()?;
+    crate::save_merged_document(&result).ok()
 }
 
 /// Persist only fields the caller changed, not a complete Settings snapshot.
 /// Writes to the selected fields retain existing last-writer-wins semantics;
 /// unrelated changes made since the snapshot are retained.
 pub fn save_changes(before: &Settings, after: &Settings) -> bool {
-    let Ok(patch) = scalar_changes(before, after) else {
-        return false;
-    };
-    let Ok(source) = crate::load_document() else {
-        return false;
-    };
+    save_changes_resolved(before, after).is_some()
+}
+
+/// Like save_changes, but returns the actual resolved saved values (including
+/// unrelated edits merged from the current source). A failed save returns no
+/// candidate. A no-op returns the current validated values without writing.
+#[inline(never)]
+pub fn save_changes_resolved(before: &Settings, after: &Settings) -> Option<Settings> {
+    let patch = scalar_changes(before, after).ok()?;
+    let source = crate::load_document().ok()?;
     save_to(&source, &patch)
 }
 
 /// Save explicitly declared fields, even when equal to a fallback/default.
 /// This is the writer for staged CLI commands and partial theme imports.
 pub fn save_overlay(overlay: &str) -> bool {
-    let Ok(source) = crate::load_document() else {
-        return false;
-    };
+    save_overlay_resolved(overlay).is_some()
+}
+
+/// Like save_overlay, but returns the resolved values of the committed source.
+#[inline(never)]
+pub fn save_overlay_resolved(overlay: &str) -> Option<Settings> {
     if overlay.is_empty() {
-        return false;
+        return None;
     }
+    let source = crate::load_document().ok()?;
     save_to(&source, overlay)
 }

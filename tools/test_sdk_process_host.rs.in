@@ -3,7 +3,12 @@
 extern crate alloc;
 extern crate self as libdunit;
 #[path = SDK_PROCESS_PATH]
-mod process;
+mod sdk_process;
+pub mod process {
+    SPAWN_ACTION_SOURCE
+    pub fn spawn_args_env(_: &str, _: &[&str], _: &[&str]) -> isize { panic!("unexpected native spawn args") }
+    pub fn spawn_args_env_actions(_: &str, _: &[&str], _: &[&str], _: &[SpawnAction]) -> isize { panic!("unexpected native spawn actions") }
+}
 #[path = SDK_TIME_PATH]
 mod time;
 #[path = SDK_ERROR_PATH]

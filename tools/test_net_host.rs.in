@@ -527,3 +527,120 @@ fn fatal_completion_or_missing_device_masks_dma_and_never_reposts_rx() {
         drop(driver);assert_eq!(PAGES.load(Ordering::SeqCst),0);
     }
 }
+
+
+#[test]
+fn routed_watchdog_recovers_actual_dd_without_irq_and_rearms_tx_and_rx() {
+    use e1000::{Chip, Controller};
+    let mut model=Device::new(); model.external=true; model.no_transform=true;
+    let time=model.now.clone();
+    let mut driver=Controller::start_packet(model,Chip::I82540Em).unwrap();
+    time.set(driver.ready_at());
+    driver.enable_irq();
+    let first=time.get();
+    for _ in 0..rings::COUNT-1 { driver.submit_packet(&[0x25;60]).unwrap(); }
+    assert!(!driver.tx_ready()); assert!(driver.rx_frame(0).is_none());
+    assert!(!driver.watchdog_due());
+    time.set(first+60_000_000);
+    assert!(driver.watchdog_due());
+    // Our real ring model completes descriptors but no hard IRQ is delivered.
+    let cause=driver.latch_watchdog();
+    assert_eq!(cause & (1 | (1 << 7)),1 | (1 << 7));
+    driver.service_watchdog(cause);
+    driver.resume_irq();
+    assert!(driver.tx_ready()); assert_eq!(driver.rx_frame(0),Some([0x25;60].as_slice()));
+    assert_eq!(driver.counters().tx_completed,(rings::COUNT-1) as u64);
+    assert_ne!(driver.registers().irq_mask,0);
+    assert!(!driver.watchdog_due(),"bounded periodic service");
+    assert_eq!(driver.irq_count(),0);
+    driver.consume_rx(rings::COUNT-1);
+    driver.submit_packet(&[0x35;60]).unwrap();
+    assert!(driver.handle_irq(),"normal INTx returns after fallback");
+    assert_eq!(driver.rx_frame(0),Some([0x35;60].as_slice()));
+    driver.stop().unwrap();drop(driver);
+    assert_eq!(PAGES.load(Ordering::SeqCst),0);
+}
+
+#[test]
+fn tx_completion_rearms_even_when_no_rx_descriptor_or_latched_cause_exists() {
+    use e1000::{Chip, Controller};
+    let mut model=Device::new(); model.external=true;
+    let time=model.now.clone();
+    let mut driver=Controller::start_packet(model,Chip::I82540Em).unwrap();
+    // The model's RX startup is not complete; only TX gets DD, and it
+    // deliberately does not latch a cause in that path.
+    assert!(time.get() < driver.ready_at());
+    driver.enable_irq();
+    driver.submit_packet(&[0x65;60]).unwrap();
+    assert!(!driver.handle_irq());
+    driver.resume_irq();
+    assert!(driver.handle_irq()); // synthesized only from real DD
+    assert_eq!(driver.counters().tx_completed,1);
+    assert!(driver.rx_frame(0).is_none());
+    driver.stop().unwrap();drop(driver);
+    assert_eq!(PAGES.load(Ordering::SeqCst),0);
+}
+
+#[test]
+fn stalled_tx_fails_owner_without_recycling_or_freeing_published_dma() {
+    use e1000::{Chip, Controller};
+    let ring = rings::Rings::allocate().unwrap();
+    let ring_pages = PAGES.load(Ordering::SeqCst);
+    drop(ring);
+    for stuck_reset in [false,true] {
+        let mut model=Device::new(); model.hang_tx=true; model.stuck_after_start=stuck_reset;
+        let trace=model.trace.clone(); let time=model.now.clone();
+        let mut driver=Controller::start_packet(model,Chip::I82540Em).unwrap();
+        time.set(driver.ready_at());
+        driver.enable_irq();
+        let start=time.get();
+        driver.submit_packet(&[0x42;60]).unwrap();
+        time.set(start+1_000_000_000);
+        driver.submit_packet(&[0x44;60]).unwrap(); // submitting cannot extend deadline
+        driver.poll_packet();
+        assert!(!driver.failed());
+        let pages=PAGES.load(Ordering::SeqCst);
+        let rx_writes=trace.borrow().rx_tail_writes;
+        time.set(start+2_100_000_000);
+        assert!(driver.watchdog_due());
+        let cause=driver.latch_watchdog();
+        driver.service_watchdog(cause);
+        assert!(driver.failed()); assert!(!driver.tx_ready());
+        assert_eq!(driver.tx_errors(),1);
+        assert_eq!(driver.counters().tx_completed,0);
+        assert_eq!(PAGES.load(Ordering::SeqCst),pages,"completion timeout is not retirement");
+        assert_eq!(trace.borrow().rx_tail_writes,rx_writes);
+        assert!(!driver.registers().master_enabled);
+        driver.resume_irq();assert_eq!(driver.registers().irq_mask,0);
+        assert_eq!(driver.submit_packet(&[0x46;60]),Err(rings::Error::Completion));
+        let retired=driver.stop();drop(driver);
+        if stuck_reset {
+            assert_eq!(retired,Err(e1000::Error::Stop));
+            // The CPU-only RX queue may drop; only published DMA remains.
+            assert_eq!(PAGES.load(Ordering::SeqCst),ring_pages);
+            memory::pmm::release_quarantine();
+        } else {
+            assert_eq!(retired,Ok(()));assert_eq!(PAGES.load(Ordering::SeqCst),0);
+        }
+    }
+}
+
+#[test]
+fn genuine_partial_tx_progress_extends_stall_window_and_idle_clears_it() {
+    use e1000::{Chip, Controller};
+    let mut model=Device::new(); model.hang_tx=true;
+    let time=model.now.clone();
+    let mut driver=Controller::start_packet(model,Chip::I82540Em).unwrap();
+    time.set(driver.ready_at());let start=time.get();
+    driver.submit_packet(&[0x24;60]).unwrap();driver.submit_packet(&[0x36;60]).unwrap();
+    let tx=driver.registers().address(0x3800) as *mut u8;
+    time.set(start+1_800_000_000);
+    unsafe { std::ptr::write_volatile(tx.add(12),1); }
+    driver.poll_packet();assert_eq!(driver.counters().tx_completed,1);
+    time.set(start+2_200_000_000);driver.poll_packet();assert!(!driver.failed());
+    unsafe { std::ptr::write_volatile(tx.add(16+12),1); }
+    driver.poll_packet();assert_eq!(driver.counters().tx_completed,2);
+    time.set(start+8_000_000_000);driver.poll_packet();assert!(!driver.failed());
+    driver.submit_packet(&[0x48;60]).unwrap();driver.poll_packet();assert!(!driver.failed());
+    driver.stop().unwrap();drop(driver);assert_eq!(PAGES.load(Ordering::SeqCst),0);
+}

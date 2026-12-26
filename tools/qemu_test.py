@@ -571,6 +571,14 @@ def run_command_actions(qmp: Qmp, serial: SerialTail, steps: list[dict],
             reply = qmp.execute(step["execute"], step.get("arguments"))
             if "error" in reply:
                 raise RuntimeError(f"command action QMP failed: {reply['error']}")
+            if "expect_return_contains" in step:
+                expected = step["expect_return_contains"]
+                if not isinstance(expected, str) or not expected:
+                    raise ValueError("QMP text assertion needs a nonempty string")
+                observed = reply.get("return")
+                if not isinstance(observed, str) or expected not in observed:
+                    raise RuntimeError(f"QMP text assertion failed: {expected!r}, reply={reply!r}")
+                print("[QMP-TEXT] " + json.dumps({"command": step["execute"], "arguments": step.get("arguments"), "reply": observed}), file=sys.stderr, flush=True)
         elif "relative_motion" in step:
             motion = step["relative_motion"]
             dx, dy = int(motion.get("x", 0)), int(motion.get("y", 0))

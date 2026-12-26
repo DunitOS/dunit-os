@@ -17,6 +17,19 @@ class MarkerWaitTests(unittest.TestCase):
         run_command_actions(None,Serial('ready'),[{'wait_marker':'ready'}],0,time.monotonic()+1)
         for count in [0,-1,1025,'2']:
             with self.assertRaises(ValueError):run_command_actions(None,Serial('ready'),[{'wait_marker':'ready','occurrences':count}],0,time.monotonic()+1)
+class QmpTextAssertionTests(unittest.TestCase):
+    def test_exact_native_return_not_qmp_success_is_required(self):
+        qmp = qemu_test.Qmp(Path("unused.qmp"))
+        action = {"execute": "human-monitor-command", "arguments": {"command-line": "i/b 0xa1"},
+                  "expect_return_contains": "0xef"}
+        with patch.object(qmp, "execute", return_value={"return": "portb[0x00a1] = 0xef\r\n"}):
+            run_command_actions(qmp, Serial(""), [action], 0, time.monotonic() + 1)
+        for reply in [{"return": "portb[0x00a1] = 0xe7"}, {"return": {}}, {"return": "unknown command"}]:
+            with patch.object(qmp, "execute", return_value=reply), self.assertRaises(RuntimeError):
+                run_command_actions(qmp, Serial(""), [action], 0, time.monotonic() + 1)
+        with patch.object(qmp, "execute", return_value={"return": "anything"}), self.assertRaises(ValueError):
+            run_command_actions(qmp, Serial(""), [dict(action, expect_return_contains="")], 0, time.monotonic() + 1)
+
 class ManifestCaptureTests(unittest.TestCase):
     def test_native_clipboard_dump_uses_writable_checkout_and_publishes_image(self):
         manifest = qemu_test.REPO_ROOT / "tools/sdk_clipboard_markers.json"

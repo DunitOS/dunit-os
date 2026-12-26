@@ -209,6 +209,28 @@ pub fn to_toml(s: &Settings) -> String {
     out
 }
 
+impl Settings {
+    /// Compare actual scalar values, excluding source bookkeeping. Overlay
+    /// identity depends on all declared values, not just colors or SDK theme.
+    pub fn same_values(&self, other: &Self) -> bool {
+        self.meta == other.meta
+            && self.theme == other.theme
+            && self.layout == other.layout
+            && self.effects == other.effects
+            && self.desktop == other.desktop
+            && self.widgets == other.widgets
+            && self.display == other.display
+            && self.panel == other.panel
+            && self.tray == other.tray
+            && self.shortcuts == other.shortcuts
+            && self.quicksettings == other.quicksettings
+            && self.notifications == other.notifications
+            && self.session == other.session
+            && self.scripts == other.scripts
+            && self.transfers == other.transfers
+    }
+}
+
 /// True iff `to_toml` round-trips `s` through `parse_into` (meta/theme/layout/
 /// effects/desktop/widgets/panel/tray/shortcuts/quicksettings/notifications/
 /// session; the `from_file`/`applied` bookkeeping is not part of the value). A
@@ -217,19 +239,5 @@ pub fn roundtrip_ok(s: &Settings) -> bool {
     let text = to_toml(s);
     let mut back = Settings::defaults();
     parse_into(&text, &mut back);
-    back.meta == s.meta
-        && back.theme == s.theme
-        && back.layout == s.layout
-        && back.effects == s.effects
-        && back.desktop == s.desktop
-        && back.widgets == s.widgets
-        && back.display == s.display
-        && back.panel == s.panel
-        && back.tray == s.tray
-        && back.shortcuts == s.shortcuts
-        && back.quicksettings == s.quicksettings
-        && back.notifications == s.notifications
-        && back.session == s.session
-        && back.scripts == s.scripts
-        && back.transfers == s.transfers
+    back.same_values(s)
 }

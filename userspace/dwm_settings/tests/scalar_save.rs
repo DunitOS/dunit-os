@@ -113,3 +113,17 @@ fn packaged_gui_smoke_scalar_state_survives_a_sparse_resolution_save() {
     assert_eq!(dwm_settings::to_toml(&values(&updated)),dwm_settings::to_toml(&after));
     assert_eq!(validate_document(&source).unwrap().apps.self_test,validate_document(&updated).unwrap().apps.self_test);
 }
+
+#[test]
+fn scalar_identity_ignores_only_source_bookkeeping() {
+    let a=Settings::defaults();
+    let mut b=a;
+    b.applied=17;
+    b.from_file=true;
+    assert!(a.same_values(&b));
+    b.layout.panel_h+=2;
+    assert!(!a.same_values(&b));
+    b.layout=a.layout;
+    b.desktop.wallpaper=dwm_settings::ConfigStr::new("/assets/wallpapers/mojave.svg");
+    assert!(!a.same_values(&b));
+}

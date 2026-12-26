@@ -103,6 +103,12 @@ const PHY_LOOPBACK: u16 = 1 << 14;
 #[cfg(any(feature = "boot-smoke-tests", test))]
 const RX_STARTUP_NS: u64 = 1_010_000_000;
 const BUDGET_NS: u64 = 100_000_000;
+// A routed edge is an optimization, not a requirement for forward progress.
+// This timer fallback is far slower than the normal INTx path and bounded to
+// one ring drain per interval. A stalled TX must not leave the owner waiting
+// indefinitely or allow its backing to be freed without a proven reset.
+const IRQ_WATCHDOG_NS: u64 = 50_000_000;
+const TX_STALL_NS: u64 = 2_000_000_000;
 const POLL_LIMIT: usize = 1_000_000;
 #[cfg(any(feature = "boot-smoke-tests", test))]
 pub(super) const TEST_PACKETS: usize = COUNT * 3 + 7;
@@ -342,6 +348,9 @@ pub(super) struct Controller<R: Registers> {
     irq_count: u64,
     rx_overruns: u64,
     tx_errors: u64,
+    tx_deadline_ns: Option<u64>,
+    next_watchdog_ns: u64,
+    watchdog_reported: bool,
 }
 impl<R: Registers> Controller<R> {
     #[cfg(any(feature = "boot-smoke-tests", test))]
@@ -421,6 +430,9 @@ impl<R: Registers> Controller<R> {
             irq_count: 0,
             rx_overruns: 0,
             tx_errors: 0,
+            tx_deadline_ns: None,
+            next_watchdog_ns: 0,
+            watchdog_reported: false,
         };
         let rx = device.rings.rx_physical();
         let tx = device.rings.tx_physical();
@@ -494,6 +506,7 @@ impl<R: Registers> Controller<R> {
 
     pub fn enable_irq(&mut self) {
         let _ = self.io.read(ICR);
+        self.next_watchdog_ns = self.io.now_ns().saturating_add(IRQ_WATCHDOG_NS);
         self.resume_irq();
     }
 
@@ -507,8 +520,10 @@ impl<R: Registers> Controller<R> {
         self.io.write(IMS, INTERRUPTS);
         // Descriptor completion can arrive while causes are masked. Keep the
         // drain bounded without requiring a new wire edge for pending data.
-        if self.rings.rx_ready() {
-            self.io.write(ICS, 1 << 7);
+        let pending = (if self.rings.rx_ready() { 1 << 7 } else { 0 })
+            | (if self.rings.tx_completion_ready() { 1 } else { 0 });
+        if pending != 0 {
+            self.io.write(ICS, pending);
         }
         let _ = self.io.read(STATUS);
     }
@@ -547,6 +562,35 @@ impl<R: Registers> Controller<R> {
         self.service_rings(cause);
     }
 
+    /// Only the packet owner may use the timer fallback. The dedicated native
+    /// external INTx diagnostic remains strictly interrupt-driven.
+    pub(super) fn watchdog_due(&mut self) -> bool {
+        if self.mode != Mode::Packet || !self.armed || self.failed { return false; }
+        let now = self.io.now_ns();
+        if now < self.next_watchdog_ns { return false; }
+        self.next_watchdog_ns = now.saturating_add(IRQ_WATCHDOG_NS);
+        true
+    }
+
+    /// Call while holding the IRQ-source leaf lock, with no pending latched
+    /// cause. Mask/flush before reading ICR, just as the hard IRQ does.
+    pub(super) fn latch_watchdog(&mut self) -> u32 {
+        self.mask_irq();
+        self.io.read(ICR)
+    }
+
+    /// Call outside the IRQ-source lock; RX copies and TX reclamation retain
+    /// the session owner lock. Only the normal retirement path may free DMA.
+    pub(super) fn service_watchdog(&mut self, cause: u32) {
+        let before = (self.rings.counters.rx_packets, self.rings.counters.tx_completed);
+        self.service_rings(cause);
+        let after = (self.rings.counters.rx_packets, self.rings.counters.tx_completed);
+        if !self.failed && !self.watchdog_reported && after != before {
+            self.watchdog_reported = true;
+            crate::serial_write("[NET:e1000] deferred INTx watchdog recovered descriptor progress\r\n");
+        }
+    }
+
     /// Drain one ring when there is no working legacy interrupt route.
     /// IMS stays masked and descriptors can complete even with no ICR cause.
     pub(super) fn poll_packet(&mut self) {
@@ -575,10 +619,27 @@ impl<R: Registers> Controller<R> {
                 return;
             }
         }
-        if self.rings.complete().is_err() {
-            self.tx_errors += 1;
-            self.fail();
-            return; // never recycle an RX descriptor on a failed session
+        let completed_before = self.rings.counters.tx_completed;
+        let idle = match self.rings.complete() {
+            Ok(idle) => idle,
+            Err(_) => {
+                self.tx_errors += 1;
+                self.fail();
+                return; // never recycle an RX descriptor on a failed session
+            }
+        };
+        if idle {
+            self.tx_deadline_ns = None;
+        } else if let Some(deadline) = self.tx_deadline_ns {
+            let now = self.io.now_ns();
+            if self.rings.counters.tx_completed != completed_before {
+                self.tx_deadline_ns = Some(now.saturating_add(TX_STALL_NS));
+            } else if now >= deadline {
+                self.tx_errors += 1;
+                self.fail();
+                crate::serial_write("[NET:e1000] TX completion stalled; session failed, DMA retained\r\n");
+                return;
+            }
         }
         let (minimum, maximum) = if self.mode == Mode::Packet {
             (MIN_FRAME_LEN, MAX_FRAME_LEN)
@@ -648,6 +709,9 @@ impl<R: Registers> Controller<R> {
     pub fn submit_packet(&mut self, frame: &[u8]) -> Result<(), RingError> {
         if !self.armed || self.failed { return Err(RingError::Completion); }
         let tail = self.rings.submit(frame)?;
+        if self.tx_deadline_ns.is_none() {
+            self.tx_deadline_ns = Some(self.io.now_ns().saturating_add(TX_STALL_NS));
+        }
         self.io.write(TDT, tail);
         Ok(())
     }

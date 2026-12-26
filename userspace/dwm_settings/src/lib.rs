@@ -35,7 +35,7 @@ pub mod appearance;
 mod overlay;
 pub use overlay::{apply_overlay, edit, load_overlay, load_overlay_patch, normalize_overlay, value};
 mod scalar_save;
-pub use scalar_save::{apply_scalar_overlay, scalar_changes, save_changes, save_overlay};
+pub use scalar_save::{apply_scalar_overlay, scalar_changes, save_changes, save_overlay, save_changes_resolved, save_overlay_resolved};
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -1023,7 +1023,7 @@ pub fn save(settings: &Settings) -> bool {
     let Ok(source) = load_document() else { return false; };
     let Ok(current) = validate_installed_document(&source) else { return false; };
     let Ok(patch) = scalar_changes(&current.settings, settings) else { return false; };
-    scalar_save::save_to(&source, &patch)
+    scalar_save::save_to(&source, &patch).is_some()
 }
 
 /// Read + parse the system DWM config, overlaying it on the baseline. Never
@@ -1238,11 +1238,15 @@ pub fn save_document(text: &str) -> Result<(), ConfigError> {
 // into the current complete/legacy source, retaining all unrelated fields.
 // A legacy manifest-backed source may legitimately omit composition tables;
 // do not impose new full-import intent requirements on that sparse update.
-fn save_merged_document(text: &str) -> Result<(), ConfigError> {
-    if !validate_installed_document(text)?.valid {
+fn save_merged_document(text: &str) -> Result<Settings, ConfigError> {
+    let resolved = validate_installed_document(text)?;
+    if !resolved.valid {
         return Err(ConfigError { line: 0, field: "application".into(), reason: "desktop document requires a valid application registry" });
     }
-    write_document_bytes(text)
+    let settings = resolved.settings;
+    drop(resolved);
+    write_document_bytes(text)?;
+    Ok(settings)
 }
 fn write_document_bytes(text: &str) -> Result<(), ConfigError> {
     write_active_config(text).map_err(|_| ConfigError {

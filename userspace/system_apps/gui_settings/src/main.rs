@@ -346,7 +346,7 @@ impl App {
         };
         app.icons = settings_art::sidebar_icons(&app.s);
         app.refresh_scripts();
-        app.refresh_themes();
+        app.refresh_themes(false);
         app
     }
 
@@ -445,9 +445,14 @@ impl App {
     }
 
     #[inline(never)]
-    fn refresh_themes(&mut self) {
-        self.themes.clear();
-        self.theme_previews.clear();
+    fn refresh_themes(&mut self, reuse_art: bool) {
+        let previous = if reuse_art {
+            Some((core::mem::take(&mut self.themes), core::mem::take(&mut self.theme_previews)))
+        } else {
+            self.themes.clear();
+            self.theme_previews.clear();
+            None
+        };
         self.theme_full_desktop.clear();
         let directory = self.s.desktop.themes.as_str();
         if !directory.starts_with('/') || directory.split('/').any(|p| p == "..") {
@@ -479,11 +484,12 @@ impl App {
         self.themes.sort_unstable();
         self.themes.dedup();
         for path in &self.themes {
-            let preview = dwm_settings::load_overlay(&self.s,path).ok().map(|candidate|settings_view::ThemePreview {
-                theme: candidate.theme,
-                sdk_theme: String::from(candidate.desktop.sdk_theme.as_str()),
-                artwork: settings_art::preview(&candidate),
+            let old = previous.as_ref().and_then(|(names, previews)| {
+                let index = names.binary_search(path).ok()?;
+                previews.get(index)?.as_ref()
             });
+            let preview = dwm_settings::load_overlay(&self.s,path).ok()
+                .map(|candidate|settings_view::ThemePreview::new(&candidate,old));
             self.theme_previews.push(preview);
             let full=dwm_settings::load_document_from(path).ok()
                 .and_then(|text|dwm_settings::validate_installed_document(&text).ok())
@@ -511,6 +517,29 @@ impl App {
             .iter()
             .position(|&(w, h)| w == self.s.display.width && h == self.s.display.height)
             .unwrap_or(0);
+    }
+
+    // Called with actual saved values, not the pre-save draft. The sparse
+    // writer may have retained another client's unrelated settings.
+    #[inline(never)]
+    fn refresh_after_save(&mut self, previous: &Settings, force_theme_refresh: bool) {
+        if self.s.desktop.icon_theme != previous.desktop.icon_theme {
+            self.icons = settings_art::sidebar_icons(&self.s);
+        }
+        if force_theme_refresh || self.s.theme != previous.theme
+            || self.s.desktop.palette != previous.desktop.palette || self.s.display != previous.display {
+            self.refresh_color_choices();
+        }
+        if self.page == 4 && self.s.scripts.layout != previous.scripts.layout {
+            self.refresh_scripts();
+        }
+        // Preview tiles inherit all undeclared fields from the actual active
+        // source. Refresh visible tiles whenever that source changes; a later
+        // navigation to Appearance/Themes refreshes them before presentation.
+        if (self.page == 0 || self.page == 5)
+            && (force_theme_refresh || !self.s.same_values(previous)) {
+            self.refresh_themes(!force_theme_refresh);
+        }
     }
 
     fn apply(&mut self, act: Action) {
@@ -572,7 +601,7 @@ impl App {
                     self.refresh_scripts();
                 }
                 if page == 0 || page == 5 {
-                    self.refresh_themes();
+                    self.refresh_themes(false);
                 }
                 if page == 12 {
                     self.refresh_profiles();
@@ -732,10 +761,9 @@ impl App {
                 }
                 Ok(()) => {
                     self.refresh_document();
-                    let old_icons=self.s.desktop.icon_theme;
+                    let previous = self.s;
                     self.s = dwm_settings::load();
-                    if self.s.desktop.icon_theme != old_icons { self.icons=settings_art::sidebar_icons(&self.s); }
-                    self.refresh_color_choices();
+                    self.refresh_after_save(&previous, true);
                     self.reload = true;
                     self.error = false;
                     self.status = "Document validated and saved; desktop reload requested.";
@@ -797,11 +825,11 @@ impl App {
         // Persist to the live config and ask the compositor to reload,
         // so the desktop reflects the new theme/geometry immediately.
         let saved = if let Some(source) = &explicit_overlay {
-            dwm_settings::save_overlay(source)
+            dwm_settings::save_overlay_resolved(source)
         } else {
-            dwm_settings::save_changes(&previous, &self.s)
+            dwm_settings::save_changes_resolved(&previous, &self.s)
         };
-        if !saved {
+        let Some(saved) = saved else {
             self.s = previous;
             self.color_idx = previous_colors;
             self.res_idx = previous_resolution;
@@ -810,16 +838,15 @@ impl App {
             log("gui_settings: save failed; previous settings retained");
 
             return;
-        }
+        };
+        self.s = saved;
         if self.editor.as_ref().map(|e| !e.dirty).unwrap_or(false) {
             self.refresh_document();
         }
         if let Action::ImportTheme(index) = a {
-            if self.s.desktop.icon_theme != previous.desktop.icon_theme { self.icons=settings_art::sidebar_icons(&self.s); }
-            self.refresh_color_choices();
             log(&alloc::format!("gui_settings: theme saved {}",self.themes[index]));
-            self.refresh_themes();
         }
+        self.refresh_after_save(&previous, matches!(a, Action::ImportTheme(_)));
         self.reload = true;
         self.status = "Saved and desktop reload requested (session RAM).";
         self.error = false;
@@ -952,7 +979,9 @@ fn run_res_picker_self_test(app: &mut App) -> dunit::Result<()> {
         }
         app.apply(Action::ResNext);
     }
-    if dwm_settings::save_changes(&previous, &app.s) {
+    if let Some(saved) = dwm_settings::save_changes_resolved(&previous, &app.s) {
+        app.s = saved;
+        app.refresh_after_save(&previous, false);
         app.reload = true;
         let (w, h) = RES_PRESETS[app.res_idx];
         dunit::println!(

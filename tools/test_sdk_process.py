@@ -31,6 +31,11 @@ def main():
     start = native.rindex('#[repr(C)]', 0, native.index('pub struct WaitStatus'))
     end = native.index('pub fn print_usize', start)
     source = source.replace('WAIT_STATUS_SOURCE', native[start:end])
+    process = (ROOT / 'userspace/libdunit/src/process.rs').read_text()
+    action_start = process.index('pub enum SpawnAction')
+    action_end = process.index('const SPAWN_EXTENDED', action_start)
+    source = source.replace('SPAWN_ACTION_SOURCE', process[action_start:action_end])
+
     with tempfile.TemporaryDirectory(prefix='dunit-sdk-process-') as folder:
         folder = Path(folder)
         fixture = folder / 'process.rs'

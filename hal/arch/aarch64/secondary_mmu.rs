@@ -161,6 +161,10 @@ impl<'p> ApRoots<'p> {
     }
     /// After submission the roots and all table frames remain retained,
     /// even on error paths, until the strict power transition is proven OFF.
+    #[cfg(feature = "arm-secondary-fanout-probe")]
+    pub(super) fn roots(&self) -> (usize, usize) {
+        (self.low.tree.root(), self.high.tree.root())
+    }
     pub(super) fn submitted(&mut self) {
         self.low.remote = true;
         self.high.remote = true;

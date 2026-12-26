@@ -116,3 +116,52 @@ A host evidence checker compares both guest byte transcripts with the
 exact registry identities and verifies distinct retirement; neither the
 expected app path nor a PID constant is compiled into the kernel.
 This is not a general process spawn, PID namespace, or scheduler.
+
+The actual returned registered owner can now use native ClockGetTime via
+the same checked common service as ordinary x86 dispatch. Its numeric
+output span and full mapped write permissions are checked in that exact
+owner's address space; neither a raw PID nor an address in another root
+grants access. Monotonic time is the real CNTVCT-backed source. Unqualified
+UTC is EOPNOTSUPP; invalid selectors are EINVAL and invalid spans/mappings
+are EFAULT before any partial output. This does not admit Sleep/WaitSet,
+global Process or SystemStats.
+
+The external ordinary SDK `arm64_registered_clock` fixture exercises
+`dunit::time::Instant::now/elapsed` and `realtime_secs` as well as native
+aligned/unaligned ClockGetTime and complete cross-page fault tests. It
+runs twice through actual registered owners, with real stream, cwd and
+heap ownership. The host checks both captured timestamps and IDs against
+the actual distinct registry retirements; time must not regress between
+the owners. Existing standalone ClockGetTime qualification is unchanged.
+
+V3 private selection appends one canonical regular read-file path under the
+explicit V2 startup directory. It does not grant reading the directory tree,
+existing stdin path, app images, or any other namespace entries. Trusted
+admission creates a real VFS anchor on the selected backend incarnation;
+subsequent matching names reopen independent read-only descriptions on that
+pinned backend, verify the same actual object under the backend lock, and
+publish only local owner slots. No ambient namespace lookup or global FD
+number is supplied to the guest. Exact normalized path matching precedes
+lookup; unrelated existing and missing names both fail EACCES. Write/create
+flags and unsupported descriptor modifiers are explicitly rejected. The
+private owner is bounded to four extra open descriptions starting at local
+slot 3. It admits the existing native Open/Stat/Fstat/Seek/Read/Close forms
+only for the granted regular data file, using the common wire/user-copy
+services. The original redirected standard streams retain their separate
+authority and cannot be closed through this grant. Explicit close drops the
+real description and invalidates its binding; root retirement drops any
+remaining description and the actual grant anchor. This is not a public
+FileCap or a global Process namespace. The separate parent/child wait proof
+rejects V3 selectors; it neither grants nor inherits these file rights.
+
+The ordinary external SDK fixture `arm64_scoped_file` exercises the existing
+`File::open/metadata/read/seek/close` and low-level exact metadata wire,
+independent cursors, relative naming after actual Chdir, capacity refusal,
+direction/path/flag validation, malformed pointers and cross-page EFAULT
+with no partial user output (the existing Read cursor rule remains intact).
+It explicitly closes and reuses a local slot, leaves one actual granted
+description for registry retirement, reads its actual per-owner stdin and
+captures exact file bytes with the real owner ID; two separately admitted
+owners are checked from real captured serial. Host tests use the shared
+actual MemFS backend to verify independent handles, directory/device
+rejection and fail-closed replacement of an anchored incarnation.

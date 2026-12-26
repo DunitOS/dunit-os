@@ -7,9 +7,25 @@ use dunit::ui::{Align, Attrs, InputOptions, SelectOption, Sizing, SliderOptions}
 
 #[derive(Clone)]
 pub(super) struct ThemePreview {
-    pub theme: Theme,
-    pub sdk_theme: String,
+    pub candidate: alloc::boxed::Box<Settings>,
     pub artwork: Option<settings_art::Art>,
+}
+impl ThemePreview {
+    #[inline(never)]
+    pub(super) fn new(candidate: &Settings, previous: Option<&Self>) -> Self {
+        // Only a previously successful raster with exactly the same resolved
+        // scalar inputs is reusable. Explicit refreshes pass no previous card
+        // so changed resources at a stable path are re-read.
+        let artwork = previous
+            .filter(|old| old.candidate.same_values(candidate))
+            .and_then(|old| old.artwork.clone())
+            .or_else(|| settings_art::preview(candidate));
+        Self { candidate: alloc::boxed::Box::new(*candidate), artwork }
+    }
+
+    pub(super) fn matches_current(&self, current: &Settings) -> bool {
+        self.candidate.same_values(current)
+    }
 }
 const MAX_STYLED_COLORS:usize=512;
 
@@ -24,7 +40,7 @@ pub(super) fn prepare_style(app:&mut App)->String{
     let mut colors=Vec::new();
     for color in app.palette.iter().copied()
         .chain((0..NCOLORS).map(|i|color_get(&app.s.theme,i)))
-        .chain(app.theme_previews.iter().flatten().flat_map(|preview|(0..NCOLORS).map(|i|color_get(&preview.theme,i)))){
+        .chain(app.theme_previews.iter().flatten().flat_map(|preview|(0..NCOLORS).map(|i|color_get(&preview.candidate.theme,i)))){
         if colors.len()<MAX_STYLED_COLORS && !colors.contains(&color){colors.push(color);}
     }
     app.style_colors=colors;
@@ -186,7 +202,7 @@ fn preview_button(app:&App,index:usize,label:&str,selected:bool)->View<Message>{
 fn preview_card(app:&App,index:usize)->View<Message>{
     let label=theme_name(&app.themes[index]);
     let selected=app.theme_previews.get(index).and_then(Option::as_ref)
-        .is_some_and(|p|p.theme==app.s.theme&&p.sdk_theme==app.s.desktop.sdk_theme.as_str());
+        .is_some_and(|p|p.matches_current(&app.s));
     let mut children=Vec::new();
     children.push(preview_visual(app,index,&label,selected));
     children.push(preview_button(app,index,&label,selected));

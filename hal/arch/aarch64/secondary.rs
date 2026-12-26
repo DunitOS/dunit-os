@@ -20,6 +20,9 @@ use core::{arch::asm, fmt::Write, mem::offset_of, ptr};
 use limine::memory_map::{Entry, EntryType};
 #[path = "secondary_entry.rs"]
 mod secondary_entry;
+#[cfg(feature = "arm-secondary-fanout-probe")]
+#[path = "secondary_fanout.rs"]
+mod secondary_fanout;
 #[cfg(feature = "arm-secondary-mmu-probe")]
 #[path = "secondary_mmu.rs"]
 mod secondary_mmu;
@@ -96,6 +99,7 @@ struct Context {
     ap_checks: u64,
     ipi_token: u64,
     ipi_elapsed: u64,
+    ipi_wait_ticks: u64,
     after_ap_sctlr: u64,
 }
 const _: () = {
@@ -365,7 +369,10 @@ fn send_ipi(gic: SecondaryGic, target: u64, mask: u64, sender: u64) -> Option<()
     }
     Some(())
 }
-#[cfg(feature = "arm-secondary-mmu-probe")]
+#[cfg(all(
+    feature = "arm-secondary-mmu-probe",
+    not(feature = "arm-secondary-fanout-probe")
+))]
 fn wait_for_ipi_and_off(
     method: Conduit,
     target: u64,
@@ -415,6 +422,32 @@ fn wait_for_ipi_and_off(
     Err((transition.observed_up, last))
 }
 
+fn make_context(
+    method: Conduit,
+    target: u64,
+    gic: SecondaryGic,
+    local: usize,
+    stack_top: usize,
+    cookie: u64,
+) -> Context {
+    Context {
+        magic: MAGIC,
+        target,
+        stack_top: stack_top as u64,
+        conduit: if method == Conduit::Hvc { 1 } else { 2 },
+        kind: gic.kind as u64,
+        dist: gic.dist as u64,
+        local: local as u64,
+        timer: gic.timer_intid as u64,
+        cookie,
+        token: u64::MAX,
+        ipi_token: u64::MAX,
+        ipi_wait_ticks: frequency(),
+        ..Context::default()
+    }
+}
+
+#[cfg(not(feature = "arm-secondary-fanout-probe"))]
 fn qualify_one(
     method: Conduit,
     target: u64,
@@ -476,34 +509,7 @@ fn qualify_one(
         ptr::write_bytes(va as *mut u8, 0, PAGES * PAGE_SIZE);
         ptr::write(
             context,
-            Context {
-                magic: MAGIC,
-                target,
-                stack_top: stack_top as u64,
-                conduit: if method == Conduit::Hvc { 1 } else { 2 },
-                kind: gic.kind as u64,
-                dist: gic.dist as u64,
-                local: local as u64,
-                timer: gic.timer_intid as u64,
-                cookie,
-                state: 0,
-                observed_affinity: 0,
-                observed_sp: 0,
-                observed_tpidr: 0,
-                observed_el: 0,
-                observed_sctlr: 0,
-                enabled_before: 0,
-                enabled_after: 0,
-                token: u64::MAX,
-                elapsed: 0,
-                timer_ctl: 0,
-                returned_cookie: 0,
-                esr: 0,
-                far: 0,
-                off_result: 0,
-                ipi_token: u64::MAX,
-                ..Context::default()
-            },
+            make_context(method, target, gic, local, stack_top, cookie),
         );
         #[cfg(feature = "arm-secondary-mmu-probe")]
         {
@@ -597,6 +603,29 @@ fn qualify_one(
         ptr::read_volatile(context)
     };
     pool.free_contiguous(arena, PAGES);
+    if pool.available_memory() != baseline {
+        return None;
+    }
+    #[cfg(not(feature = "arm-secondary-mmu-probe"))]
+    let sender = 0;
+    validate_snapshot(
+        &snapshot, result, ipi_sent, target, phys, stack_top, cookie, gic, sender, uart,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_snapshot(
+    snapshot: &Context,
+    result: i32,
+    #[allow(unused_variables)] ipi_sent: bool,
+    target: u64,
+    phys: usize,
+    stack_top: usize,
+    cookie: u64,
+    gic: SecondaryGic,
+    #[allow(unused_variables)] sender: u64,
+    uart: &mut impl Write,
+) -> Option<()> {
     let token_id = snapshot.token & if gic.kind == 2 { 0x3ff } else { 0x00ff_ffff };
     let bit = 1u64 << gic.timer_intid;
     if result != 0
@@ -615,7 +644,6 @@ fn qualify_one(
         || snapshot.elapsed >= frequency()
         || snapshot.timer_ctl & 5 != 5
         || snapshot.returned_cookie != cookie
-        || pool.available_memory() != baseline
     {
         writeln!(uart,"[ARM-SECONDARY-FAIL] affinity={:#x} CPU_ON={} state={:#x} el={:#x} sctlr={:#x} seen={:#x} sp={:#x} tpidr={:#x} enable={:#x}/{:#x} token={:#x} ticks={} ctl={:#x} esr={:#x} far={:#x} off={:#x}",target,result,snapshot.state,snapshot.observed_el,snapshot.observed_sctlr,snapshot.observed_affinity,snapshot.observed_sp,snapshot.observed_tpidr,snapshot.enabled_before,snapshot.enabled_after,snapshot.token,snapshot.elapsed,snapshot.timer_ctl,snapshot.esr,snapshot.far,snapshot.off_result).ok()?;
         return None;
@@ -638,6 +666,7 @@ fn qualify_one(
             || (snapshot.observed_high_pc as usize) >= secondary_mmu::CODE_HIGH + 2 * PAGE_SIZE
             || token_id != 1
             || snapshot.ipi_elapsed == 0
+            || snapshot.ipi_elapsed >= snapshot.ipi_wait_ticks
             || (gic.kind == 2 && (snapshot.ipi_token >> 10) & 7 != sender)
         {
             writeln!(uart,"[ARM-SECONDARY-FAIL] AP MMU/IPI checks={:#x} sent={} roots={:#x}/{:#x} sctlr={:#x}/{:#x} pc/sp/tpidr={:#x}/{:#x}/{:#x} ipi={:#x} ticks={}",snapshot.ap_checks,ipi_sent,snapshot.observed_low,snapshot.observed_high,snapshot.observed_ap_sctlr,snapshot.after_ap_sctlr,snapshot.observed_high_pc,snapshot.observed_high_sp,snapshot.observed_high_tpidr,snapshot.ipi_token,snapshot.ipi_elapsed).ok()?;
@@ -647,7 +676,6 @@ fn qualify_one(
     }
     writeln!(uart,"[Green Tea] ARM PSCI secondary affinity={:#x} EL1 physical stack/TPIDR verified; GICv{} timer ACK/EOI intid={} ticks={}; CPU_OFF confirmed, frames reclaimed",target,gic.kind,token_id,snapshot.elapsed).ok()
 }
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn prove(
     topology: Topology,
@@ -690,27 +718,35 @@ pub(super) fn prove(
         return None;
     }
     let entry = code_phys(entries)?;
-    let before = pool.available_memory();
-    let mut count = 0;
-    for target in topology.secondaries() {
-        let local = gic_local(target, gic, entries, dtb_lo, dtb_hi, uart_phys, mmu)?;
-        #[cfg(feature = "arm-secondary-mmu-probe")]
-        if count == 0 {
-            secondary_mmu::prove_oom(
-                pool,
-                hhdm,
-                entry,
-                secondary_entry::extent().1 - secondary_entry::extent().0,
-                gic,
-                local,
-            )?;
-            writeln!(uart,"[Green Tea] ARM AP temporary roots: bounded child PMM OOM rollback, borrowed pages retained, no remote publication OK").ok()?;
+    #[cfg(feature = "arm-secondary-fanout-probe")]
+    return secondary_fanout::prove(
+        topology, method, version, entry, gic, entries, dtb_lo, dtb_hi, uart_phys, mmu, pool, hhdm,
+        uart,
+    );
+    #[cfg(not(feature = "arm-secondary-fanout-probe"))]
+    {
+        let before = pool.available_memory();
+        let mut count = 0;
+        for target in topology.secondaries() {
+            let local = gic_local(target, gic, entries, dtb_lo, dtb_hi, uart_phys, mmu)?;
+            #[cfg(feature = "arm-secondary-mmu-probe")]
+            if count == 0 {
+                secondary_mmu::prove_oom(
+                    pool,
+                    hhdm,
+                    entry,
+                    secondary_entry::extent().1 - secondary_entry::extent().0,
+                    gic,
+                    local,
+                )?;
+                writeln!(uart,"[Green Tea] ARM AP temporary roots: bounded child PMM OOM rollback, borrowed pages retained, no remote publication OK").ok()?;
+            }
+            qualify_one(method, target, entry, gic, local, pool, hhdm, mmu, uart)?;
+            count += 1;
         }
-        qualify_one(method, target, entry, gic, local, pool, hhdm, mmu, uart)?;
-        count += 1;
+        if count != topology.count() - 1 || pool.available_memory() != before {
+            return None;
+        }
+        writeln!(uart,"[Green Tea] ARM PSCI secondary proof: powered on/off={} firmware={:#x} conduit={:?}; local timer ACK/EOI and exact PMM reclaim; BSP-only runtime",count,version,method).ok()
     }
-    if count != topology.count() - 1 || pool.available_memory() != before {
-        return None;
-    }
-    writeln!(uart,"[Green Tea] ARM PSCI secondary proof: powered on/off={} firmware={:#x} conduit={:?}; local timer ACK/EOI and exact PMM reclaim; BSP-only runtime",count,version,method).ok()
 }

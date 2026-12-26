@@ -433,7 +433,13 @@ global_asm!(r#"
     mrs x28,CNTFRQ_EL0
     cbz x28,.Lap_bad_ipi
     mrs x27,CNTVCT_EL0
-    mov x15,#0x400000
+    ldr x13,[x19,#{ipi_wait_ticks}]
+    cbz x13,.Lap_bad_ipi
+    mov x1,#5
+    mul x1,x28,x1
+    cmp x13,x1
+    b.hi .Lap_bad_ipi
+    mov x15,#0x1000000
  .Lap_ipi_poll:
     cmp x18,#2
     b.ne .Lap_ipi_poll_v3
@@ -450,8 +456,9 @@ global_asm!(r#"
     b.hi .Lap_ipi_ack
     mrs x1,CNTVCT_EL0
     sub x1,x1,x27
-    cmp x1,x28
-    b.hs .Lap_bad_ipi
+    cmp x1,x13
+    b.hs .Lap_ipi_timeout
+    yield
     subs x15,x15,#1
     b.ne .Lap_ipi_poll
     b .Lap_bad_ipi
@@ -547,6 +554,10 @@ global_asm!(r#"
     b .Lap_cleanup
  .Lap_bad_mmu:
     mov x16,#0x107
+    b .Lap_cleanup
+ .Lap_ipi_timeout:
+    str x1,[x19,#{ipi_elapsed}]
+    mov x16,#0x109
     b .Lap_cleanup
  .Lap_bad_ipi:
     mov x16,#0x108
@@ -731,5 +742,5 @@ global_asm!(r#"
  green_tea_arm_secondary_end:
  "#,
  magic=const offset_of!(Context,magic),target=const offset_of!(Context,target),stack_top=const offset_of!(Context,stack_top),conduit=const offset_of!(Context,conduit),kind=const offset_of!(Context,kind),dist=const offset_of!(Context,dist),local=const offset_of!(Context,local),timer=const offset_of!(Context,timer),cookie=const offset_of!(Context,cookie),state=const offset_of!(Context,state),obs_aff=const offset_of!(Context,observed_affinity),obs_sp=const offset_of!(Context,observed_sp),obs_tpidr=const offset_of!(Context,observed_tpidr),obs_el=const offset_of!(Context,observed_el),obs_sctlr=const offset_of!(Context,observed_sctlr),enabled_before=const offset_of!(Context,enabled_before),enabled_after=const offset_of!(Context,enabled_after),token=const offset_of!(Context,token),elapsed=const offset_of!(Context,elapsed),timer_ctl=const offset_of!(Context,timer_ctl),ret_cookie=const offset_of!(Context,returned_cookie),esr=const offset_of!(Context,esr),far=const offset_of!(Context,far),off_result=const offset_of!(Context,off_result),
- ap_low=const offset_of!(Context,ap_low),ap_high=const offset_of!(Context,ap_high),ap_tcr=const offset_of!(Context,ap_tcr),ap_mair=const offset_of!(Context,ap_mair),code_phys=const offset_of!(Context,code_phys),code_high=const offset_of!(Context,code_high),arena_phys=const offset_of!(Context,arena_phys),ctx_high=const offset_of!(Context,ctx_high),stack_high_top=const offset_of!(Context,stack_high_top),guard_high=const offset_of!(Context,guard_high),handshake_high=const offset_of!(Context,handshake_high),ipi_sender=const offset_of!(Context,ipi_sender),obs_low=const offset_of!(Context,observed_low),obs_high=const offset_of!(Context,observed_high),obs_tcr=const offset_of!(Context,observed_tcr),obs_mair=const offset_of!(Context,observed_mair),obs_ap_sctlr=const offset_of!(Context,observed_ap_sctlr),obs_high_pc=const offset_of!(Context,observed_high_pc),obs_high_sp=const offset_of!(Context,observed_high_sp),obs_high_tpidr=const offset_of!(Context,observed_high_tpidr),ap_checks=const offset_of!(Context,ap_checks),ipi_token=const offset_of!(Context,ipi_token),ipi_elapsed=const offset_of!(Context,ipi_elapsed),after_ap_sctlr=const offset_of!(Context,after_ap_sctlr)
+ ap_low=const offset_of!(Context,ap_low),ap_high=const offset_of!(Context,ap_high),ap_tcr=const offset_of!(Context,ap_tcr),ap_mair=const offset_of!(Context,ap_mair),code_phys=const offset_of!(Context,code_phys),code_high=const offset_of!(Context,code_high),arena_phys=const offset_of!(Context,arena_phys),ctx_high=const offset_of!(Context,ctx_high),stack_high_top=const offset_of!(Context,stack_high_top),guard_high=const offset_of!(Context,guard_high),handshake_high=const offset_of!(Context,handshake_high),ipi_sender=const offset_of!(Context,ipi_sender),obs_low=const offset_of!(Context,observed_low),obs_high=const offset_of!(Context,observed_high),obs_tcr=const offset_of!(Context,observed_tcr),obs_mair=const offset_of!(Context,observed_mair),obs_ap_sctlr=const offset_of!(Context,observed_ap_sctlr),obs_high_pc=const offset_of!(Context,observed_high_pc),obs_high_sp=const offset_of!(Context,observed_high_sp),obs_high_tpidr=const offset_of!(Context,observed_high_tpidr),ap_checks=const offset_of!(Context,ap_checks),ipi_token=const offset_of!(Context,ipi_token),ipi_elapsed=const offset_of!(Context,ipi_elapsed),ipi_wait_ticks=const offset_of!(Context,ipi_wait_ticks),after_ap_sctlr=const offset_of!(Context,after_ap_sctlr)
 );

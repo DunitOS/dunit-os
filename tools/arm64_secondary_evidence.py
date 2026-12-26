@@ -17,13 +17,15 @@ from dual_arch_smoke import digest, prepare_limine
 
 FEATURE = "arm-secondary-probe"
 AP_PREFIX = "[Green Tea] ARM PSCI secondary "
+FANOUT_FEATURE = "arm-secondary-fanout-probe"
+FANOUT_PREFIX = "[Green Tea] ARM AP fanout "
 VIRTUAL_FEATURE = "arm-secondary-mmu-probe"
 VIRTUAL_PREFIX = "[Green Tea] ARM AP virtual affinity="
 VIRTUAL_OOM = "[Green Tea] ARM AP temporary roots: bounded child PMM OOM rollback, borrowed pages retained, no remote publication OK"
 AP_SYMBOLS = {"green_tea_arm_secondary_entry", "green_tea_arm_secondary_end"}
 
 
-def marker_spec(root: Path, enabled: bool, cpus: int, gic: int, *, virtual=False) -> dict:
+def marker_spec(root: Path, enabled: bool, cpus: int, gic: int, *, virtual=False, fanout=False) -> dict:
     boot = json.loads((root / "tools/arm64_boot_markers.json").read_text())
     secondary = json.loads((root / "tools/arm64_secondary_markers.json").read_text())
     required = list(boot["required"]) + [f"[Green Tea] ARM CPU topology: enabled={cpus}", f"[Green Tea] ARM IRQ armed: GICv{gic}"]
@@ -38,11 +40,20 @@ def marker_spec(root: Path, enabled: bool, cpus: int, gic: int, *, virtual=False
         required += [VIRTUAL_PREFIX+f"0x{i:x}:" for i in range(1,cpus)] + [VIRTUAL_OOM]
     else:
         forbidden += [VIRTUAL_PREFIX, VIRTUAL_OOM]
+    if fanout:
+        if not virtual: raise ValueError("fanout requires private virtual AP")
+        required += [FANOUT_PREFIX+"ownership: bounded multi-job preparation OOM rollback; no CPU_ON, exact prefix/alias reclaim OK",
+                     FANOUT_PREFIX+"abort: 2 actual ON/ready, withheld SGIs, counter timeout without ACK, both CPU_OFF and exact group reclaim OK",
+                     FANOUT_PREFIX+f"barrier: {cpus-1} distinct high-half roots/stacks/handshakes, all firmware ON and GIC ready before any SGI",
+                     FANOUT_PREFIX+f"complete: {cpus-1} simultaneously ON before directed SGIs, all actual high-half/SGI/timer witnesses and CPU_OFF, exact group PMM reclaim"]
+        required += [FANOUT_PREFIX+f"ready affinity=0x{i:x} roots=" for i in range(1,cpus)]
+    else:
+        forbidden += [FANOUT_PREFIX]
     return {"run": {"ready_marker": boot["run"]["ready_marker"]},
             "required": list(dict.fromkeys(required)), "forbidden": forbidden}
 
 
-def verify_serial(serial: str, enabled: bool, cpus: int, gic: int, *, virtual=False) -> None:
+def verify_serial(serial: str, enabled: bool, cpus: int, gic: int, *, virtual=False, fanout=False) -> None:
     lines = serial.splitlines()
     virtual_records = [line for line in lines if line.startswith(VIRTUAL_PREFIX)]
     oom = [line for line in lines if line == VIRTUAL_OOM]
@@ -59,6 +70,31 @@ def verify_serial(serial: str, enabled: bool, cpus: int, gic: int, *, virtual=Fa
                 raise RuntimeError("native AP virtual translation or directed IPI mismatch")
     elif virtual_records or oom:
         raise RuntimeError("unexpected virtual AP evidence")
+    fanout_lines=[line for line in lines if line.startswith(FANOUT_PREFIX)]
+    if fanout:
+        if not virtual: raise RuntimeError("fanout without virtual AP qualification")
+        ready_pattern=re.compile(r"\[Green Tea\] ARM AP fanout ready affinity=0x([0-9a-f]+) roots=(0x[0-9a-f]+)/(0x[0-9a-f]+) arena=(0x[0-9a-f]+) BSP handshake=(0x[0-9a-f]+) target_mask=(0x[0-9a-f]+)")
+        ready=[ready_pattern.fullmatch(l) for l in fanout_lines if l.startswith(FANOUT_PREFIX+"ready affinity=")]
+        markers=marker_spec(ROOT,True,cpus,gic,virtual=True,fanout=True)["required"]
+        expected=[l for l in markers if l.startswith(FANOUT_PREFIX) and "ready affinity=" not in l]
+        if len(ready)!=cpus-1 or not all(ready) or any(fanout_lines.count(l)!=1 for l in expected):
+            raise RuntimeError("fanout readiness/abort/barrier witnesses incomplete")
+        positions=[lines.index(l) for l in expected]
+        ready_positions=[lines.index(m[0]) for m in ready]
+        # OOM before abort before barrier, every entry after barrier and before
+        # first actual virtual completion; final summary follows retirements.
+        if not positions[0]<positions[1]<positions[2]<min(ready_positions)<=max(ready_positions)<lines.index(virtual_records[0])<positions[3]:
+            raise RuntimeError("simultaneous AP readiness not before fanout completion")
+        roots=set();arenas=set();handshakes=set();masks=set()
+        for i,(r,v) in enumerate(zip(ready,matches),1):
+            ident,root0,root1,arena,alias,mask=[int(r[j],16) for j in range(1,7)]
+            if ident!=i or (root0,root1)!=(int(v[4],16),int(v[5],16)) or root0 in roots or root1 in roots or root0==root1 or arena in arenas or alias in handshakes or min(arena,alias)<=0 or (arena|alias)&4095:
+                raise RuntimeError("AP reused root/arena/coherent handshake while peers live")
+            if gic==2 and (not mask or mask&(mask-1) or mask in masks) or gic==3 and mask!=0:
+                raise RuntimeError("invalid or duplicate directed SGI target")
+            roots.update((root0,root1));arenas.add(arena);handshakes.add(alias);masks.add(mask)
+    elif fanout_lines:
+        raise RuntimeError("unexpected fanout in normal or sequential mode")
     records = [line for line in lines if line.startswith(AP_PREFIX+"affinity=")]
     summary = [line for line in lines if line.startswith(AP_PREFIX+"proof:")]
     if not enabled:
@@ -77,12 +113,12 @@ def verify_serial(serial: str, enabled: bool, cpus: int, gic: int, *, virtual=Fa
         raise RuntimeError("AP identity/retirement receipts disagree")
 
 
-def kernel(root, out, evidence, enabled, *, virtual=False):
-    name = "virtual" if virtual else ("secondary" if enabled else "default")
+def kernel(root, out, evidence, enabled, *, virtual=False, fanout=False):
+    name = "fanout" if fanout else ("virtual" if virtual else ("secondary" if enabled else "default"))
     env = cargo_env(out / "target-kernel")
     command = ["cargo", "build", "--locked", "--release", "--no-default-features", "--target", KERNEL_TARGET]
     if enabled:
-        command += ["--features", VIRTUAL_FEATURE if virtual else FEATURE]
+        command += ["--features", FANOUT_FEATURE if fanout else (VIRTUAL_FEATURE if virtual else FEATURE)]
     run_logged(command, root / "kernel", evidence / f"build-{name}.log", env=env)
     elf = out / f"kernel-{name}.elf"
     lib = Path(env["CARGO_TARGET_DIR"]) / KERNEL_TARGET / "release/libkernel.a"
@@ -107,9 +143,9 @@ def run(root, out):
         prepare_limine(root)
         loader = root/"limine/BOOTAA64.EFI"
         check_efi(loader.read_bytes(), "aarch64")
-        for enabled, virtual, cases in ((False,False,((1,2),(4,2))), (True,False,((4,2),(8,3))), (True,True,((4,2),(8,3)))):
-            name = "virtual" if virtual else ("secondary" if enabled else "default")
-            elf = kernel(root,out,evidence,enabled,virtual=virtual)
+        for enabled, virtual, fanout, cases in ((False,False,False,((1,2),(4,2))), (True,False,False,((4,2),(8,3))), (True,True,False,((4,2),(8,3))), (True,True,True,((4,2),(8,3)))):
+            name = "fanout" if fanout else ("virtual" if virtual else ("secondary" if enabled else "default"))
+            elf = kernel(root,out,evidence,enabled,virtual=virtual,fanout=fanout)
             summary["kernels"][name] = digest(elf)
             media = out/f"media-{name}"
             run_logged([sys.executable,str(root/"tools/arm64_boot_image.py"),"--out-dir",str(media),"--loader",str(loader),"--kernel",str(elf)],root,evidence/f"pack-{name}.log")
@@ -123,7 +159,7 @@ def run(root, out):
                 label = f"{name}-{cpus}-gic{gic}"
                 case = evidence/label; case.mkdir()
                 work = out/"work"/label
-                spec = marker_spec(root,enabled,cpus,gic,virtual=virtual)
+                spec = marker_spec(root,enabled,cpus,gic,virtual=virtual,fanout=fanout)
                 marker = case/"markers.json"; marker.write_text(json.dumps(spec,indent=2)+"\n")
                 cmd = [sys.executable,str(root/"tools/qemu_test.py"),"--arch","aarch64","--disk",str(image),"--uefi","--accel","tcg","--qmp-transport","stdio","--cpus",str(cpus),"--qemu-arg=-machine",f"--qemu-arg=gic-version={gic}","--markers-file",str(marker),"--workdir",str(work),"--post-boot-delay","0","--boot-timeout","180","--timeout","240","--json"]
                 (case/"command.json").write_text(json.dumps(cmd)+"\n")
@@ -135,7 +171,7 @@ def run(root, out):
                 if ret or not result.get("ok") or not result.get("markers_checked") or result.get("missing_markers")!=[] or result.get("forbidden_hits")!=[] or digest(image)!=image_sha:
                     raise RuntimeError(f"{label}: native secondary marker/media mismatch")
                 serial = (case/"qemu-serial.full.log").read_text()
-                verify_serial(serial,enabled,cpus,gic,virtual=virtual)
+                verify_serial(serial,enabled,cpus,gic,virtual=virtual,fanout=fanout)
                 summary["cases"][label] = {"iso_sha256":image_sha,"result_sha256":digest(case/"result.json"),"serial_sha256":digest(case/"qemu-serial.full.log")}
                 (work/"ovmf-vars.fd").unlink(missing_ok=True)
                 print(f"[ARM-SECONDARY-EVIDENCE] {label} PASS",flush=True)

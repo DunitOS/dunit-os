@@ -114,6 +114,20 @@ session is x86_64; an ARM bootstrap is not yet a release desktop.
   counts and clock on both architectures. Complete SystemStats on x86 is
   retained; ARM refuses incomplete global process/IPC/NIC facts rather
   than inventing zero values or claiming dufetch support.
+- [x] Opt-in simultaneous high-half AP qualification: all APs have distinct
+  roots/physical arenas/coherent aliases and reach firmware ON + GIC-ready
+  before directed SGI fanout. Actual GICv2 three and GICv3 seven concurrent
+  APs; each handles SGI+timer and powers off. Negative two-AP withheld-SGI
+  timer abort and multi-job OOM rollback reclaim all ownership. Not shared
+  heap, concurrent task scheduling or production SMP.
+- [x] Private parent/child wait on explicit admitted ELFs, real separate roots
+  and owner-bound result after actual teardown. Both invalid-status destinations
+  retain child Exit37; checked native wire consumes once. Existing x86
+  WaitProcess status semantics retained; no generic Spawn or normal ARM Process.
+- [x] Registered native ARM SDK owner uses real monotonic ClockGetTime and
+  narrow explicitly granted read-only regular file: one pinned VFS backend
+  identity, bounded local descriptors, independent cursors, checked copies
+  and retirement. No ambient namespace access or global descriptor authority.
 - [ ] ARM native process lifecycle: normal ELF admission, task/FD ownership,
   dispatch and exit/reap, context switching, scheduling, IPC and wait sets.
   Private opt-in EL0 evidence is not a standard user session.
@@ -267,6 +281,11 @@ the application widget layer.
 - [x] Load app/widget manifests, fonts, wallpapers and five Chameleon icon themes
   externally, with shared static SVG/bitmap scale, aliases and fallback.
 - [x] Verify pointer geometry and display mode switching through 3072×1920.
+- [x] Qualify bounded CPU compositor damage for occluded clients and mixed
+  visible patch batches; preserve every client frame/release acknowledgment
+  and reveal the exact most recent content. Native 1920×1080 comparison
+  and forced shared-present error recover through a fully painted CPU frame.
+  This is not a whole-scene frame-budget or physical GPU qualification.
 - [ ] Expand SVG features only with their own conformance; the static profile is bounded.
 
 Use stable UI IDs and Row/Column/Stack/Grid/Scroll constraints, common widgets,
@@ -709,8 +728,19 @@ close M8 or N6, or grant ordinary sessions network status access.
   exchange, stale queue revocation and a supervised service restart on each.
   [Wire verification](docs/network/native-packet-queue.md#wire-verification)
 
-- [ ] Implement reset/register/MAC/link setup and a common DMA API.
-- [ ] Own RX/TX descriptors, heads/tails, barriers and recycling.
+- [x] Qualify reset/register/MAC/link and common DMA ownership for the
+  supported Intel QEMU reference models, with inherited bus mastering stopped
+  before BAR acquisition and retirement only after confirmed reset and ring
+  pointer clear. See [native controller ownership verification](docs/verification/e1000-ownership-2026-12-26.md).
+- [x] Qualify bounded RX/TX descriptor ownership, head/tail publication and
+  recycling for those models; checked wire exchanges and process queue
+  restart on both BIOS and UEFI. Broader physical hardware remains open.
+- [x] Qualify bounded lost-INTx and TX-stall recovery on the reference model:
+  actual QEMU IRQ mask and PCI BME removal, fail the stalled session, retain
+  DMA until confirmed stop, and supervise a fresh queue. See
+  [watchdog verification](docs/verification/e1000-watchdog-2026-12-26.md).
+- [ ] Extend the reference ownership/reset matrix to physical Intel hardware,
+  other PCI transport and interrupt modes.
 - [ ] Qualify MSI/MSI-X and bounded IRQ drain/moderation alongside the existing
   legacy INTx and timer polling modes.
 - [ ] Handle malformed/oversize frames, link changes, stalls/exhaustion/reset.

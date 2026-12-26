@@ -9,12 +9,13 @@ use super::{
 };
 use crate::{
     arch::vectors::{self, ExceptionFrame, TrapKind},
-    descriptor_slots::{DescriptorBinding, DescriptorSlots},
+    descriptor_slots::{DescriptorBinding, DescriptorSlot, DescriptorSlots},
     elf_decoder::{Architecture, ElfDecoder},
-    fs::{memfs::MemFs, owner_refs::OwnerRefs, vfs::{self, FileHandle, FileSystem, OpenFile, OpenFlags, VfsError}},
+    fs::{memfs::MemFs, owner_refs::OwnerRefs, vfs::{self, FileHandle, FileSystem, OpenFile, OpenFlags, ReadOnlyFileGrant, VfsError}},
     initial_stack::{self, StackAbi, StackImage, StackRandom},
-    native_call::{numbers::{Syscall, EBADF, EFAULT, EINVAL, ENOMEM, ENOSYS, EACCES}, CallSite},
+    native_call::{numbers::{Syscall, EBADF, EFAULT, EINVAL, ENOMEM, ENOSYS, EACCES, ENFILE, EIO, EOPNOTSUPP}, CallSite},
     native_cwd::{self, WorkingDirectory},
+    native_file_meta::{self, StatRequest},
     native_mmap::MmapRequest,
     native_fsck::{self, FsckRequest},
     native_read::{self, ReadRequest},
@@ -31,6 +32,10 @@ use limine::memory_map::Entry;
 const MAX_SELECTOR: usize = 512;
 const MAX_CAPTURE: usize = 16 * 1024;
 const MAX_TRAPS: usize = 128;
+// Finite real job budget, independent of the unchanged per-user-entry
+// watchdog. Kernel service time no longer consumes an entry quantum.
+const MAX_JOB_NS:u64=8_000_000_000;
+const MAX_GRANTED_OPEN: usize = 4;
 // Same lower anonymous base as the x86 mapper; the private profile bounds
 // its eager automatic allocator to a smaller, separately checked arena.
 const HEAP_BASE: usize = USER_MMAP_BASE;
@@ -40,6 +45,7 @@ struct Selection<'a> {
     image: &'a str,
     input: &'a str,
     cwd: Option<&'a str>,
+    read_grant: Option<&'a str>,
 }
 
 fn selected_paths(bytes: &[u8]) -> Option<Selection<'_>> {
@@ -54,18 +60,21 @@ fn selected_paths(bytes: &[u8]) -> Option<Selection<'_>> {
     // V1 admits the original redirected stream job, starting in actual
     // namespace root. V2 additionally grants read-only directory metadata
     // lookup within a single trusted, canonical startup subtree.
-    let cwd = match version {
-        "DUNIT-PRIVATE-STATIC-APP-1" => None,
-        "DUNIT-PRIVATE-STATIC-APP-2" => Some(lines.next()?),
+    // V3 adds exactly one explicitly selected regular read-file authority;
+    // it does not turn the V2 directory metadata scope into a file grant.
+    let (cwd, read_grant) = match version {
+        "DUNIT-PRIVATE-STATIC-APP-1" => (None, None),
+        "DUNIT-PRIVATE-STATIC-APP-2" => (Some(lines.next()?), None),
+        "DUNIT-PRIVATE-STATIC-APP-3" => (Some(lines.next()?), Some(lines.next()?)),
         _ => return None,
     };
-    if lines.next().is_some() || ![Some(image), Some(input), cwd].into_iter().flatten().all(|p| {
+    if lines.next().is_some() || ![Some(image), Some(input), cwd, read_grant].into_iter().flatten().all(|p| {
         p.starts_with('/') && p.len() <= crate::exec_limits::MAX_ITEM_BYTES
             && p.bytes().all(|b| b.is_ascii_graphic())
     }) {
         return None;
     }
-    Some(Selection { image, input, cwd })
+    Some(Selection { image, input, cwd, read_grant })
 }
 
 /// Scoped actual working directory alongside this execution's stream grants.
@@ -91,13 +100,7 @@ impl DirectoryOwner {
 
     fn chdir(&mut self, space: &UserAddressSpace<'_>, args: [u64; 6]) -> i64 {
         let Some(scope) = &self.scope else { return ENOSYS; };
-        let path = match native_cwd::copy_user_path(args[1] as usize, |len| {
-            let mut bytes = Vec::new();
-            bytes.try_reserve_exact(len).map_err(|_| ENOMEM)?;
-            bytes.resize(len, 0);
-            if len != 0 { space.copy_from_user(args[0] as usize, &mut bytes).ok_or(EFAULT)?; }
-            Ok(bytes)
-        }) {
+        let path = match owned_path(space, args[0], args[1]) {
             Ok(path) => path,
             Err(error) => return error,
         };
@@ -118,6 +121,8 @@ impl DirectoryOwner {
 /// their generations use the same common table as x86 Process.
 enum ScopedTarget {
     Input(Arc<OpenFile>),
+    // A real description from the pinned backend grant, never a global FD.
+    Granted(Arc<OpenFile>),
     Output(FileHandle),
 }
 struct ScopedFd {
@@ -135,7 +140,18 @@ struct StreamRetirement {
     writers: usize,
     readers: usize,
     refs: usize,
+    granted_pins: usize,
+    grant_anchor: bool,
     all_closed: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct GrantStats {
+    opened: usize,
+    closed: usize,
+    reclaimed: usize,
+    reused: usize,
+    retired_binding: [Option<u64>; MAX_GRANTED_OPEN],
 }
 
 /// The table owns the actual input pin and two unmounted write handles.
@@ -146,15 +162,26 @@ struct Streams {
     refs: OwnerRefs,
     capture: MemFs,
     readers: [Option<FileHandle>; 2],
+    file_grant: Option<ReadOnlyFileGrant>,
+    grant_stats: Option<GrantStats>,
 }
 impl Streams {
-    fn open(input_path: &str) -> Option<Self> {
+    fn open(input_path: &str, grant: Option<(&str, &str)>) -> Option<Self> {
         let mut streams = Self {
             slots: DescriptorSlots::new(),
             refs: OwnerRefs::default(),
             capture: MemFs::new(),
             readers: [None; 2],
+            file_grant: None,
+            grant_stats: None,
         };
+        if let Some((scope, path)) = grant {
+            if !path.strip_prefix(scope).is_some_and(|suffix| suffix.starts_with('/')) {
+                return None;
+            }
+            streams.file_grant = Some(vfs::grant_read_file(path).ok()?);
+            streams.grant_stats = Some(GrantStats::default());
+        }
         let fd = vfs::open_path("/", input_path, OpenFlags::READ).ok()?;
         if !streams.refs.attach_local(fd) {
             return None;
@@ -184,7 +211,7 @@ impl Streams {
 
     fn input(&self, raw: u64) -> Option<&Arc<OpenFile>> {
         match &self.slots.get(&u32::try_from(raw).ok()?)?.target {
-            ScopedTarget::Input(file) => Some(file),
+            ScopedTarget::Input(file) | ScopedTarget::Granted(file) => Some(file),
             ScopedTarget::Output(_) => None,
         }
     }
@@ -192,8 +219,58 @@ impl Streams {
     fn writer(&self, raw: u64) -> Option<FileHandle> {
         match &self.slots.get(&u32::try_from(raw).ok()?)?.target {
             ScopedTarget::Output(writer) => Some(*writer),
-            ScopedTarget::Input(_) => None,
+            ScopedTarget::Input(_) | ScopedTarget::Granted(_) => None,
         }
+    }
+
+    fn granted(&self, raw: u64) -> Option<&Arc<OpenFile>> {
+        match &self.slots.get(&slot_number(raw).ok()?)?.target {
+            ScopedTarget::Granted(file) => Some(file),
+            _ => None,
+        }
+    }
+
+    fn open_granted(&mut self, cwd: &str, path: &str, raw_flags: u64) -> Result<i64, i64> {
+        let flags = u32::try_from(raw_flags).map_err(|_| EINVAL)?;
+        let mode = OpenFlags::from_bits(flags & !(64 | 128));
+        if !mode.is_valid() { return Err(EINVAL); }
+        if mode != OpenFlags::READ { return Err(EACCES); }
+        // Legal descriptor modifiers have no admitted behavior here; do not
+        // silently ignore them.
+        if flags & (64 | 128) != 0 { return Err(EOPNOTSUPP); }
+        let grant = self.file_grant.as_ref().ok_or(ENOSYS)?;
+        grant.authorize(cwd, path).map_err(native_read::vfs_error_to_errno)?;
+        let slot = self.slots.first_free(3).map_err(|_| ENFILE)?;
+        let index = slot.number() as usize - 3;
+        if index >= MAX_GRANTED_OPEN { return Err(ENFILE); }
+        let previous = self.grant_stats.as_ref().ok_or(EIO)?.retired_binding[index];
+        // Real OpenFile creation on the pinned backend only after path and
+        // local-capacity preflight. No global numeric descriptor is exposed.
+        let file = grant.reopen().map_err(native_read::vfs_error_to_errno)?;
+        assert!(self.slots.install(slot, ScopedFd { identity: 0, target: ScopedTarget::Granted(file) }).is_none());
+        if previous.is_some_and(|binding| self.slots.get_matching(slot.number(), binding).is_some()) {
+            drop(self.slots.remove(&slot.number()));
+            return Err(EIO);
+        }
+        let stats = self.grant_stats.as_mut().ok_or(EIO)?;
+        stats.opened += 1;
+        if previous.is_some() { stats.reused += 1; }
+        Ok(i64::from(slot.number()))
+    }
+
+    fn close_granted(&mut self, raw: u64) -> Result<(), i64> {
+        let slot = slot_number(raw)?;
+        let entry = self.slots.get(&slot).ok_or(EBADF)?;
+        if !matches!(entry.target, ScopedTarget::Granted(_)) { return Err(EBADF); }
+        let identity = entry.binding();
+        let index = (slot as usize).checked_sub(3).filter(|i| *i < MAX_GRANTED_OPEN).ok_or(EBADF)?;
+        // Actual backend description is retired before reporting success.
+        drop(self.slots.remove(&slot).ok_or(EBADF)?);
+        if self.slots.get_matching(slot, identity).is_some() { return Err(EIO); }
+        let stats = self.grant_stats.as_mut().ok_or(EIO)?;
+        stats.closed += 1;
+        stats.retired_binding[index] = Some(identity);
+        Ok(())
     }
 
     fn write(&mut self, slot: u64, bytes: &[u8]) -> Result<usize, VfsError> {
@@ -234,6 +311,10 @@ impl Streams {
                     drop(file);
                     retired.input_pins += 1;
                 }
+                ScopedTarget::Granted(file) => {
+                    drop(file);
+                    retired.granted_pins += 1;
+                }
                 ScopedTarget::Output(handle) => {
                     retired.all_closed &= self.capture.close(handle).is_ok();
                     retired.writers += 1;
@@ -242,6 +323,9 @@ impl Streams {
         }
         // Every actual input pin is gone before closing the ledger ref.
         retired.refs = self.refs.release_all();
+        // Direct backend grant opens and its actual pin have no global FD
+        // ledger entry. They are all dropped before root handle accounting.
+        retired.grant_anchor = self.file_grant.take().is_some();
         for handle in self.readers.iter_mut() {
             if let Some(handle) = handle.take() {
                 retired.all_closed &= self.capture.close(handle).is_ok();
@@ -253,27 +337,45 @@ impl Streams {
     }
 
     fn close(&mut self) -> Option<()> {
-        // Prove the exact actual three bound descriptions, then their
-        // invalidation. Numeric slot reuse cannot make a captured generation
-        // valid; this runtime uses the same lookup primitive as x86 waits.
-        let observed = [
-            self.slots.get(&0)?.binding(),
-            self.slots.get(&1)?.binding(),
-            self.slots.get(&2)?.binding(),
-        ];
-        if self.slots.len() != 3 || observed.contains(&0)
-            || observed[0] == observed[1] || observed[0] == observed[2] || observed[1] == observed[2]
-            || observed.iter().enumerate().any(|(slot, &id)| self.slots.get_matching(slot as u32, id).is_none())
-            || self.input(0).is_none() || self.writer(1).is_none() || self.writer(2).is_none()
-        {
+        // Standard stream slots are still exactly the three original grants;
+        // every extra granted description is bounded, genuinely owned and
+        // invalidated by the same local descriptor generation table.
+        let count = self.slots.len();
+        if !(3..=3 + MAX_GRANTED_OPEN).contains(&count)
+            || !matches!(self.slots.get(&0)?.target, ScopedTarget::Input(_))
+            || self.writer(1).is_none() || self.writer(2).is_none() {
             return None;
         }
+        let mut observed = [(0u32, 0u64); 3 + MAX_GRANTED_OPEN];
+        for (i, (&slot, entry)) in self.slots.iter().enumerate() {
+            let id = entry.binding();
+            if id == 0 || slot as usize >= 3 + MAX_GRANTED_OPEN
+                || observed[..i].iter().any(|&(_, old)| old == id)
+                || self.slots.get_matching(slot, id).is_none()
+                || (slot >= 3 && !matches!(entry.target, ScopedTarget::Granted(_))) {
+                return None;
+            }
+            observed[i] = (slot, id);
+        }
+        let expected_anchor = self.file_grant.is_some();
         let retired = self.retire_all();
-        (retired.all_closed && retired.input_pins == 1 && retired.writers == 2
-            && retired.readers == 2 && retired.refs == 1 && self.slots.len() == 0
-            && observed.iter().enumerate().all(|(slot, &id)| self.slots.get_matching(slot as u32, id).is_none()))
-            .then_some(())
+        if !retired.all_closed || retired.input_pins != 1 || retired.writers != 2
+            || retired.readers != 2 || retired.refs != 1 || self.slots.len() != 0
+            || retired.granted_pins != count - 3 || retired.grant_anchor != expected_anchor
+            || observed[..count].iter().any(|&(slot, id)| self.slots.get_matching(slot, id).is_some()) {
+            return None;
+        }
+        if let Some(stats) = self.grant_stats.as_mut() {
+            stats.reclaimed = retired.granted_pins;
+            if !expected_anchor || stats.opened != stats.closed.checked_add(stats.reclaimed)? {
+                return None;
+            }
+        } else if expected_anchor || retired.granted_pins != 0 {
+            return None;
+        }
+        Some(())
     }
+
 }
 impl Drop for Streams {
     fn drop(&mut self) {
@@ -305,6 +407,62 @@ fn checked_range(address: u64, length: usize) -> Result<(), i64> {
     let a = usize::try_from(address).map_err(|_| EFAULT)?;
     UserBounds::new(USER_START).span(a, length).map(|_| ()).ok_or(EFAULT)
 }
+fn slot_number(raw: u64) -> Result<u32, i64> {
+    let fd = u32::try_from(raw).map_err(|_| EBADF)?;
+    DescriptorSlot::new(fd).map(|slot| slot.number()).ok_or(EBADF)
+}
+
+fn owned_path(space: &UserAddressSpace<'_>, address: u64, len: u64) -> Result<alloc::string::String, i64> {
+    native_cwd::copy_user_path(len as usize, |len| {
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(len).map_err(|_| ENOMEM)?;
+        bytes.resize(len, 0);
+        if len != 0 { space.copy_from_user(address as usize, &mut bytes).ok_or(EFAULT)?; }
+        Ok(bytes)
+    })
+}
+
+fn scoped_open(space: &UserAddressSpace<'_>, streams: &mut Streams, cwd: &str, args: [u64;6]) -> i64 {
+    owned_path(space, args[0], args[1])
+        .and_then(|path| streams.open_granted(cwd, &path, args[2]))
+        .unwrap_or_else(|e| e)
+}
+
+fn scoped_stat(space: &mut UserAddressSpace<'_>, streams: &Streams, cwd: &str, args: [u64;6]) -> i64 {
+    let path = match owned_path(space, args[0], args[1]) {
+        Ok(path) => path,
+        Err(error) => return error,
+    };
+    let request = match StatRequest::validate(args[2], checked_range) {
+        Ok(request) => request,
+        Err(error) => return error,
+    };
+    let Some(grant) = &streams.file_grant else { return ENOSYS; };
+    if let Err(error) = grant.authorize(cwd, &path) {
+        return native_read::vfs_error_to_errno(error);
+    }
+    request.report(|| grant.stat(), |address, bytes| space.copy_to_user(address as usize, bytes).ok_or(EFAULT))
+}
+
+fn scoped_fstat(space: &mut UserAddressSpace<'_>, streams: &Streams, args: [u64;6]) -> i64 {
+    if slot_number(args[0]).is_err() { return EBADF; }
+    let request = match StatRequest::validate(args[1], checked_range) {
+        Ok(request) => request,
+        Err(error) => return error,
+    };
+    request.report(
+        || streams.granted(args[0]).ok_or(VfsError::InvalidDescriptor)?.stat(),
+        |address, bytes| space.copy_to_user(address as usize, bytes).ok_or(EFAULT),
+    )
+}
+
+fn scoped_seek(streams: &Streams, args: [u64;6]) -> i64 {
+    if slot_number(args[0]).is_err() { return EBADF; }
+    let Some(file) = streams.granted(args[0]) else { return EBADF; };
+    let Ok(whence) = u32::try_from(args[2]) else { return EINVAL; };
+    native_file_meta::seek_open_file(args[1] as i64, whence, || Ok(file.clone()))
+}
+
 fn stream_read(space: &mut UserAddressSpace<'_>, streams: &Streams, args: [u64;6]) -> i64 {
     let Some(input) = streams.input(args[0]) else { return EBADF; };
     let request = match ReadRequest::validate(args[1], args[2] as usize, checked_range) {
@@ -349,20 +507,49 @@ impl vectors::SwitchResources for RegisteredApp<'_> {
     }
 }
 
-fn run_selected<'a>(
-    session: &mut vectors::SwitchSession<RegisteredApp<'a>>,
+impl RegisteredApp<'_> {
+    fn capture_and_close(&mut self) -> Option<(Vec<u8>, Vec<u8>)> {
+        let out = self.streams.output(0)?;
+        let err = self.streams.output(1)?;
+        self.streams.close()?;
+        Some((out, err))
+    }
+    fn valid_context(&self, root: usize) -> bool {
+        self.space.root() == root
+            && self.space.page(self.frame.elr as usize).map(|p| p.1)
+                == Some(UserAccess::ReadExecute)
+            && self
+                .frame
+                .sp_el0
+                .checked_sub(1)
+                .and_then(|sp| usize::try_from(sp).ok())
+                .and_then(|sp| self.space.page(sp))
+                .map(|p| p.1)
+                == Some(UserAccess::ReadWrite)
+    }
+}
+
+/// Actual loader shared by the standalone and explicit parent/child
+/// qualification, with the same validated VFS/ELF/initial stack grants.
+struct LoadedApp<'a> {
+    app: RegisteredApp<'a>,
+    canonical: alloc::string::String,
+    image_bytes: usize,
+    argc: usize,
+    before: usize,
+    heap_before: u64,
+}
+
+fn load_app<'a>(
     selection: Selection<'_>,
     fsck_volume: Option<&'static [u8]>,
     pool: &'a PhysicalMemoryManager,
-    kernel: &Mmu<'_>,
     hhdm: usize,
-    uart: &mut impl Write,
-) -> Option<TaskIdentity> {
-    let open_before = vfs::get_vfs()?.open_file_count();
-    let handles_before = vfs::root_memfs_stats().open_handles;
+) -> Option<LoadedApp<'a>> {
     let (canonical, image) = vfs::read_exec_image("/", selection.image, MAX_IMAGE_BYTES).ok()?;
-    let streams = Streams::open(selection.input)?;
     let directory = DirectoryOwner::open(selection.cwd)?;
+    let streams = Streams::open(selection.input,
+        selection.read_grant.map(|path| (directory.current.as_str(), path)))?;
     let decoder = ElfDecoder::parse(&image, Architecture::Aarch64).ok()?;
     let plan = decoder
         .bounded_static_plan(
@@ -428,7 +615,6 @@ fn run_selected<'a>(
             0,
         ],
     );
-    let root = space.root();
     let app = RegisteredApp {
         space,
         frame,
@@ -440,6 +626,37 @@ fn run_selected<'a>(
         },
         volume: fsck_volume,
     };
+
+    Some(LoadedApp {
+        app,
+        canonical,
+        image_bytes: image.len(),
+        argc: regs.argc,
+        before,
+        heap_before,
+    })
+}
+
+fn run_selected<'a>(
+    session: &mut vectors::SwitchSession<RegisteredApp<'a>>,
+    selection: Selection<'_>,
+    fsck_volume: Option<&'static [u8]>,
+    pool: &'a PhysicalMemoryManager,
+    kernel: &Mmu<'_>,
+    hhdm: usize,
+    uart: &mut impl Write,
+) -> Option<TaskIdentity> {
+    let open_before = vfs::get_vfs()?.open_file_count();
+    let handles_before = vfs::root_memfs_stats().open_handles;
+    let LoadedApp {
+        app,
+        canonical,
+        image_bytes,
+        argc,
+        before,
+        heap_before,
+    } = load_app(selection, fsck_volume, pool, hhdm)?;
+    let root = app.space.root();
 
     let mut reads = 0;
     let mut writes = 0;
@@ -453,7 +670,6 @@ fn run_selected<'a>(
     // Scope closes admissions first on failure; watchdog retires before
     // outer session drops actual registered resources. No app can exist
     // as a runnable context without the registry and its identity.
-    let watchdog = Watchdog::arm()?;
     let mut execution = session.scope();
     let id = execution.prepare(app)?;
     // The existing libdunit GetPid wrapper is u32. Do not silently truncate
@@ -472,42 +688,50 @@ fn run_selected<'a>(
     )
     .ok()?;
 
+    let job_start=crate::clock::monotonic_ns();
+    let overall=crate::clock::Deadline::at(job_start.checked_add(MAX_JOB_NS)?);
+    let mut entries=0u32;
+    let mut longest_entry_ns=0u64;
     for _ in 0..MAX_TRAPS {
-        {
-            let app = execution.resources(id)?;
-            if app.space.root() != root
-                || app.space.page(app.frame.elr as usize)?.1 != UserAccess::ReadExecute
-                || app
-                    .space
-                    .page((app.frame.sp_el0 as usize).checked_sub(1)?)?
-                    .1
-                    != UserAccess::ReadWrite
-            {
-                return None;
+        if overall.expired(){
+            writeln!(uart,"[ARM-APP-FAIL] overall job deadline reached").ok()?;
+            return None;
+        }
+        if !execution.resources(id)?.valid_context(root) {
+            return None;
+        }
+        let Some((trap,watchdog))=(unsafe {
+            vectors::run_el0_switch_with_entry(&mut execution,id,kernel.root(),||Watchdog::arm_entry(overall))
+        }) else {
+            if overall.expired(){
+                writeln!(uart,"[ARM-APP-FAIL] overall job deadline reached before entry").ok()?;
             }
-        }
-        let trap = unsafe { vectors::run_el0_switch(&mut execution, id, kernel.root())? };
-        let actual = execution.returned_identity()?;
-        if actual != id {
+            return None;
+        };
+        let returned_ns=crate::clock::monotonic_ns();
+        entries=entries.checked_add(1)?;
+        longest_entry_ns=longest_entry_ns.max(returned_ns.checked_sub(watchdog.started_ns)?);
+        let actual=execution.returned_identity()?;
+        if actual!=id{return None;}
+        let app=execution.returned_resources_mut(actual)?;
+        let RegisteredApp {space,frame,streams,directory,arena,volume}=app;
+        if trap==TrapKind::Irq {
+            let observed=watchdog.consume_irq(frame)?;
+            let started=watchdog.started_ns;
+            let due=watchdog.due_ns;
+            drop(watchdog);
+            writeln!(uart,"[ARM-APP-FAIL] bounded watchdog caught: actual IRQ id={} start={} due={} observed={} elapsed_ns={}",id.raw(),started,due,observed,observed.checked_sub(started)?).ok()?;
             return None;
         }
-        let app = execution.returned_resources_mut(actual)?;
-        let RegisteredApp {
-            space,
-            frame,
-            streams,
-            directory,
-            arena,
-            volume,
-        } = app;
-        if trap == TrapKind::Irq {
-            watchdog.consume_irq(frame)?;
-            writeln!(uart, "[ARM-APP-FAIL] bounded watchdog caught").ok()?;
+        // Every actual SVC stops/clears the entry timer before any user
+        // copy, VFS operation, mapping, capture or UART work. A pending
+        // masked compare cannot become a stale next-entry timeout.
+        drop(watchdog);
+        if overall.expired(){
+            writeln!(uart,"[ARM-APP-FAIL] overall job deadline reached after entry").ok()?;
             return None;
         }
-        if trap != TrapKind::Sync {
-            return None;
-        }
+        if trap!=TrapKind::Sync{return None;}
         let site = CallSite::arm_svc(frame.esr, frame.spsr, frame.elr, frame.sp_el0, &frame.x)?;
         if space.page(site.instruction_pc as usize)?.1 != UserAccess::ReadExecute {
             return None;
@@ -523,6 +747,15 @@ fn run_selected<'a>(
                 // remains stable across SVCs, and cannot name another task.
                 pid_reads += 1;
                 i64::from(u32::try_from(actual.raw()).ok()?)
+            }
+            Some(Syscall::ClockGetTime) => {
+                // Use the returned record's actual address-space owner and
+                // the same native clock service as ordinary x86 dispatch.
+                // No scheduler, UTC fallback, PID lookup or stats authority.
+                crate::native_services::clock_gettime(
+                    args[0], args[1], checked_range,
+                    |address, bytes| space.copy_to_user(address as usize, bytes).ok_or(EFAULT),
+                )
             }
             Some(Syscall::Read) => {
                 reads += 1;
@@ -548,6 +781,17 @@ fn run_selected<'a>(
                 }
                 result
             }
+            Some(Syscall::Open) if streams.file_grant.is_some() => {
+                scoped_open(space, streams, directory.current.as_str(), args)
+            }
+            Some(Syscall::Close) if streams.file_grant.is_some() => {
+                streams.close_granted(args[0]).map(|_| 0).unwrap_or_else(|e| e)
+            }
+            Some(Syscall::Stat) if streams.file_grant.is_some() => {
+                scoped_stat(space, streams, directory.current.as_str(), args)
+            }
+            Some(Syscall::Fstat) if streams.file_grant.is_some() => scoped_fstat(space, streams, args),
+            Some(Syscall::Seek) if streams.file_grant.is_some() => scoped_seek(streams, args),
             Some(Syscall::Mmap) => MmapRequest::validate(
                 args[0] as usize,
                 args[1] as usize,
@@ -595,7 +839,11 @@ fn run_selected<'a>(
         execution.publish_ready(actual)?;
     }
 
-    let code = exit?;
+    let Some(code)=exit else{
+        writeln!(uart,"[ARM-APP-FAIL] bounded trap budget exhausted entries={}",entries).ok()?;
+        return None;
+    };
+    let job_elapsed=crate::clock::monotonic_ns().checked_sub(job_start)?;
     execution.close_selected(id, code)?;
     if execution.exit_snapshot(id).is_some()
         || execution.consume_exit(id).is_some()
@@ -603,14 +851,12 @@ fn run_selected<'a>(
     {
         return None;
     }
-    drop(watchdog);
     // Capture and explicitly close the real owned descriptor table while
     // the exact selected task is Dead but still fenced. The resource
     // stays in its registry until registry-owned actual destruction.
     let app = execution.retiring_resources_mut(id)?;
-    let out = app.streams.output(0)?;
-    let err = app.streams.output(1)?;
-    app.streams.close()?;
+    let (out, err) = app.capture_and_close()?;
+    let grant_stats = app.streams.grant_stats;
     let mappings = app.arena.mappings;
     let mapped_bytes = app.arena.next - HEAP_BASE;
     let volume_size = app.volume.map(|bytes| bytes.len());
@@ -622,6 +868,7 @@ fn run_selected<'a>(
     if report.id != id
         || report.code != code
         || report.lifecycle.returns != report.lifecycle.resumes.checked_add(1)?
+        || report.lifecycle.returns!=entries
     {
         return None;
     }
@@ -659,6 +906,12 @@ fn run_selected<'a>(
     )
     .ok()?;
     writeln!(uart,"[ARM-APP-FD] common descriptor table: 3 authentic slot bindings retired; stale identities rejected; no Process").ok()?;
+    if let Some(stats) = grant_stats {
+        writeln!(uart, "[ARM-APP-GRANT] actual file opens={} explicit closes={} reclaimed={} reused={}; pinned backend anchor retired, no global FD authority",
+            stats.opened, stats.closed, stats.reclaimed, stats.reused).ok()?;
+    }
+    writeln!(uart,"[ARM-APP-TIMER] entries={} max_entry_observed_ns={} job_elapsed_ns={} entry_budget_ns={} job_budget_ns={}",
+        entries,longest_entry_ns,job_elapsed,Watchdog::ENTRY_LIMIT_NS,MAX_JOB_NS).ok()?;
     writeln!(uart,"[ARM-APP-OWNER] retired id={} Exit({}) getpid_calls={}; actual root/frame/streams/cwd retired, one-shot result",id.raw(),code,pid_reads).ok()?;
     print_capture(uart, "stdout", &out)?;
     print_capture(uart, "stderr", &err)?;
@@ -676,8 +929,33 @@ fn run_selected<'a>(
             volume_size?,report.verdict.code(),report.generation,report.nodes_ok,report.nodes_total,report.nodes_corrupt,report.bitmap_errors).ok()?;
     }
     writeln!(uart,"[Green Tea] ARM private VFS static application: image={} bytes={} argc={} mapped_heap={} bytes={} reads={} writes={} unsupported={} Exit({}); actual root and streams reclaimed; returns={} resumes={}",
-        canonical,image.len(),regs.argc,mappings,mapped_bytes,reads,writes,unsupported,code,report.lifecycle.returns,report.lifecycle.resumes).ok()?;
+        canonical,image_bytes,argc,mappings,mapped_bytes,reads,writes,unsupported,code,report.lifecycle.returns,report.lifecycle.resumes).ok()?;
     Some(id)
+}
+
+/// Failure has no successful exit report. Audit the actual resource
+/// baseline only after the registry/session is destroyed, including all
+/// streams, path grants, user roots and native frames.
+struct AbortBaseline{
+    free:usize,
+    heap:u64,
+    opens:usize,
+    handles:u64,
+}
+impl AbortBaseline{
+    fn capture(pool:&PhysicalMemoryManager)->Option<Self>{
+        Some(Self {free:pool.available_memory(),heap:crate::allocator::heap_stats().total_bytes,
+            opens:vfs::get_vfs()?.open_file_count(),handles:vfs::root_memfs_stats().open_handles})
+    }
+    fn verify(self,pool:&PhysicalMemoryManager,uart:&mut impl Write)->Option<()>{
+        let growth=crate::allocator::heap_stats().total_bytes.checked_sub(self.heap).and_then(|b|usize::try_from(b).ok())?;
+        if growth%PAGE_SIZE!=0 || self.free.checked_sub(growth)!=Some(pool.available_memory())
+            || vfs::get_vfs()?.open_file_count()!=self.opens || vfs::root_memfs_stats().open_handles!=self.handles{
+            writeln!(uart,"[ARM-APP-FAIL] abort ownership baseline mismatch").ok()?;
+            return None;
+        }
+        writeln!(uart,"[ARM-APP-ABORT] actual registry root/frame/streams/cwd/grants reclaimed; committed heap growth={} bytes; no exit result",growth).ok()
+    }
 }
 
 /// Missing private selector = no application admission. Any invalid or
@@ -713,21 +991,48 @@ pub(super) fn run(
         |va, pa, len| mmu::translated(va, pa, len, Probe::El1Read),
     )
     .ok()?;
+    let child = archive_handoff::probe_module(
+        b"dunit-private-static-app-child",
+        entries,
+        hhdm,
+        |va, pa, len| mmu::translated(va, pa, len, Probe::El1Read),
+    )
+    .ok()?;
     let Some(selector) = selector else {
-        return (volume.is_none() && peer.is_none()).then_some(());
+        return (volume.is_none() && peer.is_none() && child.is_none()).then_some(());
     };
-    if peer.is_some() && volume.is_some() {
+    if (peer.is_some() || child.is_some()) && volume.is_some() || peer.is_some() && child.is_some()
+    {
         return None;
     }
     let selection = selected_paths(selector)?;
+    if let Some(child) = child {
+        let child_selection = selected_paths(child)?;
+        // This distinct parent/child proof admits only its existing stream
+        // authority, not V3 file grants or implicit grant inheritance.
+        if selection.read_grant.is_some() || child_selection.read_grant.is_some() {
+            return None;
+        }
+        return wait_app_smoke::run(selection, child_selection, pool, kernel, hhdm, uart);
+    }
     let peer = match peer {
         Some(bytes) => Some(selected_paths(bytes)?),
         None => None,
     };
-    let mut session = vectors::SwitchSession::acquire()?;
-    let first = run_selected(&mut session, selection, volume, pool, kernel, hhdm, uart)?;
-    if let Some(peer) = peer {
-        let second = run_selected(&mut session, peer, None, pool, kernel, hhdm, uart)?;
+    let mut session=vectors::SwitchSession::acquire()?;
+    let baseline=AbortBaseline::capture(pool)?;
+    let Some(first)=run_selected(&mut session,selection,volume,pool,kernel,hhdm,uart) else{
+        drop(session);
+        baseline.verify(pool,uart)?;
+        return None;
+    };
+    if let Some(peer)=peer{
+        let baseline=AbortBaseline::capture(pool)?;
+        let Some(second)=run_selected(&mut session,peer,None,pool,kernel,hhdm,uart) else{
+            drop(session);
+            baseline.verify(pool,uart)?;
+            return None;
+        };
         if second.raw() <= first.raw() {
             return None;
         }
@@ -735,3 +1040,6 @@ pub(super) fn run(
     }
     Some(())
 }
+
+#[path = "wait_app_smoke.rs"]
+mod wait_app_smoke;
