@@ -26,6 +26,11 @@ use gui_protocol_v1::{
 
 pub use libdunit::{KEYMOD_CTRL,KEYMOD_SHIFT,KEYMOD_ALT,KEYMOD_SUPER};
 
+#[path = "window_resource_observation.rs"]
+pub(crate) mod resource_observation;
+pub(crate) use resource_observation::{SurfaceBatch, SurfaceEvent, SurfacePhase};
+use resource_observation::SurfaceTrace;
+
 const TRANSACTION: Duration = Duration::from_secs(5);
 const MAX_RETRIES: usize = 8;
 const MAX_DEFERRED: usize = 128;
@@ -204,6 +209,7 @@ pub struct Window {
     released: Vec<(u64, u64)>,
     waiter: EventLoop,
     failed: bool,
+    resource_surfaces: SurfaceTrace,
     _single_thread: PhantomData<*mut ()>,
 }
 impl Window {
@@ -299,6 +305,7 @@ impl Window {
             released: Vec::new(),
             waiter: EventLoop::new(&[Interest::ipc(1)])?,
             failed: false,
+            resource_surfaces: SurfaceTrace::new(),
             _single_thread: PhantomData,
         };
         let mut bytes = [0; MAX_PACKET];
@@ -347,6 +354,7 @@ impl Window {
                 format: window.format.raw(),
             },
         )?;
+        window.resource_surfaces.acknowledged(SurfaceEvent::Created);
         let surface = window.surface;
         let (header, event) =
             window.until(|h, e| h.object == surface && matches!(e, Event::Configure { .. }))?;
@@ -361,6 +369,15 @@ impl Window {
     }
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+    pub(crate) fn begin_surface_observation(&mut self) -> SurfacePhase {
+        self.resource_surfaces.begin()
+    }
+    pub(crate) fn end_surface_observation(&mut self) {
+        self.resource_surfaces.end();
+    }
+    pub(crate) fn drain_surface_observation(&mut self) -> SurfaceBatch {
+        self.resource_surfaces.drain()
     }
     fn send(&mut self, object: u64, request: Request) -> Result<u64> {
         if self.failed {
@@ -592,6 +609,7 @@ impl Window {
         // before RESULT. Recreate with fresh IDs on the same connection/PID;
         // the compositor retains placement, state and app identity for that PID.
         self.request(self.surface, Request::DestroySurface)?;
+        self.resource_surfaces.acknowledged(SurfaceEvent::Destroyed);
         if let Some((_, newer)) = self.take_latest_configure() {
             geometry = newer;
         }
@@ -631,6 +649,7 @@ impl Window {
                 format: self.format.raw(),
             },
         )?;
+        self.resource_surfaces.acknowledged(SurfaceEvent::Created);
         let surface = self.surface;
         let (header, event) =
             self.until(|h, e| h.object == surface && matches!(e, Event::Configure { .. }))?;
@@ -657,6 +676,9 @@ impl Window {
                 configure: header.serial,
             },
         )?;
+        // ACK_CONFIGURE has actually been accepted even if later spare-buffer
+        // retirement fails. Record that fact, not the overall draw result.
+        self.resource_surfaces.acknowledged(SurfaceEvent::Configured);
         if (self.width, self.height) != (width, height) {
             if let Some(spare) = self.reusable.take() {
                 self.retire_import(spare.object)?;

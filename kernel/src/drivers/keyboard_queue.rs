@@ -21,6 +21,7 @@ pub struct ScancodeQueue {
     write: usize,
     ps2_modifiers: u8,
     usb_modifiers: u8,
+    virtio_modifiers: u8,
     ps2_extended: bool,
 }
 impl ScancodeQueue {
@@ -33,13 +34,14 @@ impl ScancodeQueue {
             write: 0,
             ps2_modifiers: 0,
             usb_modifiers: 0,
+            virtio_modifiers: 0,
             ps2_extended: false,
         }
     }
     pub fn modifiers(&self) -> u8 {
         // Both physical sides contribute to each logical modifier. Releasing
         // one side must not clear the other still-held key.
-        let held = self.ps2_modifiers | self.usb_modifiers;
+        let held = self.ps2_modifiers | self.usb_modifiers | self.virtio_modifiers;
         u8::from(held & 0x03 != 0)
             | (u8::from(held & 0x0c != 0) << 1)
             | (u8::from(held & 0x30 != 0) << 2)
@@ -69,6 +71,18 @@ impl ScancodeQueue {
                 self.usb_modifiers |= mask;
             } else {
                 self.usb_modifiers &= !mask;
+            }
+            self.enqueue(raw, extended);
+        }
+    }
+
+    pub fn push_virtio_scancodes(&mut self, events: &[(u8, bool)]) {
+        for &(raw, extended) in events {
+            let mask = Self::modifier_bit(raw, extended);
+            if raw & 0x80 == 0 {
+                self.virtio_modifiers |= mask;
+            } else {
+                self.virtio_modifiers &= !mask;
             }
             self.enqueue(raw, extended);
         }
@@ -322,4 +336,20 @@ mod tests {
         assert!(!raw.contains(&0xE0));
         assert_eq!(raw.last(), Some(&0x30));
     }
+    #[test]
+    fn virtio_source_release_preserves_usb_and_ps2_and_prefix_order() {
+        let mut q = ScancodeQueue::new();
+        q.push(0x2a);
+        q.push_usb_scancodes(&[(0x1d, false)]);
+        q.push(0xe0);
+        q.push_virtio_scancodes(&[(0x2a, false), (0x38, true), (0xaa, false), (0xb8, true)]);
+        q.push(0x4b);
+        assert_eq!(q.modifiers(), 3);
+        let out: Vec<_> = core::iter::from_fn(||q.pop_event()).map(|e|(e.raw,e.modifiers,e.extended)).collect();
+        assert_eq!(out,[(0x2a,1,false),(0x1d,3,false),(0x2a,3,false),(0x38,7,true),(0xaa,7,false),(0xb8,3,true),(0x4b,3,true)]);
+        q.push(0xaa);
+        q.push_usb_scancodes(&[(0x9d,false)]);
+        assert_eq!(q.modifiers(),0);
+    }
+
 }

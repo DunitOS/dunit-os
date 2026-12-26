@@ -1,0 +1,26 @@
+[meta]
+schema_version = 2
+[startup]
+entries = ["native_resource_graph_window"]
+self_test = false
+[dock]
+entries = ["native_resource_graph_window"]
+[launcher]
+entries = ["native_resource_graph_window"]
+[widgets]
+enabled = false
+[notifications]
+enabled = false
+[effects]
+anim = false
+[shortcuts]
+cmd_mod = "super"
+win_max = true
+win_close = true
+[rules.graph]
+app = "native_resource_graph_window"
+x = 100
+y = 100
+width = 480
+height = 320
+floating = true

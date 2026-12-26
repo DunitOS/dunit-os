@@ -38,6 +38,20 @@ SECTIONS {
            "AP EL0 entry/vector must fit one RX page")
     . = ALIGN(4K);
 
+    .arm_secondary_el0_timer : ALIGN(4K) {
+        KEEP(*(.arm_secondary_el0_timer))
+    } :text
+    ASSERT(SIZEOF(.arm_secondary_el0_timer) <= 4096,
+           "AP EL0 timer entry/vector must fit one RX page")
+    . = ALIGN(4K);
+
+    .arm_secondary_el0_alt : ALIGN(4K) {
+        KEEP(*(.arm_secondary_el0_alt))
+    } :text
+    ASSERT(SIZEOF(.arm_secondary_el0_alt) <= 8192,
+           "AP two-root entry/vector must fit two RX pages")
+    . = ALIGN(4K);
+
     .rodata : ALIGN(4K) {
         *(.rodata .rodata.*)
     } :rodata

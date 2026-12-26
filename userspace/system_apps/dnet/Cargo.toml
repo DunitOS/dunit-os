@@ -12,3 +12,12 @@ dunit_packet_abi = { path = "../../../abi/packet" }
 [[bin]]
 name = "dnet"
 path = "src/main.rs"
+
+[features]
+probe-fixture = []
+
+[[bin]]
+name = "dnet_probe_fixture"
+path = "src/bin/probe_fixture.rs"
+required-features = ["probe-fixture"]
+test = false

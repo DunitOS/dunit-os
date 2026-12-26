@@ -1,0 +1,10 @@
+[package]
+name = "native_resource_graph_window"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+dunit = { path = "../../../runtime/dunit", features = ["gui"] }
+
+[profile.release]
+panic = "abort"

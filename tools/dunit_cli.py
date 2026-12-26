@@ -15,6 +15,8 @@ from dunit_manifest import load_manifest, parse_manifest, installed_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
 STANDALONE = (ROOT / "sdk-layout.json").is_file()
+PORTABLE_PROFILE = "portable-static-cli-v1"
+X86_PROFILE = "x86_64"
 FLAGS = ["--release", "--target", str(ROOT / "userspace/x86_64-unknown-none.json"),
          "-Z", "build-std=core,alloc", "-Z", "build-std-features=compiler-builtins-mem",
          "-Z", "json-target-spec"]
@@ -156,12 +158,43 @@ def build(manifest, package, app, tests=False, *, architecture="x86_64", target_
     return artifacts[0]
 
 
+def resolve_build_profile(package, requested=None):
+    """Host Cargo metadata only: absence preserves every older project's build."""
+    metadata = package.get("metadata")
+    if metadata is None:
+        metadata = {}
+    if not isinstance(metadata, dict):
+        raise ValueError("Cargo package metadata must be a table")
+    dunit = metadata.get("dunit", {})
+    if not isinstance(dunit, dict):
+        raise ValueError("package.metadata.dunit must be a table")
+    declared = dunit.get("build_profile", X86_PROFILE)
+    if declared not in (PORTABLE_PROFILE, X86_PROFILE):
+        raise ValueError(f"unknown package.metadata.dunit.build_profile: {declared!r}; expected {PORTABLE_PROFILE!r} or {X86_PROFILE!r}")
+    if requested is None:
+        return declared
+    if requested not in ("portable", "x86_64"):
+        raise ValueError(f"unknown requested build profile: {requested!r}")
+    return PORTABLE_PROFILE if requested == "portable" else X86_PROFILE
+
+
+def require_portable_profile(kind):
+    if kind != "cli":
+        raise ValueError("portable build profile supports static native Rust CLI only; use --build-profile x86_64 for TUI/GUI")
+    if STANDALONE:
+        raise ValueError("portable build profile requires a complete SDK source checkout; use --build-profile x86_64 for the existing standalone SDK")
+
+
 def create(args):
     import re
     destination = args.path.expanduser().absolute()
     identifier = args.id or destination.name.replace('-', '_')
     if not re.fullmatch(r'[a-z][a-z0-9_]{0,63}', identifier):
         raise ValueError("new: --id must be a lowercase Rust/Cargo identifier, 1..64 bytes")
+    requested = getattr(args, "build_profile", None)
+    profile = (PORTABLE_PROFILE if args.kind == "cli" and not STANDALONE else X86_PROFILE) if requested is None else resolve_build_profile({}, requested)
+    if profile == PORTABLE_PROFILE:
+        require_portable_profile(args.kind)
     manifest_text = (
         f'schema_version = 1\n\n[application]\nid = {json.dumps(identifier)}\n'
         f'name = {json.dumps(args.name or identifier, ensure_ascii=False)}\nkind = "{args.kind}"\n'
@@ -177,7 +210,8 @@ def create(args):
     (destination / "Cargo.toml").write_text(
         f'[package]\nname = {json.dumps(identifier)}\nversion = "0.1.0"\nedition = "2021"\n\n'
         f'[dependencies]\ndunit = {{ path = {json.dumps(sdk_path)}'
-        + (', features = ["gui"]' if args.kind == "gui" else '') + ' }\n')
+        + (', features = ["gui"]' if args.kind == "gui" else '') + ' }\n'
+        + (f'\n[package.metadata.dunit]\nbuild_profile = {json.dumps(PORTABLE_PROFILE)}\n' if profile == PORTABLE_PROFILE else ''))
     (destination / "dunit.toml").write_text(manifest_text, encoding="utf-8")
     source = TEST_ATTRIBUTES + '''
 #[dunit::main]
@@ -294,13 +328,18 @@ def main(argv=None):
     new.add_argument("--id")
     new.add_argument("--name")
     new.add_argument("--kind", choices=("cli", "tui", "gui"), default="cli")
+    new.add_argument("--build-profile", choices=("portable", "x86_64"),
+                     help="default: portable for CLI in a source checkout, x86_64 otherwise")
     for name in ("build", "run", "test"):
         command = commands.add_parser(name)
         command.add_argument("--manifest-path", type=Path, default=Path("Cargo.toml"))
         if name == "build":
-            command.add_argument("--portable-preview", action="store_true", help="experimental dual native static CLI artifact set (source checkout only)")
-            command.add_argument("--portable-output", type=Path, help="new host generation directory; requires --portable-preview")
-            command.add_argument("--portable-resources", type=Path, help="explicit common asset directory; requires --portable-preview")
+            profiles = command.add_mutually_exclusive_group()
+            profiles.add_argument("--build-profile", choices=("portable", "x86_64"),
+                                  help="override Cargo project build profile for this invocation")
+            profiles.add_argument("--portable-preview", action="store_true", help="explicit experimental dual native static CLI artifact set (source checkout only)")
+            command.add_argument("--portable-output", type=Path, help="new exclusive host generation directory for a portable build")
+            command.add_argument("--portable-resources", type=Path, help="explicit common asset directory for a portable build")
         if name != "build":
             command.add_argument("--accel", choices=("auto", "kvm", "tcg"), default="auto")
             command.add_argument("--timeout", type=float, default=240)
@@ -324,25 +363,40 @@ def main(argv=None):
             native_environment = os.environ.copy()
             configure_sdk_cargo_home(args.manifest_path)
             manifest, package, app = project(args.manifest_path)
+            profile = resolve_build_profile(package, getattr(args, "build_profile", None))
             if args.command == "build" and args.portable_preview:
-                if STANDALONE:
-                    raise ValueError("portable preview requires a complete SDK source checkout")
+                profile = PORTABLE_PROFILE
+            if args.command == "build" and profile == PORTABLE_PROFILE:
+                require_portable_profile(app.kind)
                 from dunit_portable import build_preview
-                if app.kind != "cli":
-                    raise ValueError("portable preview qualifies only native static CLI builds")
                 workspace = Path(checked([cargo(), "locate-project", "--workspace", "--message-format", "plain",
                     "--manifest-path", str(manifest)], capture_output=True, text=True).stdout.strip()).parent
                 lock = workspace / "Cargo.lock"
                 if not lock.is_file():
                     checked([cargo(), "generate-lockfile", "--manifest-path", str(manifest)], cwd=workspace)
                 base = Path(os.environ.get("CARGO_TARGET_DIR", str(workspace / "target"))).resolve() / "dunit-portable-build"
+                # Explicit preview retains its original exclusive output contract.
+                # Ordinary profiled builds publish an immutable, verified generation
+                # by content identity; repeated identical builds need no new space.
+                cached = args.portable_output is None and not args.portable_preview
                 output = args.portable_output or workspace / "target/dunit/portable" / app.id
+                if cached:
+                    output = workspace / "target/dunit/portable-profile" / app.id
                 def compile_target(arch):
-                    return build(manifest, package, app, architecture=arch, target_dir=base / arch, locked=True)
-                build_preview(output, app, args.portable_resources, compile_target, lock, ROOT)
+                    try:
+                        return build(manifest, package, app, architecture=arch, target_dir=base / arch, locked=True)
+                    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+                        raise RuntimeError(f"portable static CLI compilation failed for {arch}; no new generation published. "
+                                           f"Check nightly rust-src, target-compatible dependencies and static SDK support; "
+                                           f"use --build-profile x86_64 only to intentionally build a single ISA. {error}") from error
+                build_preview(output, app, args.portable_resources, compile_target, lock, ROOT, cached=cached)
             else:
                 if args.command == "build" and (args.portable_output is not None or args.portable_resources is not None):
-                    raise ValueError("portable options require --portable-preview")
+                    raise ValueError("portable options require a portable build profile")
+                if args.command != "build" and profile == PORTABLE_PROFILE:
+                    if app.kind != "cli":
+                        raise ValueError("portable project profile is valid for native static Rust CLI only")
+                    print(f"[dunit] {args.command}: native x86_64 execution/test only; general ARM launcher is not qualified", flush=True)
                 artifact = build(manifest, package, app, args.command == "test")
                 if args.command != "build":
                     boot(args, app, artifact, args.command == "test", native_environment)

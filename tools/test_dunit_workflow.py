@@ -6,7 +6,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from dunit_cli import ROOT, cargo
+from dunit_cli import ROOT, cargo, PORTABLE_PROFILE
+from dunit_portable import verify, TARGETS
 from check_image_profile import read_archive
 
 
@@ -42,6 +43,7 @@ def main():
                 if "/system/share/dunit/apps/sdk_workflow/dunit.toml" not in entries:
                     raise RuntimeError("SDK manifest missing from packaged payload")
         print(f'[sdk-workflow] {label}: OK', flush=True)
+        return content
 
     with tempfile.TemporaryDirectory(prefix='dunit-sdk-') as directory:
         project = Path(directory) / 'hello'
@@ -49,7 +51,40 @@ def main():
         manifest = project / 'Cargo.toml'
         options = ['--manifest-path', manifest]
         guest = [*options, '--accel', args.accel]
-        invoke('build', ['build', *options])
+        invoke('build', ['build', *options], evidence=('portable preview:',))
+        generation_root = project / "target/dunit/portable-profile/sdk_workflow"
+        generations = [p for p in generation_root.iterdir() if p.is_dir()]
+        if len(generations) != 1:
+            raise RuntimeError("profile must publish exactly one new generation for a normal build")
+        generation = generations[0]
+        app, _, variants, _ = verify(generation / "package")
+        if app.id != "sdk_workflow" or set(variants) != set(TARGETS):
+            raise RuntimeError("normal SDK build omitted a native architecture")
+        invoke('build-repeat', ['build', *options], evidence=(str(generation / "package"),))
+        if [p for p in generation_root.iterdir() if p.is_dir()] != generations:
+            raise RuntimeError("identical normal SDK build published a duplicate generation")
+        # Prove the existing no-project-profile build path remains single x86.
+        original_manifest = manifest.read_text()
+        marker = f'\n[package.metadata.dunit]\nbuild_profile = "{PORTABLE_PROFILE}"\n'
+        if marker not in original_manifest:
+            raise RuntimeError("generated CLI is missing its host-only profile")
+        manifest.write_text(original_manifest.replace(marker, ""))
+        old = invoke('legacy-build', ['build', *options], evidence=('[dunit] application ELF:',))
+        if 'portable preview:' in old:
+            raise RuntimeError("legacy project unexpectedly opted into dual build")
+        legacy_elf, = [Path(line.split(': ', 1)[1]) for line in old.splitlines() if line.startswith('[dunit] application ELF: ')]
+        if legacy_elf.read_bytes() != (generation / "symbols/x86_64/sdk_workflow.elf").read_bytes():
+            raise RuntimeError("legacy build produced a different x86 native ELF")
+        manifest.write_text(original_manifest)
+        source = project / 'src/main.rs'
+        original_source = source.read_text()
+        source.write_text(original_source + '\n#[cfg(target_arch="aarch64")]\ncompile_error!("portable second-ISA refusal");\n')
+        invoke('build-arm-failure', ['build', *options], expected=1,
+               evidence=('portable second-ISA refusal', 'compilation failed for aarch64', 'no new generation published'))
+        if [p for p in generation_root.iterdir() if p.is_dir()] != generations:
+            raise RuntimeError("failed second target published an invalid generation")
+        verify(generation / "package")
+        source.write_text(original_source)
         invoke('run', ['run', *guest], evidence=('[SDKAPP] ok', '/app/sdk_workflow returned code=0'))
         invoke('test', ['test', *guest], evidence=('[SDKTEST] OK count=1', '/app/sdk_workflow returned code=0'))
         source = project / 'src/main.rs'

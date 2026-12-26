@@ -32,6 +32,12 @@ mod secondary_entry;
 #[cfg(feature = "arm-secondary-el0-probe")]
 #[path = "secondary_el0.rs"]
 mod secondary_el0;
+#[cfg(feature = "arm-secondary-el0-timer-probe")]
+#[path = "secondary_el0_timer.rs"]
+mod secondary_el0_timer;
+#[cfg(feature = "arm-secondary-el0-alt-probe")]
+#[path = "secondary_el0_alt.rs"]
+mod secondary_el0_alt;
 #[cfg(feature = "arm-secondary-fanout-probe")]
 #[path = "secondary_fanout.rs"]
 mod secondary_fanout;
@@ -57,6 +63,70 @@ const PAGES: usize = if cfg!(feature = "arm-secondary-mmu-probe") {
 const RD_SCRATCH: usize = 0x24000;
 #[cfg(feature = "arm-secondary-mmu-probe")]
 const HANDSHAKE_BSP_VA: usize = 0x25000;
+
+/// AP-private timer IRQ qualification only. No ordinary process state,
+/// task migration or AP scheduler object is exposed here.
+#[repr(C)]
+#[derive(Default)]
+struct El0TimerTrial {
+    selected: u64,
+    restored: u64,
+    deadline: u64,
+    arrival: u64,
+    token: u64,
+    ctl: u64,
+    spsr: u64,
+    elr: u64,
+    sp: u64,
+    irq_count: u64,
+    regs: u64,
+    result: u64,
+}
+#[repr(C)]
+#[derive(Default)]
+struct El0TimerContext {
+    stub: u64,
+    stub_phys: u64,
+    gic_high: u64,
+    entry: u64,
+    svc_after: u64,
+    timeout_entry: u64,
+    mode: u64,
+    saved_sp: u64,
+    saved_vbar: u64,
+    normal: El0TimerTrial,
+    timeout: El0TimerTrial,
+    svc_esr: u64,
+    svc_elr: u64,
+    svc_sp: u64,
+    svc_regs: u64,
+    failure_esr: u64,
+    failure_far: u64,
+    // BSP-only physical flag readback after authoritative OFF.
+    stack_flag: u64,
+}
+
+/// Fixed AP-private saved architectural frame and owner witnesses. Not
+/// a production task structure. Two roots and frames retained until OFF.
+#[repr(C)]
+#[derive(Default)]
+struct El0AltTask {
+    root:u64,code_phys:u64,stack_phys:u64,stack_alias:u64,canary:u64,
+    selections:u64,restores:u64,ready:u64,saved:u64,resumed:u64,done:u64,
+    ready_esr:u64,ready_elr:u64,irq_deadline:u64,irq_arrival:u64,irq_token:u64,irq_ctl:u64,
+    irq_regs:u64,irq_spsr:u64,irq_elr:u64,irq_sp:u64,done_esr:u64,done_elr:u64,done_regs:u64,done_sp:u64,
+    regs:[u64;31],frame_sp:u64,frame_elr:u64,frame_spsr:u64,
+    // BSP-only physical contents read after OFF.
+    stack_flag:u64,stack_sentinel:u64,stack_cookie:u64,stack_brk:u64,
+}
+#[repr(C)]
+#[derive(Default)]
+struct El0AltContext {
+    stub:u64,stub_phys:u64,entry:u64,loop_entry:u64,after_done:u64,
+    saved_sp:u64,saved_vbar:u64,current:u64,stage:u64,switches:u64,kernel_switches:u64,
+    result:u64,restored:u64,failure_esr:u64,failure_far:u64,
+    a:El0AltTask,b:El0AltTask,
+}
 
 /// The physical entry's only writable storage. It uses no global kernel
 /// pointer, no HHDM, no shared cache line with the running BSP. The BSP
@@ -212,6 +282,8 @@ struct Context {
     el0_reject_elr: u64,
     el0_reject_selected: u64,
     el0_reject_restored: u64,
+    el0_timer: El0TimerContext,
+    el0_alt: El0AltContext,
 }
 const _: () = {
     assert!(core::mem::size_of::<Context>() <= PAGE_SIZE);
@@ -900,6 +972,10 @@ pub(super) fn prove(
     secondary_compute::validate_image(entries)?;
     #[cfg(feature = "arm-secondary-el0-probe")]
     secondary_el0::validate_image(entries)?;
+    #[cfg(feature = "arm-secondary-el0-timer-probe")]
+    secondary_el0_timer::validate_image(entries)?;
+    #[cfg(feature = "arm-secondary-el0-alt-probe")]
+    secondary_el0_alt::validate_image(entries)?;
 
     #[cfg(feature = "arm-secondary-fanout-probe")]
     return secondary_fanout::prove(

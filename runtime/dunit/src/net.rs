@@ -441,6 +441,18 @@ impl NetGrant {
         Ok(Self(handle))
     }
 
+    /// Consume this local grant. Existing derived sockets own their own
+    /// descriptors; this does not assert remote connection retirement.
+    pub fn close(self) -> Result<()> {
+        self.close_with(libdunit::handle_close)
+    }
+
+    fn close_with(self, close: impl FnOnce(u32) -> isize) -> Result<()> {
+        // Take ownership out before close. A native error must not trigger a
+        // second close of a number that may already have been retired.
+        checked(close(self.into_raw_handle())).map(|_| ())
+    }
+
     pub fn raw_handle(&self) -> u32 {
         self.0
     }
@@ -480,6 +492,7 @@ fn validate_timeout(timeout: Option<Duration>) -> Result<()> {
 
 struct SocketFd {
     fd: usize,
+    close_on_drop: bool,
     nonblocking: bool,
     read_timeout: Option<Duration>,
     write_timeout: Option<Duration>,
@@ -494,6 +507,7 @@ impl SocketFd {
         ))?;
         let sock = Self {
             fd,
+            close_on_drop: true,
             nonblocking: false,
             read_timeout: None,
             write_timeout: None,
@@ -609,11 +623,24 @@ impl SocketFd {
         self.write_timeout = timeout;
         Ok(())
     }
+
+    fn close(self) -> Result<()> {
+        self.close_with(libdunit::close)
+    }
+
+    fn close_with(mut self, close: impl FnOnce(usize) -> isize) -> Result<()> {
+        // Consuming close disarms Drop before entering the existing native call.
+        // The result is a local descriptor-close result, not a peer FIN/ACK.
+        self.close_on_drop = false;
+        checked(close(self.fd)).map(|_| ())
+    }
 }
 
 impl Drop for SocketFd {
     fn drop(&mut self) {
-        let _ = libdunit::close(self.fd);
+        if self.close_on_drop {
+            let _ = libdunit::close(self.fd);
+        }
     }
 }
 
@@ -622,6 +649,12 @@ pub struct TcpStream {
 }
 
 impl TcpStream {
+    /// Consume the local descriptor and return the actual native close result.
+    /// A successful close does not acknowledge remote protocol retirement.
+    pub fn close(self) -> Result<()> {
+        self.inner.close()
+    }
+
     pub fn connect(grant: &NetGrant, addr: impl Into<SocketAddr>) -> Result<Self> {
         Self::connect_inner(grant, addr.into(), None)
     }
@@ -1045,6 +1078,7 @@ impl TcpListener {
                     TcpStream {
                         inner: SocketFd {
                             fd: res as usize,
+                            close_on_drop: true,
                             nonblocking: false,
                             read_timeout: None,
                             write_timeout: None,
@@ -1123,6 +1157,12 @@ pub struct UdpSocket {
 }
 
 impl UdpSocket {
+    /// Consume the local descriptor and return the actual native close result.
+    /// A successful close does not acknowledge remote protocol retirement.
+    pub fn close(self) -> Result<()> {
+        self.inner.close()
+    }
+
     pub fn open(grant: &NetGrant) -> Result<Self> {
         Ok(Self {
             inner: SocketFd::open(grant, PROTO_UDP, OPEN_TIMEOUT)?,
@@ -1548,5 +1588,38 @@ impl IcmpSocket {
                 return Err(err);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod owned_close_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_socket_and_grant_close_consumes_once_preserving_error() {
+        use core::cell::Cell;
+        let calls = Cell::new(0);
+        for native in [0, libdunit::EIO] {
+            let socket = SocketFd {
+                fd: 41,
+                close_on_drop: true,
+                nonblocking: false,
+                read_timeout: None,
+                write_timeout: None,
+            };
+            let result = socket.close_with(|fd| {
+                assert_eq!(fd, 41);
+                calls.set(calls.get() + 1);
+                native
+            });
+            assert_eq!(result, checked(native).map(|_| ()));
+            let result = NetGrant(17).close_with(|handle| {
+                assert_eq!(handle, 17);
+                calls.set(calls.get() + 1);
+                native
+            });
+            assert_eq!(result, checked(native).map(|_| ()));
+        }
+        assert_eq!(calls.get(), 4);
     }
 }

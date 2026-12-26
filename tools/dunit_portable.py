@@ -6,6 +6,7 @@ This is not an installed package format, trust policy, or public ARM launcher.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import gzip
 import hashlib
 import io
@@ -14,6 +15,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import struct
+import stat
 import subprocess
 import tempfile
 
@@ -131,6 +133,48 @@ def publish_directory(destination, make):
     return destination
 
 
+def publish_cached_generation(directory, make):
+    """Publish an immutable verified build generation, reusing only exact bytes.
+
+    Compiles in a fresh sibling so a failed architecture cannot leave partial
+    output. The artifact index commits to manifest, ELF payloads, original ELF
+    symbols and all resources; the complete tree is compared on cache hits.
+    """
+    directory = directory.absolute()
+    require(not directory.is_symlink(), "portable generation root may not be a symlink")
+    directory.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".dunit-portable-", dir=directory) as tmp:
+        stage = Path(tmp) / "generation"
+        stage.mkdir()
+        make(stage)
+        key = digest(bounded_read(stage / "package/artifacts.json", MAX_INDEX))
+        destination = directory / key
+        # Open without truncation/symlink following. Serializes publication, not
+        # Cargo compilation, whose independent target caches use Cargo's locks.
+        fd = os.open(directory / ".publish.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        with os.fdopen(fd, 'rb+') as lock:
+            require(stat.S_ISREG(os.fstat(lock.fileno()).st_mode), "portable generation lock must be regular")
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if destination.exists() or destination.is_symlink():
+                expected = regular_tree(stage, MAX_RESOURCES + 6)
+                require(regular_tree(destination, MAX_RESOURCES + 6) == expected,
+                        "existing portable generation tree differs; choose a fresh --portable-output")
+                for name in sorted(expected):
+                    require(bounded_read(stage / name, MAX_ELF) == bounded_read(destination / name, MAX_ELF),
+                            "existing portable generation bytes differ; choose a fresh --portable-output")
+                return destination
+            destination.mkdir()
+            try:
+                os.rename(stage, destination)
+            except BaseException:
+                try:
+                    destination.rmdir()
+                except OSError:
+                    pass
+                raise
+        return destination
+
+
 def compress(data):
     stream = io.BytesIO()
     with gzip.GzipFile(filename="", fileobj=stream, mode="wb", mtime=0, compresslevel=9) as output:
@@ -198,7 +242,7 @@ def prepare_resources(root, app, package):
     return index
 
 
-def build_preview(output, app, resources, compile_target, lock, root=ROOT):
+def build_preview(output, app, resources, compile_target, lock, root=ROOT, *, cached=False):
     require(app.kind == "cli", "only CLI native static preview is supported")
     lock_hash = digest(bounded_read(lock, 2 * 1024 * 1024))
     strip, version = tool_info()
@@ -245,7 +289,7 @@ def build_preview(output, app, resources, compile_target, lock, root=ROOT):
                     "symbol_elf_bytes": len(original), "symbol_elf_sha256": digest(original)}
         (package / "artifacts.json").write_text(json.dumps(index, sort_keys=True, indent=2) + "\n")
         verify(package, root)
-    result = publish_directory(output, make)
+    result = (publish_cached_generation if cached else publish_directory)(output, make)
     print(f"[dunit] portable preview: {result / 'package'}; host symbol ELFs: {result / 'symbols'} (build-only; ARM general run unqualified)", flush=True)
     return result
 

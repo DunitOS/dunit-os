@@ -1,0 +1,5 @@
+name = "net-reliability-test"
+exec = "/system/libexec/net_reliability_test"
+net_connect = 35
+restart = "never"
+critical = false

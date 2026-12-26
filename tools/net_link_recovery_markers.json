@@ -1,0 +1,19 @@
+{
+  "description": "Private stock-netd ordinary actual QEMU carrier down/up: active TCP and UDP retirement, same-name DNS invalidation, route withdrawal/static reprobe, fresh TCP/UDP/DNS",
+  "run": {"net_link_recovery":true,"ready_marker":"[INIT] start: PID 1 userspace service manager","actions":[
+    {"wait_marker":"[NET-LINK] before carrier: TCP/UDP exact echo and cached DNS; ready for disconnect", "timeout":30},
+    {"measure_start":"carrier-loss"},
+    {"execute":"set_link", "arguments":{"name":"dunit-test","up":false}},
+    {"wait_marker":"[NET-LINK] carrier down verified; TCP and UDP EPIPE; IPv4 route/DNS withdrawn; wake_ms=", "timeout":12},
+    {"measure_end":"carrier-loss"},
+    {"wait_marker":"[NET-LINK] ready for reconnect", "timeout":10},
+    {"measure_start":"carrier-rebind"},
+    {"execute":"set_link", "arguments":{"name":"dunit-test","up":true}},
+    {"wait_marker":"[NETD] IPv4 static bound 192.0.2.12", "occurrences":2, "timeout":30},
+    {"measure_end":"carrier-rebind"},
+    {"wait_marker":"[NET-LINK] complete; same DNS name re-resolved; fresh TCP/UDP exact; old descriptors EPIPE; rebind_ms=", "timeout":30},
+    {"wait_marker":"[INIT] net-link-test: exited cleanly (code 0)", "timeout":20}
+  ]},
+  "required":["[NETD] nic0 link down","[NETD] nic0 link up","[NET-LINK] before carrier: TCP/UDP exact echo and cached DNS; ready for disconnect","[NET-LINK] carrier down verified; TCP and UDP EPIPE; IPv4 route/DNS withdrawn; wake_ms=","[NET-LINK] complete; same DNS name re-resolved; fresh TCP/UDP exact; old descriptors EPIPE; rebind_ms=","[INIT] net-link-test: exited cleanly (code 0)"],
+  "forbidden":["[PANIC]","[USER-FAULT]","[NET-LINK] FAIL","[INIT] netd: restart","[INIT] netd: faulted","[INIT] netd: exited","DMA quarantined"]
+}

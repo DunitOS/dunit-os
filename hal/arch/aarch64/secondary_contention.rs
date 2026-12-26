@@ -776,6 +776,21 @@ pub(super) fn prove_child_incomplete(
                 && s.el0_selected_root == 0 && s.el0_restored_root == 0
                 && s.el0_reject_selected == 0 && s.el0_reject_restored == 0
                 && s.el0_stack_value == 0 && s.el0_stack_brk == 0xd420_0000;
+            #[cfg(feature = "arm-secondary-el0-timer-probe")]
+            {qualified &= s.el0_timer.normal.selected==0 && s.el0_timer.timeout.selected==0
+                && s.el0_timer.normal.irq_count==0 && s.el0_timer.timeout.irq_count==0
+                && s.el0_timer.normal.restored==0 && s.el0_timer.timeout.restored==0
+                && s.el0_timer.stack_flag==0;}
+            #[cfg(feature = "arm-secondary-el0-alt-probe")]
+            {qualified &= s.el0_alt.a.root!=0 && s.el0_alt.b.root!=0 && s.el0_alt.a.root!=s.el0_alt.b.root
+                && s.el0_alt.switches==0 && s.el0_alt.kernel_switches==0
+                && s.el0_alt.a.selections==0 && s.el0_alt.b.selections==0
+                && s.el0_alt.a.stack_flag==0 && s.el0_alt.b.stack_flag==0
+                && s.el0_alt.a.stack_sentinel==0 && s.el0_alt.b.stack_sentinel==0
+                && s.el0_alt.a.stack_cookie==0 && s.el0_alt.b.stack_cookie==0
+                && s.el0_alt.a.stack_brk==0xd420_0000 && s.el0_alt.b.stack_brk==0xd420_0000;}
+
+
         }
         qualified &= valid;
         if !valid {
@@ -796,6 +811,8 @@ pub(super) fn prove_child_incomplete(
     if !qualified || pool.available_memory() != before {
         return None;
     }
+    #[cfg(feature="arm-secondary-el0-alt-probe")]
+    writeln!(uart,"[Green Tea] ARM AP alternate roots cancellation: four actual prebuilt roots never selected, untouched physical flags and sentinels, both APs OFF and exact reclaim").ok()?;
     #[cfg(feature="arm-secondary-el0-probe")]
     writeln!(uart,"[Green Tea] ARM AP EL0 cancellation: two actual prebuilt private user roots never selected on missing-peer deadline, untouched physical stacks, both OFF and exact reclaim").ok()?;
     writeln!(uart,"[Green Tea] ARM AP child PMM incomplete: 2 actual APs after atomic gen1, one real allocated/sentinel frame, missing peer bounded timeout, actual independent cleanup release, both OFF and exact child/global reclaim").ok()

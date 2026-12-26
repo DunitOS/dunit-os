@@ -1,0 +1,6 @@
+{
+  "description": "Private stock-netd ordinary network reliability: two 1MiB bidirectional streams, 24 clean short reconnects, fresh DNS/UDP, one unanswered UDP datagram then normal recovery",
+  "run": {"net_reliability": true, "ready_marker": "[INIT] start: PID 1 userspace service manager", "actions": [{"wait_marker":"[NET-RELIABILITY] complete rounds=26 tcp_tx=2098688 tcp_rx=2098688 udp_echoes=26 dns_names=26", "timeout":180}, {"wait_marker":"[INIT] net-reliability-test: exited cleanly (code 0)", "timeout":20}]},
+  "required": ["[NETD] IPv4 static bound 192.0.2.12", "[NET-RELIABILITY] ordinary UDP timeout elapsed_ms=", "[NET-RELIABILITY] timeout recovery and two 1MiB streams passed", "[NET-RELIABILITY] NIC delta rx_pkt=", "[NET-RELIABILITY] complete rounds=26 tcp_tx=2098688 tcp_rx=2098688 udp_echoes=26 dns_names=26", "[INIT] net-reliability-test: exited cleanly (code 0)"],
+  "forbidden": ["[PANIC]", "[USER-FAULT]", "[NET-RELIABILITY] FAIL", "[INIT] netd: restart", "[INIT] netd: faulted", "[NETD-FIXTURE]", "DMA quarantined"]
+}

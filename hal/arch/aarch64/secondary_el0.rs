@@ -35,6 +35,14 @@ pub(super) struct ApUserRoot<'p> {
     reject_entry:usize,
     remote: bool,
     stack_return: (u64, u64),
+    #[cfg(feature = "arm-secondary-el0-timer-probe")]
+    timer_image:super::secondary_el0_timer::Image,
+    #[cfg(feature = "arm-secondary-el0-timer-probe")]
+    timer_flag:u64,
+    #[cfg(feature = "arm-secondary-el0-alt-probe")]
+    alt_image:super::secondary_el0_alt::Image,
+    #[cfg(feature = "arm-secondary-el0-alt-probe")]
+    alt_sentinel:u64,
 }
 impl Drop for ApUserRoot<'_> {
     fn drop(&mut self) {
@@ -67,16 +75,58 @@ impl<'p> ApUserRoot<'p> {
         // Same user leaf admission, checked region and W^X as the BSP
         // loader. Only one stack page is needed for this private fixture.
         let mut space = unsafe { UserAddressSpace::new(pool,hhdm)? };
-        space.map_region(USER_START..USER_START+PAGE_SIZE, UserAccess::ReadExecute, USER_START, unsafe {slice::from_raw_parts(start as *const u8,bytes)})?;
+        let user_bytes=unsafe {slice::from_raw_parts(start as *const u8,bytes)};
+        #[cfg(not(feature = "arm-secondary-el0-timer-probe"))]
+        space.map_region(USER_START..USER_START+PAGE_SIZE, UserAccess::ReadExecute, USER_START, user_bytes)?;
+        #[cfg(feature = "arm-secondary-el0-alt-probe")]
+        let alt_image=super::secondary_el0_alt::image()?;
+        #[cfg(feature = "arm-secondary-el0-timer-probe")]
+        let timer_image={
+            // Same exclusively owned RX frame, fixed non-overlapping
+            // offsets, no post-publication executable mutation.
+            let image=super::secondary_el0_timer::image()?;
+            let off=super::secondary_el0_timer::USER_OFFSET;
+            let end=off.checked_add(image.bytes.len())?;
+            let mut initial=[0u8;512];
+            if bytes>off || end>initial.len(){return None;}
+            initial[..bytes].copy_from_slice(user_bytes);
+            initial[off..end].copy_from_slice(image.bytes);
+            #[cfg(feature = "arm-secondary-el0-alt-probe")]
+            let end={
+                let a=super::secondary_el0_alt::USER_OFFSET;
+                let b=a.checked_add(alt_image.bytes.len())?;
+                if end>a||b>initial.len(){return None;}
+                initial[a..b].copy_from_slice(alt_image.bytes);b
+            };
+            space.map_region(USER_START..USER_START+PAGE_SIZE,UserAccess::ReadExecute,USER_START,&initial[..end])?;
+            image
+        };
         space.map_region(STACK_START..TOP, UserAccess::ReadWrite, TOP-8, &BRK.to_le_bytes())?;
         let (code_phys, code_access) = space.page(USER_START)?;
         let (stack_phys, stack_access) = space.page(STACK_START)?;
         if code_phys == stack_phys || code_access != UserAccess::ReadExecute || stack_access != UserAccess::ReadWrite || space.page(GUARD_START).is_some() { return None; }
         space.clean_ap_fixture([USER_START,STACK_START], |va,n,clean| unsafe {cache_transfer(va,n,clean)})?;
-        Some(Self {space:Some(space),hhdm,stub_phys,code_phys,stack_phys,after_svc,guard_load,code_write,reject_entry,remote:false,stack_return:(0,0)})
+        Some(Self {space:Some(space),hhdm,stub_phys,code_phys,stack_phys,after_svc,guard_load,code_write,reject_entry,remote:false,stack_return:(0,0),
+            #[cfg(feature = "arm-secondary-el0-timer-probe")] timer_image,
+            #[cfg(feature = "arm-secondary-el0-timer-probe")] timer_flag:0,
+            #[cfg(feature = "arm-secondary-el0-alt-probe")] alt_image,
+            #[cfg(feature = "arm-secondary-el0-alt-probe")] alt_sentinel:0
+        })
     }
     pub(super) fn stub_phys(&self) -> usize { self.stub_phys }
     pub(super) fn stack_phys(&self) -> usize { self.stack_phys }
+    #[cfg(feature = "arm-secondary-el0-timer-probe")]
+    pub(super) fn timer_stub_phys(&self)->usize {self.timer_image.stub_phys}
+    #[cfg(feature = "arm-secondary-el0-alt-probe")]
+    pub(super) fn alt_stub_phys(&self)->usize {self.alt_image.stub_phys}
+    #[cfg(feature = "arm-secondary-el0-alt-probe")]
+    pub(super) fn populate_alt(&self,c:&mut super::El0AltContext,second:bool){
+        if !second {self.alt_image.populate(c);}
+        let t=if second {&mut c.b}else{&mut c.a};
+        let id=self.identity();t.root=id.0 as u64;t.code_phys=id.1 as u64;t.stack_phys=id.2 as u64;
+        t.stack_alias=if second {super::secondary_el0_alt::B_STACK_ALIAS as u64}else{STACK_ALIAS as u64};
+        t.canary=if second {0x200}else{0x100};
+    }
     pub(super) fn identity(&self) -> (usize,usize,usize) {
         (self.space.as_ref().expect("retained AP user owner").root(), self.code_phys,self.stack_phys)
     }
@@ -94,6 +144,8 @@ impl<'p> ApUserRoot<'p> {
         c.el0_guard_load=self.guard_load as u64;
         c.el0_code_write=self.code_write as u64;
         c.el0_reject_entry=self.reject_entry as u64;
+        #[cfg(feature = "arm-secondary-el0-timer-probe")]
+        self.timer_image.populate(c);
     }
     pub(super) fn submitted(&mut self) {self.remote=true;}
     pub(super) fn powered_off(&mut self) -> Option<()> {
@@ -103,10 +155,24 @@ impl<'p> ApUserRoot<'p> {
         let mut bytes=[0u8;16];
         self.space.as_ref()?.copy_from_user(TOP-16,&mut bytes)?;
         self.stack_return=(u64::from_le_bytes(bytes[..8].try_into().ok()?),u64::from_le_bytes(bytes[8..].try_into().ok()?));
+        #[cfg(feature = "arm-secondary-el0-timer-probe")]
+        {
+            let mut flag=[0u8;8];
+            self.space.as_ref()?.copy_from_user(TOP-32,&mut flag)?;
+            self.timer_flag=u64::from_le_bytes(flag);
+        }
+        #[cfg(feature = "arm-secondary-el0-alt-probe")]
+        {
+            let mut s=[0u8;8];self.space.as_ref()?.copy_from_user(TOP-48,&mut s)?;self.alt_sentinel=u64::from_le_bytes(s);
+        }
         self.remote=false;
         Some(())
     }
     pub(super) fn retired_stack(&self)->(u64,u64) {self.stack_return}
+    #[cfg(feature = "arm-secondary-el0-timer-probe")]
+    pub(super) fn retired_timer_flag(&self)->u64 {self.timer_flag}
+    #[cfg(feature = "arm-secondary-el0-alt-probe")]
+    pub(super) fn retired_alt(&self)->(u64,u64,u64,u64) { (self.timer_flag,self.alt_sentinel,self.stack_return.0,self.stack_return.1) }
 }
 
 pub(super) fn validate_image(entries:&[&super::Entry])->Option<()> {
@@ -134,6 +200,23 @@ pub(super) fn prove_prepare_oom(pool:&PhysicalMemoryManager,hhdm:usize)->Option<
     pool.free_contiguous(arena,CHILD+1);
     result?;
     (pool.available_memory()==baseline).then_some(())
+}
+
+/// Real OOM after one complete unpublished user owner. The second
+/// distinct root fails after a bounded prefix; both owners rollback.
+#[cfg(feature = "arm-secondary-el0-alt-probe")]
+pub(super) fn prove_alt_pair_oom(pool:&PhysicalMemoryManager,hhdm:usize)->Option<()> {
+    const CHILD:usize=12;
+    let baseline=pool.available_memory();let arena=pool.alloc_contiguous(CHILD+1)?;let phys=arena.as_usize();
+    let result=(|| {
+        let va=hhdm.checked_add(phys)?;
+        if !translated(va,phys,(CHILD+1)*PAGE_SIZE,Probe::El1Write){return None;}
+        let bitmap=unsafe{slice::from_raw_parts_mut(va as *mut u8,2)};
+        let child=PhysicalMemoryManager::new(phys+PAGE_SIZE,CHILD*PAGE_SIZE,bitmap);
+        let a=ApUserRoot::prepare(&child,hhdm)?;
+        let b=ApUserRoot::prepare(&child,hhdm);let refused=b.is_none();drop(b);drop(a);
+        (refused&&child.available_memory()==CHILD*PAGE_SIZE).then_some(())
+    })();pool.free_contiguous(arena,CHILD+1);result?;(pool.available_memory()==baseline).then_some(())
 }
 
 pub(super) fn valid(c:&Context,cookie:u64,id:(usize,usize,usize)) -> bool {

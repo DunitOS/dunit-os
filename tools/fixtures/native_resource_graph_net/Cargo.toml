@@ -1,0 +1,11 @@
+[package]
+name = "native_resource_graph_net"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+dunit = { path = "../../../runtime/dunit" }
+libdunit = { path = "../../../userspace/libdunit" }
+
+[profile.release]
+panic = "abort"

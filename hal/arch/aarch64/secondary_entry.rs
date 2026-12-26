@@ -2,7 +2,7 @@
 //! and address of its local vectors is PC-relative. There are deliberately
 //! no external Rust calls, shared scheduler state or allocations. Optional
 //! independently mapped high aliases are supplied by the actual AP owner.
-use super::{Context, Handshake};
+use super::{Context, El0AltContext, El0TimerContext, El0TimerTrial, Handshake};
 use core::{arch::global_asm, mem::offset_of};
 extern "C" {
     static green_tea_arm_secondary_entry: u8;
@@ -903,6 +903,65 @@ global_asm!(r#"
     cmp x0,x1
     b.ne .Lap_bad_el0
  .Lap_timer_local:
+    // Optional real lower-EL0 local timer IRQ qualification. Its high
+    // vector and GICv2 alias stay available on the isolated user root.
+    ldr x1,[x19,#{el0_timer_stub}]
+    cbz x1,.Lap_timer_hardware
+    at s1e1r,x1
+    isb
+    mrs x3,PAR_EL1
+    tbnz x3,#0,.Lap_bad_el0_timer
+    and x3,x3,#0x0000fffffffff000
+    ldr x2,[x19,#{el0_timer_stub_phys}]
+    cmp x3,x2
+    b.ne .Lap_bad_el0_timer
+    at s1e1w,x1
+    isb
+    mrs x3,PAR_EL1
+    tbz x3,#0,.Lap_bad_el0_timer
+    at s1e0r,x1
+    isb
+    mrs x3,PAR_EL1
+    tbz x3,#0,.Lap_bad_el0_timer
+    mov x0,#0
+    blr x1
+    cbz x0,.Lap_bad_el0_timer
+    // Second entry is a real timer-deadline retirement, not a resumed
+    // task. Zero is the expected terminal return only with the verified
+    // timeout trial record and restored private AP kernel root.
+    ldr x1,[x19,#{el0_timer_stub}]
+    mov x0,#1
+    blr x1
+    cbnz x0,.Lap_bad_el0_timer
+    ldr x0,[x19,#{el0_timer_timeout_result}]
+    cmp x0,#2
+    b.ne .Lap_bad_el0_timer
+    ldr x0,[x19,#{el0_timer_timeout_restored}]
+    ldr x1,[x19,#{ap_low}]
+    cmp x0,x1
+    b.ne .Lap_bad_el0_timer
+ .Lap_timer_hardware:
+    ldr x1,[x19,#{el0_alt_stub}]
+    cbz x1,.Lap_timer_original
+    at s1e1r,x1
+    isb
+    mrs x3,PAR_EL1
+    tbnz x3,#0,.Lap_bad_el0_alt
+    and x3,x3,#0x0000fffffffff000
+    ldr x2,[x19,#{el0_alt_stub_phys}]
+    cmp x3,x2
+    b.ne .Lap_bad_el0_alt
+    at s1e1w,x1
+    isb
+    mrs x3,PAR_EL1
+    tbz x3,#0,.Lap_bad_el0_alt
+    at s1e0r,x1
+    isb
+    mrs x3,PAR_EL1
+    tbz x3,#0,.Lap_bad_el0_alt
+    blr x1
+    cbz x0,.Lap_bad_el0_alt
+ .Lap_timer_original:
     mrs x28,CNTFRQ_EL0
     mov x1,#50                 // genuine 20ms timer pulse
     udiv x1,x28,x1
@@ -981,6 +1040,12 @@ global_asm!(r#"
  .Lap_ipi_timeout:
     str x1,[x19,#{ipi_elapsed}]
     mov x16,#0x109
+    b .Lap_cleanup
+ .Lap_bad_el0_alt:
+    mov x16,#0x111
+    b .Lap_cleanup
+ .Lap_bad_el0_timer:
+    mov x16,#0x110
     b .Lap_cleanup
  .Lap_bad_el0:
     mov x16,#0x10f
@@ -1472,5 +1537,7 @@ global_asm!(r#"
  rust_entry=const offset_of!(Context,rust_compute_entry),rust_phys=const offset_of!(Context,rust_compute_phys),rust_checks=const offset_of!(Context,rust_entry_checks),rust_calls=const offset_of!(Context,rust_calls),rust_rejects=const offset_of!(Context,rust_rejects),rust_pc=const offset_of!(Context,rust_observed_pc),
  atomic_entry=const offset_of!(Context,atomic_entry),atomic_shared_va=const offset_of!(Context,atomic_shared_va),atomic_shared_phys=const offset_of!(Context,atomic_shared_phys),atomic_index=const offset_of!(Context,atomic_index),atomic_count=const offset_of!(Context,atomic_count),atomic_checks=const offset_of!(Context,atomic_checks),atomic_attempted=const offset_of!(Context,atomic_attempted),atomic_done=const offset_of!(Context,atomic_done),atomic_ticket=const offset_of!(Context,atomic_ticket),atomic_stale=const offset_of!(Context,atomic_stale),atomic_retries=const offset_of!(Context,atomic_retries),atomic_pc=const offset_of!(Context,atomic_pc),
  child_pmm_entry=const offset_of!(Context,child_pmm_entry),child_control_va=const offset_of!(Context,child_control_va),child_control_phys=const offset_of!(Context,child_control_phys),child_data_va=const offset_of!(Context,child_data_va),child_data_phys=const offset_of!(Context,child_data_phys),child_checks=const offset_of!(Context,child_checks),child_attempted=const offset_of!(Context,child_attempted),child_done=const offset_of!(Context,child_done),child_frame=const offset_of!(Context,child_frame),child_value=const offset_of!(Context,child_value),child_oom=const offset_of!(Context,child_oom),child_pc=const offset_of!(Context,child_pc),
- el0_stub=const offset_of!(Context,el0_stub),el0_stub_phys=const offset_of!(Context,el0_stub_phys),el0_reject_phase=const offset_of!(Context,el0_reject_phase),el0_reject_restored=const offset_of!(Context,el0_reject_restored)
+ el0_stub=const offset_of!(Context,el0_stub),el0_stub_phys=const offset_of!(Context,el0_stub_phys),el0_reject_phase=const offset_of!(Context,el0_reject_phase),el0_reject_restored=const offset_of!(Context,el0_reject_restored),
+ el0_timer_stub=const offset_of!(Context,el0_timer)+offset_of!(El0TimerContext,stub),el0_timer_stub_phys=const offset_of!(Context,el0_timer)+offset_of!(El0TimerContext,stub_phys),el0_timer_timeout_result=const offset_of!(Context,el0_timer)+offset_of!(El0TimerContext,timeout)+offset_of!(El0TimerTrial,result),el0_timer_timeout_restored=const offset_of!(Context,el0_timer)+offset_of!(El0TimerContext,timeout)+offset_of!(El0TimerTrial,restored),
+ el0_alt_stub=const offset_of!(Context,el0_alt)+offset_of!(El0AltContext,stub),el0_alt_stub_phys=const offset_of!(Context,el0_alt)+offset_of!(El0AltContext,stub_phys)
 );

@@ -13,6 +13,7 @@ pub mod registry;
 pub mod usb;
 pub mod virtio_blk;
 pub mod virtio_rng;
+pub(crate) mod virtio_keyboard;
 mod wifi;
 #[path = "wifi/gen2.rs"]
 mod wifi_gen2;
@@ -32,6 +33,7 @@ pub fn init() {
     ahci::init();
     virtio_blk::init();
     virtio_rng::init();
+    virtio_keyboard::init();
 }
 
 pub(crate) fn init_persistent_storage(

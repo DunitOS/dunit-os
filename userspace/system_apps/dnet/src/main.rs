@@ -10,59 +10,15 @@ use dunit::{
     cert, env, errno, fs,
     http::{Client, Limits},
     io::{self, Write},
-    net::{query_routes, query_status, resolve_addrs_timeout, IcmpSocket, IpAddr, NetGrant, SocketAddr, TcpStream},
+    net::{query_routes, query_status, resolve_addrs_timeout, IcmpSocket, IpAddr, SocketAddr, TcpStream},
     time::{Duration, Instant},
     Error, Result,
 };
 use dunit_packet_abi::{QueueOptions, Records, MAX_BATCH_LEN};
+use dnet::{acquire_grant, probe};
 use libdunit::{self as sys, wait_set};
 
-const GRANT_TIMEOUT: Duration = Duration::from_secs(15);
 const CMD_TIMEOUT: Duration = Duration::from_secs(10);
-
-fn acquire_grant() -> Result<NetGrant> {
-    if let Ok(Some(raw)) = env::var("DUNIT_NET_GRANT") {
-        if let Ok(h) = raw.parse::<u32>() {
-            if h != 0 {
-                return NetGrant::from_raw_handle(h);
-            }
-        }
-    }
-    let supervisor = env::var("DUNIT_NET_SUPERVISOR")?
-        .and_then(|v| v.parse::<u32>().ok())
-        .filter(|pid| *pid != 0)
-        .ok_or(Error(errno::EACCES))?;
-    let started = Instant::now()?;
-    let mut payload = [0u8; 256];
-    loop {
-        let mut sender = 0;
-        let mut attachment = 0;
-        let got = sys::ipc_recv_handle(&mut payload, &mut sender, &mut attachment);
-        if got == errno::EAGAIN {
-            let rem = GRANT_TIMEOUT.checked_sub(started.elapsed()?).unwrap_or_default();
-            if rem.is_zero() {
-                return Err(Error(errno::EAGAIN));
-            }
-            wait_set::wait(
-                &[wait_set::Interest::ipc(0)],
-                &mut [wait_set::Event::default()],
-                rem.as_nanos() as u64,
-            )
-            .map_err(Error)?;
-            continue;
-        }
-        if got < 0 {
-            return Err(Error(got));
-        }
-        if attachment != 0 {
-            sys::handle_close(attachment);
-        }
-        if sender == supervisor && attachment == 0 && got == 4 {
-            let handle = u32::from_le_bytes(payload[..4].try_into().unwrap());
-            return NetGrant::from_raw_handle(handle);
-        }
-    }
-}
 
 fn validate_config_text(text: &str) -> core::result::Result<(), &'static str> {
     if text.len() > 2048 {
@@ -320,7 +276,7 @@ fn run(cmd: &str, argv: &[String]) -> Result<()> {
             let path = argv.get(2).map(String::as_str).ok_or(Error(errno::EINVAL))?;
             cmd_validate(path)
         }
-        _ => dunit::println!("usage: dnet <status|route|ping [-c N] host|dns host|connect host [port]|capture [-c N]|validate path>"),
+        _ => dunit::println!("usage: dnet <status|route|ping [-c N] host|dns host|connect host [port]|probe HOST PORT [--timeout-ms N]|capture [-c N]|validate path>"),
     }
 }
 
@@ -328,6 +284,14 @@ fn run(cmd: &str, argv: &[String]) -> Result<()> {
 fn main() -> Result<()> {
     let argv: Vec<String> = args()?;
     let cmd = argv.get(1).map(String::as_str).unwrap_or("help");
+    if cmd == "probe" {
+        let args: Vec<&str> = argv.iter().skip(2).map(String::as_str).collect();
+        let status = probe::command(&args, &mut io::stdout(), &mut io::stderr());
+        if status != 0 {
+            dunit::process::exit(status);
+        }
+        return Ok(());
+    }
     if let Err(error) = run(cmd, &argv) {
         let context = if matches!(error.0, errno::EACCES | errno::EPERM) {
             match cmd {
@@ -339,10 +303,13 @@ fn main() -> Result<()> {
             None
         };
         let mut stderr = io::stderr();
-        let _ = match context {
-            Some(context) => writeln!(stderr, "dnet {cmd}: {context} ({error})"),
-            None => writeln!(stderr, "dnet {cmd}: {error}"),
+        // Preserve the existing text/exit status, but emit one diagnostic
+        // record rather than a separate native write for each format field.
+        let line = match context {
+            Some(context) => alloc::format!("dnet {cmd}: {context} ({error})\n"),
+            None => alloc::format!("dnet {cmd}: {error}\n"),
         };
+        let _ = stderr.write_all(line.as_bytes());
         dunit::process::exit(1);
     }
     Ok(())

@@ -18,6 +18,15 @@ use core::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+#[cfg(feature = "gui")]
+#[path = "resources_window.rs"]
+mod gui;
+#[cfg(feature = "gui")]
+pub use gui::TrackedWindow;
+#[path = "resources_net.rs"]
+mod net;
+pub use net::{TrackedNetGrant, TrackedTcpStream, TrackedUdpSocket};
+
 pub const MAX_OBSERVATIONS: usize = 1024;
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
@@ -33,18 +42,29 @@ pub enum Kind {
     File,
     Child,
     Pty,
+    NetGrant,
+    TcpStream,
+    UdpSocket,
+    #[cfg(feature = "gui")]
+    Window,
+    #[cfg(feature = "gui")]
+    Surface,
 }
 
 /// State of this SDK wrapper's observation, not the underlying object.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Ownership {
     Held,
-    /// Existing consuming close was called, including if close returned an error.
+    /// Existing consuming close was called (even on error), or a protocol
+    /// retirement acknowledgement was actually observed.
     Consumed,
     /// Owner was returned to the caller, outside graph observation.
     HandedOff,
     /// Ordinary destructor ran; does not assert kernel cleanup or child exit.
     WrapperDropped,
+    /// A bounded observer lost the sequence; no release was inferred.
+    #[cfg(feature = "gui")]
+    ObservationLost,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -54,6 +74,32 @@ pub enum Outcome {
     CloseFailed(Error),
     /// An actual SDK wait returned a reaped status (possibly already cached).
     ReapStatusObserved(ExitStatus),
+    /// Existing TCP construction completed; not a current peer-liveness assertion.
+    TcpConnectAcknowledged,
+    /// Actual nonempty read returned EOF. The local descriptor is still owned.
+    TcpReadEofObserved,
+    /// Native write-side shutdown accepted, not a wire FIN acknowledgement.
+    TcpWriteShutdownAcknowledged,
+    UdpOpenAcknowledged,
+    /// UDP peer configuration accepted; no transport handshake is asserted.
+    UdpPeerConfigured,
+    /// Most recent observed socket operation failure; no retirement implied.
+    SocketOperationFailed(Error),
+    /// A real stored error was returned by the existing take_error operation.
+    SocketErrorObserved(Error),
+    #[cfg(feature = "gui")]
+    WindowOpenAcknowledged,
+    #[cfg(feature = "gui")]
+    SurfaceCreateAcknowledged,
+    #[cfg(feature = "gui")]
+    SurfaceConfigureAcknowledged,
+    #[cfg(feature = "gui")]
+    SurfaceDestroyAcknowledged,
+    #[cfg(feature = "gui")]
+    WindowDisconnectAcknowledged,
+    /// Session disconnect acknowledged; not a separate DESTROY_SURFACE result.
+    #[cfg(feature = "gui")]
+    SurfaceDisconnectAcknowledged,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -81,6 +127,8 @@ struct State {
     next: u64,
     missed: u64,
     discarded: u64,
+    #[cfg(feature = "gui")]
+    lost_surface_events: u64,
 }
 
 /// A bounded, explicitly thread-local observer. Normal SDK owners retain their
@@ -113,7 +161,11 @@ impl Graph {
         Ok(Self {
             session,
             limit,
-            state: RefCell::new(State { entries, next: 1, missed: 0, discarded: 0 }),
+            state: RefCell::new(State {
+                entries, next: 1, missed: 0, discarded: 0,
+                #[cfg(feature = "gui")]
+                lost_surface_events: 0,
+            }),
             _local: PhantomData,
         })
     }

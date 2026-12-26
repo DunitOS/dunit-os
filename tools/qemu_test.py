@@ -571,6 +571,10 @@ def run_command_actions(qmp: Qmp, serial: SerialTail, steps: list[dict],
             reply = qmp.execute(step["execute"], step.get("arguments"))
             if "error" in reply:
                 raise RuntimeError(f"command action QMP failed: {reply['error']}")
+            if step["execute"] == "set_link":
+                if reply.get("return") != {}:
+                    raise RuntimeError(f"QMP link command did not return an empty success object: {reply!r}")
+                print("[QMP-LINK] " + json.dumps({"command":"set_link", "arguments":step.get("arguments"), "reply":reply["return"]}), file=sys.stderr, flush=True)
             if "expect_return_contains" in step:
                 expected = step["expect_return_contains"]
                 if not isinstance(expected, str) or not expected:
@@ -934,11 +938,17 @@ def run(args: argparse.Namespace) -> RunResult:
     net_dhcp_dns = run_defaults.get("net_dhcp_dns_handoff") is True
     net_static = bool(getattr(args, "net_static", False) or run_defaults.get("net_static"))
     net_socket = bool(getattr(args, "net_socket", False) or run_defaults.get("net_socket"))
+    socket_profile = run_defaults.get("net_socket_profile", "full")
+    if socket_profile not in ("full", "resource-graph") or (socket_profile != "full" and not net_socket):
+        raise ValueError("unsupported net_socket_profile")
     net_dns = bool(getattr(args, "net_dns", False) or run_defaults.get("net_dns"))
+    net_probe = bool(getattr(args, "net_probe", False) or run_defaults.get("net_probe"))
     net_dns_posix = bool(getattr(args, "net_dns_posix", False) or run_defaults.get("net_dns_posix"))
     net_listen = bool(getattr(args, "net_listen", False) or run_defaults.get("net_listen"))
     net_listen_posix = bool(getattr(args, "net_listen_posix", False) or run_defaults.get("net_listen_posix"))
     net_reno = bool(getattr(args, "net_reno", False) or run_defaults.get("net_reno"))
+    net_reliability = bool(getattr(args, "net_reliability", False) or run_defaults.get("net_reliability"))
+    net_link_recovery = bool(getattr(args, "net_link_recovery", False) or run_defaults.get("net_link_recovery"))
     net_http = bool(getattr(args, "net_http", False) or run_defaults.get("net_http"))
     net_https = bool(getattr(args, "net_https", False) or run_defaults.get("net_https"))
     net_ipv6 = bool(getattr(args, "net_ipv6", False) or run_defaults.get("net_ipv6"))
@@ -949,7 +959,7 @@ def run(args: argparse.Namespace) -> RunResult:
     viewer_identity = getattr(args, "net_browser_private_viewer_identity_sha256", None)
     if (worker_sha256 is not None or viewer_identity is not None) and not browser_private:
         raise ValueError("private fixture digests require --net-browser-private")
-    peers = sum((net_test, net_live, net_dhcp, net_dhcp_dns, net_static, net_socket, net_dns, net_dns_posix, net_listen, net_listen_posix, net_reno, net_http, net_https, net_ipv6, net_acceptance, net_browser, bool(browser_private)))
+    peers = sum((net_test, net_live, net_dhcp, net_dhcp_dns, net_static, net_socket, net_dns, net_probe, net_dns_posix, net_listen, net_listen_posix, net_reno, net_reliability, net_link_recovery, net_http, net_https, net_ipv6, net_acceptance, net_browser, bool(browser_private)))
     if peers > 1:
         raise ValueError("choose one network test peer")
     if peers and block_commands:
@@ -1103,18 +1113,31 @@ def run(args: argparse.Namespace) -> RunResult:
             elif net_http:
                 from net_http_transport import NetHttpPeer
                 peer = NetHttpPeer(workdir)
+            elif net_link_recovery:
+                from net_link_recovery_transport import NetLinkRecoveryPeer
+                peer = NetLinkRecoveryPeer(workdir)
+            elif net_reliability:
+                from net_reliability_transport import NetReliabilityPeer
+                peer = NetReliabilityPeer(workdir)
             elif net_reno:
                 from net_reno_transport import NetRenoPeer
                 peer = NetRenoPeer(workdir)
             elif net_listen or net_listen_posix:
                 from net_listen_transport import NetListenPeer
                 peer = NetListenPeer(workdir)
+            elif net_probe:
+                from net_probe_transport import NetProbePeer
+                peer = NetProbePeer(workdir)
             elif net_dns or net_dns_posix:
                 from net_dns_transport import NetDnsPeer
                 peer = NetDnsPeer(workdir, posix=net_dns_posix)
             elif net_socket:
-                from net_socket_transport import NetSocketPeer
-                peer = NetSocketPeer(workdir)
+                if socket_profile == "resource-graph":
+                    from net_resource_graph_transport import ResourceGraphSocketPeer
+                    peer = ResourceGraphSocketPeer(workdir)
+                else:
+                    from net_socket_transport import NetSocketPeer
+                    peer = NetSocketPeer(workdir)
             elif net_static:
                 from net_static_transport import NetStaticPeer
                 peer = NetStaticPeer(workdir)
@@ -1305,13 +1328,14 @@ def run(args: argparse.Namespace) -> RunResult:
                                 0, hard_deadline)
             if not peer.wait_complete(remaining()):
                 raise RuntimeError("private browser peer did not verify its expected wire exchange")
-        elif net_ipv6:
+        elif net_ipv6 or net_link_recovery:
+            # Carrier recovery peers finish after actual QMP link actions.
             run_command_actions(qmp, serial, run_defaults.get("actions", []),
                                 0, hard_deadline)
             if not peer.wait_complete(remaining()):
                 raise RuntimeError("network peer did not complete the wire exchange")
         else:
-            if (net_dhcp or net_dhcp_dns or net_static or net_socket or net_dns or net_dns_posix or net_listen or net_listen_posix or net_reno or net_http or net_https or net_acceptance or net_browser) and not peer.wait_complete(remaining()):
+            if (net_dhcp or net_dhcp_dns or net_static or net_socket or net_dns or net_probe or net_dns_posix or net_listen or net_listen_posix or net_reno or net_reliability or net_http or net_https or net_acceptance or net_browser) and not peer.wait_complete(remaining()):
                 raise RuntimeError("network peer did not complete the wire exchange")
             run_command_actions(qmp, serial, run_defaults.get("actions", []),
                                 0, hard_deadline)
@@ -1558,12 +1582,18 @@ def main() -> int:
                         help="verify outbound application UDP and TCP over isolated E1000")
     parser.add_argument("--net-dns", action="store_true",
                         help="verify outbound application DNS resolution over isolated E1000")
+    parser.add_argument("--net-probe", action="store_true",
+                        help="verify one endpoint operator diagnostics over an isolated local E1000 peer")
     parser.add_argument("--net-dns-posix", action="store_true",
                         help="verify C POSIX getaddrinfo DNS resolution over isolated E1000")
     parser.add_argument("--net-listen", action="store_true",
                         help="verify application TCP listen/accept and UDP bind over isolated E1000")
     parser.add_argument("--net-listen-posix", action="store_true",
                         help="verify C POSIX bind/listen/accept over isolated E1000")
+    parser.add_argument("--net-link-recovery", action="store_true",
+                        help="ordinary virtual carrier down/up, active sockets, static route/DNS rebind")
+    parser.add_argument("--net-reliability", action="store_true",
+                        help="ordinary isolated stock-netd multi-MiB TCP, UDP, DNS and reconnect acceptance")
     parser.add_argument("--net-reno", action="store_true",
                         help="verify TCP Reno slow start and fast retransmit over isolated E1000")
     parser.add_argument("--net-http", action="store_true",

@@ -104,7 +104,7 @@ entry point, `unsafe`, a panic handler or hand-written QEMU markers.
 
 Use the repository's `tools` directory in PATH (or symlink `tools/cargo-dunit`
 into a directory already in PATH). The command requires Python 3.11+, rustup
-nightly with rust-src, for application builds. Native run/test additionally requires the normal Dunit
+nightly with rust-src for application builds (plus llvm-tools for the new source-checkout portable CLI profile). Native run/test additionally requires the normal Dunit
 image/QEMU dependencies. In source-checkout mode generated dependencies point to
 that checkout. The standalone layout generates relative path dependencies to its
 installed source crates and uses its bundled registry snapshot entirely offline.
@@ -124,9 +124,16 @@ and src/main.rs. `--kind tui`, `--name` and `--id` select metadata. It refuses
 to overwrite existing directories. GUI generation/run/test uses the native
 window helper and installs metadata for compositor launching.
 
-`build` checks the manifest, resolves the exact Cargo binary target through
-Cargo metadata, then cross-compiles using the same target and build-std options
-as the OS build. Unsupported schemas, unknown fields, ambiguous binaries and
+`build` checks the manifest and resolves the exact Cargo binary target through
+Cargo metadata. New native CLI projects generated in a complete source checkout
+use a host-only [portable build profile](portable-preview.md), automatically
+cross-building both qualified static ELF targets. An existing project without
+that metadata, the standalone SDK, and new TUI/GUI projects remain x86_64.
+`new --build-profile x86_64` or `build --build-profile x86_64` selects the
+existing single-ISA developer workflow. A portable build requires both target
+artifacts; it does not fall back silently. `run` and `test` still use x86_64
+native execution and say so for profiled projects; the ARM general launcher is
+not qualified. Unsupported schemas, unknown fields, ambiguous binaries and
 unknown rights fail before an image is touched. `capabilities` declares
 requirements; it never grants privileges.
 

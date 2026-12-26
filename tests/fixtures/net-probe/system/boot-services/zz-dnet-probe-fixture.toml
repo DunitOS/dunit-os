@@ -1,0 +1,6 @@
+# Private fixture only, precisely the existing outbound UDP/DNS + TCP scopes.
+name = "dnet-probe-fixture"
+exec = "/system/libexec/dnet_probe_fixture"
+net_connect = 3
+restart = "never"
+critical = false

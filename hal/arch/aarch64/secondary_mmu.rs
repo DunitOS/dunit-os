@@ -14,7 +14,11 @@ pub(super) const STACK_TOP_HIGH: usize = STACK_HIGH + PAGE_SIZE;
 pub(super) const GUARD_HIGH: usize = STACK_HIGH - PAGE_SIZE;
 pub(super) const HANDSHAKE_HIGH: usize = 0xffff_8000_0003_0000;
 const MASK: usize = (1usize << 48) - 1;
-const MAX_MAPS: usize = if cfg!(feature = "arm-secondary-el0-probe") {
+const MAX_MAPS: usize = if cfg!(feature = "arm-secondary-el0-alt-probe") {
+    23
+} else if cfg!(feature = "arm-secondary-el0-timer-probe") {
+    20
+} else if cfg!(feature = "arm-secondary-el0-probe") {
     18
 } else if cfg!(feature = "arm-secondary-child-pmm-probe") {
     16
@@ -220,6 +224,8 @@ pub(super) struct ApRoots<'p> {
     probe: Option<ProbeFrames<'p>>,
     #[cfg(feature = "arm-secondary-el0-probe")]
     user: Option<super::secondary_el0::ApUserRoot<'p>>,
+    #[cfg(feature = "arm-secondary-el0-alt-probe")]
+    alt_user: Option<super::secondary_el0::ApUserRoot<'p>>,
 }
 impl<'p> ApRoots<'p> {
     pub(super) fn prepare(
@@ -325,8 +331,24 @@ impl<'p> ApRoots<'p> {
             let user=super::secondary_el0::ApUserRoot::prepare(pool,hhdm)?;
             high.map(super::secondary_el0::STUB_HIGH & MASK,user.stub_phys(),SecondaryAccess::ReadExecute)?;
             high.map(super::secondary_el0::STACK_ALIAS & MASK,user.stack_phys(),SecondaryAccess::ReadWrite)?;
+            #[cfg(feature = "arm-secondary-el0-timer-probe")]
+            {
+                high.map(super::secondary_el0_timer::STUB_HIGH & MASK,user.timer_stub_phys(),SecondaryAccess::ReadExecute)?;
+                if gic.kind==2 {
+                    high.map(super::secondary_el0_timer::GIC_HIGH & MASK,local,SecondaryAccess::Device)?;
+                }
+            }
             Some(user)
         } else {None};
+        #[cfg(feature = "arm-secondary-el0-alt-probe")]
+        let alt_user=if let Some(a)=&user {
+            let b=super::secondary_el0::ApUserRoot::prepare(pool,hhdm)?;
+            for i in 0..2 {
+                high.map((super::secondary_el0_alt::STUB_HIGH+i*PAGE_SIZE)&MASK,a.alt_stub_phys().checked_add(i*PAGE_SIZE)?,SecondaryAccess::ReadExecute)?;
+            }
+            high.map(super::secondary_el0_alt::B_STACK_ALIAS&MASK,b.stack_phys(),SecondaryAccess::ReadWrite)?;
+            Some(b)
+        }else{None};
         low.clean()?;
         high.clean()?;
         #[cfg(feature = "arm-secondary-tlbi-probe")]
@@ -346,6 +368,8 @@ impl<'p> ApRoots<'p> {
             probe,
             #[cfg(feature = "arm-secondary-el0-probe")]
             user,
+            #[cfg(feature = "arm-secondary-el0-alt-probe")]
+            alt_user,
         })
     }
     pub(super) fn populate(&self, c: &mut Context, entry: usize, arena: usize, sender: u64) {
@@ -391,6 +415,8 @@ impl<'p> ApRoots<'p> {
         }
         #[cfg(feature = "arm-secondary-el0-probe")]
         if let Some(user)=&self.user {user.populate(c);}
+        #[cfg(feature = "arm-secondary-el0-alt-probe")]
+        if let (Some(a),Some(b))=(&self.user,&self.alt_user) {a.populate_alt(&mut c.el0_alt,false);b.populate_alt(&mut c.el0_alt,true);}
     }
     /// After submission the roots and all table frames remain retained,
     /// even on error paths, until the strict power transition is proven OFF.
@@ -403,6 +429,8 @@ impl<'p> ApRoots<'p> {
         self.high.remote = true;
         #[cfg(feature = "arm-secondary-el0-probe")]
         if let Some(user)=&mut self.user {user.submitted();}
+        #[cfg(feature = "arm-secondary-el0-alt-probe")]
+        if let Some(user)=&mut self.alt_user {user.submitted();}
         #[cfg(feature = "arm-secondary-tlbi-probe")]
         if let Some(probe) = &mut self.probe {
             probe.remote = true;
@@ -416,6 +444,14 @@ impl<'p> ApRoots<'p> {
     pub(super) fn user_identity(&self)->Option<(usize,usize,usize)> {self.user.as_ref().map(|u|u.identity())}
     #[cfg(feature = "arm-secondary-el0-probe")]
     pub(super) fn user_retired_stack(&self)->(u64,u64) {self.user.as_ref().map_or((0,0),|u|u.retired_stack())}
+    #[cfg(feature = "arm-secondary-el0-timer-probe")]
+    pub(super) fn user_retired_timer_flag(&self)->u64 {self.user.as_ref().map_or(0,|u|u.retired_timer_flag())}
+    #[cfg(feature = "arm-secondary-el0-alt-probe")]
+    pub(super) fn alt_identity(&self)->Option<(usize,usize,usize)> {self.alt_user.as_ref().map(|u|u.identity())}
+    #[cfg(feature = "arm-secondary-el0-alt-probe")]
+    pub(super) fn alt_retired(&self)->((u64,u64,u64,u64),(u64,u64,u64,u64)) {
+        (self.user.as_ref().map_or((0,0,0,0),|u|u.retired_alt()),self.alt_user.as_ref().map_or((0,0,0,0),|u|u.retired_alt()))
+    }
     pub(super) fn powered_off(&mut self) -> Option<()> {
         // If a returned probe leaf is not one of its exact expected
         // states, retain its physical data and root ownership.
@@ -426,6 +462,8 @@ impl<'p> ApRoots<'p> {
         }
         #[cfg(feature = "arm-secondary-el0-probe")]
         if let Some(user)=&mut self.user {user.powered_off()?;}
+        #[cfg(feature = "arm-secondary-el0-alt-probe")]
+        if let Some(user)=&mut self.alt_user {user.powered_off()?;}
         self.low.remote = false;
         self.high.remote = false;
         Some(())

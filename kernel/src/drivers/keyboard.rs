@@ -26,6 +26,12 @@ pub(crate) fn push_usb_scancodes(events: &[(u8, bool)]) {
         crate::process::scheduler::record_wake();
     }
 }
+pub(super) fn push_virtio_scancodes(events: &[(u8, bool)]) {
+    if !events.is_empty() {
+        KEYBOARD.lock().push_virtio_scancodes(events);
+        crate::process::scheduler::record_wake();
+    }
+}
 /// Current physical state, retained for the legacy cooked keymap interface.
 pub fn modifier_mask() -> u8 {
     KEYBOARD.lock().modifiers()

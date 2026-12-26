@@ -5,8 +5,12 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+import tomllib
+from unittest.mock import patch
 
-from dunit_cli import ROOT, create
+import dunit_cli
+
+from dunit_cli import ROOT, create, resolve_build_profile, PORTABLE_PROFILE, X86_PROFILE
 from dunit_manifest import load_manifest, parse_manifest, installed_manifest
 
 
@@ -127,6 +131,54 @@ class Manifest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'application.name'):
                 create(args)
             self.assertFalse(args.path.exists())
+
+
+class BuildProfile(unittest.TestCase):
+    def test_metadata_is_host_only_opt_in_without_legacy_default_drift(self):
+        for package in ({}, {"metadata": None}, {"metadata": {"other": {"key": True}}}):
+            self.assertEqual(resolve_build_profile(package), X86_PROFILE)
+        package = {"metadata": {"dunit": {"build_profile": PORTABLE_PROFILE}}}
+        self.assertEqual(resolve_build_profile(package), PORTABLE_PROFILE)
+        self.assertEqual(resolve_build_profile(package, "x86_64"), X86_PROFILE)
+        self.assertEqual(resolve_build_profile({}, "portable"), PORTABLE_PROFILE)
+        for invalid in ("portable", "native-static-v2", 1, None, [], {}, True):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "unknown package.metadata.dunit.build_profile"):
+                resolve_build_profile({"metadata": {"dunit": {"build_profile": invalid}}})
+        with self.assertRaisesRegex(ValueError, "must be a table"):
+            resolve_build_profile({"metadata": {"dunit": []}})
+        with self.assertRaisesRegex(ValueError, "unknown requested"):
+            resolve_build_profile({}, "aarch64-only")
+
+    def test_source_cli_default_and_explicit_legacy_generator(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            for i, (kind, requested, expected) in enumerate((
+                ("cli", None, PORTABLE_PROFILE), ("cli", "x86_64", X86_PROFILE),
+                ("gui", None, X86_PROFILE), ("tui", None, X86_PROFILE),
+                ("cli", "portable", PORTABLE_PROFILE),
+            )):
+                args = argparse.Namespace(path=base / f"app{i}", id="demo", name=None,
+                                          kind=kind, build_profile=requested)
+                create(args)
+                cargo = tomllib.loads((args.path / "Cargo.toml").read_text())
+                self.assertEqual(resolve_build_profile(cargo["package"]), expected)
+                app = load_manifest(args.path / "dunit.toml", ["demo"], ROOT / "abi/rights.abi")
+                self.assertEqual(app.kind, kind)
+                self.assertNotIn("build_profile", (args.path / "dunit.toml").read_text())
+            with self.assertRaisesRegex(ValueError, "CLI only"):
+                create(argparse.Namespace(path=base / "never_gui", id=None, name=None,
+                                          kind="gui", build_profile="portable"))
+            self.assertFalse((base / "never_gui").exists())
+            # Standalone distribution remains x86, including new CLI projects.
+            with patch.object(dunit_cli, "STANDALONE", True):
+                args = argparse.Namespace(path=base / "standalone", id=None, name=None, kind="cli", build_profile=None)
+                create(args)
+                cargo = tomllib.loads((args.path / "Cargo.toml").read_text())
+                self.assertEqual(resolve_build_profile(cargo["package"]), X86_PROFILE)
+                with self.assertRaisesRegex(ValueError, "complete SDK source checkout"):
+                    create(argparse.Namespace(path=base / "never_standalone", id=None, name=None,
+                                              kind="cli", build_profile="portable"))
+                self.assertFalse((base / "never_standalone").exists())
 
 
 if __name__ == '__main__':

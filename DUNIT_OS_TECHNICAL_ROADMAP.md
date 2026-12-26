@@ -717,6 +717,11 @@ independent design can proceed, but releases cannot bypass these dependencies.
 
 ## M8 — networking and platform services
 
+Network reliability, bounded ownership and useful operator diagnostics are a
+primary direction for the native workstation. See the [network-first acceptance
+roadmap](docs/network/network-first-roadmap.md); broader policy and existing ABI
+contracts remain distinct.
+
 The reference QEMU E1000 has a kernel-owned DMA and INTx path with copied
 packet queues for an authorized userspace service. The initial supervisor
 grants the device only from an immutable boot catalog. The default netd service
@@ -764,6 +769,11 @@ close M8 or N6, or grant ordinary sessions network status access.
   actual QEMU IRQ mask and PCI BME removal, fail the stalled session, retain
   DMA until confirmed stop, and supervise a fresh queue. See
   [watchdog verification](docs/verification/e1000-watchdog-2026-12-26.md).
+- [x] Qualify ordinary actual virtual carrier down/up on stock netd over
+  reference E1000 and modern-only VirtIO PCI. Static address/route/DNS are
+  withdrawn and re-probed; active sockets retire, same-name DNS is resolved
+  anew, and a fresh TCP/UDP exchange succeeds without a service restart.
+  [Native carrier recovery verification](docs/verification/network-carrier-recovery-2026-12-26.md).
 - [ ] Extend the reference ownership/reset matrix to physical Intel hardware,
   other PCI transport and interrupt modes.
 - [ ] Qualify MSI/MSI-X and bounded IRQ drain/moderation alongside the existing
@@ -875,6 +885,12 @@ renew/duplicates, DNS NXDOMAIN/malformed/cache/timeout and UDP overflow.
 - [x] Implement TCP Reno congestion control (slow start, congestion avoidance,
   3-dupACK fast retransmit, NewReno fast recovery) with 16 KiB send/receive
   buffers and verify pipelined loss recovery over E1000.
+- [x] Qualify ordinary multi-MiB bidirectional stock-netd echo and repeated
+  native reconnect with fresh DNS and UDP, one bounded unanswered UDP
+  request and successful recovery over reference E1000 and modern-only
+  VirtIO PCI. The short isolated workload measured actual wire bytes and NIC
+  counters; it is not the sustained flood, link-flap, or physical acceptance.
+  [Normal reliability evidence](docs/verification/network-normal-reliability-2026-12-26.md)
 - [ ] Define backlog/accept, ephemeral ports, SO_REUSEADDR/keepalive/TCP_NODELAY,
   quotas and rare-option boundaries.
 

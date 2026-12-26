@@ -1,0 +1,6 @@
+{
+  "description": "Operator probe of one specified TCP endpoint, one DNS miss and one bounded explicit TCP deadline; isolated local peer only.",
+  "run": {"net_probe": true, "ready_marker": "[INIT] start: PID 1 userspace service manager", "actions": [{"wait_marker": "[DNET-PROBE-FIXTURE] one DNS success, one DNS miss, one explicit TCP deadline", "timeout": 90}, {"wait_marker": "[INIT] dnet-probe-fixture: exited cleanly (code 0)", "timeout": 20}]},
+  "required": ["[NETD] IPv4 static bound 192.0.2.12", "[INIT] dnet-probe-fixture: network grant delivered", "dnet probe: DNS probe.du.net.test -> 192.0.2.10 (1 address(es); first only;", "dnet probe: TCP connected 192.0.2.10:5432", "dnet probe: DNS: no address returned for this name", "dnet probe: DNS skipped (literal=192.0.2.10)", "dnet probe: TCP: deadline expired or operation not ready (EAGAIN)", "[DNET-PROBE-FIXTURE] one DNS success, one DNS miss, one explicit TCP deadline", "[INIT] dnet-probe-fixture: exited cleanly (code 0)"],
+  "forbidden": ["[PANIC]", "[INIT] PANIC in init", "[INIT] netd: restart", "[INIT] netd: faulted", "[INIT] dnet-probe-fixture: faulted", "[INIT] dnet-probe-fixture: exited code=", "[USER-FAULT]"]
+}

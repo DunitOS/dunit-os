@@ -221,3 +221,25 @@ developer smoke image. It uploads only `dunit_dwm.iso` and
 `dunit_minimal.iso`, verifies that both named assets are present, then publishes
 the draft. A failed build or test prevents publication; a failed/incomplete
 upload leaves the release unpublished. Tags point to the exact tested commit.
+
+## Offline release image receipt (local integrity)
+
+`tools/release_receipt.py` is an optional local observation tool for the two
+release ISO names `dunit_dwm.iso` and `dunit_minimal.iso`. A builder supplies
+JSON containing the already captured `rustc`, `cargo`, `linker`, `xorriso`
+versions and exact `limine_commit`; the tool does not download tools or
+change the release workflow. The tracked checkout must be clean.
+
+```sh
+python3 tools/release_receipt.py create --repo . --artifact-dir build \
+  --tool-versions build/tool-versions.json --output build/release-receipt.json
+python3 tools/release_receipt.py verify --artifact-dir build \
+  --receipt build/release-receipt.json
+```
+
+The receipt records exact source and gitlink identities, byte sizes and
+SHA-256 hashes. It is not a build attestation, cryptographic signature or
+proof of publisher authenticity; continue independent image/profile checks
+and release verification. Verification needs only the supplied receipt and
+two fixed-name artifacts. It never trusts artifact paths supplied by the
+receipt. No signed update or Secure Boot support is implied.

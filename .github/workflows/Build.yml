@@ -2,7 +2,7 @@ name: Build Dunit OS
 
 on:
   push:
-    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services, review/runtime-platform, review/g3-recovery, review/runtime-owners, review/native-owner-scope, review/native-child-runtime, review/native-next-core, review/native-resource-owners, review/native-resource-runtime]
+    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services, review/runtime-platform, review/g3-recovery, review/runtime-owners, review/native-owner-scope, review/native-child-runtime, review/native-next-core, review/native-resource-owners, review/native-resource-runtime, ci/native-network-runtime]
   workflow_dispatch:
 
 permissions:
@@ -68,6 +68,7 @@ jobs:
           python3 tools/check_shell_style.py
           python3 tools/test_shell_style_source.py
           python3 tools/test_shellprobe_report.py
+          python3 tools/test_release_receipt.py
           python3 tools/test_gui_protocol_source.py
           python3 tools/test_sdk_process.py
           rustc --edition=2021 --test tools/test_native_wait_status_host.rs -o /tmp/dunit-native-wait-status-test
@@ -158,6 +159,8 @@ jobs:
           rustc --edition=2021 --test tools/test_task_identity_host.rs -o /tmp/dunit-task-identity-host
           /tmp/dunit-task-identity-host
           python3 tools/test_xhci_host.py
+          rustc --edition=2021 --test -D warnings tools/test_virtio_keyboard_host.rs -o /tmp/dunit-virtio-keyboard-test
+          /tmp/dunit-virtio-keyboard-test
           python3 tools/test_i2c_hid_host.py
           rustc --edition=2021 --test tools/test_hda_ownership_host.rs -o /tmp/dunit-hda-ownership-host
           /tmp/dunit-hda-ownership-host
@@ -166,6 +169,9 @@ jobs:
           python3 tools/test_hda_timer_trace.py
           python3 tools/test_net.py
           python3 tools/test_net_harness.py
+          python3 tools/test_net_reliability_transport.py
+          python3 tools/test_net_link_recovery_transport.py
+          python3 tools/test_net_resource_graph_transport.py
           python3 tools/test_x509_purpose.py
           python3 tools/test_wifi_firmware.py
           cargo test --manifest-path userspace/wifi-core/Cargo.toml --locked

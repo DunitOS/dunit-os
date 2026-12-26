@@ -50,6 +50,10 @@ arm-secondary-atomic-probe = ["arm-secondary-rust-service-probe"]
 arm-secondary-child-pmm-probe = ["arm-secondary-atomic-probe"]
 # Private AP-owned ERET/exception/root retirement, never process SMP.
 arm-secondary-el0-probe = ["arm-secondary-child-pmm-probe"]
+# Private lower-EL AP timer IRQ register restore/timeout qualification.
+arm-secondary-el0-timer-probe = ["arm-secondary-el0-probe"]
+# Private fixed two-user-root AP timer alternation (not a scheduler).
+arm-secondary-el0-alt-probe = ["arm-secondary-el0-timer-probe"]
 # Private display-master fixed VirGL experiments, disabled in normal kernel.
 private-g3-virgl = []
 g3-reset-fixture = ["private-g3-virgl"]

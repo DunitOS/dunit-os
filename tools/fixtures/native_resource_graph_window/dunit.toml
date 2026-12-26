@@ -1,0 +1,9 @@
+schema_version = 1
+
+[application]
+id = "native_resource_graph_window"
+name = "Resource Graph Window"
+kind = "gui"
+binary = "native_resource_graph_window"
+icon = "/assets/icons/calculator.rgba"
+capabilities = []

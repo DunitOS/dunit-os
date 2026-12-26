@@ -133,6 +133,27 @@ class Preview(unittest.TestCase):
         self.assertEqual((destination / "untouched").read_bytes(),b"previous")
 
 
+    def test_content_addressed_exact_reuse_and_corrupt_generation(self):
+        target = self.root / "profile"
+        def make(stage):
+            shutil.copytree(GENERATION / "package", stage / "package")
+            shutil.copytree(GENERATION / "symbols", stage / "symbols")
+        result = portable.publish_cached_generation(target, make)
+        self.assertEqual(result.name, portable.digest((result / "package/artifacts.json").read_bytes()))
+        self.assertEqual(portable.publish_cached_generation(target, make), result)
+        self.assertEqual([f for f in target.iterdir() if f.is_dir()], [result])
+        symbol = result / "symbols/x86_64" / (self.app.binary + ".elf")
+        original = symbol.read_bytes(); symbol.write_bytes(original + b"tamper")
+        with self.assertRaisesRegex(ValueError, "generation bytes differ"):
+            portable.publish_cached_generation(target, make)
+        self.assertEqual(symbol.read_bytes(), original + b"tamper")
+        self.assertEqual([f for f in target.iterdir() if f.is_dir()], [result])
+        symbol.write_bytes(original)
+        with self.assertRaisesRegex(RuntimeError, "second-stage"):
+            portable.publish_cached_generation(target, lambda stage: (_ for _ in ()).throw(RuntimeError("second-stage")))
+        self.assertEqual(portable.publish_cached_generation(target, make), result)
+
+
 if __name__ == "__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--generation", required=True, type=Path)

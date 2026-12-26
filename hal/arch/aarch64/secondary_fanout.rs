@@ -239,6 +239,10 @@ impl<'p> Job<'p> {
         let returned_leaf = self.roots.as_ref()?.probe_retired_state();
         #[cfg(feature = "arm-secondary-el0-probe")]
         let user_stack=self.roots.as_ref()?.user_retired_stack();
+        #[cfg(feature = "arm-secondary-el0-timer-probe")]
+        let timer_flag=self.roots.as_ref()?.user_retired_timer_flag();
+        #[cfg(feature = "arm-secondary-el0-alt-probe")]
+        let alt_retired=self.roots.as_ref()?.alt_retired();
         drop(self.roots.take());
         let snapshot = if ran {
             unsafe {
@@ -251,6 +255,13 @@ impl<'p> Job<'p> {
                 };
                 #[cfg(feature = "arm-secondary-el0-probe")]
                 let snapshot=Context {el0_stack_value:user_stack.0,el0_stack_brk:user_stack.1,..snapshot};
+                #[cfg(feature = "arm-secondary-el0-timer-probe")]
+                let snapshot=Context {el0_timer:El0TimerContext {stack_flag:timer_flag,..snapshot.el0_timer},..snapshot};
+                #[cfg(feature = "arm-secondary-el0-alt-probe")]
+                let snapshot=Context {el0_alt:El0AltContext {
+                    a:El0AltTask {stack_flag:alt_retired.0.0,stack_sentinel:alt_retired.0.1,stack_cookie:alt_retired.0.2,stack_brk:alt_retired.0.3,..snapshot.el0_alt.a},
+                    b:El0AltTask {stack_flag:alt_retired.1.0,stack_sentinel:alt_retired.1.1,stack_cookie:alt_retired.1.2,stack_brk:alt_retired.1.3,..snapshot.el0_alt.b},
+                    ..snapshot.el0_alt},..snapshot};
                 Some(snapshot)
             }
         } else {
@@ -277,6 +288,11 @@ fn independent(jobs: &[Option<Job<'_>>]) -> bool {
             let vals=[root,code,stack];
             if root==code || root==stack || code==stack || vals.iter().any(|&v| (start..end).contains(&v) || v==a.root_pair.0 || v==a.root_pair.1) {return false;}
         }
+        #[cfg(feature = "arm-secondary-el0-alt-probe")]
+        if let Some((r,c,s))=a.roots.as_ref().and_then(|r|r.alt_identity()) {
+            let v=[r,c,s];
+            if r==c||r==s||c==s||v.iter().any(|&p|(start..end).contains(&p)||p==a.root_pair.0||p==a.root_pair.1||a.user_identity.is_some_and(|(x,y,z)|p==x||p==y||p==z)){return false;}
+        }
         if a.root_pair.0 == a.root_pair.1 {
             return false;
         }
@@ -296,6 +312,16 @@ fn independent(jobs: &[Option<Job<'_>>]) -> bool {
             if i!=j {
                 if let Some((r,c,s))=a.user_identity {
                     if [r,c,s].iter().any(|&v| (bs..be).contains(&v) || v==b.root_pair.0 || v==b.root_pair.1 || b.user_identity.is_some_and(|(x,y,z)|v==x||v==y||v==z)) {return false;}
+                }
+            }
+            #[cfg(feature = "arm-secondary-el0-alt-probe")]
+            if i!=j {
+                let b_alt=b.roots.as_ref().and_then(|r|r.alt_identity());
+                if let Some((r,c,s))=a.roots.as_ref().and_then(|r|r.alt_identity()) {
+                    if [r,c,s].iter().any(|&p|(bs..be).contains(&p)||p==b.root_pair.0||p==b.root_pair.1||b.user_identity.is_some_and(|(x,y,z)|p==x||p==y||p==z)||b_alt.is_some_and(|(x,y,z)|p==x||p==y||p==z)){return false;}
+                }
+                if let Some((r,c,s))=a.user_identity {
+                    if [r,c,s].iter().any(|&p|b_alt.is_some_and(|(x,y,z)|p==x||p==y||p==z)){return false;}
                 }
             }
             if i != j
@@ -605,6 +631,11 @@ pub(super) fn prove(
         super::secondary_el0::prove_prepare_oom(pool,hhdm)?;
         writeln!(uart,"[Green Tea] ARM AP EL0 unpublished user-root OOM: actual shared mapper prefix rollback, no remote admission, exact PMM balance").ok()?;
     }
+    #[cfg(feature = "arm-secondary-el0-alt-probe")]
+    {
+        super::secondary_el0::prove_alt_pair_oom(pool,hhdm)?;
+        writeln!(uart,"[Green Tea] ARM AP alternate roots unpublished OOM: first actual root retained, second prefix rollback, both owners reclaimed without CPU_ON").ok()?;
+    }
     if topology.count() >= 3 {
         let mut ids = topology.secondaries();
         let a = ids.next()?;
@@ -824,6 +855,8 @@ pub(super) fn prove(
             let root_pair = job.root_pair;
             #[cfg(feature = "arm-secondary-el0-probe")]
             let user_identity=job.user_identity;
+            #[cfg(feature = "arm-secondary-el0-alt-probe")]
+            let alt_identity=job.roots.as_ref().and_then(|r|r.alt_identity());
             match job.retire(pool, kernel)? {
                 Some(snapshot) => {
                     if (
@@ -867,6 +900,27 @@ pub(super) fn prove(
                             writeln!(uart,"[ARM-SECONDARY-FAIL] AP EL0 affinity={:#x}: state={:#x} phase={} result={} selected={:#x} returned={:#x} fault={:#x}/{:#x} stack={:#x}/{:#x} reject-phase={} reject-ESR={:#x} reject-root={:#x}",target,snapshot.state,snapshot.el0_phase,snapshot.el0_result,snapshot.el0_selected_root,snapshot.el0_restored_root,snapshot.el0_failure_esr,snapshot.el0_failure_far,snapshot.el0_stack_value,snapshot.el0_stack_brk,snapshot.el0_reject_phase,snapshot.el0_reject_esr,snapshot.el0_reject_restored).ok()?;
                         }
                     }
+                    #[cfg(feature = "arm-secondary-el0-timer-probe")]
+                    {
+                        let timer=&snapshot.el0_timer;
+                        if super::secondary_el0_timer::valid(&snapshot) {
+                            writeln!(uart,"[Green Tea] ARM AP EL0 timer affinity={:#x}: actual lower IRQ token={:#x} SPSR={:#x} ELR={:#x} SP={:#x} deadline={} arrival={}; all 31 GPR/SP restored, actual terminal SVC ESR={:#x}, AP root restored={:#x}",target,timer.normal.token,timer.normal.spsr,timer.normal.elr,timer.normal.sp,timer.normal.deadline,timer.normal.arrival,timer.svc_esr,timer.normal.restored).ok()?;
+                            writeln!(uart,"[Green Tea] ARM AP EL0 timeout affinity={:#x}: actual lower IRQ token={:#x} SPSR={:#x} ELR={:#x} SP={:#x} deadline={} arrival={}; all 31 GPR validated, no EL0 resume, AP root restored={:#x}, physical flag unchanged",target,timer.timeout.token,timer.timeout.spsr,timer.timeout.elr,timer.timeout.sp,timer.timeout.deadline,timer.timeout.arrival,timer.timeout.restored).ok()?;
+                        }else{
+                            qualified=false;
+                            writeln!(uart,"[ARM-SECONDARY-FAIL] AP EL0 timer affinity={:#x}: state={:#x} mode={} normal selected/irq/regs/result/root={:#x}/{}/{}/{}/{:#x} timeout selected/irq/regs/result/root={:#x}/{}/{}/{}/{:#x} ESR={:#x} FAR={:#x} flag={}",target,snapshot.state,timer.mode,timer.normal.selected,timer.normal.irq_count,timer.normal.regs,timer.normal.result,timer.normal.restored,timer.timeout.selected,timer.timeout.irq_count,timer.timeout.regs,timer.timeout.result,timer.timeout.restored,timer.failure_esr,timer.failure_far,timer.stack_flag).ok()?;
+                        }
+                    }
+                    #[cfg(feature = "arm-secondary-el0-alt-probe")]
+                    {
+                        let alt=&snapshot.el0_alt;
+                        if user_identity.zip(alt_identity).is_some_and(|(a,b)|super::secondary_el0_alt::valid(&snapshot,a,b)) {
+                            writeln!(uart,"[Green Tea] ARM AP alternate roots affinity={:#x}: actual A root/code/stack={:#x}/{:#x}/{:#x}, B={:#x}/{:#x}/{:#x}; 4 real root selections and kernel restores, both actual IRQ saved/ERET resumed 31 GPR/SP/ELR/SPSR; A/B IRQ ELR={:#x}/{:#x} token={:#x}/{:#x} deadline/arrival={}/{}, {}/{} terminal SVC={:#x}/{:#x}, physical sentinels={:#x}/{:#x}, exact AP kernel root={:#x}",target,alt.a.root,alt.a.code_phys,alt.a.stack_phys,alt.b.root,alt.b.code_phys,alt.b.stack_phys,alt.a.irq_elr,alt.b.irq_elr,alt.a.irq_token,alt.b.irq_token,alt.a.irq_deadline,alt.a.irq_arrival,alt.b.irq_deadline,alt.b.irq_arrival,alt.a.done_esr,alt.b.done_esr,alt.a.stack_sentinel,alt.b.stack_sentinel,alt.restored).ok()?;
+                        }else{
+                            qualified=false;
+                            writeln!(uart,"[ARM-SECONDARY-FAIL] AP alternate roots affinity={:#x}: state={:#x} stage={} current={} switches={}/{} A ready/saved/resumed/done={}/{}/{}/{} B={}/{}/{}/{} ESR={:#x} FAR={:#x}, flags={}/{} sentinel={:#x}/{:#x}",target,snapshot.state,alt.stage,alt.current,alt.switches,alt.kernel_switches,alt.a.ready,alt.a.saved,alt.a.resumed,alt.a.done,alt.b.ready,alt.b.saved,alt.b.resumed,alt.b.done,alt.failure_esr,alt.failure_far,alt.a.stack_flag,alt.b.stack_flag,alt.a.stack_sentinel,alt.b.stack_sentinel).ok()?;
+                        }
+                    }
                     if validate_snapshot(
                         &snapshot,
                         result,
@@ -900,6 +954,10 @@ pub(super) fn prove(
             writeln!(uart,"[Green Tea] ARM AP EL0: {} actual independent user roots, SVC/resume, guard translation/RX write/NX fetch faults, each AP kernel root restored and OFF; exact private user/global PMM reclaim; no scheduler",count).ok()?;
             #[cfg(feature="arm-secondary-el0-probe")]
             writeln!(uart,"[Green Tea] ARM AP EL0 rejected admission: {} actual unexpected SVCs, no resume, all AP kernel roots restored, all OFF and exact private user/global PMM reclaim",count).ok()?;
+            #[cfg(feature="arm-secondary-el0-timer-probe")]
+            writeln!(uart,"[Green Tea] ARM AP EL0 timer: {} actual lower IRQ/resume/terminal SVC and {} actual watchdog-timeout no-resume, all GPR/SP witnesses, AP roots restored, all OFF and exact private/global reclaim; no scheduler",count,count).ok()?;
+            #[cfg(feature="arm-secondary-el0-alt-probe")]
+            writeln!(uart,"[Green Tea] ARM AP alternate roots: {} APs actual two independent retained roots each, A->B->A->B real lower timers and saved full contexts, both actual terminal SVCs, exact physical sentinels/root restoration, all OFF and exact global PMM reclaim; no scheduler",count).ok()?;
         }
     }
     if !qualified || pool.available_memory() != baseline {

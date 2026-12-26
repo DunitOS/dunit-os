@@ -293,8 +293,97 @@ if let Some(id) = local {
   reap. Child Drop does not kill or reap. The last observed outcome remains
   visible after wrapper drop. No graph borrow spans a native call or destructor.
 
-GUI protocol objects, shared mappings, explicit capability transfers and
-services are future type-specific adapters, not implicitly covered by the graph.
-Global identities, inspection, revocation or cross-process subscriptions require
-separate native contracts; they are not provided here. ARM64 availability of an
-underlying operation depends on the currently supported native process services.
+### GUI window and surface observations (`gui` feature)
+
+`Graph::open_window`, `open_window_format`, `open_window_legacy` and
+`track_window` own the existing SDK `Window`, with no new compositor request or
+protocol object authority. The wrapper provides the existing drawing/event API;
+`into_inner` returns the same Window and ends both local observations. This
+stage observes raw SDK Window sessions, not every retained component window.
+
+```rust
+let graph = dunit::resources::Graph::try_new(16)?;
+let mut window = graph.open_window(480, 320)?;
+let session = window.id();
+let before = window.surface_id();
+window.draw(|frame| frame.pixels_mut().fill(0xff183646))?;
+let after = window.surface_id(); // can change on actual stale-frame recovery
+window.close()?;
+let snapshot = graph.snapshot()?;
+```
+
+A successful Window construction records `WindowOpenAcknowledged`. An existing
+Window's last acknowledged surface phase can be observed when adopted. Surface
+nodes derive from the local Window observation, not its raw protocol object ID.
+`SurfaceCreateAcknowledged`, `SurfaceConfigureAcknowledged` and
+`SurfaceDestroyAcknowledged` correspond to actual matching authenticated
+`RESULT` barriers. A stale-CONFIGURE recovery can destroy the old surface and
+create a replacement on the same session: old ID becomes `Consumed` only after
+its DestroySurface acknowledgement; replacement has a fresh local ID. Ordinary
+configure alone doesn't create a new surface ID. A bounded internal ledger is
+drained after draw/event calls (including errors); a paint callback can take a
+snapshot but it sees the last completed observation, not live protocol traffic.
+No extra clock/native operation or allocation runs at the acknowledgement sites.
+
+Successful explicit close records `WindowDisconnectAcknowledged` and, for the
+current surface, `SurfaceDisconnectAcknowledged`. That means the existing
+Disconnect exchange was accepted; it is **not** a separate DestroySurface
+acknowledgement or physical scanout/fence proof. Failed close consumes Window
+but does not confirm surface retirement. Drop is best effort, and handoff does
+not disconnect the session. Window remains single-threaded and existing gui-v1
+once-per-process open/no reconnect semantics are unchanged. Metadata exhaustion
+leaves actual drawing and cleanup usable. A ledger gap ends the affected local
+observation with `ObservationLost`, never fake retirement; `missed_surface_events`
+reports the gap separately from omitted registrations, and an acknowledged final
+stage can start a fresh local observation. No raw surface, buffer ID or handle is
+exposed through the graph.
+
+### Network owner observations
+
+`Graph::track_net_grant`, `track_tcp_stream` and `track_udp_socket` accept
+already-owned existing native SDK values. A `TrackedNetGrant` offers the existing
+TCP connect/host/timeout and UDP open/bind operations, with a local `derived_from`
+relation on successful returned owners. There is deliberately no graph raw-grant
+adoption, new capability creation, widening, transfer or policy; a grant comes from
+the existing authorized supervisor workflow. Ordinary non-graph SDK users remain
+unchanged. The new consuming `NetGrant::close`, `TcpStream::close` and
+`UdpSocket::close` return the existing native local close result once, disarming
+best-effort Drop before the call; no retry of a consumed number.
+
+```rust
+use dunit::{io::{Read, Write}, net::SocketAddr, resources::Graph};
+let graph = Graph::try_new(16)?;
+let grant = graph.track_net_grant(existing_owned_grant);
+let mut stream = grant.connect_tcp(peer_address)?;
+stream.write_all(b"hello")?;
+let count = stream.read(&mut response)?;
+stream.shutdown_write()?;
+stream.close()?;
+grant.close()?;
+let snapshot = graph.snapshot()?;
+```
+
+TCP connect acknowledgement, nonempty read EOF, and accepted write-side shutdown
+are separate observed outcomes, not claims about current peer liveness, delivered
+bytes or a wire FIN acknowledgement. UDP peer configuration is not a handshake;
+a zero-length datagram is never TCP EOF. Native operation errors (including
+ordinary nonblocking EAGAIN) and actual stored `take_error` results are observed
+without retiring the owner. Successful operations that do not establish another
+lifecycle fact retain the previous observed outcome. Timeout and failed
+construction never invent a resource node. A `CloseConfirmed` is a local close
+result, not proof the peer or netd has already retired all protocol state. Grant
+close does not cascade to independent socket descriptors. Snapshot remains latest
+local metadata, not network traffic history or a global socket count.
+
+`descriptor()` forwards the existing borrowed SDK number for readiness; it is not
+a graph ID or authority to adopt/close that number independently. `into_inner`
+returns the original typed owner and ends observation. The wrappers preserve the
+existing native read/write/datagram/timeouts and Drop behavior, including when
+graph metadata is exhausted. DNS/socket endpoint addresses, payloads, raw grant
+numbers and service state are not stored in graph metadata.
+
+Shared mappings, buffer-release/fence events, explicit capability transfers and
+service objects are future type-specific adapters, not implicitly observed. Global
+identities, inspection, revocation or cross-process subscriptions require separate
+native contracts; they are not provided here. ARM64 availability of an underlying
+operation depends on the currently supported native process services.
