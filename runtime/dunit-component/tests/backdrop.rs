@@ -240,3 +240,26 @@ fn enabling_and_removing_a_filter_checks_both_snapshots() {
         assert_eq!(retained.pixels(), full.pixels());
     }
 }
+
+#[test]
+fn material_shorthand_and_view_modifier_use_retained_damage_correctly(){
+    use dunit_component::GlassPreset;
+    let v=View::<()>::stack("glass",vec![]).class("custom").glass(GlassPreset::Regular).glass(GlassPreset::Clear);
+    assert_eq!(v.classes(), &["custom".to_string(),"liquid-glass-clear".to_string()]);
+    let css="Text#back {background-gradient:horizontal #ff8800 #0033ff;}
+        Column#glass {liquid-glass: clear; radius:24; background:#ffffff20;}
+        Text#foreground {background:#ffffff40;}";
+    let mut retained=renderer(css);
+    retained.render(&scene(150.),240,140).unwrap();
+    let first=retained.pixels().to_vec();
+    let mut bare=renderer("Text#back {background-gradient:horizontal #ff8800 #0033ff;} Column#glass {liquid-glass:none; radius:24; background:#ffffff20;} Text#foreground{background:#ffffff40;}");
+    bare.render(&scene(150.),240,140).unwrap();
+    assert_ne!(bare.pixels(),first);
+    for width in [80.,180.,150.]{
+        assert_eq!(retained.render(&scene(width),240,140).unwrap().damaged_pixels,240*140);
+        let mut full=renderer(css);full.render(&scene(width),240,140).unwrap();
+        assert_eq!(retained.pixels(),full.pixels());
+        assert_eq!(retained.render(&scene(width),240,140).unwrap().damaged_pixels,0);
+    }
+    assert_eq!(retained.pixels(),first);
+}

@@ -164,6 +164,16 @@ require an opaque window background; direct `Surface::backdrop_blur` calls also
 expect an opaque backdrop. This samples the application's own canvas and does
 not read the desktop behind the application window.
 
+The compositor's optional `glass-refraction`, `glass-edge-width`, and
+`glass-highlight` DSS properties are documented in the
+[desktop configuration](../architecture/desktop.md#compositor-owned-glass-optics).
+They are compositor-owned optics, not SDK node backdrop properties. This SDK
+renderer has no composited cross-window scene buffer or authorization to sample
+the desktop behind its window. Extending an application surface to reproduce
+that effect requires a compositor-backed, capability-aware material contract;
+a translucent application pixel or the current canvas-local blur is not such
+a contract.
+
 The desktop and SDK share the production RGB box-filter kernels in
 `dunit_render::blur`. Existing desktop blur configuration and buffer ownership
 stay in the compositor. SDK blur allocates two bounded region buffers when its

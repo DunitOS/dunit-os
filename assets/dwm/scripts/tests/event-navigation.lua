@@ -1,0 +1,7 @@
+local d=require('dwm')
+d.on('reload',function()
+    d.focus('next')
+    d.workspace('prev')
+    d.move_workspace(2)
+    d.toggle_floating()
+end)

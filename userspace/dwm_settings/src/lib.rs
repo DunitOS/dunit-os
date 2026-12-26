@@ -29,6 +29,7 @@ pub use render::Render;
 pub use diagnostics::Diagnostics;
 pub mod shell;
 pub mod policy;
+pub mod widget_tree;
 pub use validation::{validate, ConfigError};
 pub mod appearance;
 mod overlay;
@@ -138,6 +139,8 @@ pub struct Layout {
     pub dock_tile_alpha: u32,
     /// Circular controls on the left and a centered title.
     pub traffic_lights: bool,
+    /// Use the application display name instead of its compact dock label in launcher rows.
+    pub menu_full_names: bool,
     pub show_workspaces: bool,
     pub ws_w: i32,
     pub max_windows: usize,
@@ -168,6 +171,7 @@ impl Layout {
             dock_margin: 0,
             dock_tile_alpha: 255,
             traffic_lights: false,
+            menu_full_names: false,
             show_workspaces: true,
             ws_w: 22,
             max_windows: 8,
@@ -185,6 +189,7 @@ impl Layout {
             "dock_edge" => { if let Some(e) = Edge::parse(value) { self.dock_edge = e; } return; }
             "dock_centered" => { if let Some(v) = parse_bool(value) { self.dock_centered = v; } return; }
             "show_workspaces" => { if let Some(v) = parse_bool(value) { self.show_workspaces = v; } return; }
+            "menu_full_names" => { if let Some(v) = parse_bool(value) { self.menu_full_names = v; } return; }
             "traffic_lights" => { if let Some(v) = parse_bool(value) { self.traffic_lights = v; } return; }
             _ => {}
         }
@@ -220,6 +225,13 @@ impl Layout {
 pub struct Effects {
     /// Rounded-corner radius (px) for windows/panel/menus/buttons; 0 = square.
     pub corner_radius: i32,
+    /// Clip the entire framed client to the rounded silhouette, not only its title bar.
+    pub round_window_content: bool,
+    /// Independent menu/widget corner radius; -1 inherits corner_radius.
+    pub menu_corner_radius: i32,
+    pub widget_corner_radius: i32,
+    /// Opacity of the inside highlight on translucent shell surfaces (0 disables).
+    pub glass_edge_alpha: i32,
     /// Drop-shadow spread (px) under windows/menus; 0 = no shadow.
     pub shadow: i32,
     /// Shadow opacity at the silhouette edge (0..255).
@@ -243,10 +255,16 @@ pub struct Effects {
 }
 
 impl Effects {
+    pub fn menu_radius(&self) -> i32 { if self.menu_corner_radius < 0 { self.corner_radius } else { self.menu_corner_radius } }
+    pub fn widget_radius(&self) -> i32 { if self.widget_corner_radius < 0 { self.corner_radius } else { self.widget_corner_radius } }
     /// The built-in baseline — the modern Green Tea look turned on (concept §5).
     pub const fn baseline() -> Self {
         Effects {
             corner_radius: 8,
+            round_window_content: false,
+            menu_corner_radius: -1,
+            widget_corner_radius: -1,
+            glass_edge_alpha: 0,
             shadow: 7,
             shadow_alpha: 90,
             blur: true,
@@ -265,6 +283,15 @@ impl Effects {
     /// and malformed values are ignored (the field keeps its baseline value).
     fn apply(&mut self, key: &str, value: &str) {
         match key {
+            "round_window_content" => {
+                if let Some(enabled) = parse_bool(value) { self.round_window_content = enabled; }
+            }
+            "menu_corner_radius" | "widget_corner_radius" => {
+                if let Ok(radius @ -1..=64) = value.trim().parse::<i32>() {
+                    if key == "menu_corner_radius" { self.menu_corner_radius = radius; }
+                    else { self.widget_corner_radius = radius; }
+                }
+            }
             "blur" => {
                 if let Some(b) = parse_bool(value) {
                     self.blur = b;
@@ -287,6 +314,7 @@ impl Effects {
                 let n = n as i32;
                 match key {
                     "corner_radius" => self.corner_radius = n.clamp(0, 64),
+                    "glass_edge_alpha" => self.glass_edge_alpha = n.clamp(0,255),
                     "shadow" => self.shadow = n.clamp(0, 32),
                     "shadow_alpha" => self.shadow_alpha = n.clamp(0, 255),
                     "blur_radius" => self.blur_radius = n.clamp(0, 16),
@@ -745,15 +773,18 @@ impl Shortcuts {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct QuickSettings {
     pub enabled: bool,
+    pub tiles: bool,
 }
 
 impl QuickSettings {
     pub const fn baseline() -> Self {
-        QuickSettings { enabled: true }
+        QuickSettings { enabled: true, tiles: false }
     }
 
     fn apply(&mut self, key: &str, value: &str) {
-        if key == "enabled" {
+        if key == "tiles" {
+            if let Some(b) = parse_bool(value) { self.tiles = b; }
+        } else if key == "enabled" {
             if let Some(b) = parse_bool(value) {
                 self.enabled = b;
             }
@@ -1368,3 +1399,5 @@ mod app_config;
 pub use app_config::{APPS_DIR, WIDGETS_DIR, TerminalCfg, FilesCfg, CalcCfg, DemoCfg, WidgetCfg, ClockStyle};
 mod session_store;
 pub use session_store::{WinGeom, load_session, save_session, SESSION_PATH, MAX_SESSION};
+
+pub mod window_navigation;

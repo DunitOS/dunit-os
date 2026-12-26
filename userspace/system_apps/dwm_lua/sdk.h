@@ -15,7 +15,10 @@ struct sdk_animation {
     long long from, to;
 };
 struct sdk_widget { unsigned target; long long color; size_t length; unsigned char text[256]; };
+struct sdk_window {int token,flags,x,y,w,h,min_w,min_h;char app[65];};
 struct sdk_request {
+    int workspace,window_count,event_token,area_x,area_y,area_w,area_h;
+    struct sdk_window views[32];
     const char *event;
     const char *identity;
     unsigned window, target, panel, subscriptions;
@@ -29,7 +32,7 @@ static const char *const sdk_events[] = {
     "window_open", "window_close", "window_focus", "window_minimize",
     "window_restore", "workspace_change", "panel_click", "reload",
     "window_maximize", "panel_hover", "launcher_open", "launcher_close",
-    "widget_update", "widget_click", "theme_change"
+    "widget_update", "widget_click", "theme_change","keybind","gesture"
 };
 static int sdk_event_index(const char *event)
 {
@@ -206,21 +209,53 @@ static int sdk_command(lua_State *L)
     const char *action = luaL_checklstring(L, 1, &length);
     if (!length || length > 128 || strlen(action) != length) return luaL_error(L, "invalid command token");
     int valid = !strcmp(action, "launcher") || !strcmp(action, "close")
-        || !strcmp(action, "maximize") || !strcmp(action, "minimize") || !strcmp(action, "retile");
+        || !strcmp(action, "maximize") || !strcmp(action, "minimize") || !strcmp(action, "retile")
+        || !strcmp(action, "toggle-floating") || !strcmp(action, "focus:next") || !strcmp(action, "focus:prev")
+        || !strcmp(action, "workspace:next") || !strcmp(action, "workspace:prev")
+        || !strcmp(action, "move-workspace:next") || !strcmp(action, "move-workspace:prev");
     if (length > 7 && !memcmp(action, "launch:", 7)) {
         valid = 1;
         for (size_t i = 7; i < length; i++)
             if (!((action[i] >= 'a' && action[i] <= 'z') || (action[i] >= 'A' && action[i] <= 'Z')
                 || (action[i] >= '0' && action[i] <= '9') || action[i] == '_' || action[i] == '-')) valid = 0;
     }
-    if (length > 10 && !memcmp(action, "workspace:", 10)) {
+    size_t numeric = 0;
+    if (length > 10 && !memcmp(action, "workspace:", 10) && !valid) numeric = 10;
+    if (length > 15 && !memcmp(action, "move-workspace:", 15) && !valid) numeric = 15;
+    if (numeric) {
         valid = 1;
-        for (size_t i = 10; i < length; i++) if (action[i] < '0' || action[i] > '9') valid = 0;
+        for (size_t i = numeric; i < length; i++) if (action[i] < '0' || action[i] > '9') valid = 0;
     }
     if (!valid) return luaL_error(L, "command is outside the desktop action allowlist");
     memcpy(r->commands[r->command_count], action, length + 1);
     r->command_count++;
     return 0;
+}
+/* Convenience API, using the same queue and allowlist as command(). */
+static int sdk_navigation(lua_State *L)
+{
+    const char *prefix = lua_tostring(L, lua_upvalueindex(2));
+    char value[64];
+    if (!strcmp(prefix, "toggle-floating")) {
+        if (lua_gettop(L) != 0) return luaL_error(L, "toggle_floating takes no arguments");
+        snprintf(value, sizeof value, "%s", prefix);
+    } else {
+        if (lua_gettop(L) != 1) return luaL_error(L, "one navigation target required");
+        if (lua_isinteger(L, 1) && strcmp(prefix, "focus")) {
+            lua_Integer n = lua_tointeger(L, 1);
+            if (n < 1 || n > 64) return luaL_error(L, "workspace out of bounds");
+            snprintf(value, sizeof value, "%s:%d", prefix, (int)n);
+        } else {
+            size_t len;
+            const char *dir = luaL_checklstring(L, 1, &len);
+            if (!((len == 4 && !memcmp(dir, "next", 4)) || (len == 4 && !memcmp(dir, "prev", 4))))
+                return luaL_error(L, "expected next or prev");
+            snprintf(value, sizeof value, "%s:%s", prefix, dir);
+        }
+    }
+    lua_settop(L, 0);
+    lua_pushstring(L, value);
+    return sdk_command(L);
 }
 static int sdk_utf8(const unsigned char *text, size_t length)
 {
@@ -247,7 +282,8 @@ static int sdk_widget_set(lua_State *L)
     struct sdk_request *r = sdk_context(L);
     if (r->widget_count >= 16) return luaL_error(L, "too many widget updates");
     lua_Integer target = luaL_checkinteger(L, 1);
-    if (target < 1 || target > 512) return luaL_error(L, "widget target outside component range");
+    if (!((target >= 1 && target <= 512) || (target >= 1152 && target <= 1663)))
+        return luaL_error(L, "widget target outside component or desktop widget range");
     luaL_checktype(L, 2, LUA_TTABLE);
     const char *const keys[] = {"text", "color"};
     exact_keys(L, 2, keys, 2);
@@ -279,6 +315,7 @@ static int sdk_require(lua_State *L)
     else return luaL_error(L, "module is unavailable");
     return 1;
 }
+#include "windows.h"
 static void sdk_open(lua_State *L, struct sdk_request *r)
 {
     lua_newtable(L); lua_setfield(L, LUA_REGISTRYINDEX, "dwm.curves");
@@ -294,6 +331,7 @@ static void sdk_open(lua_State *L, struct sdk_request *r)
     }
     lua_setfield(L, LUA_REGISTRYINDEX, "dwm.handlers");
     lua_newtable(L);
+    sdk_open_windows(L,r);
     lua_getfield(L, LUA_REGISTRYINDEX, "dwm.animation"); lua_setfield(L, -2, "animation");
     lua_newtable(L);
     lua_pushlightuserdata(L, r);
@@ -306,6 +344,14 @@ static void sdk_open(lua_State *L, struct sdk_request *r)
     lua_pushcclosure(L, sdk_animate, 1); lua_setfield(L, -2, "animate");
     lua_pushlightuserdata(L, r);
     lua_pushcclosure(L, sdk_command, 1); lua_setfield(L, -2, "command");
+    const char *const names[] = {"focus", "workspace", "move_workspace", "toggle_floating"};
+    const char *const prefixes[] = {"focus", "workspace", "move-workspace", "toggle-floating"};
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        lua_pushlightuserdata(L, r);
+        lua_pushstring(L, prefixes[i]);
+        lua_pushcclosure(L, sdk_navigation, 2);
+        lua_setfield(L, -2, names[i]);
+    }
     lua_setfield(L, LUA_REGISTRYINDEX, "dwm.module");
     lua_pushcfunction(L, sdk_require); lua_setglobal(L, "require");
 }
@@ -320,11 +366,27 @@ static void sdk_dispatch(lua_State *L, struct sdk_request *r)
         lua_createtable(L, 0, 3);
         lua_pushinteger(L, r->window); lua_setfield(L, -2, "id");
         lua_pushstring(L,r->event);lua_setfield(L,-2,"name");
-        if(r->identity){lua_pushstring(L,r->identity);lua_setfield(L,-2,r->window?"app":"component");}
+        if(r->identity){lua_pushstring(L,r->identity);lua_setfield(L,-2,!strcmp(r->event,"keybind")?"binding":(r->window?"app":"component"));}
         if(r->panel){lua_pushinteger(L,r->panel);lua_setfield(L,-2,"panel");}
         lua_createtable(L, 0, 1);
         lua_pushinteger(L, r->window); lua_setfield(L, -2, "id");
-        lua_setfield(L, -2, "window");
+        if(r->event_token){lua_pushinteger(L,r->event_token);lua_setfield(L,-2,"token");}
+        lua_setfield(L,-2,"window");
+        if(r->workspace){lua_pushinteger(L,r->workspace);lua_setfield(L,-2,"workspace");}
+        if(r->area_w>0&&r->area_h>0){
+            lua_createtable(L,0,4);
+            lua_pushinteger(L,r->area_x);lua_setfield(L,-2,"x");
+            lua_pushinteger(L,r->area_y);lua_setfield(L,-2,"y");
+            lua_pushinteger(L,r->area_w);lua_setfield(L,-2,"width");
+            lua_pushinteger(L,r->area_h);lua_setfield(L,-2,"height");
+            lua_setfield(L,-2,"workarea");
+        }
+        if(!strcmp(r->event,"gesture")){
+            const char *directions[]={"left","right","up","down"};
+            if(r->target>=1&&r->target<=4){
+                lua_pushstring(L,directions[r->target-1]);lua_setfield(L,-2,"gesture");
+            }
+        }
         lua_pushinteger(L, r->target); lua_setfield(L, -2, "target");
         lua_call(L, 1, 0);
     }

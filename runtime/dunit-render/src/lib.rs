@@ -18,6 +18,7 @@
 extern crate alloc;
 
 pub mod blur;
+pub mod liquid_glass;
 mod clip;
 mod effects;
 mod font_catalog;

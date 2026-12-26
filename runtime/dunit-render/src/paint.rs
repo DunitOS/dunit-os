@@ -284,16 +284,18 @@ fn paint_node(
 ) -> PaintResult {
     let rect = layout.rect(id);
     let style = style_of(id);
+    let glass=dunit_style::shell::GlassMaterial::from_style(&style);
+    let radius=style.number("radius").unwrap_or(glass.radius(0) as f32);
     if let Some(shadow) = style
         .get("shadow")
         .and_then(dunit_style::effects::Shadow::parse)
     {
-        surface.drop_shadow(rect, style.number("radius").unwrap_or(0.), shadow);
+        surface.drop_shadow(rect, radius, shadow);
     }
     let rounded = style.keyword("clip") == Some("rounded");
     let draw = |s: &mut Surface| {
         if rounded {
-            s.with_rounded_clip(rect, style.number("radius").unwrap_or(0.), |s| {
+            s.with_rounded_clip(rect, radius, |s| {
                 paint_contents(
                     tree,
                     layout,
@@ -424,33 +426,33 @@ fn paint_own(
     image_of: ImageOf<'_>,
 ) -> PaintResult {
     let rect = layout.rect(id);
-    surface.backdrop_blur(
-        rect,
-        style.number("backdrop-blur").unwrap_or(0.),
-        if group {
-            0.
-        } else {
-            style.number("radius").unwrap_or(0.)
-        },
-    )?;
+    let glass=dunit_style::shell::GlassMaterial::from_style(style);
+    let radius=style.number("radius").unwrap_or(glass.radius(0) as f32);
+    if glass.physical(){
+        let blur=style.number("backdrop-blur").unwrap_or(glass.blur_radius(0) as f32);
+        surface.liquid_glass(rect,radius,glass,blur.clamp(0.,32.) as i32,
+            style.color("color").unwrap_or(DEFAULT_INK),style.color("background"));
+    }else{
+        surface.backdrop_blur(rect,style.number("backdrop-blur").unwrap_or(0.),if group{0.}else{radius})?;
+    }
 
     let border = style.number("border-width").unwrap_or(0.0);
-    let radius = style.number("radius").unwrap_or(0.0);
-    let gradient = style
+    let background=if glass.physical(){None}else{style.color("background")};
+    let gradient = if glass.physical(){None}else{style
         .get("background-gradient")
-        .and_then(dunit_style::effects::Gradient::parse);
+        .and_then(dunit_style::effects::Gradient::parse)};
     if group || radius > 0. || gradient.is_some() {
         surface.paint_box(
             rect,
             radius,
-            style.color("background"),
+            background,
             gradient,
             border,
             style.color("border-color").unwrap_or(DEFAULT_INK),
             group,
         );
     } else {
-        if let Some(bg) = style.color("background") {
+        if let Some(bg) = background {
             surface.fill_rect(rect.x, rect.y, rect.w, rect.h, bg);
         }
         if border > 0. {

@@ -47,8 +47,8 @@ const COLOR_LABELS: [&str; NCOLORS] = [
     "Maximize button",
 ];
 
-const NTOGGLES: usize = 3;
-const TOGGLE_LABELS: [&str; NTOGGLES] = ["Background blur", "Gradient fills", "Animations"];
+const NTOGGLES: usize = 4;
+const TOGGLE_LABELS: [&str; NTOGGLES] = ["Background blur", "Gradient fills", "Animations", "Round window content"];
 
 /// One geometry stepper: which field, the increment, and a sane clamp range.
 struct IntSpec {
@@ -57,7 +57,7 @@ struct IntSpec {
     min: i32,
     max: i32,
 }
-const NINTS: usize = 6;
+const NINTS: usize = 9;
 const INT_SPECS: [IntSpec; NINTS] = [
     IntSpec {
         label: "Panel height",
@@ -95,6 +95,9 @@ const INT_SPECS: [IntSpec; NINTS] = [
         min: 0,
         max: 600,
     },
+    IntSpec { label: "Menu corner radius", step: 1, min: -1, max: 64 },
+    IntSpec { label: "Widget corner radius", step: 1, min: -1, max: 64 },
+    IntSpec { label: "Glass edge opacity", step: 10, min: 0, max: 255 },
 ];
 
 /// Preset display modes offered by the resolution stepper. Index 0 is the
@@ -165,6 +168,7 @@ fn toggle_get(fx: &Effects, i: usize) -> bool {
     match i {
         0 => fx.blur,
         1 => fx.gradient,
+        3 => fx.round_window_content,
         _ => fx.anim,
     }
 }
@@ -172,6 +176,7 @@ fn toggle_flip(fx: &mut Effects, i: usize) {
     match i {
         0 => fx.blur = !fx.blur,
         1 => fx.gradient = !fx.gradient,
+        3 => fx.round_window_content = !fx.round_window_content,
         _ => fx.anim = !fx.anim,
     }
 }
@@ -183,6 +188,9 @@ fn int_ref(s: &mut Settings, i: usize) -> &mut i32 {
         2 => &mut s.layout.dock_w,
         3 => &mut s.effects.corner_radius,
         4 => &mut s.effects.shadow,
+        6 => &mut s.effects.menu_corner_radius,
+        7 => &mut s.effects.widget_corner_radius,
+        8 => &mut s.effects.glass_edge_alpha,
         _ => &mut s.effects.anim_ms,
     }
 }
@@ -193,6 +201,9 @@ fn int_get(s: &Settings, i: usize) -> i32 {
         2 => s.layout.dock_w,
         3 => s.effects.corner_radius,
         4 => s.effects.shadow,
+        6 => s.effects.menu_corner_radius,
+        7 => s.effects.widget_corner_radius,
+        8 => s.effects.glass_edge_alpha,
         _ => s.effects.anim_ms,
     }
 }
@@ -655,7 +666,8 @@ impl App {
         self.document_error.clear();
         let stale=match a {
             Action::ColorChoose(i,j)=>i>=NCOLORS||j>=self.palette.len(),
-            Action::IntSet(i,_)=>i>=NINTS,
+            Action::IntSet(i,_)|Action::IntDelta(i,_)=>i>=NINTS,
+            Action::Toggle(i)=>i>=NTOGGLES,
             Action::ResSelect(i)=>i>=NRES,
             Action::ScriptSelect(i)=>i>=self.script_layouts.len(),
             Action::SelectPage(i)=>i>=PAGES.len(),

@@ -23,6 +23,7 @@ struct request {
     const char *path;
     size_t source_len;
     int width, height, count;
+    int workspace, min_width[WINDOW_LIMIT], min_height[WINDOW_LIMIT];
     struct rectangle rectangles[WINDOW_LIMIT];
     int duration_ms;
     const char *easing;
@@ -143,6 +144,18 @@ static int evaluate(lua_State *L)
     lua_pushinteger(L, r->width); lua_setfield(L, -2, "width");
     lua_pushinteger(L, r->height); lua_setfield(L, -2, "height");
     lua_pushinteger(L, r->count); lua_setfield(L, -2, "count");
+    if (r->workspace) {
+        lua_pushinteger(L,r->workspace); lua_setfield(L,-2,"workspace");
+        lua_createtable(L,r->count,0);
+        for (int i=0;i<r->count;i++) {
+            lua_createtable(L,0,3);
+            lua_pushinteger(L,i+1); lua_setfield(L,-2,"index");
+            lua_pushinteger(L,r->min_width[i]); lua_setfield(L,-2,"min_width");
+            lua_pushinteger(L,r->min_height[i]); lua_setfield(L,-2,"min_height");
+            lua_rawseti(L,-2,i+1);
+        }
+        lua_setfield(L,-2,"windows");
+    }
     lua_setglobal(L, "workarea");
     if (luaL_loadbufferx(L, r->source, r->source_len, r->path, "t") != LUA_OK)
         return lua_error(L);
@@ -221,18 +234,23 @@ static int dispatch_event(lua_State *L)
  * retaining partial input instead of treating EAGAIN as EOF in stdio. */
 static int event_line(char *line, size_t capacity)
 {
-    size_t used = 0;
-    while (used + 1 < capacity) {
-        ssize_t got = read(STDIN_FILENO, line + used, 1);
-        if (got > 0) {
-            if (!line[used]) return -1;
-            if (line[used++] == '\n') { line[used] = 0; return 1; }
-        } else if (!got) return used ? -1 : 0;
-        else if (errno == EINTR) continue;
-        else if (errno == EAGAIN) {
-            struct pollfd input = { .fd = STDIN_FILENO, .events = POLLIN };
-            if (poll(&input, 1, -1) < 0 && errno != EINTR) return -1;
-        } else return -1;
+    static char buffer[512];
+    static size_t start,end;
+    size_t used=0;
+    while(used+1<capacity){
+        if(start==end){
+            ssize_t n=read(STDIN_FILENO,buffer,sizeof buffer);
+            if(n>0){start=0;end=(size_t)n;}
+            else if(!n)return used?-1:0;
+            else if(errno==EINTR)continue;
+            else if(errno==EAGAIN){
+                struct pollfd input={.fd=STDIN_FILENO,.events=POLLIN};
+                if(poll(&input,1,-1)<0&&errno!=EINTR)return -1;
+                continue;
+            }else return -1;
+        }
+        char c=buffer[start++];if(!c)return -1;line[used++]=c;
+        if(c=='\n'){line[used]=0;return 1;}
     }
     return -1;
 }
@@ -240,13 +258,44 @@ static int event_line(char *line, size_t capacity)
 /* A native line loop owns process I/O. Lua only sees validated event records. */
 static int serve_events(lua_State *L, struct sdk_request *event, struct dunit_lua_limits *limits)
 {
-    char line[128];
+    char line[256];
     int read_status;
     while ((read_status = event_line(line, sizeof line)) > 0) {
         size_t length = strlen(line);
         if (!length || line[length - 1] != '\n') return 2;
         char *save = NULL;
         char *kind = strtok_r(line, " \r\n", &save);
+        if(kind && !strcmp(kind,"SNAP")){
+            if(event->workspace || !number(strtok_r(NULL," \r\n",&save),1,9,&event->workspace))return 2;
+            const char *x=strtok_r(NULL," \r\n",&save);
+            if(x&&(!number(x,0,16384,&event->area_x)
+                ||!number(strtok_r(NULL," \r\n",&save),0,16384,&event->area_y)
+                ||!number(strtok_r(NULL," \r\n",&save),1,16384,&event->area_w)
+                ||!number(strtok_r(NULL," \r\n",&save),1,16384,&event->area_h)
+                ||strtok_r(NULL," \r\n",&save)))return 2;
+            continue;
+        }
+        if(kind && !strcmp(kind,"VIEW")){
+            if(!event->workspace||event->window_count>=32)return 2;
+            struct sdk_window *w=&event->views[event->window_count];
+            if(!number(strtok_r(NULL," \r\n",&save),1,2147483647,&w->token))return 2;
+            for(int i=0;i<event->window_count;i++)if(event->views[i].token==w->token)return 2;
+            const char *app=strtok_r(NULL," \r\n",&save);
+            if(!app||strlen(app)>64)return 2;
+            if(strcmp(app,"@"))for(const char *p=app;*p;p++)if(*p!='.'&&!sdk_token_char((unsigned char)*p))return 2;
+            strcpy(w->app,app);
+            if(!number(strtok_r(NULL," \r\n",&save),0,15,&w->flags)
+               ||!number(strtok_r(NULL," \r\n",&save),-65536,65536,&w->x)
+               ||!number(strtok_r(NULL," \r\n",&save),-65536,65536,&w->y)
+               ||!number(strtok_r(NULL," \r\n",&save),1,65536,&w->w)
+               ||!number(strtok_r(NULL," \r\n",&save),1,65536,&w->h))return 2;
+            const char *min_w=strtok_r(NULL," \r\n",&save);w->min_w=w->min_h=0;
+            if(min_w&&(!number(min_w,1,16384,&w->min_w)
+                ||!number(strtok_r(NULL," \r\n",&save),1,16384,&w->min_h)
+                ||strtok_r(NULL," \r\n",&save)))return 2;
+            if(w->flags&4){if(event->event_token)return 2;event->event_token=w->token;}
+            event->window_count++;continue;
+        }
         char *name = strtok_r(NULL, " \r\n", &save);
         char *window = strtok_r(NULL, " \r\n", &save);
         char *target = strtok_r(NULL, " \r\n", &save);
@@ -258,7 +307,20 @@ static int serve_events(lua_State *L, struct sdk_request *event, struct dunit_lu
             || !number(window, 0, 2147483647, &window_id)
             || !number(target, 0, 2147483647, &target_id)
             || strtok_r(NULL, " \r\n", &save)) return 2;
-        if(identity){size_t n=strlen(identity);if(!n||n>64)return 2;for(size_t i=0;i<n;i++){unsigned char c=identity[i];if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'||c=='-'))return 2;}}
+        if(!strcmp(name,"gesture")&&(!window_id||target_id<1||target_id>4||identity||panel))return 2;
+        if (identity) {
+            int desktop = !window_id && target_id >= 1152 && target_id <= 1663;
+            size_t n = strlen(identity), dots = 0;
+            if (!n || n > (desktop ? 113U : 64U)) return 2;
+            for (size_t i = 0; i < n; ++i) {
+                unsigned char c = identity[i];
+                if (desktop && c == '.' && i && i + 1 < n) { ++dots; continue; }
+                if(window_id&&c=='.')continue;
+                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9') || c == '_' || c == '-')) return 2;
+            }
+            if (desktop && dots != 1) return 2;
+        }
         event->event = name;
         event->identity = identity;
         int panel_id=0;if(panel&&!number(panel,1024,1087,&panel_id))return 2;event->panel=(unsigned)panel_id;
@@ -278,14 +340,41 @@ static int serve_events(lua_State *L, struct sdk_request *event, struct dunit_lu
             return 1;
         }
         if (emit_event(event)) return 1;
+        event->workspace=event->window_count=event->event_token=0;
+        event->area_x=event->area_y=event->area_w=event->area_h=0;
     }
     return read_status < 0 ? 1 : 0;
+}
+
+/* Optional, backwards-compatible compositor snapshot. No window identity
+ * or handle is given to Lua. Strict exact token counts and bounded integers. */
+static int layout_context(struct request *r,const char *s)
+{
+    if (!s || !*s) return 1;
+    int v[1+WINDOW_LIMIT*2];
+    int total=1+r->count*2;
+    for (int i=0;i<total;i++) {
+        if (*s<'0'||*s>'9') return 0;
+        int n=0,limit=i?VIEWPORT_LIMIT:9;
+        do {
+            int d=*s++-'0';
+            if(n>(limit-d)/10) return 0;
+            n=n*10+d;
+        } while (*s>='0'&&*s<='9');
+        if(n<1||n>limit) return 0;
+        v[i]=n;
+        if(i+1<total){if(*s++!=',')return 0;}
+        else if(*s) return 0;
+    }
+    r->workspace=v[0];
+    for(int i=0;i<r->count;i++){r->min_width[i]=v[1+2*i];r->min_height[i]=v[2+2*i];}
+    return 1;
 }
 
 int main(int argc, char **argv)
 {
     struct request r = {0};
-    struct sdk_request event = {0};
+    static struct sdk_request event;
     r.daemon = getenv("DWM_LUA_DAEMON") && !strcmp(getenv("DWM_LUA_DAEMON"), "1");
     if (r.daemon) r.event = &event;
     event.report_subscriptions=getenv("DWM_LUA_SUBSCRIPTIONS")&&!strcmp(getenv("DWM_LUA_SUBSCRIPTIONS"),"1");
@@ -310,6 +399,9 @@ int main(int argc, char **argv)
         || !number(count, 0, WINDOW_LIMIT, &r.count)) {
         dunit_lua_log(STDERR_FILENO, "usage: dwm_lua script.lua work_width work_height window_count\n");
         return 2;
+    }
+    if(!r.event&&!layout_context(&r,getenv("DWM_LUA_LAYOUT_CONTEXT"))){
+        dunit_lua_log(STDERR_FILENO,"dwm_lua: invalid layout context\n");return 2;
     }
     FILE *file = fopen(path, "rb");
     if (!file) { dunit_lua_log(STDERR_FILENO, "dwm_lua: cannot open script\n"); return 2; }

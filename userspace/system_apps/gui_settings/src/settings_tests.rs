@@ -179,3 +179,27 @@ fn compact_profile_transfer_geometry() {
     assert_eq!(render.hit_key(269.,100.),Some("profilepath"));
     assert_eq!(render.input_index_at("profilepath",269.,100.),Some(0));
 }
+
+
+#[test]
+fn glass_controls_render_and_save_as_validated_scalar_changes(){
+    let mut model=fixture(DOCUMENT);model.page=1;
+    let old=model.s;
+    model.apply(Action::Toggle(3));
+    model.apply(Action::IntSet(6,14));model.apply(Action::IntSet(7,18));
+    model.apply(Action::IntSet(8,84));
+    let patch=dwm_settings::scalar_changes(&old,&model.s).unwrap();
+    let doc=dwm_settings::apply_scalar_overlay(DOCUMENT,&patch).unwrap();
+    let actual=dwm_settings::validate_document(&doc).unwrap().settings;
+    assert!(actual.effects.round_window_content);
+    assert_eq!(actual.effects.menu_corner_radius,14);
+    assert_eq!(actual.effects.widget_corner_radius,18);
+    assert_eq!(actual.effects.glass_edge_alpha,84);
+    let mut render=renderer(&mut model,DOCUMENT);
+    let app=Application::new(model).unwrap();
+    for key in ["effect0","effect1","effect2","effect3","geometryslider3","geometryslider6","geometryslider7","geometryslider8"] {
+        assert!(has(app.view(),key),"missing {}",key);
+    }
+    render.render_application(&app,W,H).unwrap();
+    assert!(has(app.view(),"content1"));
+}

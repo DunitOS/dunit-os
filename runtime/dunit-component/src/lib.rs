@@ -53,6 +53,7 @@ mod theme;
 mod view;
 pub use dunit_render::{CaretAffinity, TextPosition, RasterImage};
 pub use dunit_style::value::Color;
+pub use dunit_style::shell::GlassPreset;
 pub use dunit_style::{self as style, Cascade};
 pub use dunit_text::Font;
 pub use dunit_ui::{Align, Attrs, Edges, Rect, Sizing};

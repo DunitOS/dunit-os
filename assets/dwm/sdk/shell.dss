@@ -117,6 +117,10 @@ $shell-effects-blur-iters: 2;
 $shell-effects-panel-alpha: 205;
 $shell-effects-menu-alpha: 225;
 $shell-effects-anim-ms: 140;
+// Optional compositor-owned glass optics, identity by default.
+$shell-glass-refraction: 0;
+$shell-glass-edge-width: 12;
+$shell-glass-highlight: 0;
 
 $shell-cursor-source: /assets/dwm/cursor.txt;
 

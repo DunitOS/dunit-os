@@ -15,6 +15,100 @@ fn integer(tokens: &Tokens, name: &str, min: i32, max: i32) -> Result<i32> {
     }
     Ok(n as i32)
 }
+/// New optics tokens are additive: an older complete shell profile without
+/// any of them still selects the old, non-refractive paint path.
+fn optional_integer(tokens: &Tokens, name: &str, min: i32, max: i32, default: i32) -> Result<i32> {
+    if tokens.get(name).is_some() { integer(tokens, name, min, max) } else { Ok(default) }
+}
+
+/// Integer pixel and alpha parameters for compositor-owned glass. Zero
+/// refraction or highlight disables the respective independent optical term.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GlassPreset { #[default] Manual, None, Regular, Clear }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GlassMaterial {
+    pub refraction: i32,
+    pub edge_width: i32,
+    pub highlight: i32,
+    pub preset: GlassPreset,
+}
+
+impl Default for GlassMaterial {
+    fn default() -> Self {
+        Self { refraction: 0, edge_width: 12, highlight: 0, preset: GlassPreset::Manual }
+    }
+}
+
+fn glass_bounds(name: &str) -> Option<(i32, i32)> {
+    match name {
+        "glass-refraction" => Some((0, 24)),
+        "glass-edge-width" => Some((1, 36)),
+        "glass-highlight" => Some((0, 255)),
+        _ => None,
+    }
+}
+fn checked_glass_number(name: &str, value: &crate::Value) -> Option<i32> {
+    let (min, max) = glass_bounds(name)?;
+    let n = value.as_number()?;
+    (n.is_finite() && n >= min as f32 && n <= max as f32 && n == n as i32 as f32)
+        .then_some(n as i32)
+}
+
+/// Reject malformed declarations during stylesheet parsing, rather than
+/// quietly changing a requested optical strength during scene preparation.
+pub(crate) fn valid_glass_declaration(name: &str, value: &crate::Value) -> bool {
+    if name=="liquid-glass" {
+        return matches!(value.as_keyword(),Some("none"|"regular"|"clear"));
+    }
+    glass_bounds(name).is_none() || checked_glass_number(name, value).is_some()
+}
+
+impl GlassMaterial {
+    pub fn enabled(self) -> bool { self.refraction > 0 || self.highlight > 0 }
+    pub const fn preset(preset: GlassPreset) -> Self {
+        match preset {
+            GlassPreset::Regular=>Self{refraction:19,edge_width:24,highlight:165,preset},
+            GlassPreset::Clear=>Self{refraction:24,edge_width:24,highlight:185,preset},
+            _=>Self{refraction:0,edge_width:12,highlight:0,preset},
+        }
+    }
+    pub fn physical(self)->bool{matches!(self.preset,GlassPreset::Regular|GlassPreset::Clear)}
+    /// Presets provide a full material, manual profiles retain old defaults.
+    /// Explicit standard blur/radius declarations can still override these.
+    pub fn blur_radius(self,fallback:i32)->i32 {
+        match self.preset{GlassPreset::Regular=>9,GlassPreset::Clear=>2,GlassPreset::None=>0,_=>fallback}
+    }
+    pub fn tint_argb(self,color:u32)->u32 {
+        let cap=match self.preset{GlassPreset::Regular=>145,GlassPreset::Clear=>70,_=>255};
+        ((color>>24).min(cap)<<24)|(color&0xffffff)
+    }
+    pub fn radius(self,fallback:i32)->i32{
+        if self.physical(){fallback.max(18)}else{fallback}
+    }
+    /// Components opt in individually. Defaulting to off prevents applying
+    /// optics repeatedly on top of a refractive parent, especially for text.
+    pub fn from_style(style: &crate::Style) -> Self {
+        Self::default().with_style(style)
+    }
+    /// Resolve already-validated component/panel style declarations over the
+    /// global fallback. Also guards direct callers of Style::set, which do not
+    /// pass through the document parser.
+    pub fn with_style(self, style: &crate::Style) -> Self {
+        let base=match style.keyword("liquid-glass") {
+            Some("regular")=>Self::preset(GlassPreset::Regular),
+            Some("clear")=>Self::preset(GlassPreset::Clear),
+            Some("none")=>return Self::preset(GlassPreset::None),
+            _=>self,
+        };
+        let get = |key| style.get(key).and_then(|v| checked_glass_number(key, v));
+        Self {
+            refraction: get("glass-refraction").unwrap_or(base.refraction),
+            edge_width: get("glass-edge-width").unwrap_or(base.edge_width),
+            highlight: get("glass-highlight").unwrap_or(base.highlight),
+            preset:base.preset,
+        }
+    }
+}
 fn color(tokens: &Tokens, name: &str) -> Result<u32> {
     let c = tokens.color(name).ok_or_else(|| invalid(name))?;
     if c.a != 255 {
@@ -28,6 +122,10 @@ macro_rules! visuals {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub struct Visuals {
             $(pub $field: i32,)*
+            pub glass_preset: GlassPreset,
+            pub glass_refraction: i32,
+            pub glass_edge_width: i32,
+            pub glass_highlight: i32,
             pub cursor_outline: u32,
             pub cursor_fill: u32,
             pub toggle_knob: u32,
@@ -37,6 +135,19 @@ macro_rules! visuals {
             pub fn from_tokens(tokens: &Tokens) -> Result<Self> {
                 let value = Self {
                     $($field: integer(tokens, $token, $min, $max)?,)*
+                    glass_preset: match tokens.get("shell-liquid-glass") {
+                        None=>GlassPreset::Manual,
+                        Some(value)=>match value.as_keyword(){
+                            Some("regular")=>GlassPreset::Regular,
+                            Some("clear")=>GlassPreset::Clear,
+                            Some("none")=>GlassPreset::None,
+                            Some("manual")=>GlassPreset::Manual,
+                            _=>return Err(invalid("shell-liquid-glass")),
+                        },
+                    },
+                    glass_refraction: optional_integer(tokens, "shell-glass-refraction", 0, 24, 0)?,
+                    glass_edge_width: optional_integer(tokens, "shell-glass-edge-width", 1, 36, 12)?,
+                    glass_highlight: optional_integer(tokens, "shell-glass-highlight", 0, 255, 0)?,
                     cursor_outline: color(tokens, "shell-cursor-outline")?,
                     cursor_fill: color(tokens, "shell-cursor-fill")?,
                     toggle_knob: color(tokens, "shell-toggle-knob")?,
@@ -200,6 +311,17 @@ visuals! {
     group_columns: "shell-group-columns", 1, 64;
 }
 impl Visuals {
+    /// Global optical material for native shell surfaces with no style rule
+    /// (e.g. geometry-owned popup surfaces).
+    pub fn glass_material(&self) -> GlassMaterial {
+        if self.glass_preset!=GlassPreset::Manual{return GlassMaterial::preset(self.glass_preset);}
+        GlassMaterial { refraction: self.glass_refraction, edge_width: self.glass_edge_width,
+            highlight: self.glass_highlight, preset: GlassPreset::Manual }
+    }
+    /// Per-surface optical properties inherit from the global shell tokens.
+    pub fn glass(&self, style: &crate::Style) -> GlassMaterial {
+        self.glass_material().with_style(style)
+    }
     fn validate(&self) -> Result<()> {
         if self.control_glyph_stroke > self.control_glyph_min
             || self.control_glyph_min > self.control_min_size

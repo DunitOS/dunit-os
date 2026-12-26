@@ -113,6 +113,44 @@ Defaults are digital, size 160, font 18, interval 1000 ms. Invalid candidates
 retain prior values. Clock displays monotonic uptime; RTC/calendar/time-zone
 support is a separate feature. Monitor data uses the existing system-information API.
 
+### Compositor-owned glass optics
+
+A theme can select additive optical controls for native shell surfaces using
+three optional shared DSS tokens. Existing profiles keep the old appearance
+if the tokens are absent or optical strength is zero. In a shell stylesheet,
+a matched Panel/Component rule overrides only its supplied optical properties.
+
+```dss
+$shell-glass-refraction: 15;
+$shell-glass-edge-width: 18;
+$shell-glass-highlight: 90;
+```
+
+```dss
+Panel.dock {
+    glass-refraction: 22px;
+    glass-edge-width: 20px;
+    glass-highlight: 110;
+}
+Component#quicksettings:hover {
+    glass-refraction: 0;
+}
+```
+
+| Token suffix / style property | Bounds | Meaning |
+| --- | --- | --- |
+| `glass-refraction` | integer 0..24 px | displacement strength at glass edge; 0 disables refraction |
+| `glass-edge-width` | integer 1..36 px | depth of the optical edge band; default 12 |
+| `glass-highlight` | integer 0..255 | edge highlight intensity; default 0 |
+
+All values are validated before replacing the scene. Popup surfaces and panels
+inherit the shared shell tokens; matching panel rules override those defaults.
+Components start with optics off independently and must opt in explicitly,
+avoiding repeated displacement by plain text and spacer nodes. The effect belongs to the compositor because
+it alone owns the already-composited desktop backdrop. It is not a request for
+an application to read another client's pixels; the SDK's own canvas-local
+backdrop blur is a different mechanism.
+
 ## Bindings and window rules
 
 ```toml
@@ -248,7 +286,25 @@ target list belongs to the compositor; Lua gets no PID or handle. Source is text
 only, up to 64 KiB, loaded in 4096-byte chunks plus one overflow byte to respect
 MAX_USER_COPY. Missing/invalid invocation or source fails status 2.
 
-Lua sees workarea={width,height,count} and returns exactly:
+Lua sees `workarea={width,height,count}` and, on desktop layout requests, also
+`workarea.workspace` (one-based) and `workarea.windows[index]` containing
+`index, min_width, min_height` (outer dimensions including decorations).
+Standalone legacy CLI calls without a context still provide the original fields.
+The context uses the existing bounded process environment, contains no PID or
+handle, and is validated before evaluating Lua. Minimum changes cause a fresh
+request, and the compositor independently validates the complete result.
+All placement algorithms are Lua policy, not hardcoded compositor modes.
+
+Event scripts also support typed navigation through `require("dwm")`:
+`dwm.focus("next")`, `dwm.focus("prev")`, `dwm.workspace(2)`,
+`dwm.workspace("next")`, `dwm.move_workspace(2)`,
+`dwm.move_workspace("prev")`, `dwm.toggle_floating()`.
+These enqueue existing checked desktop operations; they never grant direct
+access to surfaces or processes. Workspace targets are validated again against
+the live registry before any batch is applied. Configured shortcuts may use
+the same action tokens. Lua decides when and how to arrange windows.
+
+The layout script returns exactly:
 
 ```lua
 return {

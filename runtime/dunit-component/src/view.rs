@@ -384,6 +384,19 @@ impl<Msg> View<Msg> {
         self.classes.push(name.into());
         self
     }
+    /// Apply a system Liquid Glass material using the standard DSS base layer.
+    /// Custom themes may override these classes; applying again replaces only
+    /// the material class and preserves the developer's other classes.
+    pub fn glass(mut self,preset:dunit_style::shell::GlassPreset)->Self{
+        self.classes.retain(|c|!matches!(c.as_str(),"liquid-glass-regular"|"liquid-glass-clear"|"liquid-glass-none"));
+        let class=match preset{
+            dunit_style::shell::GlassPreset::Regular=>"liquid-glass-regular",
+            dunit_style::shell::GlassPreset::Clear=>"liquid-glass-clear",
+            dunit_style::shell::GlassPreset::None=>"liquid-glass-none",
+            dunit_style::shell::GlassPreset::Manual=>return self,
+        };
+        self.class(class)
+    }
     pub fn classes(&self) -> &[String] {
         &self.classes
     }

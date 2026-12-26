@@ -19,6 +19,8 @@ for source in tools/test_memory_host.rs tools/test_arm64_elf_plan.rs tools/test_
     userspace/system_apps/gui_server/src/composite.rs \
     userspace/system_apps/gui_server/src/damage_plan.rs \
     userspace/system_apps/gui_server/src/cursor.rs \
+    userspace/system_apps/gui_server/src/corner_clip_tests.rs \
+    userspace/system_apps/gui_server/src/desktop_widgets_v2_tests.rs \
     userspace/system_apps/gui_server/src/frame_pacing.rs \
     tools/fixtures/scanout_profiler_host.rs \
     userspace/system_apps/gui_server/src/input_lifecycle.rs \
@@ -34,6 +36,8 @@ do
     rustc --edition=2021 --test "$source" "${pointer_deps[@]}" --extern "dunit_style=$test_dir/libdunit_style.rlib" -o "$test_dir/regression"
     "$test_dir/regression"
 done
+
+cargo test --manifest-path runtime/dunit-render/Cargo.toml --test liquid_glass
 
 cargo test --manifest-path runtime/dunit/Cargo.toml --features gui --test settings_editor
 # Files now uses the shared SDK editor instead of the removed filename_editor.

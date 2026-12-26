@@ -343,3 +343,50 @@ fn cross_reference_errors_identify_the_original_field_line(){
     let error=dwm_settings::validate(source).unwrap_err();assert_eq!(error.line,2);assert!(error.field.contains("children"));
     assert!(dwm_settings::save_user_document("[meta]\nschema_version=2").is_err());
 }
+
+
+#[test]
+fn command_menus_use_checked_desktop_actions() {
+    use dwm_settings::shell::{resolve, ComponentKind};
+    let text = "[panels.top]\nchildren=[\"window\"]\n[components.window]\nkind=\"commands\"\nlabel=\"Window\"\nitems=[\"Minimize|minimize\", \"Maximize|maximize\", \"Close|close\", \"First workspace|workspace:1\"]";
+    validate(text).unwrap();
+    let shell = resolve(text, &Settings::defaults(), &dwm_settings::Applications::baseline()).unwrap();
+    let menu = shell.component("window").unwrap();
+    assert!(menu.kind == ComponentKind::Commands);
+    assert_eq!(menu.items.len(), 4);
+    assert_eq!(menu.items[0].label, "Minimize");
+    assert_eq!(menu.items[0].action, "minimize");
+    for broken in [
+        text.replace("Minimize|minimize", "Minimize|shell:rm"),
+        text.replace("Minimize|minimize", "Minimize"),
+        text.replace("Minimize|minimize", "|minimize"),
+        text.replace("Minimize|minimize", "Settings|launch:not-installed"),
+        text.replace("kind=\"commands\"", "kind=\"button\""),
+        text.replace("items=[\"Minimize|minimize\", \"Maximize|maximize\", \"Close|close\", \"First workspace|workspace:1\"]", "items=[]"),
+    ] {
+        assert!(validate(&broken).is_err(), "accepted {}", broken);
+    }
+}
+
+#[test]
+fn lua_navigation_actions_are_typed_and_checked_against_workspace_count() {
+    use dwm_settings::{Applications,policy::{action,Action,Direction}};
+    let mut apps=Applications::baseline();
+    apps.workspaces=3;
+    assert!(matches!(action("focus:next",&apps),Ok(Action::FocusCycle(Direction::Next))));
+    assert!(matches!(action("move-workspace:3",&apps),Ok(Action::MoveWorkspace(2))));
+    assert!(matches!(action("workspace:prev",&apps),Ok(Action::WorkspaceCycle(Direction::Prev))));
+    assert!(matches!(action("toggle-floating",&apps),Ok(Action::ToggleFloating)));
+    for bad in ["move-workspace:0","move-workspace:4","workspace:0","layout:master","snap:left","focus:bad"]{
+        assert!(action(bad,&apps).is_err(),"{bad}");
+    }
+}
+
+#[test]
+fn named_lua_is_a_physical_binding_not_a_desktop_command() {
+    use dwm_settings::{Applications,policy::{self,Action}};
+    let apps=Applications::baseline();
+    let cfg=policy::resolve("[bindings.cycle-tools]\nscancode=68\nmodifiers=\"ctrl+shift\"\naction=\"lua\"",&apps).unwrap();
+    assert_eq!(cfg.bindings[0].id,"cycle-tools");assert!(matches!(cfg.bindings[0].action,Action::LuaKey));
+    assert!(policy::action("lua",&apps).is_err());assert!(policy::action("window:30:focus",&apps).is_err());
+}

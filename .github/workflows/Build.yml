@@ -2,7 +2,7 @@ name: Build Dunit OS
 
 on:
   push:
-    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration]
+    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration]
   workflow_dispatch:
 
 permissions:
@@ -93,6 +93,7 @@ jobs:
           cargo test --manifest-path protocols/gui-v1/Cargo.toml
           cargo test --manifest-path runtime/dunit-app-manifest/Cargo.toml
           bash tools/test_dwm_config_host.sh
+          bash tools/test_dwm_release_host.sh
           rustc --edition=2021 --crate-type rlib --crate-name term_theme runtime/term_theme/src/lib.rs -o /tmp/libterm_theme.rlib
           rustc --edition=2021 --test kernel/tests/terminal_display.rs --extern term_theme=/tmp/libterm_theme.rlib -o /tmp/dunit-terminal-display
           /tmp/dunit-terminal-display

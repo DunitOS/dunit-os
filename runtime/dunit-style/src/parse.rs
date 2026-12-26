@@ -298,10 +298,14 @@ impl<'a> Parser<'a> {
                 what: String::from("empty declaration value"),
             });
         }
-        Ok(Declaration {
-            property,
-            value: words_to_value(&words),
-        })
+        let value = words_to_value(&words);
+        if !crate::shell::valid_glass_declaration(&property, &value) {
+            return Err(StyleError::Unexpected {
+                line: self.line,
+                what: alloc::format!("invalid shell glass property {}", property),
+            });
+        }
+        Ok(Declaration { property, value })
     }
 
     /// Read the value words up to `;` or `}`, expanding `$var` references and

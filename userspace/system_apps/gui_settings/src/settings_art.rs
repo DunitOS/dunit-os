@@ -113,11 +113,31 @@ fn scaled_wallpaper(s:&mut Surface,img:&dunit_image::Image){
     s.blit_image(0,0,&bytes,PREVIEW_W as usize,PREVIEW_H as usize);
 }
 fn window(s:&mut Surface,cfg:&Settings,r:(f32,f32,f32,f32),active:bool,font:Option<&Font>){
+    let (x,y,w,h)=r;
+    let shadow=(cfg.effects.shadow as f32*0.2).clamp(0.,6.);
+    let radius = if cfg.effects.round_window_content {
+        (cfg.effects.corner_radius as f32 * 0.19).min(w.min(h) / 2.).max(0.)
+    } else { 0. };
+    if shadow>0. {
+        let shadow_rect=dunit::ui::Rect{x:x+shadow/2.,y:y+shadow/2.,w,h};
+        s.rounded_box(shadow_rect,radius,Some(color(0x65000000)),None,0.,color(0));
+    }
+    if radius > 0. {
+        // Use the native renderer's group clip: border, title, controls and
+        // illustrative client content are clipped together exactly once.
+        let _=s.with_rounded_clip(dunit::ui::Rect{x,y,w,h},radius,|canvas|{
+            window_ink(canvas,cfg,r,active,font);
+            Ok(())
+        });
+    } else {
+        window_ink(s,cfg,r,active,font);
+    }
+}
+#[inline(never)]
+fn window_ink(s:&mut Surface,cfg:&Settings,r:(f32,f32,f32,f32),active:bool,font:Option<&Font>){
     let t=&cfg.theme;let l=&cfg.layout;
     let (x,y,w,h)=r;let title=(l.title_h as f32*0.19).clamp(4.,12.);
     let border=(l.border as f32*0.25).clamp(1.,3.);
-    let shadow=(cfg.effects.shadow as f32*0.2).clamp(0.,6.);
-    if shadow>0.{fill(s,(x+shadow/2.,y+shadow/2.,w,h),0x65000000);}
     fill(s,r,if active{t.border_focused}else{t.border_unfocused});
     fill(s,(x+border,y+border,w-border*2.,h-border*2.),t.menu);
     fill(s,(x+border,y+border,w-border*2.,title),if active{t.title_focused}else{t.title_unfocused});
@@ -179,6 +199,20 @@ fn render_preview(cfg:&Settings,img:Option<&dunit_image::Image>,icons:&[Option<A
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn preview_masks_full_window_only_when_enabled(){
+        let mut cfg=Settings::defaults();
+        cfg.theme.desktop=0xff112233;cfg.theme.border_focused=0xffaaccee;
+        cfg.effects.shadow=0;cfg.effects.corner_radius=32;
+        let mut pixels=vec![cfg.theme.desktop;100*70];
+        window(&mut Surface::new(&mut pixels,100,70),&cfg,(10.,10.,60.,40.),true,None);
+        let square=pixels[49*100+10];
+        assert_eq!(square,cfg.theme.border_focused);
+        cfg.effects.round_window_content=true;
+        pixels.fill(cfg.theme.desktop);
+        window(&mut Surface::new(&mut pixels,100,70),&cfg,(10.,10.,60.,40.),true,None);
+        assert_eq!(pixels[49*100+10],cfg.theme.desktop);
+        assert_eq!(pixels[49*100+40],square);
+    }
     #[test]fn preview_tracks_real_wallpaper_and_configuration(){
         let cfg=dwm_settings::validate_document(include_str!("../../../../assets/dwm/default.toml")).unwrap().settings;
         let art=preview(&cfg).unwrap();

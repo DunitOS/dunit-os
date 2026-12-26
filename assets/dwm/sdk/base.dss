@@ -97,3 +97,9 @@ Column.file-picker-dialog { width: $file-picker-width; }
 Column.file-picker-body { height: $file-picker-height; clip: rect; }
 Input.file-picker-location, Input.file-picker-name { width: grow; }
 Table.file-picker-files { width: grow; height: grow; }
+
+// Opt-in native View::glass(GlassPreset) classes. The renderer uses the
+// shared material; no app-specific background constants are required.
+.liquid-glass-regular { liquid-glass: regular; }
+.liquid-glass-clear { liquid-glass: clear; }
+.liquid-glass-none { liquid-glass: none; }

@@ -46,6 +46,13 @@ pub(super) fn push_int(out: &mut String, key: &str, v: i64) {
     out.push('\n');
 }
 
+/// Optional radius uses -1 to inherit the parent token; other scalar
+/// integers retain their legacy non-negative encoding.
+fn push_radius(out: &mut String, key: &str, value:i32) {
+    if value == -1 { out.push_str(key); out.push_str(" = -1\n"); }
+    else { push_int(out,key,value as i64); }
+}
+
 /// Append `key = true\n` / `key = false\n`.
 pub(super) fn push_bool(out: &mut String, key: &str, b: bool) {
     out.push_str(key);
@@ -109,6 +116,7 @@ pub fn to_toml(s: &Settings) -> String {
     push_int(&mut out, "dock_gap", s.layout.dock_gap as i64);
     push_int(&mut out, "dock_margin", s.layout.dock_margin as i64);
     push_int(&mut out, "dock_tile_alpha", s.layout.dock_tile_alpha as i64);
+    push_bool(&mut out, "menu_full_names", s.layout.menu_full_names);
     push_bool(&mut out, "traffic_lights", s.layout.traffic_lights);
     push_bool(&mut out, "show_workspaces", s.layout.show_workspaces);
     push_int(&mut out, "ws_w", s.layout.ws_w as i64);
@@ -118,6 +126,10 @@ pub fn to_toml(s: &Settings) -> String {
     out.push('\n');
 
     out.push_str("[effects]\n");
+    push_bool(&mut out, "round_window_content", s.effects.round_window_content);
+    push_radius(&mut out, "menu_corner_radius", s.effects.menu_corner_radius);
+    push_radius(&mut out, "widget_corner_radius", s.effects.widget_corner_radius);
+    push_int(&mut out, "glass_edge_alpha", s.effects.glass_edge_alpha as i64);
     push_int(&mut out, "corner_radius", s.effects.corner_radius as i64);
     push_int(&mut out, "shadow", s.effects.shadow as i64);
     push_int(&mut out, "shadow_alpha", s.effects.shadow_alpha as i64);
@@ -172,6 +184,7 @@ pub fn to_toml(s: &Settings) -> String {
 
     out.push_str("[quicksettings]\n");
     push_bool(&mut out, "enabled", s.quicksettings.enabled);
+    push_bool(&mut out, "tiles", s.quicksettings.tiles);
     out.push('\n');
 
     out.push_str("[notifications]\n");

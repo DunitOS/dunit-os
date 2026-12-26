@@ -61,6 +61,7 @@ pub enum ComponentKind {
     Workspaces,
     Apps,
     AppGroup,
+    Commands,
     Clock,
     AnalogClock,
     Tray,
@@ -79,6 +80,7 @@ impl ComponentKind {
             Self::Workspaces => "workspaces",
             Self::Apps => "apps",
             Self::AppGroup => "app_group",
+            Self::Commands => "commands",
             Self::Clock => "clock",
             Self::AnalogClock => "analog_clock",
             Self::Tray => "tray",
@@ -97,6 +99,7 @@ impl ComponentKind {
             "workspaces" => Ok(Self::Workspaces),
             "apps" => Ok(Self::Apps),
             "app_group" => Ok(Self::AppGroup),
+            "commands" => Ok(Self::Commands),
             "clock" => Ok(Self::Clock),
             "analog_clock" => Ok(Self::AnalogClock),
             "tray" => Ok(Self::Tray),
@@ -148,6 +151,13 @@ impl PanelConfig {
         }
     }
 }
+/// One checked row in a desktop command menu (the same capability-scoped
+/// action language used by keyboard bindings and ordinary shell buttons).
+#[derive(Clone, PartialEq, Eq)]
+pub struct CommandItem {
+    pub label: String,
+    pub action: String,
+}
 #[derive(Clone)]
 pub struct ComponentConfig {
     pub id: String,
@@ -160,6 +170,7 @@ pub struct ComponentConfig {
     pub children: Vec<String>,
     /// Registry IDs, not positional indices, survive registry reordering.
     pub entries: Vec<String>,
+    pub items: Vec<CommandItem>,
     pub align: Align,
     pub size: i32,
     pub width: i32,
@@ -187,6 +198,7 @@ impl ComponentConfig {
             interval_ms: 1000,
             children: Vec::new(),
             entries: Vec::new(),
+            items: Vec::new(),
             align: Align::Start,
             size: 32,
             width: 0,
@@ -416,6 +428,24 @@ pub fn resolve(
                     }
                     "children" => component.children = strings(value)?,
                     "entries" => component.entries = strings(value)?,
+                    "items" => {
+                        let items = validation::list(value)?;
+                        if items.is_empty() || items.len() > 16 {
+                            return Err("command menu requires 1..16 items");
+                        }
+                        for item in items {
+                            let (label, action) = item.split_once('|')
+                                .ok_or("command item requires Label|action")?;
+                            if label.trim().is_empty() || label.len() > 64
+                                || label.chars().any(char::is_control) || action.len() > 128 {
+                                return Err("invalid command item");
+                            }
+                            crate::policy::action(action, apps)?;
+                            component.items.push(CommandItem {
+                                label: label.into(), action: action.into(),
+                            });
+                        }
+                    }
                     "align" => component.align = Align::parse(validation::config_string(value)?)?,
                     "size" => component.size = dimension(value)?,
                     "width" => component.width = dimension(value)?,
@@ -484,6 +514,14 @@ pub fn resolve(
                 "component does not accept applications",
             ));
         }
+        if (component.kind == ComponentKind::Commands) != !component.items.is_empty() {
+            return Err(issue(format!("components.{}.items", component.id),
+                "only command menus accept items; a menu needs at least one row"));
+        }
+        if component.kind == ComponentKind::Commands && !component.action.is_empty() {
+            return Err(issue(format!("components.{}.action", component.id),
+                "command menus take per-row actions"));
+        }
         if component.source != AppsSource::Pinned && component.kind != ComponentKind::Apps {
             return Err(issue(
                 format!("components.{}.source", component.id),
@@ -497,6 +535,7 @@ pub fn resolve(
                     | ComponentKind::QuickSettings
                     | ComponentKind::Button
                     | ComponentKind::AppGroup
+                    | ComponentKind::Commands
             )
         {
             return Err(issue(

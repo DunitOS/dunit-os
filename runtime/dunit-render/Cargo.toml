@@ -23,3 +23,7 @@ dunit_widgets = { path = "../dunit-widgets" }
 [profile.release]
 panic = "abort"
 lto = true
+
+[[test]]
+name = "liquid_glass"
+path = "../../userspace/system_apps/gui_server/src/liquid_glass_tests.rs"

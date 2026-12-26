@@ -79,7 +79,7 @@ const GROUPS:&[(&str,&[usize])]=&[
 ];
 const KEYWORDS:[&str;13]=[
     "theme themes preset light dark nord mac os color colour accent palette swatch title bar border desktop background gradient blur window menu task button minimize maximize",
-    "animations animation motion effects transitions background blur gradient corner radius shadow duration",
+    "animations animation motion effects transitions background blur gradient round rounded window content corner radius shadow duration widget glass opacity",
     "desktop dock panel height title bar geometry width layout size position",
     "display displays screen monitor resolution mode boot width height",
     "lua script scripts layout runner timeout window policy automation",
@@ -331,13 +331,25 @@ fn appearance(app:&App)->Vec<View<Message>>{
 #[inline(never)]
 fn motion(app:&App)->Vec<View<Message>>{
     let mut toggles=Vec::new();
-    for(i,label)in TOGGLE_LABELS.iter().enumerate(){
+    for(i,label)in TOGGLE_LABELS.iter().take(3).enumerate(){
         if i>0{toggles.push(line(format!("effect-divider{i}")));}
         toggles.push(toggle_row(format!("effectrow{i}"),format!("effect{i}"),label,toggle_get(&app.s.effects,i),Action::Toggle(i)));
     }
     let mut geometry=alloc::vec![heading("motion-geometry-heading","Window effects")];
-    for i in 3..NINTS{if i>3{geometry.push(line(format!("geometry-divider{i}")));}geometry.push(int_row(app,i));}
-    alloc::vec![card("effect-toggles",toggles),card("motion-geometry",geometry)]
+    for i in 3..6{if i>3{geometry.push(line(format!("geometry-divider{i}")));}geometry.push(int_row(app,i));}
+    let mut glass=Vec::new();
+    glass.push(heading("glass-heading","Rounded windows & glass"));
+    glass.push(toggle_row("effectrow3","effect3",TOGGLE_LABELS[3],app.s.effects.round_window_content,Action::Toggle(3)));
+    for i in 6..NINTS {
+        glass.push(line(format!("geometry-divider{i}")));
+        glass.push(int_row(app,i));
+    }
+    glass.push(hint("glass-help","Use −1 to inherit the main corner radius. Glass edge opacity 0 disables the highlight."));
+    let mut cards=Vec::new();
+    cards.push(card("effect-toggles",toggles));
+    cards.push(card("motion-geometry",geometry));
+    cards.push(card("glass-controls",glass));
+    cards
 }
 #[inline(never)]
 fn desktop_geometry(app:&App)->Vec<View<Message>>{

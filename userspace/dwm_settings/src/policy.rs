@@ -4,14 +4,23 @@ use alloc::{format, string::String, vec::Vec};
 
 pub const MAX_BINDINGS: usize = 128;
 pub const MAX_RULES: usize = 128;
+#[derive(Clone, Copy,Debug,PartialEq,Eq)]
+pub enum Direction {Next,Prev}
 #[derive(Clone, PartialEq, Eq)]
 pub enum Action {
     Launcher,
+    /// A physical binding dispatches its TOML section id to policy.
+    LuaKey,
     Close,
     Maximize,
     Minimize,
     Retile,
     Workspace(usize),
+    WorkspaceCycle(Direction),
+    MoveWorkspace(usize),
+    MoveWorkspaceCycle(Direction),
+    FocusCycle(Direction),
+    ToggleFloating,
     Launch(String),
 }
 /// Parse the same action language for panel buttons and global key bindings.
@@ -23,12 +32,22 @@ pub fn action(value: &str, apps: &Applications) -> Result<Action, &'static str> 
         "maximize" => Ok(Action::Maximize),
         "minimize" => Ok(Action::Minimize),
         "retile" => Ok(Action::Retile),
+        "focus:next"=>Ok(Action::FocusCycle(Direction::Next)),
+        "focus:prev"=>Ok(Action::FocusCycle(Direction::Prev)),
+        "workspace:next"=>Ok(Action::WorkspaceCycle(Direction::Next)),
+        "workspace:prev"=>Ok(Action::WorkspaceCycle(Direction::Prev)),
+        "move-workspace:next"=>Ok(Action::MoveWorkspaceCycle(Direction::Next)),
+        "move-workspace:prev"=>Ok(Action::MoveWorkspaceCycle(Direction::Prev)),
+        "toggle-floating"=>Ok(Action::ToggleFloating),
         _ => {
             if let Some(id) = value.strip_prefix("launch:") {
                 if apps.apps.iter().any(|app| app.id == id) {
                     return Ok(Action::Launch(id.into()));
                 }
                 return Err("unknown application reference");
+            }
+            if let Some(number)=value.strip_prefix("move-workspace:"){
+                return Ok(Action::MoveWorkspace(workspace(number,apps)?));
             }
             if let Some(number) = value.strip_prefix("workspace:") {
                 return Ok(Action::Workspace(workspace(number, apps)?));
@@ -69,6 +88,12 @@ pub struct PolicyConfig {
     pub rules: Vec<WindowRule>,
 }
 impl PolicyConfig {
+    pub fn minimum_for_app(&self,app:&str,floor_w:i32,floor_h:i32)->(i32,i32){
+        let(mut w,mut h)=(floor_w,floor_h);
+        for r in self.rules.iter().filter(|r|r.app=="*"||r.app==app){
+            if let Some(v)=r.policy.min_width{w=v;}if let Some(v)=r.policy.min_height{h=v;}
+        }(w.max(floor_w),h.max(floor_h))
+    }
     /// Later matching rules override only supplied fields. User interaction can
     /// subsequently override these initial window defaults in the compositor.
     pub fn for_app(&self, app: &str) -> WindowPolicy {
@@ -198,7 +223,8 @@ pub fn resolve(text: &str, apps: &Applications) -> Result<PolicyConfig, ConfigEr
                         binding.modifiers = modifiers(validation::config_string(value)?)?
                     }
                     "action" => {
-                        binding.action = action(validation::config_string(value)?, apps)?;
+                        let value=validation::config_string(value)?;
+                        binding.action=if value=="lua"{Action::LuaKey}else{action(value,apps)?};
                         binding_ready.last_mut().unwrap().1 = true;
                     }
                     _ => return Err("unknown binding field"),

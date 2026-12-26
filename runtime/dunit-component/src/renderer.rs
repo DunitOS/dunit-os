@@ -724,11 +724,11 @@ impl Renderer {
 
 fn touches_backdrop(snapshot: &Snapshot, dirty: Damage) -> bool {
     snapshot.tree.iter().any(|node| {
-        let support = dunit_render::blur::backdrop_support(
-            snapshot.styles[node.id.0 as usize]
-                .number("backdrop-blur")
-                .unwrap_or(0.),
-        );
+        let style=&snapshot.styles[node.id.0 as usize];
+        let glass=dunit_style::shell::GlassMaterial::from_style(style);
+        let blur=style.number("backdrop-blur").unwrap_or(glass.blur_radius(0) as f32);
+        let support=if glass.physical(){dunit_render::liquid_glass::support(glass,blur.clamp(0.,32.) as i32,2)}
+            else{dunit_render::blur::backdrop_support(blur)};
         if support == 0 {
             return false;
         }
