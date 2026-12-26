@@ -65,3 +65,73 @@ runnable observation queue. A normal kernel never executes these supplied privat
 This is native EL0 QEMU qualification of the common bounded copy/write
 contract, not production ARM task admission, a writable ARM VFS, complete
 native syscall availability, or physical-hardware support.
+
+## Backend-owned append error semantics
+
+Dynamic APPEND belongs to an actual x86 OpenFile description. Previously
+that wrapper moved the shared cursor to EOF before a fallible backend write.
+A writable description could therefore change its offset despite an
+immutable-data refusal, size-limit error or I/O failure. The write now
+selects append position inside the real backend's locked transaction.
+MemFS and DunitFS share their ordinary/raw-handle append implementation
+with this explicitly requested append path: calculate EOF from the live
+node, perform the existing write, and commit its handle offset only on
+success. No extra namespace resolution, reopened path, guessed size or
+global descriptor is involved. Both dynamic Fcntl status and existing raw
+backend APPEND flags still work. DevFS retains its previous stateless
+seekability check and real write path; unsupported backends fail explicitly.
+
+This does not claim all persistent disk writes are atomic across a short
+physical transfer: DunitFS retains its existing block-level error,
+extent and cache-version handling. It guarantees that failed regular-file
+append does not publish an unwritten next cursor. Actual MemFS and DunitFS
+host tests check immutable/size-limit errors and injected short block
+writes; an external native x86 SDK fixture verifies actual EFBIG and
+immutable refusal, two shared aliases, independent append descriptions,
+status changes, rename/unlink while pinned, actual data and device cleanup.
+No normal ARM writable namespace or public ABI change is introduced.
+
+## Synchronous final close errors
+
+Native Close previously discarded every backend close result, including
+a real DunitFS final metadata-publication error. An explicitly retired
+numeric descriptor is now consumed exactly once, and if its OpenFile is
+the synchronous last actual owner, its backend close/flush result is
+returned (after dropping the namespace guard). An EIO must not be retried
+by calling Close on the old number. DunitFS v3's existing recovery rule
+remains: a failed publication freezes further mutation until an explicit
+successful fsync completes it. No durable success is inferred from close
+if a different global owner or in-flight I/O/mapping pin retains the
+description; a later last-pin Drop is still best-effort, and explicit
+fsync is the way to obtain a durability result. Existing DunitFS unlink
+may already consume an internal handle; retiring the still-valid logical
+descriptor therefore remains successful. Dup2 replacement still returns
+its committed new binding even if closing the displaced description
+fails. Rights, handle inheritance and native ABI numbers are unchanged.
+
+The actual DunitFS host regression uses an injected short header write,
+and the external native x86 SDK fixture uses a one-shot QEMU block EIO
+on a disposable Data partition. It checks final-alias EIO, consumed
+descriptor, mutation blocked after failed v3 publication, explicit fsync
+repair, and dup2 replacement success after a displaced close error.
+
+## Ordering a failed payload transfer
+
+An installed v3 Data write may change a prefix of existing data before a
+later block transfer fails. Its metadata and file offset need not change.
+The filesystem now records a payload-ordering obligation before issuing
+actual data writes (including zero extension). A subsequent fsync/final
+close with no dirty metadata still runs the registered ordering barrier;
+a failed barrier retains the obligation for retry. A complete normal
+metadata publication consumes the same obligation through its existing
+three barriers, and a clean read-only workload does not issue extra
+barriers. A payload-only barrier never advances the metadata generation.
+Existing v2 semantics, volume format and native ABI are unchanged.
+
+The host regression exercises actual short block I/O, failed/retried
+barriers, explicit last close and duplicate fsync. The installed native
+SDK fixture `tools/fixtures/native_payload_barrier` uses a real one-shot
+VirtIO EIO at the second existing payload sector and observes actual QMP
+flush counts and exact disk bytes. This orders the possible written prefix;
+it does not make the failed write atomic or guarantee physical power-loss
+recovery.

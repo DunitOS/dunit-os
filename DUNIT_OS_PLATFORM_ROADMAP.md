@@ -22,6 +22,36 @@ and [contributor boundaries](.github/CONTRIBUTING.md#safety-and-compatibility).
 | P3 — Display | 2D backend, shared scanout, fences, cursor and compositor promotion implemented | Complete the same desktop scene on VirtIO-GPU and software fallback |
 | P4 — Services | Native file dialogs and typed transfers available | Qualify the independent services and porting adapters listed below |
 
+## Native application portability (design goal)
+
+The native SDK should make x86_64 and AArch64 application delivery the default,
+not a manual porting step. Preserve a single developer project and automatically
+produce architecture-specific native executables with shared application
+metadata and resources. A normal package build must not silently omit either
+architecture; the launcher must select and validate the matching executable.
+
+- [ ] Define a versioned package/build contract and inventory target toolchains,
+  runtime/SDK dependencies, architecture-specific libraries and launch support.
+- [ ] Implement a standard SDK build path that cross-builds both targets from
+  one project, reports architecture-specific failures clearly and produces
+  reproducible outputs with a common identity and shared resources.
+- [ ] Validate and select the native variant at launch without granting extra
+  capabilities; reject missing, wrong-ISA or corrupted variants safely.
+- [ ] Qualify the same SDK application package in actual x86_64 and AArch64
+  guests. Extend runtime and GUI capabilities before claiming desktop parity.
+- [ ] Define portable app-state APIs independently of machine-specific binaries.
+- [ ] Measure installed ELF, compressed download and shared-resource footprint on
+  both ISAs. Store architecture-independent assets once, compress variants
+  independently and install only the selected variant by default. Keep debug
+  symbols separately; evaluate LTO and unused-section elimination against
+  functional and performance gates. Share runtime libraries only within a
+  qualified native ABI and architecture. Full offline bundles may contain both.
+
+This is a forward design goal, not an implemented universal launcher. Native
+compilation is not transparent cross-ISA Linux binary execution. Keep POSIX
+source compatibility and any Linux binary compatibility profile independent,
+with their own explicit acceptance tests.
+
 ## P0 — Dynamic Linking, Runtime ABI & C++20 Toolchain
 
 ### P0.1 Complete Userspace Dynamic Linker (`musl ldso` on `x86_64-dunit`)

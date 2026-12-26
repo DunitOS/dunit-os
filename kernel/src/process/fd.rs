@@ -142,12 +142,17 @@ impl Process {
         Ok(slot.number())
     }
     pub fn duplicate_from(&mut self, oldfd: u32, minimum: u32, cloexec: bool) -> Result<u32, ProcessError> {
+        let slot = self.fd_table.dup_from_minimum(oldfd, minimum, 0..MAX_PROCESS_FD)
+            .map_err(|error| match error {
+                SlotError::Invalid => ProcessError::InvalidFd,
+                SlotError::Full => ProcessError::FdTableFull,
+            })?;
         let mut entry = self.fd_table.get(&oldfd).ok_or(ProcessError::InvalidFd)?.clone();
         entry.cloexec = cloexec;
         let target = entry.target;
-        let fd = self.allocate_fd_from(entry, minimum)?;
+        assert!(self.fd_table.install(slot, entry).is_none());
         self.retain_target(target);
-        Ok(fd)
+        Ok(slot.number())
     }
     pub fn bind_terminal(&mut self, endpoint: Arc<crate::pty::Endpoint>) {
         for entry in self.fd_table.values_mut() {

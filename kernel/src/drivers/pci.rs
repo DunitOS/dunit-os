@@ -500,17 +500,32 @@ fn read_capabilities(bus: u8, device: u8, function: u8) -> PciCapabilities {
         return empty_capabilities();
     }
 
-    let first_pointer = (read_config(bus, device, function, 0x34) & 0xFC) as u8;
+    let first_pointer = read_config(bus, device, function, 0x34) as u8;
     let mut pointer = first_pointer;
+    let mut occupied = 0u64;
     let mut count = 0u8;
     let mut has_msi = false;
     let mut has_msix = false;
 
-    while pointer >= 0x40 && count < 48 {
+    while pointer >= 0x40 && pointer & 3 == 0 && count < 48 {
+        let bit = 1u64 << (pointer / 4);
+        if occupied & bit != 0 { break; }
         let cap = read_config(bus, device, function, pointer);
+        if cap == u32::MAX { break; }
         let id = (cap & 0xFF) as u8;
-        let next = ((cap >> 8) & 0xFC) as u8;
-
+        let next = (cap >> 8) as u8;
+        // Vendor-specific capabilities carry a byte length. Never follow a
+        // malformed forward/backward link into a known capability body (in
+        // particular the VirtIO PCI_CFG indirect data register).
+        let mut span = bit;
+        if id == 9 {
+            let length = ((cap >> 16) & 0xff) as u16;
+            let end = u16::from(pointer) + length;
+            if length < 4 || end > 256 { break; }
+            for slot in u16::from(pointer) / 4..end.div_ceil(4) { span |= 1u64 << slot; }
+        }
+        if occupied & span != 0 { break; }
+        occupied |= span;
         if id == CAP_ID_MSI {
             has_msi = true;
         } else if id == CAP_ID_MSIX {
@@ -604,6 +619,55 @@ impl ConfigPorts {
             hal::hal_outw(PCI_CONFIG_DATA, value);
         }
     }
+}
+
+/// Execute one natural-width access through a validated VirtIO PCI_CFG window.
+/// No device BAR is sized, relocated or CPU-mapped. Hold the PCI selector
+/// lock across programming, readback and the actual data access; a malformed
+/// or unconfirmed selector never touches the data DWORD.
+pub(crate) fn virtio_cfg_access(
+    dev: PciDevice, access: crate::virtio_pci_caps::ConfigAccess, write: Option<u32>,
+) -> Option<u32> {
+    let at = access.selector;
+    if !(0x40..=0xec).contains(&at) || at & 3 != 0 || access.bar >= 6
+        || !matches!(access.width, 1 | 2 | 4)
+        || access.offset % u32::from(access.width) != 0
+        || access.offset.checked_add(u32::from(access.width)).is_none()
+        || write.is_some_and(|v| access.width < 4 && v >= 1u32 << (8 * access.width))
+    { return None; }
+    let mut config = CONFIG.lock();
+    let id = config.read(dev.bus, dev.device, dev.function, 0);
+    if id != u32::from(dev.vendor_id) | (u32::from(dev.device_id) << 16)
+        || dev.vendor_id != 0x1af4 || !(0x1040..=0x107f).contains(&dev.device_id)
+    { return None; }
+    let header = config.read(dev.bus, dev.device, dev.function, at);
+    if header as u8 != 9 || header >> 24 != 5 || ((header >> 16) & 0xff) < 20
+        || usize::from(at) + ((header >> 16) & 0xff) as usize > 256
+    { return None; }
+    unsafe {
+        // cap.bar is an 8-bit field; leave the neighboring reserved bytes alone.
+        hal::hal_outl(PCI_CONFIG_ADDRESS, ConfigPorts::address(dev.bus, dev.device, dev.function, at + 4));
+        hal::hal_outb(PCI_CONFIG_DATA, access.bar);
+    }
+    config.write(dev.bus, dev.device, dev.function, at + 8, access.offset);
+    config.write(dev.bus, dev.device, dev.function, at + 12, u32::from(access.width));
+    if config.read(dev.bus, dev.device, dev.function, at + 4) as u8 != access.bar
+        || config.read(dev.bus, dev.device, dev.function, at + 8) != access.offset
+        || config.read(dev.bus, dev.device, dev.function, at + 12) != u32::from(access.width)
+    { return None; }
+    unsafe {
+        hal::hal_outl(PCI_CONFIG_ADDRESS, ConfigPorts::address(dev.bus, dev.device, dev.function, at + 16));
+        match (access.width, write) {
+            (1, Some(v)) => hal::hal_outb(PCI_CONFIG_DATA, v as u8),
+            (2, Some(v)) => hal::hal_outw(PCI_CONFIG_DATA, v as u16),
+            (4, Some(v)) => hal::hal_outl(PCI_CONFIG_DATA, v),
+            (1, None) => return Some(u32::from(hal::hal_inb(PCI_CONFIG_DATA))),
+            (2, None) => return Some(u32::from(hal::hal_inw(PCI_CONFIG_DATA))),
+            (4, None) => return Some(hal::hal_inl(PCI_CONFIG_DATA)),
+            _ => return None,
+        }
+    }
+    Some(0)
 }
 
 pub fn read_config(bus: u8, device: u8, function: u8, offset: u8) -> u32 {

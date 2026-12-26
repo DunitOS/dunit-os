@@ -3,6 +3,9 @@
 #[path = "../kernel/src/drivers/virtio_split_ring.rs"]
 mod virtio_split_ring;
 #[allow(dead_code)]
+#[path = "../kernel/src/drivers/virtio_pci_caps.rs"]
+mod virtio_pci_caps;
+#[allow(dead_code)]
 #[path = "../kernel/src/arch/mod.rs"]
 mod arch;
 #[path = "../kernel/src/sync.rs"]
@@ -115,8 +118,127 @@ impl VirtioCompletion {
         core::ptr::write_volatile((self.used + 2) as *mut u16, idx.wrapping_add(1));
     }
 }
+// Independent device-local PCI_CFG port model: natural access widths,
+// exact selector fields and common/device/notify region wire offsets.
+#[derive(Default)]
+struct ModernBlk {
+    status: u8,
+    feature_select: usize,
+    driver_select: usize,
+    accepted: [u32; 2],
+    offered: [u32; 2],
+    generation: u8,
+    size: u16,
+    enabled: bool,
+    addresses: [u32; 6],
+    writeback: u8,
+    accesses: usize,
+    irq: u8,
+    last_write: Vec<u8>,
+    notify_count: usize,
+    reject_features: bool,
+    ignore_selector: bool,
+    fail_second_pointer: bool,
+    fail_reset: bool,
+    bad_length: bool,
+    ignore_writeback: bool,
+}
+impl ModernBlk {
+    fn read(&mut self, offset: u32, width: u8) -> u32 {
+        self.accesses += 1;
+        match (offset, width) {
+            (0, 4) => self.feature_select as u32,
+            (4, 4) => self.offered[self.feature_select],
+            (8, 4) => self.driver_select as u32,
+            (12, 4) => self.accepted[self.driver_select],
+            (16 | 26, 2) => 0xffff,
+            (18, 2) => 1,
+            (20, 1) => u32::from(self.status),
+            (21, 1) => u32::from(self.generation),
+            (22 | 30, 2) => 0,
+            (24, 2) => u32::from(self.size),
+            (28, 2) => u32::from(self.enabled),
+            (32..=52, 4) => self.addresses[(offset as usize - 32) / 4],
+            (0x1000, 1) => { let result = self.irq; self.irq = 0; result.into() }
+            (0x2000, 4) => 32768,
+            (0x2004, 4) => 0,
+            (0x2020, 1) => self.writeback.into(),
+            _ => panic!("unexpected PCI_CFG device read {offset:#x}/{width}"),
+        }
+    }
+    fn write(&mut self, offset: u32, width: u8, value: u32, command: u32) {
+        self.accesses += 1;
+        match (offset, width) {
+            (0, 4) => self.feature_select = value as usize,
+            (8, 4) => self.driver_select = value as usize,
+            (12, 4) => self.accepted[self.driver_select] = value,
+            (16 | 26, 2) => assert_eq!(value, 0xffff),
+            (20, 1) => {
+                if value == 0 {
+                    assert_eq!(command & 4, 0, "reset must be independently master-off");
+                    if self.fail_reset { return; }
+                    self.status = 0; self.enabled = false; self.accepted = [0; 2];
+                    // Device reset intentionally leaves stale address values;
+                    // the driver must explicitly retire them before page reuse.
+                } else {
+                    if value & 4 != 0 { assert_eq!(command & 0x404, 0x404); assert!(self.enabled); }
+                    self.status = (value as u8) & if self.reject_features { !8 } else { 0xff };
+                }
+            }
+            (22, 2) => assert_eq!(value, 0),
+            (28, 2) => { assert_eq!(command & 4, 0); assert!(self.addresses[0] != 0); self.enabled = value == 1; }
+            (32..=52, 4) => {
+                assert_eq!(command & 4, 0, "must not program queue while mastering");
+                let slot = (offset as usize - 32) / 4;
+                if slot == 2 && value != 0 && self.fail_second_pointer { self.fail_reset = true; return; }
+                self.addresses[slot] = value;
+            }
+            (0x2020, 1) => { if !self.ignore_writeback { self.writeback = value as u8; } }
+            (0x3000, 2) => { assert_eq!(value, 0); self.notify(command); }
+            _ => panic!("unexpected PCI_CFG device write {offset:#x}/{width}"),
+        }
+    }
+    fn notify(&mut self, command: u32) {
+        assert_eq!(self.status, 15); assert_eq!(command & 0x404, 0x404); assert!(self.enabled);
+        self.notify_count += 1;
+        let address = |i: usize| pool() + (u64::from(self.addresses[i]) | (u64::from(self.addresses[i+1]) << 32)) as usize;
+        let desc = address(0); let avail = address(2); let used = address(4);
+        unsafe {
+            let index = core::ptr::read_volatile((avail + 2) as *const u16);
+            let head = core::ptr::read_volatile((avail + 4 + 2 * usize::from(index.wrapping_sub(1) % self.size)) as *const u16);
+            assert_eq!(head, 0);
+            let read_desc = |i: u16| {
+                let at = desc + usize::from(i) * 16;
+                (pool() + core::ptr::read_volatile(at as *const u64) as usize,
+                 core::ptr::read_volatile((at + 8) as *const u32) as usize,
+                 core::ptr::read_volatile((at + 12) as *const u16),
+                 core::ptr::read_volatile((at + 14) as *const u16))
+            };
+            let (header, len, flags, mut next) = read_desc(head);
+            assert_eq!((len, flags), (16, 1));
+            let op = core::ptr::read_volatile(header as *const u32);
+            let mut written = 0usize;
+            loop {
+                assert!(next < self.size);
+                let (ptr, len, flags, n) = read_desc(next);
+                if flags & 1 == 0 { assert_eq!((len, flags), (1, 2)); core::ptr::write_volatile(ptr as *mut u8, 0); written += 1; break; }
+                assert!(len <= 4096);
+                if op == 0 { assert_eq!(flags, 3); core::ptr::write_bytes(ptr as *mut u8, 0x66, len); written += len; }
+                else { assert_eq!((op, flags), (1, 1)); self.last_write.extend_from_slice(core::slice::from_raw_parts(ptr as *const u8, len)); }
+                next = n;
+            }
+            let previous = core::ptr::read_volatile((used + 2) as *const u16);
+            let entry = used + 4 + usize::from(previous % self.size) * 8;
+            core::ptr::write_volatile(entry as *mut u32, 0);
+            core::ptr::write_volatile((entry + 4) as *mut u32, if self.bad_length { 1 } else { written as u32 });
+            core::ptr::write_volatile((used + 2) as *mut u16, previous.wrapping_add(1));
+            self.irq = 1;
+        }
+    }
+}
 #[derive(Default)]
 struct Hardware {
+    modern: Option<ModernBlk>,
     next: usize,
     allocated: BTreeSet<usize>,
     freed: Vec<usize>,
@@ -146,6 +268,7 @@ struct Hardware {
     virtio_completion_at_ms: Option<u64>,
 }
 static HARDWARE: Mutex<Hardware> = Mutex::new(Hardware {
+    modern: None,
     next: 4096,
     allocated: BTreeSet::new(),
     freed: Vec::new(),
@@ -286,6 +409,16 @@ mod serial {
 }
 fn serial_write(_: &str) {}
 mod hal {
+    const MODERN_CFG_DATA: u32 = 0x80000094;
+    fn indirect(h: &mut crate::Hardware, width: u8, write: Option<u32>) -> Option<u32> {
+        if h.selected != MODERN_CFG_DATA || h.modern.is_none() { return None; }
+        assert_eq!(h.config[&0x80000088] as u8, 4);
+        assert_eq!(h.config[&0x80000090], u32::from(width));
+        let offset = h.config[&0x8000008c];
+        let command = h.config[&0x80000004];
+        let modern = h.modern.as_mut().unwrap();
+        match write { Some(v) => { modern.write(offset, width, v, command); Some(0) }, None => Some(modern.read(offset, width)) }
+    }
     pub unsafe fn mmio_read32(register: *const u32) -> u32 {
         let mut h = crate::HARDWARE.lock().unwrap();
         if let Some(header) = h.ahci_header.as_mut() {
@@ -341,15 +474,19 @@ mod hal {
         core::ptr::write_volatile(register, value);
     }
     pub unsafe fn hal_inb(port: u16) -> u8 {
-        let h = crate::HARDWARE.lock().unwrap();
+        let mut h = crate::HARDWARE.lock().unwrap();
+        if port == 0xcfc { if let Some(v) = indirect(&mut h, 1, None) { return v as u8; } }
         if port == 52 { h.virtio_writeback } else { h.status }
     }
-    pub unsafe fn hal_inw(_: u16) -> u16 {
-        crate::HARDWARE.lock().unwrap().virtio_queue_size
+    pub unsafe fn hal_inw(port: u16) -> u16 {
+        let mut h = crate::HARDWARE.lock().unwrap();
+        if port == 0xcfc { if let Some(v) = indirect(&mut h, 2, None) { return v as u16; } }
+        h.virtio_queue_size
     }
     pub unsafe fn hal_inl(port: u16) -> u32 {
-        let h = crate::HARDWARE.lock().unwrap();
+        let mut h = crate::HARDWARE.lock().unwrap();
         if port == 0xcfc {
+            if let Some(v) = indirect(&mut h, 4, None) { return v; }
             let value = h.config.get(&h.selected).copied().unwrap_or(u32::MAX);
             if value == u32::MAX {
                 h.masks.get(&h.selected).copied().unwrap_or(value)
@@ -367,6 +504,14 @@ mod hal {
     }
     pub unsafe fn hal_outb(port: u16, value: u8) {
         let mut h = crate::HARDWARE.lock().unwrap();
+        if port == 0xcfc && h.modern.is_some() {
+            if indirect(&mut h, 1, Some(u32::from(value))).is_some() { return; }
+            assert_eq!(h.selected, 0x80000088);
+            let old = h.config[&h.selected];
+            let key = h.selected;
+            h.config.insert(key, (old & !255) | u32::from(value));
+            return;
+        }
         if port == 52 {
             // Legacy VirtIO cache config (offset 32 from config base 20).
             assert_ne!(h.virtio_guest_features & (1 << 11), 0);
@@ -388,6 +533,7 @@ mod hal {
     pub unsafe fn hal_outw(port: u16, value: u16) {
         let mut h = crate::HARDWARE.lock().unwrap();
         if port == 0xcfc {
+            if indirect(&mut h, 2, Some(u32::from(value))).is_some() { return; }
             let key = h.selected;
             let current = h.config.get(&key).copied().unwrap_or(0);
             let sticky = u32::from(h.pci_sticky_command) & current;
@@ -407,7 +553,9 @@ mod hal {
         if port == 0xcf8 {
             h.selected = value;
         } else if port == 0xcfc {
+            if indirect(&mut h, 4, Some(value)).is_some() { return; }
             let key = h.selected;
+            if h.modern.as_ref().is_some_and(|m| m.ignore_selector) && key == 0x8000008c { return; }
             if key & 0xfc == 4 {
                 let current = h.config.get(&key).copied().unwrap_or(0);
                 h.config.insert(
@@ -443,6 +591,17 @@ mod drivers {
     }
     pub mod pci {
         include!("../kernel/src/drivers/pci.rs");
+        #[test]
+        fn generic_scan_never_follows_a_known_pci_cfg_data_field() {
+            let _test = crate::TEST_LOCK.lock().unwrap(); crate::reset();
+            // Type 5 cap links directly to its own data. The port model would
+            // panic if generic scan treated that indirect register as a header.
+            { let mut h=crate::HARDWARE.lock().unwrap(); h.modern=Some(crate::ModernBlk::default());
+              h.config.insert(0x80000004,0x00100106); h.config.insert(0x80000034,0x84);
+              h.config.insert(0x80000084,0x05149409); }
+            let caps=read_capabilities(0,0,0); assert_eq!(caps.count,1);
+            assert_eq!(crate::HARDWARE.lock().unwrap().modern.as_ref().unwrap().accesses,0);
+        }
     }
 }
 mod fs {
@@ -931,6 +1090,90 @@ mod virtio {
     // Independent wire-offset oracle for the device fixture.
     fn used_offset(base: usize, queue_size: usize) -> usize {
         base + ((queue_size * 16 + 4 + queue_size * 2 + 2 + 4095) & !4095)
+    }
+    fn modern_device() -> crate::drivers::pci::PciDevice {
+        let mut d = crate::pci_device(0);
+        d.vendor_id = 0x1af4; d.device_id = 0x1042; d.capabilities.first_pointer = 0x40;
+        let mut h = crate::HARDWARE.lock().unwrap();
+        h.modern = Some(crate::ModernBlk { offered: [VIRTIO_BLK_F_FLUSH | VIRTIO_BLK_F_CONFIG_WCE, 1], size: 8, writeback: 1, ..Default::default() });
+        for (off, value) in [(0, 0x10421af4), (4, 0x00100106), (12, 0), (0x34, 0x40), (0x20, 0x10000004), (0x24, 0)] { h.config.insert(0x80000000 | off, value); }
+        for off in [0x10,0x14,0x18,0x1c] { h.config.insert(0x80000000 | off, 0); }
+        for (ptr, next, len, kind, start, extent) in [(0x40,0x50,16,1,0,0x1000), (0x50,0x64,20,2,0x3000,0x1000), (0x64,0x74,16,3,0x1000,0x1000), (0x74,0x84,16,4,0x2000,0x1000), (0x84,0,20,5,0,0)] {
+            let base = 0x80000000 | ptr;
+            h.config.insert(base, 9 | (next<<8) | (len<<16) | (kind<<24));
+            h.config.insert(base+4, 4); h.config.insert(base+8,start); h.config.insert(base+12,extent);
+        }
+        h.config.insert(0x80000060, 4);
+        d
+    }
+    #[test]
+    fn modern_indirect_native_shape_and_exact_retirement() {
+        let _test = crate::TEST_LOCK.lock().unwrap(); crate::reset();
+        let dev = init_modern(modern_device()).unwrap(); assert!(dev.flush && !dev.readonly);
+        *VD0.lock() = Some(dev);
+        let mut data = [0u8; 8192]; assert_eq!(vd0_read(0, &mut data),Ok(8192)); assert_eq!(data,[0x66;8192]);
+        assert_eq!(vd0_write(17,&[0x5a;512]),Ok(512)); assert_eq!(vd0_flush(),Ok(()));
+        {
+            let h = crate::HARDWARE.lock().unwrap(); let m = h.modern.as_ref().unwrap();
+            assert_eq!(h.pci_mask_writes,0); assert_eq!(m.accepted,[VIRTIO_BLK_F_FLUSH | VIRTIO_BLK_F_CONFIG_WCE,1]);
+            assert_eq!(m.notify_count,3); assert_eq!(m.writeback,0); assert_eq!(m.last_write,[0x5a;512]);
+            assert_eq!(h.config[&0x80000004]&0xffff,0x506);
+        }
+        offline(VD0.lock().as_mut().unwrap());
+        let h = crate::HARDWARE.lock().unwrap(); let m = h.modern.as_ref().unwrap();
+        assert_eq!(m.addresses,[0;6]); assert!(!m.enabled); assert_eq!(m.status,0); assert!(h.allocated.is_empty());
+        assert_eq!(h.config[&0x80000004]&0xffff,0x102);
+        drop(h); *VD0.lock()=None;
+    }
+    #[test]
+    fn modern_readonly_never_notifies_for_write_or_flush() {
+        let _test = crate::TEST_LOCK.lock().unwrap(); crate::reset(); let d=modern_device();
+        crate::HARDWARE.lock().unwrap().modern.as_mut().unwrap().offered[0] |= VIRTIO_BLK_F_RO;
+        let dev=init_modern(d).unwrap(); assert!(dev.readonly && !dev.flush); *VD0.lock()=Some(dev);
+        assert_eq!(vd0_write(0,&[0;512]),Err(BlockError::Io)); assert_eq!(vd0_flush(),Err(BlockError::Io));
+        assert_eq!(vd0_read(0,&mut [0;512]),Ok(512)); assert_eq!(crate::HARDWARE.lock().unwrap().modern.as_ref().unwrap().notify_count,1);
+        offline(VD0.lock().as_mut().unwrap()); *VD0.lock()=None;
+    }
+    #[test]
+    fn modern_refuses_unconfirmed_selection_features_and_cache() {
+        let _test = crate::TEST_LOCK.lock().unwrap();
+        for mode in 0..4 {
+            crate::reset(); let d=modern_device();
+            { let mut h=crate::HARDWARE.lock().unwrap(); let m=h.modern.as_mut().unwrap();
+                match mode {0=>m.ignore_selector=true,1=>m.reject_features=true,2=>m.ignore_writeback=true,_=>m.offered[1]=0}; }
+            assert!(init_modern(d).is_none()); let h=crate::HARDWARE.lock().unwrap();
+            assert!(h.allocated.is_empty()); assert_eq!(h.pci_mask_writes,0); assert_eq!(h.config[&0x80000004]&4,0);
+            if mode==0 { assert_eq!(h.modern.as_ref().unwrap().accesses,0); }
+        }
+    }
+    #[test]
+    fn modern_partial_publication_with_failed_reset_quarantines_all_pages() {
+        let _test = crate::TEST_LOCK.lock().unwrap(); crate::reset(); let d=modern_device();
+        crate::HARDWARE.lock().unwrap().modern.as_mut().unwrap().fail_second_pointer=true;
+        assert!(init_modern(d).is_none()); let h=crate::HARDWARE.lock().unwrap();
+        assert!(!h.allocated.is_empty()); assert!(h.freed.is_empty()); assert_ne!(h.modern.as_ref().unwrap().addresses[0],0);
+        assert_eq!(h.config[&0x80000004]&4,0); assert_eq!(h.modern.as_ref().unwrap().notify_count,0);
+    }
+    #[test]
+    fn modern_short_success_and_runtime_owner_loss_never_copy_or_retry() {
+        let _test = crate::TEST_LOCK.lock().unwrap();
+        for mode in 0..3 {
+            crate::reset(); let d=modern_device(); *VD0.lock()=Some(init_modern(d).unwrap());
+            { let mut h=crate::HARDWARE.lock().unwrap(); match mode {0=>h.modern.as_mut().unwrap().bad_length=true,1=>{ let v=h.config[&0x80000004]; h.config.insert(0x80000004,v&!4); }, _=>h.modern.as_mut().unwrap().generation+=1} }
+            let mut data=[0x55;512]; assert_eq!(vd0_read(0,&mut data),Err(BlockError::Io)); assert_eq!(data,[0x55;512]);
+            assert_eq!(vd0_read(0,&mut data),Err(BlockError::Io)); let h=crate::HARDWARE.lock().unwrap();
+            assert!(h.allocated.is_empty()); assert_eq!(h.modern.as_ref().unwrap().notify_count,usize::from(mode==0));
+            assert_eq!(h.modern.as_ref().unwrap().addresses,[0;6]); drop(h); *VD0.lock()=None;
+        }
+    }
+    #[test]
+    fn modern_rejects_malformed_cap_and_msi_before_mutation() {
+        let _test=crate::TEST_LOCK.lock().unwrap();
+        for mode in 0..3 { crate::reset(); let d=modern_device();
+            { let mut h=crate::HARDWARE.lock().unwrap(); match mode {0=>{h.config.insert(0x80000084,0x05040009);},1=>{h.config.insert(0x80000084,0x05149809); h.config.insert(0x80000098,0x00010005);},_=>{h.config.insert(0x8000007c,0x3000);} } }
+            assert!(init_modern(d).is_none()); let h=crate::HARDWARE.lock().unwrap(); assert!(h.allocated.is_empty());
+            assert_eq!(h.modern.as_ref().unwrap().accesses,0); assert_eq!(h.config[&0x80000004],0x00100106);
+        }
     }
     fn device() -> VirtioBlkDevice {
         crate::HARDWARE.lock().unwrap().config.insert(0x80000010, 1);

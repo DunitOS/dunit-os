@@ -3,10 +3,11 @@
 use super::*;
 use dunit_wait_abi::*;
 
+use crate::native_wait_set::{self, Evaluation, Request, Snapshot};
+
 pub(crate) struct Pending {
-    interests: Vec<(Interest, u64)>,
+    snapshot: Snapshot,
     output: u64,
-    capacity: usize,
     deadline: u64,
 }
 
@@ -18,50 +19,28 @@ fn begin(
     timeout: u64,
     flags: u64,
 ) -> Result<Pending, i64> {
-    if flags != 0 || count > MAX_INTERESTS || capacity < count || capacity > MAX_INTERESTS {
-        return Err(EINVAL);
+    let request = Request::validate(count, capacity, flags)?;
+    if request.output_len() != 0 {
+        validate_user_mapping(output, request.output_len(), true)?;
     }
-    if count != 0 {
-        validate_user_mapping(output, count * 24, true)?;
-    }
-    let bytes = if count == 0 {
+    let bytes = if request.input_len() == 0 {
         Vec::new()
     } else {
-        copy_buffer_from_user(input as *const u8, count * 32)?
+        copy_buffer_from_user(input as *const u8, request.input_len())?
     };
-    let mut interests = Vec::with_capacity(count);
-    for bytes in bytes.chunks_exact(32) {
-        let interest = Interest::decode(bytes.try_into().unwrap());
-        if !interest.valid() {
-            return Err(EINVAL);
-        }
-        let identity = match interest.kind {
-            DESCRIPTOR => {
-                crate::process::get_fd(interest.object as u32)
-                    .ok_or(EBADF)?
-                    .identity
-            }
+    let snapshot = request.snapshot(&bytes, |interest| {
+        match interest.kind {
+            DESCRIPTOR => Ok(crate::process::get_fd(interest.object as u32).ok_or(EBADF)?.identity),
             PROCESS => {
                 crate::process::child_exit_snapshot(crate::process::ProcessId(interest.object))
                     .map_err(process_error_to_errno)?;
-                0
+                Ok(0)
             }
-            _ => 0,
-        };
-        interests.push((interest, identity));
-    }
-    let now = crate::clock::monotonic_ns();
-    let deadline = if timeout == INFINITE {
-        INFINITE
-    } else {
-        now.saturating_add(timeout).min(INFINITE - 1)
-    };
-    Ok(Pending {
-        interests,
-        output,
-        capacity,
-        deadline,
-    })
+            _ => Ok(0),
+        }
+    })?;
+    let deadline = native_wait_set::deadline(crate::clock::monotonic_ns(), timeout);
+    Ok(Pending { snapshot, output, deadline })
 }
 
 pub(super) fn wait(
@@ -87,84 +66,52 @@ pub(super) fn wait(
         },
     };
     let pending = call.payload();
-    if !pending.interests.is_empty() {
-        if let Err(error) =
-            validate_user_mapping(pending.output, pending.interests.len() * 24, true)
-        {
+    if pending.snapshot.output_len() != 0 {
+        if let Err(error) = validate_user_mapping(pending.output, pending.snapshot.output_len(), true) {
             return error;
         }
     }
-    let mut results = Vec::with_capacity(pending.capacity * 24);
     // A notification between any probe and registration forces an immediate
     // restart. capture_block owns the atomic check/register/state transition;
     // interrupts may run between these independent, owning readiness snapshots.
     let checkpoint = crate::process::wait_checkpoint();
     let now = crate::clock::monotonic_ns();
-    let mut wake_deadline = pending.deadline;
     let mut ipc_owner = None;
     let mut indirect = false;
-    for (interest, identity) in &pending.interests {
-        let mut data = 0;
-        let events = match interest.kind {
+    let evaluated = pending.snapshot.evaluate(now, pending.deadline, |interest, identity| {
+        match interest.kind {
             IPC => {
                 let pid = crate::process::with_current_process(|process| process.pid).unwrap();
                 ipc_owner = Some(pid);
-                if crate::ipc::has_messages(pid) {
-                    READ
-                } else {
-                    0
-                }
+                (if crate::ipc::has_messages(pid) { READ } else { 0 }, 0)
             }
-            DESCRIPTOR => match crate::process::get_fd_matching(interest.object as u32, *identity) {
+            DESCRIPTOR => match crate::process::get_fd_matching(interest.object as u32, identity) {
                 Some(entry) => {
                     indirect |= matches!(entry.target, crate::process::FdTarget::WaitSet { .. });
-                    native_fd::readiness_for(&entry, interest.interest as u16) as u32
+                    (native_fd::readiness_for(&entry, interest.interest as u16) as u32, 0)
                 }
-                _ => HANGUP | ERROR,
+                _ => (HANGUP | ERROR, 0),
             },
-            TIMER => {
-                wake_deadline = wake_deadline.min(interest.deadline_ns);
-                if now >= interest.deadline_ns {
-                    ELAPSED
-                } else {
-                    0
-                }
-            }
-            PROCESS => match crate::process::child_exit_snapshot(crate::process::ProcessId(
-                interest.object,
-            )) {
-                Ok(Some(status)) => {
-                    data = ((status.kind as u32 as u64) << 32) | status.code as u32 as u64;
-                    EXITED
-                }
-                Ok(None) => 0,
+            PROCESS => match crate::process::child_exit_snapshot(crate::process::ProcessId(interest.object)) {
+                Ok(Some(status)) => (EXITED, ((status.kind as u32 as u64) << 32) | status.code as u32 as u64),
+                Ok(None) => (0, 0),
                 // A sibling may reap after registration. Report closure rather
                 // than switch to another child or consume a new exit record.
-                Err(_) => HANGUP | ERROR,
+                Err(_) => (HANGUP | ERROR, 0),
             },
-            _ => unreachable!(),
-        };
-        if events != 0 {
-            results.extend_from_slice(
-                &Event {
-                    token: interest.token,
-                    events,
-                    reserved: 0,
-                    data,
-                }
-                .encode(),
-            );
+            _ => unreachable!(), // TIMER is evaluated by the shared core.
         }
-    }
-    if !results.is_empty() || now >= pending.deadline {
-        return match copy_buffer_to_user(pending.output as *mut u8, &results) {
+    });
+    match evaluated {
+        Ok(Evaluation::Ready(results)) => match copy_buffer_to_user(pending.output as *mut u8, &results) {
             Ok(()) => (results.len() / 24) as i64,
             Err(error) => error,
-        };
-    }
-    match crate::process::call_wait_set_block_current(wake_deadline, checkpoint, ipc_owner, indirect, call) {
-        Ok(()) => USER_CONTEXT_RETURN_MAGIC,
-        Err(error) => process_error_to_errno(error),
+        },
+        Ok(Evaluation::Wait(wake_deadline)) => match crate::process::call_wait_set_block_current(wake_deadline, checkpoint, ipc_owner, indirect, call) {
+            Ok(()) => USER_CONTEXT_RETURN_MAGIC,
+            Err(error) => process_error_to_errno(error),
+        },
+        Err(error) => error,
     }
 }
 

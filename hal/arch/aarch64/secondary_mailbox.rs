@@ -174,6 +174,7 @@ pub(super) fn prove_replay(
             budget,
             MAILBOX_ROUNDS,
             false,
+            None,
         ) else {
             release_unsubmitted(&mut jobs, pool, kernel)?;
             return None;
@@ -308,6 +309,7 @@ pub(super) fn prove_broken_abort(
             budget,
             MAILBOX_ROUNDS,
             true,
+            None,
         ) else {
             release_unsubmitted(&mut jobs, pool, kernel)?;
             return None;

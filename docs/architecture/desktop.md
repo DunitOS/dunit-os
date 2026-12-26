@@ -206,8 +206,13 @@ a toggle and on Escape.
 
 `[session] restore=false` disables loading, remembering and saving geometry.
 Disabling preserves the stored file; re-enabling loads it. An ordinary reload
-with unchanged policy retains live geometry. Persistence across reboot remains
-a separate acceptance gate.
+with unchanged policy retains live geometry. The session store uses
+`/persist/config/session.toml`, separate from the desktop profile; when absent
+it reads the packaged `/system/share/dwm/session.toml`. A mounted Data volume
+persists the session after a successful synchronized save; a live RAM-only
+boot does not. Older environments without `/persist` retain the legacy path.
+Full desktop geometry restoration across reboot remains a separate acceptance
+gate. Existing-file updates are synced but not crash-atomic.
 
 ## Themes and assets
 

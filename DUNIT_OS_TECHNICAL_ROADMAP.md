@@ -318,7 +318,10 @@ layout→atomic swap; retain last-known-good on failure. Configuration must chan
 runtime behavior, not just parse successfully. Filesystem watching remains a
 future event facility; explicit reload exists.
 
-- [ ] Prove session/window geometry persistence across reboot, beyond reload/reconnect.
+- [x] Prove floating window drag/resize geometry persistence across two native
+  DWM boots with a real DunitFS Data volume; stored geometry, restored client
+  size and pixel hash match. Surface retirement during resize does not lose
+  the session geometry; crash-atomic multi-file restore remains separate.
 - [ ] Finish persistent user profiles after M5 installed-root work.
 - [ ] Provide filesystem change events; explicit reload already exists.
 - [ ] Complete accessibility, shaping/IME and whole-scene frame budgets.

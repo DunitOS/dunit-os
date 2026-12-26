@@ -211,6 +211,23 @@ global_asm!(r#"
     mov x2,#1
     str x2,[x19,#{rust_checks}]
  .Lap_no_compute_mapping:
+    ldr x1,[x19,#{atomic_shared_va}]
+    cbz x1,.Lap_no_shared_mapping
+    at s1e1w,x1
+    isb
+    mrs x3,PAR_EL1
+    tbnz x3,#0,.Lap_bad_mmu
+    and x3,x3,#0x0000fffffffff000
+    ldr x2,[x19,#{atomic_shared_phys}]
+    cmp x3,x2
+    b.ne .Lap_bad_mmu
+    at s1e0r,x1
+    isb
+    mrs x3,PAR_EL1
+    tbz x3,#0,.Lap_bad_mmu
+    mov x2,#1
+    str x2,[x19,#{atomic_checks}]
+ .Lap_no_shared_mapping:
     // Switch to the actual high-half stack and CPU-local alias.
     ldr x3,[x19,#{stack_high_top}]
     ldr x19,[x19,#{ctx_high}]
@@ -599,6 +616,48 @@ global_asm!(r#"
     cbz x0,.Lap_rust_probe_fail
  .Lap_rust_probe_done:
     ldp x8,x10,[sp],#16
+    ldr x0,[x19,#{atomic_shared_va}]
+    cbz x0,.Lap_rust_digest
+    cmp x6,#1
+    b.ne .Lap_rust_digest
+    // Actual shared-page contention service only on generation 1.
+    // The Rust leaf owns no arbitrary state or allocator; this caller
+    // preserves its candidate mailbox result until it returns success.
+    ldr x1,[x19,#{atomic_attempted}]
+    cbnz x1,.Lap_bad_atomic
+    mov x1,#1
+    str x1,[x19,#{atomic_attempted}]
+    sub sp,sp,#96
+    stp x5,x6,[sp,#32]
+    stp x7,x8,[sp,#48]
+    stp x10,x18,[sp,#64]
+    stp x17,x9,[sp,#80]
+    ldr x1,[x19,#{atomic_index}]
+    ldr x2,[x19,#{atomic_count}]
+    mrs x3,CNTFRQ_EL0
+    mov x4,sp                 // fixed 32-byte AP-owned result
+    ldr x11,[x19,#{atomic_entry}]
+    blr x11                   // actual Rust atomic CAS service
+    ldp x5,x6,[sp,#32]
+    ldp x7,x8,[sp,#48]
+    ldp x10,x18,[sp,#64]
+    ldp x17,x9,[sp,#80]
+    cmp x0,#1
+    b.ne .Lap_atomic_reject
+    ldp x12,x13,[sp]          // actual ticket / stale expected loser
+    ldp x14,x15,[sp,#16]      // CAS retries / real Rust callee PC
+    add sp,sp,#96
+    str x12,[x19,#{atomic_ticket}]
+    str x13,[x19,#{atomic_stale}]
+    str x14,[x19,#{atomic_retries}]
+    str x15,[x19,#{atomic_pc}]
+    mov x1,#1
+    str x1,[x19,#{atomic_done}]
+    b .Lap_rust_digest
+ .Lap_atomic_reject:
+    add sp,sp,#96
+    b .Lap_bad_atomic
+ .Lap_rust_digest:
     str x10,[x19,#{mb_digest}]
     ldr x3,[x19,#{handshake_high}]
     b .Lap_publish_mailbox
@@ -803,6 +862,9 @@ global_asm!(r#"
  .Lap_ipi_timeout:
     str x1,[x19,#{ipi_elapsed}]
     mov x16,#0x109
+    b .Lap_cleanup
+ .Lap_bad_atomic:
+    mov x16,#0x10d
     b .Lap_cleanup
  .Lap_bad_probe:
     mov x16,#0x10b
@@ -1161,6 +1223,17 @@ global_asm!(r#"
     and x10,x10,#0xfffffffffffff000
     bl .Lap_clean_page
  .Lap_no_probe_clean:
+    // The group page may still be used by other APs. Clean this AP's
+    // coherent shared alias to PoC, never invalidate live peer lines.
+    ldr x10,[x19,#{atomic_shared_va}]
+    cbz x10,.Lap_no_atomic_clean
+    add x11,x10,#1,lsl#12
+ .Lap_atomic_clean:
+    dc cvac,x10
+    add x10,x10,x14
+    cmp x10,x11
+    b.lo .Lap_atomic_clean
+ .Lap_no_atomic_clean:
     dsb sy
  .Lap_to_phys:
     adr x9,.Lap_off_phys
@@ -1260,5 +1333,6 @@ global_asm!(r#"
  mb_command=const offset_of!(Handshake,command),mb_gen=const offset_of!(Handshake,generation),mb_reply=const offset_of!(Handshake,reply),mb_ack=const offset_of!(Handshake,ack),
  probe_va=const offset_of!(Context,probe_va),probe_slot=const offset_of!(Context,probe_slot),probe_old_pa=const offset_of!(Context,probe_old_pa),probe_new_pa=const offset_of!(Context,probe_new_pa),probe_old_desc=const offset_of!(Context,probe_old_desc),probe_new_desc=const offset_of!(Context,probe_new_desc),probe_old_value=const offset_of!(Context,probe_old_value),probe_new_value=const offset_of!(Context,probe_new_value),probe_checks=const offset_of!(Context,probe_checks),probe_fault_stage=const offset_of!(Context,probe_fault_stage),probe_fault_esr=const offset_of!(Context,probe_fault_esr),probe_fault_far=const offset_of!(Context,probe_fault_far),
  async_mode=const offset_of!(Context,async_irq_mode),async_phase=const offset_of!(Context,async_irq_phase),async_status=const offset_of!(Context,async_irq_status),async_token=const offset_of!(Context,async_irq_token),async_count=const offset_of!(Context,async_irq_count),async_regs=const offset_of!(Context,async_irq_regs_verified),async_spsr=const offset_of!(Context,async_irq_spsr),async_sp=const offset_of!(Context,async_irq_sp),async_tpidr=const offset_of!(Context,async_irq_tpidr),
- rust_entry=const offset_of!(Context,rust_compute_entry),rust_phys=const offset_of!(Context,rust_compute_phys),rust_checks=const offset_of!(Context,rust_entry_checks),rust_calls=const offset_of!(Context,rust_calls),rust_rejects=const offset_of!(Context,rust_rejects),rust_pc=const offset_of!(Context,rust_observed_pc)
+ rust_entry=const offset_of!(Context,rust_compute_entry),rust_phys=const offset_of!(Context,rust_compute_phys),rust_checks=const offset_of!(Context,rust_entry_checks),rust_calls=const offset_of!(Context,rust_calls),rust_rejects=const offset_of!(Context,rust_rejects),rust_pc=const offset_of!(Context,rust_observed_pc),
+ atomic_entry=const offset_of!(Context,atomic_entry),atomic_shared_va=const offset_of!(Context,atomic_shared_va),atomic_shared_phys=const offset_of!(Context,atomic_shared_phys),atomic_index=const offset_of!(Context,atomic_index),atomic_count=const offset_of!(Context,atomic_count),atomic_checks=const offset_of!(Context,atomic_checks),atomic_attempted=const offset_of!(Context,atomic_attempted),atomic_done=const offset_of!(Context,atomic_done),atomic_ticket=const offset_of!(Context,atomic_ticket),atomic_stale=const offset_of!(Context,atomic_stale),atomic_retries=const offset_of!(Context,atomic_retries),atomic_pc=const offset_of!(Context,atomic_pc)
 );

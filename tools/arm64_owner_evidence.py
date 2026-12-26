@@ -24,9 +24,9 @@ from boot_image_validation import extract_fat
 from check_image_profile import read_archive
 from check_userspace_elf import check
 
-NEW_FORBIDDEN = ("[ARM-APP-OWNER]", "[ARM-APP-PEER]", "[ARM-APP-CWD]", "[ARM-APP-GRANT]", "[ARM-APP-GRANT-DUP]", "[ARM-APP-SLEEP]", "[ARM-APP-SLEEP-SUMMARY]", "[ARM-APP-TIMER]", "[ARM-APP-ABORT]",
+NEW_FORBIDDEN = ("[ARM-APP-OWNER]", "[ARM-APP-PEER]", "[ARM-APP-CWD]", "[ARM-APP-GRANT]", "[ARM-APP-GRANT-DUP]", "[ARM-APP-SLEEP]", "[ARM-APP-SLEEP-SUMMARY]", "[ARM-APP-WAITSET]", "[ARM-APP-WAITSET-SUMMARY]", "[ARM-APP-TIMER]", "[ARM-APP-ABORT]",
                  "[ARM-SYSTEM-FACTS]", "[ARM-WAIT-OWNER]", "[ARM-WAIT-RESULT]", "[ARM-WAIT-EFAULT]", "[Green Tea] ARM private child wait:")
-NAMES = ("native_cwd_scope", "arm64_pid_scope", "native_system_facts", "arm64_registered_clock", "arm64_child_wait", "arm64_scoped_file", "arm64_scoped_dup", "arm64_registered_sleep")
+NAMES = ("native_cwd_scope", "arm64_pid_scope", "native_system_facts", "arm64_registered_clock", "arm64_child_wait", "arm64_scoped_file", "arm64_scoped_dup", "arm64_scoped_fcntl", "arm64_registered_wait_set", "arm64_registered_sleep")
 QUEUE_SUFFIX = " external fixtures; FIFO, stale generation rejected, retired; no scheduler"
 
 
@@ -127,11 +127,11 @@ def verified_captures(root, name, serial):
         ids,values=result
         payloads=[struct.pack("<4sIQQ6s",b"CLK1",identity,first,last,b"actual")
                   for identity,(first,last) in zip(ids,values)]
-    elif name in ("arm64_scoped_file","arm64_scoped_dup"):
-        tag=b"GRNT" if name=="arm64_scoped_file" else b"DUP2"
+    elif name in ("arm64_scoped_file","arm64_scoped_dup","arm64_scoped_fcntl"):
+        tag={"arm64_scoped_file":b"GRNT","arm64_scoped_dup":b"DUP2","arm64_scoped_fcntl":b"FCNT"}[name]
         payloads=[struct.pack("<4sI16s6s",tag,identity,b"0123456789ABCDEF",b"stdin!")
                   for identity in result]
-    elif name=="arm64_registered_sleep":
+    elif name in ("arm64_registered_sleep","arm64_registered_wait_set"):
         # The independent fixture validator already checks the actual owner ID,
         # exact requested delays, hardware wake generations and payload bytes.
         return [l for l in serial.splitlines() if l.startswith("[ARM-APP-CAPTURE]")]
@@ -186,7 +186,7 @@ def run_case(root,out,evidence,name,mode,gic,image,marker,archive,*,watchdog_mod
     serial=(case/"qemu-serial.full.log").read_text()
     if Path(report["full_serial_log"]).resolve()!=(work/"qemu-serial.full.log").resolve():
         raise RuntimeError("unexpected serial identity")
-    if enabled and name in ("arm64_pid_scope","arm64_registered_clock","arm64_child_wait","arm64_scoped_file","arm64_scoped_dup","arm64_registered_sleep"):
+    if enabled and name in ("arm64_pid_scope","arm64_registered_clock","arm64_child_wait","arm64_scoped_file","arm64_scoped_dup","arm64_scoped_fcntl","arm64_registered_wait_set","arm64_registered_sleep"):
         # The harness initially checks prefix, then independently compare every
         # exact captured byte against the actual selected registry's IDs.
         spec["required"]=[m for m in spec["required"] if not m.startswith("[ARM-APP-CAPTURE]")]
@@ -277,13 +277,19 @@ def run(root,base,out):
                     path="/app/native_registered_clock";input_path="/assets/clock-input.bin"
                     contents={path:elf.read_bytes(),input_path:b"actual"}
                     text=f"DUNIT-PRIVATE-STATIC-APP-1\n{path}\n{input_path}\n".encode()
-                elif name in ("arm64_scoped_file","arm64_scoped_dup"):
+                elif name in ("arm64_scoped_file","arm64_scoped_dup","arm64_scoped_fcntl"):
                     peer=job/"peer-selector.txt"
-                    path="/app/native_scoped_file" if name=="arm64_scoped_file" else "/app/native_scoped_dup"
+                    path="/app/"+{"arm64_scoped_file":"native_scoped_file","arm64_scoped_dup":"native_scoped_dup","arm64_scoped_fcntl":"native_scoped_fcntl"}[name]
                     input_path="/assets/grant-input.bin"
                     contents={path:elf.read_bytes(),input_path:b"stdin!",
                               "/work/data":b"0123456789ABCDEF","/work/secret":b"deny",
                               "/work/nested/file":b"deny","/outside/data":b"outside"}
+                    text=f"DUNIT-PRIVATE-STATIC-APP-3\n{path}\n{input_path}\n/work\n/work/data\n".encode()
+                elif name=="arm64_registered_wait_set":
+                    peer=job/"peer-selector.txt"
+                    path="/app/registered_wait_set"; input_path="/assets/wait-input.bin"
+                    contents={path:elf.read_bytes(),input_path:b"stdin!",
+                              "/work/data":b"0123456789ABCDEF","/outside/data":b"denied"}
                     text=f"DUNIT-PRIVATE-STATIC-APP-3\n{path}\n{input_path}\n/work\n/work/data\n".encode()
                 elif name=="arm64_registered_sleep":
                     peer=job/"peer-selector.txt"

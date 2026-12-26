@@ -179,3 +179,69 @@ fn pending_cursor_prevents_control_scratch_overwrite() {
     assert_eq!(device.command[0], 0x1122334455667788);
     assert_eq!(gpu.queues[0].avail_idx, 0);
 }
+
+#[test]
+fn stale_batch_completion_quarantines_before_new_scratch_or_public_fence() {
+    let mut device = FakeDevice::new();
+    device.command[0] = 0x1122334455667788;
+    device.ring[512] = 1 << 16;
+    let mut gpu = device.driver();
+    gpu.cur_w = 4;
+    gpu.cur_h = 1;
+    gpu.shared_slots[0].width = 4;
+    gpu.active_resource_id = 2;
+    let mut pins = SharedPins::default();
+    assert_eq!(gpu.present_shared(20, &[PhysicalAddress::from_usize(0x1000)],
+        4, 1, &[(0,0,1,1),(3,0,1,1)], &mut pins),
+        Err(DisplayError::DeviceLost));
+    assert!(gpu.failed && gpu.reset_confirmed);
+    assert_eq!(device.command[0], 0x1122334455667788);
+    assert_eq!(gpu.queues[0].avail_idx, 0);
+    assert_eq!(gpu.fence_seq, 0);
+    assert_eq!(gpu.shared_slots.len(), 2);
+    assert!(!pins.retained && pins.retired.is_empty());
+    assert!(!gpu.fence_completed(1));
+    let mut retired = gpu.release_shared_slots();
+    retired.sort_unstable();
+    assert_eq!(retired, [20,30]);
+}
+
+#[test]
+fn incomplete_published_batch_keeps_independent_dma_and_never_flushes_or_advances_fence() {
+    let mut device = FakeDevice::new();
+    let mut gpu = device.driver();
+    gpu.cur_w = 4;
+    gpu.cur_h = 1;
+    gpu.shared_slots[0].width = 4;
+    gpu.active_resource_id = 2;
+    let mut pins = SharedPins::default();
+    let regions = [(0,0,1,1),(3,0,1,1)];
+    // This fake device never publishes a used element. Both transfers are
+    // exposed, but a flush cannot be emitted before either fence is proven.
+    assert_eq!(gpu.present_shared(20, &[PhysicalAddress::from_usize(0x1000)],
+        4, 1, &regions, &mut pins), Err(DisplayError::DeviceLost));
+    let first = unsafe { core::ptr::read_volatile(device.command.as_ptr().cast::<CmdTransferToHost2d>()) };
+    let second = unsafe { core::ptr::read_volatile(device.command.as_ptr().add(16).cast::<CmdTransferToHost2d>()) };
+    assert_eq!(first.hdr.cmd_type, VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D);
+    assert_eq!(second.hdr.cmd_type, first.hdr.cmd_type);
+    assert_ne!(first.hdr.fence_id, second.hdr.fence_id);
+    assert_eq!((first.offset, second.offset), (0, 12));
+    let ring = device.ring.as_ptr() as usize;
+    let avail = ring + gpu.queues[0].layout.avail();
+    assert_eq!(unsafe { core::ptr::read_volatile((avail + 2) as *const u16) }, 2);
+    assert_eq!(unsafe { core::ptr::read_volatile((avail + 4) as *const u16) }, 0);
+    assert_eq!(unsafe { core::ptr::read_volatile((avail + 6) as *const u16) }, 2);
+    // Each two-descriptor chain has a distinct request and write-only response.
+    let desc = |slot: usize, offset: usize| unsafe {core::ptr::read_volatile(
+        (ring + slot * DESC_BYTES + offset) as *const u64
+    )};
+    assert_eq!((desc(0,0), desc(1,0), desc(2,0), desc(3,0)), (0,64,128,192));
+    assert_eq!(gpu.queues[0].avail_idx, 2);
+    assert_eq!(gpu.queues[0].used_idx, 0);
+    assert_eq!(gpu.fence_seq, 0);
+    assert!(gpu.failed && gpu.reset_confirmed);
+    assert_eq!(gpu.shared_slots.len(), 2);
+    assert_eq!(gpu.present_shared(20, &[PhysicalAddress::from_usize(0x1000)],
+        4, 1, &regions, &mut pins), Err(DisplayError::DeviceLost));
+    assert_eq!(gpu.queues[0].avail_idx, 2);
+}

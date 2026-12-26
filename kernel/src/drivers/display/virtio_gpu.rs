@@ -18,6 +18,8 @@ mod g3;
 mod g3_shader;
 #[path = "virtio_gpu/shared.rs"]
 mod shared;
+#[path = "virtio_gpu/shared_batch.rs"]
+mod shared_batch;
 use shared::SharedSlot;
 
 const VIRTIO_VENDOR_ID: u16 = 0x1AF4;
@@ -120,8 +122,9 @@ impl CtrlHdr {
         }
     }
 
-    // Only one controlq request is in flight. An uncertain completion takes
-    // the device offline before another request can reuse this fence ID.
+    // Serialized control requests use ID 1. Shared rectangle batches use
+    // distinct IDs and finish every chain before reusing the command page.
+    // Uncertain completion always takes the device offline.
     const fn fenced(cmd_type: u32) -> Self {
         Self {
             flags: VIRTIO_GPU_FLAG_FENCE,

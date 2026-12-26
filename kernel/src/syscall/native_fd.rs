@@ -2,10 +2,7 @@
 //! belong in the musl adapter; these records and flags are Dunit contracts.
 use super::*;
 
-const READ: u32 = 1;
-const WRITE: u32 = 2;
-const APPEND: u32 = 16;
-const NONBLOCK: u32 = 64;
+use crate::native_fd_control::{DescriptorControl, READ, APPEND, CREATE_PIPE};
 const POLL_READ: u16 = 1;
 const POLL_WRITE: u16 = 2;
 const POLL_HUP: u16 = 4;
@@ -16,34 +13,32 @@ const POLL_INVALID: u16 = 16;
 /// 3 set APPEND/NONBLOCK, 4 duplicate from minimum, 5 duplicate with CLOEXEC,
 /// 6 atomic pipe creation (fd=flags, arg=pointer to two u32 descriptors).
 pub(super) fn fcntl(fd: u32, command: u32, arg: u64) -> i64 {
-    if command == 6 {
+    if command == CREATE_PIPE {
         return sys_pipe(arg as *mut u32, fd);
     }
     let entry = match crate::process::get_fd(fd) {
         Some(entry) => entry,
         None => return EBADF,
     };
-    match command {
-        0 => i64::from(entry.cloexec),
-        1 => {
-            if arg & !1 != 0 {
-                return EINVAL;
-            }
-            crate::process::with_current_process_mut(|process| process.set_cloexec(fd, arg != 0))
+    let control = match DescriptorControl::decode(command, arg) {
+        Ok(control) => control,
+        Err(error) => return error,
+    };
+    match control {
+        DescriptorControl::GetFlags => i64::from(entry.cloexec),
+        DescriptorControl::SetCloexec(value) => {
+            crate::process::with_current_process_mut(|process| process.set_cloexec(fd, value))
                 .ok_or(EINVAL)
                 .and_then(|result| result.map_err(process_error_to_errno))
                 .map(|_| 0)
                 .unwrap_or_else(|error| error)
         }
-        2 => entry.status() as i64,
-        3 => {
-            if arg & !((READ | WRITE | APPEND | NONBLOCK) as u64) != 0 {
+        DescriptorControl::GetStatus => entry.status() as i64,
+        DescriptorControl::SetStatus(update) => {
+            if entry.target.owner_bound() && !update.nonblocking() {
                 return EOPNOTSUPP;
             }
-            if entry.target.owner_bound() && arg & NONBLOCK as u64 == 0 {
-                return EOPNOTSUPP;
-            }
-            let status = (entry.status() & (READ | WRITE)) | (arg as u32 & (APPEND | NONBLOCK));
+            let status = update.apply(entry.status());
             if let crate::process::FdTarget::Vfs(vfs_fd) = entry.target {
                 if let Err(error) = crate::fs::vfs::get_vfs().ok_or(EIO).and_then(|mut vfs| {
                     vfs.set_append(vfs_fd, status & APPEND != 0)
@@ -57,19 +52,15 @@ pub(super) fn fcntl(fd: u32, command: u32, arg: u64) -> i64 {
             entry.set_status(status);
             0
         }
-        4 | 5 => {
-            if arg >= crate::process::MAX_PROCESS_FD as u64 {
-                return EINVAL;
-            }
+        DescriptorControl::Duplicate { minimum, cloexec } => {
             crate::process::with_current_process_mut(|process| {
-                process.duplicate_from(fd, arg as u32, command == 5)
+                process.duplicate_from(fd, minimum, cloexec)
             })
             .ok_or(EINVAL)
             .and_then(|result| result.map_err(process_error_to_errno))
             .map(|fd| fd as i64)
             .unwrap_or_else(|error| error)
         }
-        _ => EOPNOTSUPP,
     }
 }
 

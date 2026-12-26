@@ -1,5 +1,6 @@
 //! DMA ownership and scanout for client shared frames.
 use super::*;
+use super::shared_batch::PresentRects;
 
 #[cfg(test)]
 #[path = "shared_tests.rs"]
@@ -67,6 +68,9 @@ impl VirtioGpu {
         if width != self.cur_w || height != self.cur_h {
             return Err(DisplayError::InvalidMode);
         }
+        if rects.len() > PresentRects::MAX {
+            return Err(DisplayError::InvalidMode);
+        }
         let needed_bytes = (width as usize)
             .checked_mul(height as usize)
             .and_then(|px| px.checked_mul(4))
@@ -124,39 +128,8 @@ impl VirtioGpu {
 
         self.switch_shared_scanout(res_id)?;
 
-        let default_full = [(0u32, 0u32, self.cur_w, self.cur_h)];
-        let slice = if fresh || rects.is_empty() { &default_full[..] } else { rects };
-        for &(rx, ry, rw, rh) in slice {
-            let cx = rx.min(self.cur_w);
-            let cy = ry.min(self.cur_h);
-            let cw = rw.min(self.cur_w.saturating_sub(cx));
-            let ch = rh.min(self.cur_h.saturating_sub(cy));
-            if cw == 0 || ch == 0 {
-                continue;
-            }
-            let r = GpuRect {
-                x: cx,
-                y: cy,
-                width: cw,
-                height: ch,
-            };
-            let offset = ((cy as u64) * (self.cur_w as u64) + (cx as u64)) * 4;
-            let transfer = CmdTransferToHost2d {
-                hdr: CtrlHdr::fenced(VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D),
-                r,
-                offset,
-                resource_id: res_id,
-                padding: 0,
-            };
-            self.submit_fenced(&transfer)?;
-            let flush = CmdResourceFlush {
-                hdr: CtrlHdr::fenced(VIRTIO_GPU_CMD_RESOURCE_FLUSH),
-                r,
-                resource_id: res_id,
-                padding: 0,
-            };
-            self.submit_fenced(&flush)?;
-        }
+        let regions = PresentRects::clip(rects, width, height, fresh)?;
+        self.present_rects(res_id, &regions)?;
 
         self.fence_seq = self.fence_seq.saturating_add(1);
         Ok(self.fence_seq)

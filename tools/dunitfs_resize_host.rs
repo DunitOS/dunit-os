@@ -679,3 +679,112 @@ fn shared_descriptor_slots_and_real_vfs_owner_refs_survive_dup_replace_and_retir
     assert_eq!(vfs::get_vfs().unwrap().open_file_count(),0);
     remove("/persist/slot-a");remove("/persist/slot-b");
 }
+
+#[test]
+fn actual_dunitfs_failed_append_keeps_cursor_and_visible_prefix() {
+    let _up = crate::KERNEL.lock().unwrap();
+    mount_disk();
+    let path = "/persist/append-error-cursor";
+    let (fd, file) = open(path);
+    take_io();
+    assert_eq!(file.write(b"abcdefgh"), Ok(8));
+    let (_, writes) = take_io();
+    assert_eq!(writes.len(), 1);
+    let data_lba = writes[0];
+    // Dynamic status and actual aliases: a failed append may write a
+    // partial physical sector, but must not publish the prospective offset.
+    vfs::get_vfs().unwrap().set_append(fd, true).unwrap();
+    let alias = file.clone();
+    assert_eq!(file.seek(2, 0), Ok(2));
+    let old_key = file.mapping_info().unwrap().1.unwrap();
+    inject_short_write(data_lba, 3, None);
+    assert_eq!(alias.write(b"x"), Err(VfsError::IoError));
+    assert_eq!(take_io().1, vec![data_lba]);
+    assert_eq!(file.seek(0, 1), Ok(2));
+    assert_eq!(alias.stat().unwrap().size, 8);
+    assert_ne!(file.mapping_info().unwrap().1.unwrap(), old_key);
+    let mut prefix = [0; 8];
+    assert_eq!(file.read_at(0, &mut prefix), Ok(8));
+    assert_eq!(&prefix, b"abcdefgh");
+    assert_eq!(alias.seek(0, 1), Ok(2));
+    assert_eq!(alias.write(b"ij"), Ok(2));
+    assert_eq!(file.seek(0, 1), Ok(10));
+
+    let flags = OpenFlags::from_bits(OpenFlags::READ_WRITE.bits() | OpenFlags::APPEND.bits());
+    let other_fd = vfs::open_path("/", path, flags).unwrap();
+    let other = vfs::pin_file(other_fd).unwrap();
+    assert_eq!(other.seek(0, 0), Ok(0));
+    assert_eq!(other.write(b"kl"), Ok(2));
+    assert_eq!(other.seek(0, 1), Ok(12));
+    assert_eq!(file.seek(0, 1), Ok(10));
+    let mut bytes=[0;12];
+    assert_eq!(file.read_at(0, &mut bytes), Ok(12));
+    assert_eq!(&bytes,b"abcdefghijkl");
+    drop(other);
+    drop(alias);
+    drop(file);
+    vfs::close_fd(other_fd).unwrap();
+    vfs::close_fd(fd).unwrap();
+    remove(path);
+    assert_eq!(vfs::get_vfs().unwrap().open_file_count(), 0);
+}
+
+#[test]
+fn actual_final_vfs_close_reports_metadata_io_error_and_consumes_descriptor() {
+    let _up = crate::KERNEL.lock().unwrap();
+    mount_disk();
+    let path="/persist/final-close-error";
+    let (fd, file)=open(path);
+    assert_eq!(file.write(b"close-data"), Ok(10));
+    take_io();
+    // Global VFS namespace now owns the only description reference. The
+    // real backend removes its handle, then its first header write fails.
+    drop(file);
+    inject_short_write(PRIMARY, 0, Some(BlockError::Io));
+    assert_eq!(vfs::close_fd(fd), Err(VfsError::IoError));
+    let (_,writes)=take_io();
+    assert_eq!(writes.iter().filter(|&&lba| lba==PRIMARY).count(),1);
+    assert!(matches!(vfs::pin_file(fd), Err(VfsError::InvalidDescriptor)));
+    assert_eq!(vfs::close_fd(fd), Err(VfsError::InvalidDescriptor));
+    assert_eq!(vfs::get_vfs().unwrap().open_file_count(),0);
+
+    // Repair via explicit sync using an actual independent description;
+    // close error did not leave a retryable old descriptor or double-close.
+    let read_fd=vfs::open_path("/",path,OpenFlags::READ).unwrap();
+    let read=vfs::pin_file(read_fd).unwrap();
+    let mut bytes=[0;10];
+    assert_eq!(read.read(&mut bytes),Ok(10));
+    assert_eq!(&bytes,b"close-data");
+    assert_eq!(read.fsync(),Ok(()));
+    drop(read);
+    assert_eq!(vfs::close_fd(read_fd),Ok(()));
+    remove(path);
+    assert_eq!(vfs::get_vfs().unwrap().open_file_count(),0);
+}
+
+#[test]
+fn actual_vfs_close_respects_live_pins_and_backend_unlink_invalidation() {
+    let _up = crate::KERNEL.lock().unwrap();
+    mount_disk();
+    let path="/persist/close-live-pin";
+    let (fd, pin)=open(path);
+    assert_eq!(pin.write(b"live"),Ok(4));
+    take_io();
+    // A real held OpenFile reference outlives the logically closed VFS FD.
+    assert_eq!(vfs::close_fd(fd),Ok(()));
+    assert_eq!(take_io(),(vec![],vec![]));
+    assert!(matches!(vfs::pin_file(fd),Err(VfsError::InvalidDescriptor)));
+    let mut bytes=[0;4];
+    assert_eq!(pin.read_at(0,&mut bytes),Ok(4));
+    assert_eq!(&bytes,b"live");
+    assert_eq!(pin.fsync(),Ok(()));
+    assert!(!take_io().1.is_empty());
+    drop(pin);
+    // DunitFS currently invalidates backend handles on unlink. A still
+    // present logical descriptor can be closed successfully once.
+    let fd=vfs::open_path("/",path,OpenFlags::READ).unwrap();
+    remove(path);
+    assert_eq!(vfs::close_fd(fd),Ok(()));
+    assert_eq!(vfs::close_fd(fd),Err(VfsError::InvalidDescriptor));
+    assert_eq!(vfs::get_vfs().unwrap().open_file_count(),0);
+}

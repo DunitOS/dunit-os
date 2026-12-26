@@ -1,4 +1,4 @@
-//! Syscall-boundary fault injection for the real first-profile publication policy.
+//! Syscall-boundary fault injection for first-file publication and session persistence.
 use super::*;
 use alloc::{collections::{BTreeMap, BTreeSet}, string::{String, ToString}, vec::Vec};
 
@@ -43,6 +43,11 @@ impl Store for Mock {
             assert_eq!(flags, OPEN_WRITE);
             if let Some(error) = self.system_open_error { return Err(error); }
             if !self.files.contains_key(path) { return Err(ENOENT); }
+        } else if path == USER_SESSION_PATH {
+            assert_eq!(flags, OPEN_WRITE | OPEN_TRUNC);
+            let bytes = self.files.get_mut(path).ok_or(ENOENT)?;
+            bytes.clear();
+            self.synced = false;
         } else {
             assert_eq!(flags, OPEN_CREATE | OPEN_WRITE | OPEN_EXCL);
             assert!(self.dirs.contains(CONFIG_DIR));
@@ -78,7 +83,7 @@ impl Store for Mock {
     fn close(&mut self, fd: usize) -> Result<(), isize> { self.handles.remove(&fd).unwrap(); Ok(()) }
     fn rename_new(&mut self, from: &str, to: &str) -> Result<(), isize> {
         assert!(self.synced && self.handles.is_empty());
-        assert_eq!(to, USER_CONFIG_PATH);
+        assert!(to == USER_CONFIG_PATH || to == USER_SESSION_PATH);
         if self.concurrent { self.files.insert(to.into(), b"concurrent profile".to_vec()); }
         if self.files.contains_key(to) { return Err(EEXIST); }
         if let Some(error) = self.rename_error { return Err(error); }
@@ -87,7 +92,8 @@ impl Store for Mock {
     }
     fn remove(&mut self, path: &str) {
         assert!(!self.handles.values().any(|p| p == path));
-        assert!(path.starts_with(&format!("{USER_CONFIG_PATH}.pending.")));
+        assert!(path.starts_with(&format!("{USER_CONFIG_PATH}.pending."))
+            || path.starts_with(&format!("{USER_SESSION_PATH}.pending.")));
         self.files.remove(path);
     }
     fn pid(&self) -> u32 { 123 }
@@ -160,4 +166,69 @@ fn transient_system_error_or_corrupt_user_does_not_switch_profile() {
     bad.files.insert(CONFIG_DIR.into(), b"collision".to_vec());
     assert_eq!(save_active_with(&mut bad, "not published"), Err(ENOTDIR));
     assert_eq!(bad.files[CONFIG_DIR], b"collision");
+}
+
+#[test]
+fn session_never_bypasses_available_data_or_changes_desktop_profile() {
+    let mut io = Mock::with_system();
+    io.files.insert(SESSION_PATH.into(), b"legacy geometry".to_vec());
+    assert_eq!(save_session_with(&mut io, "legacy edit"), Ok(()));
+    assert_eq!(io.files[SESSION_PATH], b"legacy edit");
+    assert_eq!(io.last_write.as_deref(), Some(SESSION_PATH));
+    io.dirs.insert(PERSIST_DIR.into());
+    io.files.insert(USER_CONFIG_PATH.into(), b"personal settings".to_vec());
+    assert_eq!(save_session_with(&mut io, "first persisted geometry"), Ok(()));
+    assert_eq!(io.files[SESSION_PATH], b"legacy edit");
+    assert_eq!(io.files[USER_SESSION_PATH], b"first persisted geometry");
+    assert!(io.dirs.contains(CONFIG_DIR));
+    assert!(io.synced && io.handles.is_empty());
+    assert_eq!(save_session_with(&mut io, "updated geometry"), Ok(()));
+    assert_eq!(io.files[USER_SESSION_PATH], b"updated geometry");
+    assert_eq!(io.files[USER_CONFIG_PATH], b"personal settings");
+    assert_eq!(io.files[CONFIG_PATH], b"system settings");
+    assert!(io.synced && io.handles.is_empty());
+}
+
+#[test]
+fn session_failed_first_save_retains_legacy_and_foreign_stage() {
+    let mut io = Mock::with_system();
+    io.dirs.insert(PERSIST_DIR.into());
+    io.dirs.insert(CONFIG_DIR.into());
+    io.files.insert(SESSION_PATH.into(), b"old state".to_vec());
+    let collision = format!("{USER_SESSION_PATH}.pending.123.0");
+    io.files.insert(collision.clone(), b"foreign stage".to_vec());
+    for (write, sync, rename) in [(Some(ENOSPC), None, None), (None, Some(EIO), None), (None, None, Some(EIO))] {
+        io.write_error = write; io.sync_error = sync; io.rename_error = rename;
+        assert!(save_session_with(&mut io, "new geometry with short writes").is_err());
+        assert!(!io.files.contains_key(USER_SESSION_PATH));
+        assert_eq!(io.files[SESSION_PATH], b"old state");
+        assert_eq!(io.files[&collision], b"foreign stage");
+        assert_eq!(io.files.len(), 3);
+        assert!(io.handles.is_empty());
+    }
+    io.write_error = None; io.sync_error = None; io.rename_error = None;
+    io.concurrent = true;
+    assert_eq!(save_session_with(&mut io, "new geometry"), Err(EEXIST));
+    assert_eq!(io.files[USER_SESSION_PATH], b"concurrent profile");
+    assert_eq!(io.files[&collision], b"foreign stage");
+    io.concurrent = false;
+    io.sync_error = Some(EIO);
+    assert_eq!(save_session_with(&mut io, "new geometry"), Err(EIO));
+    assert!(!io.synced && io.handles.is_empty());
+}
+
+#[test]
+fn invalid_data_path_does_not_fall_back_to_legacy() {
+    let mut io = Mock::with_system();
+    io.files.insert(SESSION_PATH.into(), b"legacy".to_vec());
+    io.files.insert(PERSIST_DIR.into(), b"not directory".to_vec());
+    assert_eq!(save_session_with(&mut io,"not saved"), Err(ENOTDIR));
+    io.files.remove(PERSIST_DIR); io.dirs.insert(PERSIST_DIR.into());
+    io.files.insert(CONFIG_DIR.into(), b"not directory".to_vec());
+    assert_eq!(save_session_with(&mut io,"not saved"), Err(ENOTDIR));
+    io.files.remove(CONFIG_DIR); io.dirs.insert(CONFIG_DIR.into());
+    io.dirs.insert(USER_SESSION_PATH.into());
+    assert_eq!(save_session_with(&mut io,"not saved"), Err(EACCES));
+    assert_eq!(io.files[SESSION_PATH], b"legacy");
+    assert!(io.handles.is_empty());
 }

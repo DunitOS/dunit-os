@@ -1,6 +1,7 @@
 //! Architecture-independent, read-only VirtIO PCI capability discovery.
 //! OASIS VirtIO 1.2 §4.1.4. No BAR sizing, indirect PCI_CFG access, device
 //! register mapping, feature negotiation, interrupt or queue setup.
+//! The optional PCI_CFG selector is recorded without reading its body/data.
 pub(crate) const VENDOR: u16 = 0x1af4;
 const MAX_REGIONS: usize = 48;
 const CAP_VENDOR: u8 = 0x09;
@@ -126,11 +127,40 @@ pub(crate) struct Region {
     pub length: u32,
     pub notify_multiplier: Option<u32>,
 }
+/// Capability position only. The decoder never reads the mutable selector or
+/// data window. A caller that owns a device may later derive a bounded access.
+#[cfg(any(target_arch = "x86_64", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PciCfg { selector: u8 }
+#[cfg(any(target_arch = "x86_64", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ConfigAccess {
+    pub selector: u8,
+    pub bar: u8,
+    pub offset: u32,
+    pub width: u8,
+}
+#[cfg(any(target_arch = "x86_64", test))]
+impl PciCfg {
+    /// A PCI_CFG transaction may address only bytes inside another advertised
+    /// VirtIO structure. No host BAR mapping or assignment is inferred.
+    pub fn access(self, region: Region, relative: u32, width: u8) -> Option<ConfigAccess> {
+        if !matches!(width, 1 | 2 | 4) || region.bar_index >= 6 { return None; }
+        let n = u32::from(width);
+        if relative.checked_add(n)? > region.length { return None; }
+        let offset = region.offset.checked_add(relative)?;
+        offset.checked_add(n)?;
+        if offset % n != 0 { return None; }
+        Some(ConfigAccess { selector: self.selector, bar: region.bar_index, offset, width })
+    }
+}
 #[derive(Debug)]
 pub(crate) struct Discovery {
     regions: [Option<Region>; MAX_REGIONS],
     len: usize,
     pub ignored_reserved_bar: usize,
+    #[cfg(any(target_arch = "x86_64", test))]
+    pub pci_cfg: Option<PciCfg>,
 }
 impl Discovery {
     /// Multiple same-type structures are legal; retain the device's list
@@ -175,6 +205,8 @@ pub(crate) fn discover(mut read: impl FnMut(u16) -> Option<u32>) -> Result<Disco
         regions: [None; MAX_REGIONS],
         len: 0,
         ignored_reserved_bar: 0,
+        #[cfg(any(target_arch = "x86_64", test))]
+        pci_cfg: None,
     };
     while pointer != 0 {
         if pointer < 0x40 || pointer > 0xfc || pointer & 3 != 0 {
@@ -259,9 +291,16 @@ pub(crate) fn discover(mut read: impl FnMut(u16) -> Option<u32>) -> Result<Disco
             });
             caps.len += 1;
         }
-        // Type 5 (PCI_CFG indirect BAR access), shared memory and reserved
-        // types are intentionally not consumed. In particular never read
-        // offset + 16 of type 5, which may have device-visible side effects.
+        if cfg_type == 5 {
+            if cap_len < 20 { return Err(Error::InvalidLength); }
+            // First valid capability in device preference order. Do not read
+            // any selector fields or data, including the final DWORD.
+            #[cfg(any(target_arch = "x86_64", test))]
+            if caps.pci_cfg.is_none() {
+                caps.pci_cfg = Some(PciCfg { selector: pointer });
+            }
+        }
+        // Shared memory and reserved types are intentionally not consumed.
         pointer = next;
     }
     if ![RegionKind::Common, RegionKind::Notify, RegionKind::Isr]
@@ -273,6 +312,7 @@ pub(crate) fn discover(mut read: impl FnMut(u16) -> Option<u32>) -> Result<Disco
     Ok(caps)
 }
 
+#[cfg(any(target_arch = "aarch64", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Window {
     pub io: bool,
@@ -280,6 +320,7 @@ pub(crate) struct Window {
     pub cpu_base: u64,
     pub length: u64,
 }
+#[cfg(any(target_arch = "aarch64", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Placement {
     Unassigned,
@@ -294,6 +335,7 @@ pub(crate) enum Placement {
         cpu: u64,
     },
 }
+#[cfg(any(target_arch = "aarch64", test))]
 pub(crate) fn placement(region: Region, windows: impl Iterator<Item = Window>) -> Placement {
     if region.bar.base == 0 {
         return Placement::Unassigned;

@@ -2,7 +2,7 @@ name: Build Dunit OS
 
 on:
   push:
-    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services, review/runtime-platform, review/g3-recovery, review/runtime-owners, review/native-owner-scope, review/native-child-runtime, review/native-next-core]
+    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services, review/runtime-platform, review/g3-recovery, review/runtime-owners, review/native-owner-scope, review/native-child-runtime, review/native-next-core, review/native-resource-owners]
   workflow_dispatch:
 
 permissions:
@@ -147,6 +147,10 @@ jobs:
           cargo fetch --manifest-path kernel/Cargo.toml --locked --target aarch64-unknown-none
           python3 tools/test_arm_smp_dt.py
           python3 tools/test_arm_secondary_compute.py
+          python3 tools/test_arm_secondary_atomic.py
+          rustc --edition=2021 --crate-name dunit_wait_abi --crate-type rlib abi/wait-set/src/lib.rs -o /tmp/libdunit_wait_abi.rlib
+          rustc --edition=2021 --test tools/test_native_wait_set_host.rs --extern dunit_wait_abi=/tmp/libdunit_wait_abi.rlib -o /tmp/dunit-native-wait-set-test
+          /tmp/dunit-native-wait-set-test
           rustc --edition=2021 --test tools/test_arm_switch_host.rs -o /tmp/dunit-arm-switch-host
           /tmp/dunit-arm-switch-host
           rustc --edition=2021 --test tools/test_task_identity_host.rs -o /tmp/dunit-task-identity-host

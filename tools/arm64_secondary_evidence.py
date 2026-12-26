@@ -20,10 +20,12 @@ AP_PREFIX = "[Green Tea] ARM PSCI secondary "
 FANOUT_FEATURE = "arm-secondary-fanout-probe"
 FANOUT_PREFIX = "[Green Tea] ARM AP fanout "
 EXTRA_FEATURES = ("", "arm-secondary-mailbox-probe", "arm-secondary-tlbi-probe",
-                  "arm-secondary-async-irq-probe", "arm-secondary-rust-service-probe")
-EXTRA_NAMES = ("", "mailbox", "tlbi", "async", "rust")
+                  "arm-secondary-async-irq-probe", "arm-secondary-rust-service-probe",
+                  "arm-secondary-atomic-probe")
+EXTRA_NAMES = ("", "mailbox", "tlbi", "async", "rust", "atomic")
 EXTRA_PREFIXES = ("[Green Tea] ARM AP mailbox", "[Green Tea] ARM AP TLBI",
-                  "[Green Tea] ARM AP async IRQ", "[Green Tea] ARM AP Rust service")
+                  "[Green Tea] ARM AP async IRQ", "[Green Tea] ARM AP Rust service",
+                  "[Green Tea] ARM AP atomic")
 VIRTUAL_FEATURE = "arm-secondary-mmu-probe"
 VIRTUAL_PREFIX = "[Green Tea] ARM AP virtual affinity="
 VIRTUAL_OOM = "[Green Tea] ARM AP temporary roots: bounded child PMM OOM rollback, borrowed pages retained, no remote publication OK"
@@ -44,6 +46,11 @@ def extra_markers(cpus, level):
         required += [EXTRA_PREFIXES[2]+f" affinity=0x{i:x}: 4 actual EL1h vector IRQs, DAIF.I unmasked on entry, 31 GPR saved/restored, high SP/TPIDR verified" for i in range(1,cpus)]
     if level>=4:
         required += [EXTRA_PREFIXES[3]+f" affinity=0x{i:x}: 3 actual high-half no_std Rust command calls, callee PC=0xffff800000060" for i in range(1,cpus)]
+    if level>=5:
+        required += [EXTRA_PREFIXES[4]+f" affinity=0x{i:x}: ticket=" for i in range(1,cpus)]
+        required += [EXTRA_PREFIXES[4]+f" contention: {count} APs actual counter-zero rendezvous, one winning CAS and {count-1} genuine stale CAS losers, unique tickets, all OFF and exact shared-page/PMM reclaim",
+                     EXTRA_PREFIXES[4]+" incomplete barrier: 2 actual ON/ready, one Rust arrival and missing peer, bounded abort, zero tickets, both OFF and exact shared-page/PMM reclaim",
+                     EXTRA_PREFIXES[4]+" shared-page OOM: real one-frame child pool, AP preparation refused before CPU_ON, untouched shared state and exact alias/PMM reclaim"]
     return required
 
 
@@ -82,6 +89,25 @@ def verify_extra(lines,cpus,level):
             pc=int(m[2],16)
             if int(m[1],16)!=i or not 0xffff800000060000<=pc<0xffff800000061000:
                 raise RuntimeError("AP Rust did not enter isolated RX compute leaf")
+
+
+    if level>=5:
+        pattern=re.compile(r"\[Green Tea\] ARM AP atomic affinity=0x([0-9a-f]+): ticket=(\d+) stale-first-CAS=(\d+) retries=(\d+) actual Rust PC=(0x[0-9a-f]+)")
+        receipts=[pattern.fullmatch(l) for l in lines if l.startswith(EXTRA_PREFIXES[4]+" affinity=")]
+        if len(receipts)!=cpus-1 or not all(receipts):
+            raise RuntimeError("actual AP CAS contention receipts missing")
+        tickets=set(); winners=0
+        for i,m in enumerate(receipts,1):
+            ticket, stale, retries, pc=int(m[2]),int(m[3]),int(m[4]),int(m[5],16)
+            if int(m[1],16)!=i or ticket in tickets or not 0xffff800000060000<=pc<0xffff800000061000:
+                raise RuntimeError("atomic result identity/ticket/RX witness mismatch")
+            if stale==0 and ticket==0:
+                winners+=1
+            elif stale!=1 or ticket==0 or retries<1:
+                raise RuntimeError("atomic stale-CAS loser not proved")
+            tickets.add(ticket)
+        if winners!=1 or tickets!=set(range(cpus-1)):
+            raise RuntimeError("atomic uniqueness/one first CAS winner mismatch")
 
 
 def marker_spec(root: Path, enabled: bool, cpus: int, gic: int, *, virtual=False, fanout=False, level=0) -> dict:
@@ -190,13 +216,14 @@ def kernel(root, out, evidence, enabled, *, virtual=False, fanout=False, level=0
     syms = {line.split()[-1] for line in subprocess.check_output(["nm", "-g", "--defined-only", str(elf)], text=True).splitlines() if line.split()}
     if syms & AP_SYMBOLS != (AP_SYMBOLS if enabled else set()):
         raise RuntimeError("secondary trampoline feature mismatch")
-    if level==4:
+    if level>=4:
         objdump=shutil.which("llvm-objdump")
         if not objdump:
             sysroot=Path(subprocess.check_output(["rustc","--print","sysroot"],text=True).strip())
             host=next(l.split(": ",1)[1] for l in subprocess.check_output(["rustc","-vV"],text=True).splitlines() if l.startswith("host: "))
             objdump=str(sysroot/"lib/rustlib"/host/"bin/llvm-objdump")
-        run_logged([sys.executable,str(root/"tools/test_arm_secondary_compute_elf.py"),str(elf),"--objdump",objdump],root,evidence/"rust-compute-elf.log")
+        guard="test_arm_secondary_compute_elf.py" if level==4 else "test_arm_secondary_atomic_elf.py"
+        run_logged([sys.executable,str(root/"tools"/guard),str(elf),"--objdump",objdump],root,evidence/f"{name}-compute-elf.log")
     return elf
 
 
@@ -211,11 +238,12 @@ def run(root, out):
     try:
         run_logged([sys.executable,str(root/"tools/test_arm_smp_dt.py")],root,evidence/"host-topology.log")
         run_logged([sys.executable,str(root/"tools/test_arm_secondary_compute.py")],root,evidence/"host-rust-compute.log")
+        run_logged([sys.executable,str(root/"tools/test_arm_secondary_atomic.py")],root,evidence/"host-rust-atomic.log")
         prepare_limine(root)
         loader = root/"limine/BOOTAA64.EFI"
         check_efi(loader.read_bytes(), "aarch64")
         modes=[(False,False,False,0,((1,2),(4,2))), (True,False,False,0,((4,2),(8,3))), (True,True,False,0,((4,2),(8,3))), (True,True,True,0,((4,2),(8,3)))]
-        modes += [(True,True,True,level,((4,2),(8,3))) for level in range(1,5)]
+        modes += [(True,True,True,level,((4,2),(8,3))) for level in range(1,6)]
         for enabled, virtual, fanout, level, cases in modes:
             name = EXTRA_NAMES[level] if level else ("fanout" if fanout else ("virtual" if virtual else ("secondary" if enabled else "default")))
             elf = kernel(root,out,evidence,enabled,virtual=virtual,fanout=fanout,level=level)

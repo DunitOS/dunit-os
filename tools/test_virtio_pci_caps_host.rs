@@ -74,6 +74,13 @@ fn reads_only_standard_fields_and_preserves_all_four_structures() {
             RegionKind::Device
         ]
     );
+    let cfg = result.pci_cfg.unwrap();
+    let a = cfg.access(regions[0], 20, 1).unwrap();
+    assert_eq!((a.selector, a.bar, a.offset, a.width), (0x84, 4, 20, 1));
+    assert!(cfg.access(regions[0], 4095, 2).is_none());
+    assert!(cfg.access(regions[0], 1, 4).is_none());
+    assert!(cfg.access(regions[0], 0, 3).is_none());
+    assert!(cfg.access(regions[0], u32::MAX, 1).is_none());
     assert_eq!(regions[1].notify_multiplier, Some(4));
     assert_eq!(regions[0].bar.kind, BarKind::Memory64);
     assert_eq!(regions[0].bar.base, 0x10000000);

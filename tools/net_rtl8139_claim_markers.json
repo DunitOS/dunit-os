@@ -1,0 +1,340 @@
+{
+  "description": "Private native RTL8139 reset, quiesced claim, real Ethernet wire/restart and strict final DMA pointer readback (q35 BIOS I/O c000)",
+  "run": {
+    "net_live": true,
+    "ready_marker": "[INIT] start: PID 1 userspace service manager",
+    "actions": [
+      {
+        "wait_marker": "[NET] packet queue driver=rtl8139 mode=poll",
+        "occurrences": 1,
+        "timeout": 90,
+        "poll_ms": 5
+      },
+      {
+        "execute": "stop"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "o/w 0xcf8 0x80001000"
+        }
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/w 0xcfc"
+        },
+        "expect_return_contains": "0x813910ec"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "o/w 0xcf8 0x80001010"
+        }
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/w 0xcfc"
+        },
+        "expect_return_contains": "0x0000c001"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "o/w 0xcf8 0x80001004"
+        }
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/h 0xcfc"
+        },
+        "expect_return_contains": "0x0507"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "info pci"
+        },
+        "expect_return_contains": "10ec:8139"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/w 0xc020"
+        },
+        "expect_return_contains": "0x"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/w 0xc024"
+        },
+        "expect_return_contains": "0x"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/w 0xc028"
+        },
+        "expect_return_contains": "0x"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/w 0xc02c"
+        },
+        "expect_return_contains": "0x"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/w 0xc030"
+        },
+        "expect_return_contains": "0x"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/b 0xc037"
+        },
+        "expect_return_contains": "0x"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/h 0xc03c"
+        },
+        "expect_return_contains": "0x"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/h 0xc0e0"
+        },
+        "expect_return_contains": "0x"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/w 0xc0e4"
+        },
+        "expect_return_contains": "0x"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/w 0xc0e8"
+        },
+        "expect_return_contains": "0x"
+      },
+      {
+        "execute": "cont"
+      },
+      {
+        "wait_marker": "[NET:rtl8139] reset, BME off, DMA bases clear; DMA retired",
+        "occurrences": 2,
+        "timeout": 90
+      },
+      {
+        "wait_marker": "[NETD-FIXTURE] stale queue revoked with EPIPE and HANGUP",
+        "occurrences": 1,
+        "timeout": 90,
+        "poll_ms": 5
+      },
+      {
+        "wait_marker": "[NETD-FIXTURE] fresh session after supervised restart",
+        "occurrences": 1,
+        "timeout": 90,
+        "poll_ms": 5
+      },
+      {
+        "execute": "stop"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "o/w 0xcf8 0x80001004"
+        }
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/h 0xcfc"
+        },
+        "expect_return_contains": "0x0503"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "info pci"
+        },
+        "expect_return_contains": "10ec:8139"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/w 0xc020"
+        },
+        "expect_return_contains": "0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/w 0xc024"
+        },
+        "expect_return_contains": "0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/w 0xc028"
+        },
+        "expect_return_contains": "0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/w 0xc02c"
+        },
+        "expect_return_contains": "0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/w 0xc030"
+        },
+        "expect_return_contains": "0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/b 0xc037"
+        },
+        "expect_return_contains": "0x01"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/h 0xc03c"
+        },
+        "expect_return_contains": "0x0000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/h 0xc0e0"
+        },
+        "expect_return_contains": "0x0000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/w 0xc0e4"
+        },
+        "expect_return_contains": "0x00000000"
+      },
+      {
+        "execute": "human-monitor-command",
+        "arguments": {
+          "command-line": "i/w 0xc0e8"
+        },
+        "expect_return_contains": "0x00000000"
+      },
+      {
+        "execute": "cont"
+      }
+    ]
+  },
+  "required": [
+    {
+      "marker": "[INIT] supervising 1 boot service(s)",
+      "claim": "only the trusted boot catalog declared the packet service",
+      "source": "userspace/system_apps/init/src/main.rs"
+    },
+    {
+      "marker": "[INIT] netd: network grant delivered",
+      "claim": "init granted narrowed authority and delivered its handle to the child",
+      "source": "userspace/system_apps/init/src/main.rs"
+    },
+    {
+      "marker": "[NETD-FIXTURE] child cannot inherit packet authority",
+      "claim": "nested child could not use its parent's queue fd, device handle or root grant",
+      "source": "userspace/system_apps/netd_fixture/src/main.rs"
+    },
+    {
+      "marker": "[NETD-FIXTURE] native authority, faults, ARP, ICMP and UDP DNS passed",
+      "claim": "descriptor duplication, rights attenuation, malformed TX and RX faults, followed by decoded wire replies",
+      "source": "userspace/system_apps/netd_fixture/src/main.rs"
+    },
+    {
+      "marker": "[NETD-FIXTURE] TCP DNS fallback after truncated UDP and SYN loss passed",
+      "claim": "TCP retransmission, split framed response and final close after a valid truncated UDP reply",
+      "source": "userspace/system_apps/netd_fixture/src/dns_tcp.rs"
+    },
+    {
+      "marker": "[NETD-FIXTURE] DNS NXDOMAIN cached from SOA across record types",
+      "claim": "a wire NXDOMAIN with SOA and OPT satisfies the same name for a different record type without a second query",
+      "source": "userspace/system_apps/netd_fixture/src/main.rs"
+    },
+    {
+      "marker": "[NETD-FIXTURE] DNS secondary answered after primary SERVFAIL",
+      "claim": "wire SERVFAIL triggers ARP and a fresh DNS query to the alternate address",
+      "source": "userspace/system_apps/netd_fixture/src/main.rs"
+    },
+    {
+      "marker": "[NETD-FIXTURE] TCP listener echoed two interleaved streams and closed",
+      "claim": "listener demultiplexed two concurrent opens, echoed distinct streams and retired both after half-close",
+      "source": "userspace/system_apps/netd_fixture/src/tcp_listener.rs"
+    },
+    {
+      "marker": "[INIT] netd: exited code=7 (failure)",
+      "claim": "the first instance exited while owning the queue",
+      "source": "userspace/system_apps/init/src/main.rs"
+    },
+    {
+      "marker": "[INIT] netd: restart (1/1)",
+      "claim": "init supervised the failure within its manifest restart budget",
+      "source": "userspace/system_apps/init/src/main.rs"
+    },
+    {
+      "marker": "[NETD-FIXTURE] fresh session after supervised restart",
+      "claim": "the fresh process repeated verified Ethernet exchanges with fresh authority",
+      "source": "userspace/system_apps/netd_fixture/src/main.rs"
+    },
+    {
+      "marker": "[NETD-FIXTURE] stale queue revoked with EPIPE and HANGUP",
+      "claim": "closing the last device capability revoked its still-open packet descriptor",
+      "source": "userspace/system_apps/netd_fixture/src/main.rs"
+    },
+    {
+      "marker": "[NET] packet queue driver=rtl8139 mode=poll",
+      "claim": "actual RTL8139 polled packet owner",
+      "source": "kernel/src/drivers/net/packet.rs"
+    },
+    {
+      "marker": "[NET:rtl8139] verified I/O BAR after reset; BME off",
+      "claim": "actual reset and quiesced PCI I/O aperture claim",
+      "source": "kernel/src/drivers/net/rtl8139.rs"
+    },
+    {
+      "marker": "[NET:rtl8139] reset, BME off, DMA bases clear; DMA retired",
+      "claim": "confirmed reset and all DMA addresses retired",
+      "source": "kernel/src/drivers/net/rtl8139.rs"
+    }
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[INIT] PANIC in init",
+    "[NETD-FIXTURE] FAIL",
+    {
+      "marker": "[USER-FAULT]",
+      "after": "[INIT] start: PID 1 userspace service manager",
+      "why": "boot smoke deliberately tests user page faults before supervisor launch"
+    },
+    "[INIT] netd: restart budget exhausted",
+    "[NET:rtl8139] DMA quarantined",
+    "[NET:rtl8139] PCI quarantine command unconfirmed"
+  ]
+}

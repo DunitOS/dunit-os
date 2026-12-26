@@ -364,6 +364,7 @@ impl DunitFs {
             handles: Vec::new(),
             next_handle: 1,
             dirty: false,
+            payload_needs_barrier: false,
             read_only,
             publication: None,
             installed_anchors_pinned: false,
@@ -389,6 +390,14 @@ impl DunitFs {
     fn commit_v3(&mut self) -> VfsResult<()> {
         if self.publication.is_none() {
             if !self.dirty {
+                if self.payload_needs_barrier {
+                    // A failed multi-sector transfer can leave a written
+                    // prefix without any new metadata. Do not invent a
+                    // generation, but order those writes before claiming
+                    // fsync/close success. Leave the obligation on error.
+                    block::write_barrier(self.device.name).map_err(|_| VfsError::IoError)?;
+                    self.payload_needs_barrier = false;
+                }
                 return Ok(());
             }
             if self.read_only {
@@ -427,6 +436,7 @@ impl DunitFs {
         self.published_superblock = BACKUP_SB;
         self.publication = None;
         self.dirty = false;
+        self.payload_needs_barrier = false;
         Ok(())
     }
 

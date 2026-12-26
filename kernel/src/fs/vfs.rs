@@ -24,6 +24,9 @@ pub use super::types::*;
 pub(crate) struct OpenFile {
     fs: Backend,
     handle: FileHandle,
+    closed: bool,
+    #[cfg(target_arch = "x86_64")]
+    writable_at_open: bool,
     #[cfg(target_arch = "x86_64")]
     append: AtomicBool,
 }
@@ -40,7 +43,9 @@ impl OpenFile {
         }
         let fs_flags = OpenFlags::from_bits(flags.bits() & !OpenFlags::APPEND.bits());
         let handle = fs.lock().open(path, fs_flags)?;
-        Ok(Self { fs, handle,
+        Ok(Self { fs, handle, closed: false,
+            #[cfg(target_arch = "x86_64")]
+            writable_at_open: flags.can_write(),
             #[cfg(target_arch = "x86_64")]
             append: AtomicBool::new(flags.append()),
         })
@@ -52,11 +57,23 @@ impl OpenFile {
 
     #[cfg(target_arch = "x86_64")]
     pub fn write(&self, buf: &[u8]) -> Result<usize> {
+        // Fcntl can change APPEND status without changing the open-time
+        // access mode. Reject a read-only write before an append seek can
+        // mutate the real shared cursor. The backend still enforces its
+        // own current ownership, access and file mutation rules.
+        if !self.writable_at_open { return Err(VfsError::PermissionDenied); }
         let (old_id, written) = {
             let mut fs = self.fs.lock();
             let old_id = fs.cache_identity(self.handle);
-            if self.append.load(Ordering::Relaxed) { fs.seek(self.handle, 0, 2)?; }
-            (old_id, fs.write(self.handle, buf)?)
+            // The backend owns EOF selection and successful cursor commit
+            // under this lock. Pre-seeking would leave a shared description
+            // at EOF after an unsuccessful write (quota, I/O, immutable data).
+            let written = if self.append.load(Ordering::Relaxed) {
+                fs.append_write(self.handle, buf)?
+            } else {
+                fs.write(self.handle, buf)?
+            };
+            (old_id, written)
         };
         if let Some(id) = old_id {
             super::page_cache::invalidate_file(self.backend_ptr(), id);
@@ -114,9 +131,29 @@ impl OpenFile {
     }
 }
 
+impl OpenFile {
+    /// Called only by the actual final owner of this description. A
+    /// backend consumes its handle before returning any final sync error.
+    /// Drop must not try to close the same handle a second time.
+    fn finish_close(mut self) -> Result<()> {
+        self.closed = true;
+        let result = self.fs.lock().close(self.handle);
+        // The global descriptor was valid and has just been retired. Some
+        // backends (DunitFS unlink) already invalidated their internal
+        // handle; preserve successful logical close in that case, but
+        // propagate genuine durability/mutation errors from a live handle.
+        match result {
+            Err(VfsError::InvalidDescriptor) => Ok(()),
+            other => other,
+        }
+    }
+}
+
 impl Drop for OpenFile {
     fn drop(&mut self) {
-        let _ = self.fs.lock().close(self.handle);
+        if !self.closed {
+            let _ = self.fs.lock().close(self.handle);
+        }
     }
 }
 
@@ -175,7 +212,9 @@ impl ReadOnlyFileGrant {
                 }
             }
         };
-        Ok((OpenFile { fs, handle,
+        Ok((OpenFile { fs, handle, closed: false,
+            #[cfg(target_arch = "x86_64")]
+            writable_at_open: false,
             #[cfg(target_arch = "x86_64")]
             append: AtomicBool::new(false),
         }, identity))
@@ -461,7 +500,7 @@ impl VirtualFileSystem {
         Ok(())
     }
     pub fn close(&mut self, fd: FileDescriptor) -> Result<()> {
-        self.retire_file(fd).map(drop)
+        finish_retired_file(self.retire_file(fd)?)
     }
 
     fn retire_file(&mut self, fd: FileDescriptor) -> Result<Option<OpenFileEntry>> {
@@ -695,14 +734,29 @@ pub(crate) fn pin_file(fd: FileDescriptor) -> Result<Arc<OpenFile>> {
     Ok(namespace.file(fd)?.clone())
 }
 
+/// Only a synchronously unique open description can report its final
+/// backend close result to this caller. A retained global owner or active
+/// I/O/mapping pin keeps the real description alive and must not be forced
+/// closed, even if this owner's namespace reference has been retired.
+fn finish_retired_file(retired: Option<OpenFileEntry>) -> Result<()> {
+    let Some(entry) = retired else { return Ok(()); };
+    match Arc::try_unwrap(entry.file) {
+        Ok(file) => file.finish_close(),
+        Err(pinned) => {
+            drop(pinned);
+            Ok(())
+        }
+    }
+}
+
 pub(crate) fn close_fd(fd: FileDescriptor) -> Result<()> {
     let retired = {
         let mut namespace = get_vfs().ok_or(VfsError::IoError)?;
         namespace.retire_file(fd)?
     };
-    // Closing the last reference may sync a dirty backend.
-    drop(retired);
-    Ok(())
+    // Final metadata flush and backend closure happen outside the
+    // namespace lock. Even on error the numeric descriptor is consumed.
+    finish_retired_file(retired)
 }
 
 pub(crate) fn open_path(cwd: &str, path: &str, flags: OpenFlags) -> Result<FileDescriptor> {
@@ -786,7 +840,9 @@ pub(crate) fn read_exec_image(
             FileType::Device => return Err(VfsError::PermissionDenied),
         }
     };
-    let file = OpenFile { fs: backend, handle,
+    let file = OpenFile { fs: backend, handle, closed: false,
+        #[cfg(target_arch = "x86_64")]
+        writable_at_open: false,
         #[cfg(target_arch = "x86_64")]
         append: AtomicBool::new(false),
     };
@@ -1070,5 +1126,112 @@ mod private_read_grant_tests {
         assert!(matches!(ReadOnlyFileGrant::new(backend.clone(), "/work", "/work"), Err(VfsError::IsADirectory)));
         assert!(matches!(ReadOnlyFileGrant::new(backend, "/dev/grant-test", "/dev/grant-test"), Err(VfsError::PermissionDenied)));
         assert_eq!(root.lock().stats().open_handles, 0);
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod open_description_tests {
+    use super::*;
+
+    #[test]
+    fn writable_append_failure_keeps_live_cursor_and_raw_append_is_preserved() {
+        let root = Arc::new(SpinLock::new(MemFs::new()));
+        root.lock().mkdir("/work").unwrap();
+        root.lock().add_static_file("/work/immutable", b"0123456789");
+        root.lock().add_file("/work/bounded", b"ABCDEFGH".to_vec());
+        let mut vfs = VirtualFileSystem::new();
+        vfs.mount("/", root.clone()).unwrap();
+
+        // The backend may grant a writable handle to static data but refuse
+        // actual mutation; a dynamic append flag must not pre-position it.
+        let fd = vfs.open_at("/", "/work/immutable", OpenFlags::READ_WRITE).unwrap();
+        let file = vfs.file(fd).unwrap().clone();
+        let alias = file.clone();
+        let identity = file.mapping_info().unwrap().1;
+        vfs.set_append(fd, true).unwrap();
+        assert_eq!(file.seek(2, 0), Ok(2));
+        assert_eq!(alias.write(b"x"), Err(VfsError::PermissionDenied));
+        assert_eq!(file.seek(0, 1), Ok(2));
+        assert_eq!(file.mapping_info().unwrap().1, identity);
+        let mut prefix = [0; 2];
+        assert_eq!(alias.read(&mut prefix), Ok(2));
+        assert_eq!(&prefix, b"23");
+        drop(alias);
+        drop(file);
+        vfs.close(fd).unwrap();
+
+        let fd = vfs.open_at("/", "/work/bounded", OpenFlags::READ_WRITE).unwrap();
+        let file = vfs.file(fd).unwrap().clone();
+        let alias = file.clone();
+        const CAP: u64 = 16 * 1024 * 1024;
+        assert_eq!(file.ftruncate(CAP), Ok(()));
+        assert_eq!(file.seek(3, 0), Ok(3));
+        vfs.set_append(fd, true).unwrap();
+        let identity = file.mapping_info().unwrap().1;
+        assert_eq!(alias.write(b"x"), Err(VfsError::FileTooBig));
+        assert_eq!(file.seek(0, 1), Ok(3));
+        assert_eq!(file.stat().unwrap().size, CAP as usize);
+        assert_eq!(file.mapping_info().unwrap().1, identity);
+        assert_eq!(alias.read(&mut prefix), Ok(2));
+        assert_eq!(&prefix, b"DE");
+        assert_eq!(file.ftruncate(8), Ok(()));
+        assert_eq!(file.seek(0, 1), Ok(5));
+        assert_eq!(alias.write(b"IJ"), Ok(2));
+        assert_eq!(file.seek(0, 1), Ok(10));
+        drop(alias);
+        drop(file);
+        vfs.close(fd).unwrap();
+
+        // The same backend operation still respects a raw handle's own
+        // APPEND open flag even without the VFS dynamic status path.
+        let flags = OpenFlags::from_bits(OpenFlags::WRITE.bits() | OpenFlags::APPEND.bits());
+        let handle = root.lock().open("/work/bounded", flags).unwrap();
+        assert_eq!(root.lock().seek(handle, 0, 0), Ok(0));
+        assert_eq!(root.lock().write(handle, b"KL"), Ok(2));
+        assert_eq!(root.lock().seek(handle, 0, 1), Ok(12));
+        root.lock().close(handle).unwrap();
+        let read = OpenFile::open(root.clone(), "/work/bounded", OpenFlags::READ).unwrap();
+        let mut data = [0; 12];
+        assert_eq!(read.read(&mut data), Ok(12));
+        assert_eq!(&data, b"ABCDEFGHIJKL");
+        drop(read);
+        assert_eq!(root.lock().stats().open_handles, 0);
+    }
+
+    #[test]
+    fn readonly_append_status_cannot_move_shared_cursor_on_denied_write() {
+        let root = Arc::new(SpinLock::new(MemFs::new()));
+        root.lock().mkdir("/work").unwrap();
+        root.lock().add_file("/work/data", b"0123456789".to_vec());
+        let mut vfs = VirtualFileSystem::new();
+        vfs.mount("/", root.clone()).unwrap();
+        let fd = vfs.open_at("/", "/work/data", OpenFlags::READ).unwrap();
+        let read = vfs.file(fd).unwrap().clone();
+        let alias = read.clone();
+        assert_eq!(read.seek(2, 0), Ok(2));
+        vfs.set_append(fd, true).unwrap();
+        assert_eq!(alias.write(b"forbidden"), Err(VfsError::PermissionDenied));
+        assert_eq!(read.seek(0, 1), Ok(2));
+        assert_eq!(read.stat().unwrap().size, 10);
+        let mut bytes=[0;2];
+        assert_eq!(alias.read(&mut bytes), Ok(2));
+        assert_eq!(&bytes,b"23");
+        vfs.close(fd).unwrap();
+        drop(alias);
+        drop(read);
+        assert_eq!(root.lock().stats().open_handles,0);
+        // Actual writable append remains unchanged and is not inferred from
+        // the descriptor's mutable status bits.
+        let fd=vfs.open_at("/", "/work/data", OpenFlags::READ_WRITE).unwrap();
+        let write=vfs.file(fd).unwrap().clone();
+        vfs.set_append(fd,true).unwrap();
+        assert_eq!(write.seek(0,0),Ok(0));
+        assert_eq!(write.write(b"AB"),Ok(2));
+        assert_eq!(write.seek(0,1),Ok(12));
+        assert_eq!(write.read_at(10,&mut bytes),Ok(2));
+        assert_eq!(&bytes,b"AB");
+        drop(write);
+        vfs.close(fd).unwrap();
+        assert_eq!(root.lock().stats().open_handles,0);
     }
 }

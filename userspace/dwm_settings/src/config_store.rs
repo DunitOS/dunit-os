@@ -2,11 +2,12 @@
 //! profile path on first save when the packaged System cannot be opened for
 //! writing. Only the initial publication uses no-replace rename: DunitFS does
 //! not offer atomic replacement of an existing node.
-use crate::{CONFIG_PATH, USER_CONFIG_PATH};
+use crate::{CONFIG_PATH, USER_CONFIG_PATH, SESSION_PATH, USER_SESSION_PATH};
 use alloc::format;
 use libdunit::{EACCES, EEXIST, EIO, ENOENT, ENOSPC, ENOTDIR, EPERM, FILE_TYPE_DIRECTORY,
-    FILE_TYPE_FILE, OPEN_CREATE, OPEN_WRITE};
+    FILE_TYPE_FILE, OPEN_CREATE, OPEN_TRUNC, OPEN_WRITE};
 
+const PERSIST_DIR: &str = "/persist";
 const CONFIG_DIR: &str = "/persist/config";
 const OPEN_EXCL: usize = 1 << 5; // Existing native exclusive-create flag.
 const STAGES: usize = 8;
@@ -65,29 +66,35 @@ fn ensure_directory(io: &mut impl Store) -> Result<(), isize> {
     if io.kind(CONFIG_DIR)? == Some(FILE_TYPE_DIRECTORY) { Ok(()) } else { Err(ENOTDIR) }
 }
 
-// Never publish a partial profile that would shadow the packaged document on
-// the next boot. Each stage is exclusively created; a collision is not ours
-// to adopt, truncate, or remove. A concurrently created final profile wins.
-fn publish_new(io: &mut impl Store, text: &str) -> Result<(), isize> {
+// A successful write means every byte was accepted, synced and the native
+// descriptor was closed. Always close, including after errors.
+fn write_synced(io: &mut impl Store, fd: usize, text: &str) -> Result<(), isize> {
+    let written = (|| {
+        let mut rest = text.as_bytes();
+        while !rest.is_empty() {
+            let size = rest.len().min(CHUNK);
+            let count = io.write(fd, &rest[..size])?;
+            if count == 0 || count > size { return Err(EIO); }
+            rest = &rest[count..];
+        }
+        io.sync(fd)
+    })();
+    let closed = io.close(fd);
+    written.and(closed)
+}
+
+// Never publish a partial profile/session that would shadow the packaged file
+// on the next boot. Each stage is exclusively created; a collision is not ours
+// to adopt, truncate, or remove. A concurrently created final file wins.
+fn publish_new(io: &mut impl Store, destination: &str, text: &str) -> Result<(), isize> {
     for index in 0..STAGES {
-        let stage = format!("{USER_CONFIG_PATH}.pending.{}.{index}", io.pid());
+        let stage = format!("{destination}.pending.{}.{index}", io.pid());
         let fd = match io.open(&stage, OPEN_CREATE | OPEN_WRITE | OPEN_EXCL) {
             Ok(fd) => fd,
             Err(EEXIST) => continue,
             Err(error) => return Err(error),
         };
-        let written = (|| {
-            let mut rest = text.as_bytes();
-            while !rest.is_empty() {
-                let size = rest.len().min(CHUNK);
-                let count = io.write(fd, &rest[..size])?;
-                if count == 0 || count > size { return Err(EIO); }
-                rest = &rest[count..];
-            }
-            io.sync(fd)
-        })();
-        let closed = io.close(fd);
-        let result = written.and(closed).and_then(|_| io.rename_new(&stage, USER_CONFIG_PATH));
+        let result = write_synced(io, fd, text).and_then(|_| io.rename_new(&stage, destination));
         if result.is_err() { io.remove(&stage); }
         return result;
     }
@@ -105,7 +112,7 @@ fn save_active_with(io: &mut impl Store, text: &str) -> Result<(), isize> {
     // System path, not transient I/O errors or a corrupt user profile.
     match io.open(CONFIG_PATH, OPEN_WRITE) {
         Ok(fd) => { io.close(fd)?; io.write_existing(CONFIG_PATH, text) }
-        Err(ENOENT | EACCES | EPERM) => { ensure_directory(io)?; publish_new(io, text) }
+        Err(ENOENT | EACCES | EPERM) => { ensure_directory(io)?; publish_new(io, USER_CONFIG_PATH, text) }
         Err(error) => Err(error),
     }
 }
@@ -114,13 +121,35 @@ fn save_user_with(io: &mut impl Store, text: &str) -> Result<(), isize> {
     ensure_directory(io)?;
     match io.kind(USER_CONFIG_PATH)? {
         Some(FILE_TYPE_FILE) => io.write_existing(USER_CONFIG_PATH, text),
-        None => publish_new(io, text),
+        None => publish_new(io, USER_CONFIG_PATH, text),
+        Some(_) => Err(EACCES),
+    }
+}
+
+// Geometry is independent of the editable desktop profile. Once /persist is
+// available, a writable System is not a reason to bypass that directory. If
+// /persist is absent (older/minimal live environments), preserve the legacy
+// store. Do not silently downgrade an I/O/permission error to volatile storage.
+fn save_session_with(io: &mut impl Store, text: &str) -> Result<(), isize> {
+    match io.kind(PERSIST_DIR)? {
+        None => return io.write_existing(SESSION_PATH, text),
+        Some(FILE_TYPE_DIRECTORY) => ensure_directory(io)?,
+        Some(_) => return Err(ENOTDIR),
+    }
+    match io.kind(USER_SESSION_PATH)? {
+        Some(FILE_TYPE_FILE) => {
+            // DunitFS currently has no atomic replacement for existing nodes.
+            let fd = io.open(USER_SESSION_PATH, OPEN_WRITE | OPEN_TRUNC)?;
+            write_synced(io, fd, text)
+        }
+        None => publish_new(io, USER_SESSION_PATH, text),
         Some(_) => Err(EACCES),
     }
 }
 
 pub(super) fn save_active(text: &str) -> Result<(), isize> { save_active_with(&mut Native, text) }
 pub(super) fn save_user(text: &str) -> Result<(), isize> { save_user_with(&mut Native, text) }
+pub(super) fn save_session(text: &str) -> Result<(), isize> { save_session_with(&mut Native, text) }
 
 #[cfg(test)]
 #[path = "config_store_tests.rs"]

@@ -25,11 +25,15 @@ struct Disk {
     bytes: Vec<u8>,
     writes: Vec<(usize, usize)>,
     short_lba: Option<usize>,
+    barriers: usize,
+    fail_barrier: bool,
 }
 static DISK: Mutex<Disk> = Mutex::new(Disk {
     bytes: Vec::new(),
     writes: Vec::new(),
     short_lba: None,
+    barriers: 0,
+    fail_barrier: false,
 });
 
 fn read(lba: u64, buf: &mut [u8]) -> Result<usize, BlockError> {
@@ -51,6 +55,16 @@ fn write(lba: u64, buf: &[u8]) -> Result<usize, BlockError> {
     disk.bytes[start..start + len].copy_from_slice(&buf[..len]);
     disk.writes.push((lba, len));
     Ok(len)
+}
+
+fn barrier() -> Result<(), BlockError> {
+    let mut disk = DISK.lock().unwrap();
+    disk.barriers += 1;
+    if std::mem::take(&mut disk.fail_barrier) {
+        Err(BlockError::Io)
+    } else {
+        Ok(())
+    }
 }
 
 // Fixture builder independent of the kernel parser and serializer.
@@ -146,6 +160,8 @@ fn init(primary: &[u8], alternate: Option<(u64, &[u8])>) {
     disk.bytes = vec![0; DEVICE.blocks as usize * SECTOR];
     disk.writes.clear();
     disk.short_lba = None;
+    disk.barriers = 0;
+    disk.fail_barrier = false;
     publish(&mut disk, 0, 0, 10, primary);
     if let Some((generation, backup)) = alternate {
         publish(&mut disk, 1, 1, generation, backup);
@@ -549,5 +565,112 @@ fn shared_snapshot_checker_preserves_v3_torn_publication_and_readonly_verdicts()
         let disk = DISK.lock().unwrap();
         assert_eq!(disk.bytes,before);
         assert!(disk.writes.is_empty());
+    }
+}
+
+// A real short data transfer may change a successful prefix, but an error
+// returns before set_written_size marks metadata dirty. Ordering those writes
+// is independent of writing another slot/header, including after failed sync.
+#[test]
+fn partial_payload_error_requires_retryable_ordering_without_new_generation() {
+    let _kernel = crate::KERNEL.lock().unwrap();
+    let mut slot = empty();
+    node(&mut slot, 0, FileType::File, "file", &[(DATA, 2)]);
+    for close_first in [false, true] {
+        init(&slot, None);
+        block::register_device_with_write_barrier(DEVICE, read, write, WriteBarrier::Explicit(barrier));
+        let start = (PART_START + DATA) * SECTOR;
+        DISK.lock().unwrap().bytes[start..start + 2 * SECTOR].fill(0x41);
+        let mut fs = load().unwrap();
+        let file = fs.open("file", F::READ_WRITE).unwrap();
+        fs.fsync(file).unwrap();
+        assert_eq!(DISK.lock().unwrap().barriers, 0);
+        fs.seek(file, (SECTOR - 1) as i64, 0).unwrap();
+        DISK.lock().unwrap().short_lba = Some(PART_START + DATA + 1);
+        assert_eq!(fs.write(file, b"XY"), Err(E::IoError));
+        assert_eq!(fs.seek(file, 0, 1), Ok((SECTOR - 1) as u64));
+        assert_eq!(fs.stat_handle(file).unwrap().size, 2 * SECTOR);
+        {
+            let mut disk = DISK.lock().unwrap();
+            assert_eq!(disk.writes, [(PART_START + DATA, SECTOR), (PART_START + DATA + 1, 96)]);
+            // The host transport accepted a short prefix of its second
+            // sector too; no payload transaction atomicity is promised.
+            assert_eq!(&disk.bytes[start + SECTOR - 1..start + SECTOR + 1], b"XY");
+            disk.fail_barrier = true;
+        }
+        if close_first {
+            assert_eq!(fs.close(file), Err(E::IoError));
+            assert_eq!(fs.close(file), Err(E::InvalidDescriptor));
+        } else {
+            assert_eq!(fs.fsync(file), Err(E::IoError));
+        }
+        let remaining = fs.open("file", F::READ).unwrap();
+        fs.fsync(remaining).unwrap();
+        fs.fsync(remaining).unwrap();
+        fs.close(remaining).unwrap();
+        if !close_first { fs.close(file).unwrap(); }
+        {
+            let disk = DISK.lock().unwrap();
+            assert_eq!(disk.barriers, 2); // failed attempt, successful retry
+            assert_eq!(disk.writes.len(), 2); // payload only, no slot/header writes
+            let expected = header(3, 0, 10, crc32(&slot));
+            for i in [PART_START, PART_START + 1] {
+                assert_eq!(&disk.bytes[i * SECTOR..(i + 1) * SECTOR], &expected);
+            }
+        }
+        // A later successful payload+metadata update consumes its obligation
+        // in the normal three barriers, not an extra fourth barrier.
+        let file = fs.open("file", F::READ_WRITE).unwrap();
+        assert_eq!(fs.write(file, b"Z"), Ok(1));
+        fs.fsync(file).unwrap();
+        fs.fsync(file).unwrap();
+        fs.close(file).unwrap();
+        assert_eq!(DISK.lock().unwrap().barriers, 5);
+    }
+}
+
+#[test]
+fn aligned_short_payload_and_failed_zero_growth_keep_ordering_obligation() {
+    let _kernel = crate::KERNEL.lock().unwrap();
+    let mut slot = empty();
+    node(&mut slot, 0, FileType::File, "file", &[(DATA, 2)]);
+    for growth in [false, true] {
+        init(&slot, None);
+        block::register_device_with_write_barrier(DEVICE, read, write, WriteBarrier::Explicit(barrier));
+        let mut fs = load().unwrap();
+        let file = fs.open("file", F::READ_WRITE).unwrap();
+        let start = if growth { DATA + 2 } else { DATA };
+        let expected = 2 * SECTOR;
+        DISK.lock().unwrap().short_lba = Some(PART_START + start);
+        if growth {
+            assert_eq!(fs.ftruncate_handle(file, (5 * SECTOR) as u64), Err(E::IoError));
+        } else {
+            assert_eq!(fs.write(file, &[0x71; SECTOR]), Err(E::IoError));
+        }
+        assert_eq!(fs.seek(file, 0, 1), Ok(0));
+        assert_eq!(fs.stat_handle(file).unwrap().size, expected);
+        fs.fsync(file).unwrap();
+        fs.close(file).unwrap();
+        {
+            let disk = DISK.lock().unwrap();
+            assert_eq!(disk.barriers, 1);
+            assert_eq!(disk.writes, [(PART_START + start, 96)]);
+            let expected = header(3, 0, 10, crc32(&slot));
+            for i in [PART_START, PART_START + 1] {
+                assert_eq!(&disk.bytes[i * SECTOR..(i + 1) * SECTOR], &expected);
+            }
+        }
+        if growth {
+            // A failed zero transfer rolls back the allocated suffix, and
+            // the next actual growth owns and initializes it again.
+            let file = fs.open("file", F::READ_WRITE).unwrap();
+            assert_eq!(fs.ftruncate_handle(file, (5 * SECTOR) as u64),Ok(()));
+            fs.seek(file,(2*SECTOR) as i64,0).unwrap();
+            let mut tail=[0xff;3*SECTOR];
+            assert_eq!(fs.read(file,&mut tail),Ok(tail.len()));
+            assert!(tail.iter().all(|&b|b==0));
+            fs.close(file).unwrap();
+            assert_eq!(DISK.lock().unwrap().barriers,4);
+        }
     }
 }

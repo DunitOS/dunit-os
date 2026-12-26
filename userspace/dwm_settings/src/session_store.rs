@@ -2,7 +2,9 @@
 use super::*;
 use super::scalar_document::{push_int, push_bool};
 
+/// Packaged session path and legacy fallback when no user session exists.
 pub const SESSION_PATH: &str = "/system/share/dwm/session.toml";
+pub const USER_SESSION_PATH: &str = "/persist/config/session.toml";
 pub const MAX_SESSION: usize = 32;
 
 /// One remembered window: its app id (join key) and last floating geometry plus
@@ -36,7 +38,17 @@ impl WinGeom {
 /// missing/empty/garbage file yields an empty list (fresh session). Bounded by
 /// `MAX_SESSION` so a malformed store cannot make the compositor allocate wildly.
 pub fn load_session() -> Vec<WinGeom> {
-    read_file(SESSION_PATH).map_or_else(Vec::new, |text| decode(&text))
+    load_session_with(read_file_checked)
+}
+
+fn load_session_with(mut read: impl FnMut(&str) -> Result<String, isize>) -> Vec<WinGeom> {
+    match read(USER_SESSION_PATH) {
+        Ok(text) => decode(&text),
+        Err(libdunit::ENOENT) => read(SESSION_PATH).map_or_else(|_| Vec::new(), |text| decode(&text)),
+        // A present, unreadable/invalid user store is not an invitation to
+        // restore stale geometry; preserve the existing empty-session policy.
+        Err(_) => Vec::new(),
+    }
 }
 
 fn decode(text: &str) -> Vec<WinGeom> {
@@ -117,16 +129,17 @@ fn decode(text: &str) -> Vec<WinGeom> {
     out
 }
 
-/// Serialize the remembered-window list to `SESSION_PATH`. One `[window.<id>]`
+/// Serialize the remembered-window list to `USER_SESSION_PATH` (legacy
+/// `SESSION_PATH` only if /persist is absent). One `[window.<id>]`
 /// table each; the newest entry per id wins (the caller upserts its mirror before
 /// calling). Returns whether the write succeeded; never panics.
 pub fn save_session(entries: &[WinGeom]) -> bool {
-    libdunit::write_string(SESSION_PATH, &encode(entries)).is_ok()
+    config_store::save_session(&encode(entries)).is_ok()
 }
 
 fn encode(entries: &[WinGeom]) -> String {
     let mut text = String::new();
-    text.push_str("# Dunit DWM session (window geometry; live in RAM this session).\n");
+    text.push_str("# Dunit DWM session (window geometry).\n");
     for e in entries.iter().take(MAX_SESSION) {
         let id = e.id.as_str();
         if id.is_empty() {
@@ -148,6 +161,20 @@ fn encode(entries: &[WinGeom]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_prefers_user_store_and_falls_back_only_when_absent() {
+        let old = "[window.one]\nx=11\nw=640\nh=480\n";
+        let user = "[window.one]\nx=-222\nw=640\nh=480\n";
+        let loaded = load_session_with(|path| Ok(if path == USER_SESSION_PATH { user } else { old }.into()));
+        assert_eq!(loaded[0].x, -222);
+        let loaded = load_session_with(|path| if path == USER_SESSION_PATH { Err(libdunit::ENOENT) } else { Ok(old.into()) });
+        assert_eq!(loaded[0].x, 11);
+        for error in [libdunit::EACCES, libdunit::EIO, libdunit::EINVAL] {
+            assert!(load_session_with(|path| { assert_eq!(path, USER_SESSION_PATH); Err(error) }).is_empty());
+        }
+        assert!(load_session_with(|path| { assert_eq!(path, USER_SESSION_PATH); Ok("garbage".into()) }).is_empty());
+    }
 
     #[test]
     fn signed_geometry_round_trips_at_both_i32_bounds() {

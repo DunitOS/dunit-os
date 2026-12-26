@@ -49,6 +49,10 @@ pub struct DunitFs {
     handles: Vec<(FileHandle, OpenHandle)>,
     next_handle: FileHandle,
     dirty: bool,
+    /// A v3 payload transfer may have reached media even when its syscall
+    /// failed before any metadata became dirty. Keep the ordering obligation
+    /// until a successful barrier or a full metadata publication.
+    payload_needs_barrier: bool,
     /// Деградированный монтаж (fsck/recovery, M5 item 5): слот физически цел, но
     /// часть узлов отброшена как битые. Любая мутация запрещена — ФС read-only.
     read_only: bool,
@@ -515,6 +519,33 @@ impl DunitFs {
         self.commit()
     }
 
+    // Select EOF from the live node without changing the open handle's
+    // offset. Only a successful backend write commits its next cursor.
+    fn write_handle(&mut self, handle: FileHandle, buf: &[u8], force_append: bool) -> Result<usize> {
+        let handle_index = self.handle_index(handle).ok_or(VfsError::InvalidDescriptor)?;
+        if !self.handles[handle_index].1.flags.can_write() {
+            return Err(VfsError::PermissionDenied);
+        }
+        let node = self.handles[handle_index].1.node;
+        if node == usize::MAX {
+            return Err(VfsError::IsADirectory);
+        }
+        let size = self
+            .nodes
+            .get(node)
+            .and_then(Option::as_ref)
+            .ok_or(VfsError::NotFound)?
+            .size as usize;
+        let offset = if force_append || self.handles[handle_index].1.flags.append() {
+            size
+        } else {
+            self.handles[handle_index].1.offset
+        };
+        let written = self.write_node(node, offset, buf)?;
+        self.handles[handle_index].1.offset = offset + written;
+        Ok(written)
+    }
+
 }
 
 impl FileSystem for DunitFs {
@@ -656,28 +687,11 @@ impl FileSystem for DunitFs {
     }
 
     fn write(&mut self, handle: FileHandle, buf: &[u8]) -> Result<usize> {
-        let handle_index = self.handle_index(handle).ok_or(VfsError::InvalidDescriptor)?;
-        if !self.handles[handle_index].1.flags.can_write() {
-            return Err(VfsError::PermissionDenied);
-        }
-        let node = self.handles[handle_index].1.node;
-        if node == usize::MAX {
-            return Err(VfsError::IsADirectory);
-        }
-        let size = self
-            .nodes
-            .get(node)
-            .and_then(Option::as_ref)
-            .ok_or(VfsError::NotFound)?
-            .size as usize;
-        let offset = if self.handles[handle_index].1.flags.append() {
-            size
-        } else {
-            self.handles[handle_index].1.offset
-        };
-        let written = self.write_node(node, offset, buf)?;
-        self.handles[handle_index].1.offset = offset + written;
-        Ok(written)
+        self.write_handle(handle, buf, false)
+    }
+
+    fn append_write(&mut self, handle: FileHandle, buf: &[u8]) -> Result<usize> {
+        self.write_handle(handle, buf, true)
     }
 
     fn close(&mut self, handle: FileHandle) -> Result<()> {
@@ -732,7 +746,7 @@ impl FileSystem for DunitFs {
     fn fsync(&mut self, handle: FileHandle) -> Result<()> {
         self.handle_index(handle).ok_or(VfsError::InvalidDescriptor)?;
         #[cfg(feature = "boot-smoke-tests")]
-        let runtime_commit = (self.dirty || self.publication.is_some())
+        let runtime_commit = (self.dirty || self.payload_needs_barrier || self.publication.is_some())
             && unsafe { crate::hal::syscall_get_escape_active() } != 0;
         #[cfg(feature = "boot-smoke-tests")]
         if runtime_commit {

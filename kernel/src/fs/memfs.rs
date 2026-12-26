@@ -354,6 +354,43 @@ impl MemFs {
                 && !child[parent.len() + 1..].contains('/')
         }
     }
+    // Select EOF from the live node without changing the open handle's
+    // offset. Only a successful backend write commits its next cursor.
+    fn write_handle(&mut self, handle: FileHandle, buf: &[u8], force_append: bool) -> Result<usize> {
+        let handle = self.open_handles.get_mut(&handle)
+            .ok_or(VfsError::InvalidDescriptor)?;
+        if !handle.flags.can_write() {
+            return Err(VfsError::PermissionDenied);
+        }
+
+        let node = self.nodes.get_mut(&handle.node_id)
+            .ok_or(VfsError::InvalidDescriptor)?;
+
+        if node.file_type != FileType::File {
+            return Err(VfsError::IsADirectory);
+        }
+
+        let offset = if force_append || handle.flags.append() {
+            node.data.len()
+        } else {
+            handle.offset
+        };
+        let end = offset.checked_add(buf.len()).ok_or(VfsError::FileTooBig)?;
+        // Cap a single RAM file so a runaway writer cannot grow it until the
+        // kernel heap is exhausted (an unbounded write used to OOM-abort the
+        // whole kernel). Honest error (EFBIG) instead of taking the system down.
+        if end > MAX_MEMFS_FILE_SIZE {
+            return Err(VfsError::FileTooBig);
+        }
+        if end > node.data.len() {
+            node.data.resize(end)?;
+        }
+        node.data.write_at(offset, buf)?;
+        node.version = node.version.wrapping_add(1);
+        handle.offset = end;
+        Ok(buf.len())
+    }
+
 }
 
 impl FileSystem for MemFs {
@@ -492,38 +529,11 @@ impl FileSystem for MemFs {
     }
 
     fn write(&mut self, handle: FileHandle, buf: &[u8]) -> Result<usize> {
-        let handle = self.open_handles.get_mut(&handle)
-            .ok_or(VfsError::InvalidDescriptor)?;
-        if !handle.flags.can_write() {
-            return Err(VfsError::PermissionDenied);
-        }
+        self.write_handle(handle, buf, false)
+    }
 
-        let node = self.nodes.get_mut(&handle.node_id)
-            .ok_or(VfsError::InvalidDescriptor)?;
-
-        if node.file_type != FileType::File {
-            return Err(VfsError::IsADirectory);
-        }
-
-        let offset = if handle.flags.append() {
-            node.data.len()
-        } else {
-            handle.offset
-        };
-        let end = offset.checked_add(buf.len()).ok_or(VfsError::FileTooBig)?;
-        // Cap a single RAM file so a runaway writer cannot grow it until the
-        // kernel heap is exhausted (an unbounded write used to OOM-abort the
-        // whole kernel). Honest error (EFBIG) instead of taking the system down.
-        if end > MAX_MEMFS_FILE_SIZE {
-            return Err(VfsError::FileTooBig);
-        }
-        if end > node.data.len() {
-            node.data.resize(end)?;
-        }
-        node.data.write_at(offset, buf)?;
-        node.version = node.version.wrapping_add(1);
-        handle.offset = end;
-        Ok(buf.len())
+    fn append_write(&mut self, handle: FileHandle, buf: &[u8]) -> Result<usize> {
+        self.write_handle(handle, buf, true)
     }
 
     fn close(&mut self, handle: FileHandle) -> Result<()> {

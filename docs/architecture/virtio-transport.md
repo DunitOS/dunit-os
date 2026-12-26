@@ -19,7 +19,10 @@ firmware aperture source for those ARM QEMU devices.
 
 ## Preconditions for a real transport
 
-The next device-owner implementation must establish these stages in order:
+A direct MMIO/PIO device-owner implementation must establish these stages in
+order. The standard indirect PCI_CFG route below avoids mapping or sizing a
+host BAR, but still requires the same device identity, feature, DMA publication
+and retirement checks:
 
 1. Acquire exclusive ownership of the exact PCI function and a trusted,
    checked resource description; verify current identity, BAR type/base and
@@ -63,8 +66,9 @@ The next device-owner implementation must establish these stages in order:
    published buffer until a verified reset and DMA-quiescence contract
    permits it; quarantine on uncertain ownership.
 
-These are gates for a future transport driver, not a feature-negotiation
-implementation and not evidence of working ARM VirtIO GPU/storage.
+These remain gates for direct mapping and future ARM DMA transport, not evidence
+of working ARM VirtIO GPU/storage. No host aperture may be inferred from
+capability extent alone.
 
 ## Shared split rings available now
 
@@ -121,3 +125,31 @@ allocation/publication failures, and uncertain reset or bus-master stop
 quarantine. Native readiness witnesses actual device delivery, not a
 statistical entropy-quality or physical-device certification. No ARM RNG
 transport or new ARM DMA is claimed.
+
+## Modern-only x86 block through PCI_CFG
+
+The x86 block owner supports the exact non-transitional PCI ID 1af4:1042 via
+VirtIO 1.2 §4.1.4.9. It requires the standard vendor PCI_CFG capability;
+read-only discovery records its position, never reads its mutable selector or
+data. Every access is confined to a decoded common, notify, ISR or block device
+configuration region, using an aligned 1/2/4-byte access. The PCI config lock
+spans selector writes, exact readback and the natural-width data transaction.
+The device itself interprets this window relative to its BAR; **no CPU MMIO
+mapping, BAR sizing, physical address guess or decode relocation is performed**.
+The older direct MMIO requirements remain unchanged for drivers that use them.
+
+The device owner requires message interrupts disabled, masks INTx and disables
+inherited PCI bus mastering before reset. It negotiates VERSION_1 plus only
+supported block features, verifies FEATURES_OK, disables uncontrolled writeback,
+checks capacity generation, queue size, notify extent and all queue addresses.
+The queue and payload pages remain private before publication; only after those
+checks and queue enable can bus mastering and DRIVER_OK be enabled. Completion
+validates exact successful used length and status, and rejects configuration
+or ownership loss. Any failed claim/transfer retires published pages only after
+verified reset, master-off, disabled queue, cleared pointer readback and checked
+sanitized PCI command restoration; otherwise it quarantines the pages.
+
+The existing legacy block selection takes precedence and its implementation is
+unchanged. This is a conservative polled fallback/bring-up path, not a direct
+MMIO performance claim, multiqueue, modern net/GPU, ACCESS_PLATFORM/IOMMU,
+non-coherent DMA, or ARM device support. See [native verification](../verification/virtio-modern-blk-2026-12-26.md).

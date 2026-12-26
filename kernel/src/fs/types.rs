@@ -191,6 +191,16 @@ pub trait FileSystem: Send {
     fn open(&mut self, path: &str, flags: OpenFlags) -> Result<FileHandle>;
     fn read(&mut self, handle: FileHandle, buf: &mut [u8]) -> Result<usize>;
     fn write(&mut self, handle: FileHandle, buf: &[u8]) -> Result<usize>;
+    /// Append to the current end within the backend's write transaction.
+    /// A failed regular-file write must not move its shared handle cursor.
+    /// Backends that do not implement append fail explicitly; the VFS must
+    /// never emulate append by pre-seeking a cursor before a fallible write.
+    fn append_write(&mut self, _handle: FileHandle, _buf: &[u8]) -> Result<usize> {
+        Err(VfsError::Unsupported)
+    }
+    /// Consumes a valid backend handle, even if a final metadata flush
+    /// subsequently fails. InvalidDescriptor means no live backend handle
+    /// remains (for example one already invalidated by that filesystem).
     fn close(&mut self, handle: FileHandle) -> Result<()>;
     fn readdir(&mut self, path: &str) -> Result<Vec<DirEntry>>;
     fn readdir_into(&mut self, path: &str, entries: &mut [DirEntry]) -> Result<usize>;

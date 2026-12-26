@@ -73,6 +73,18 @@ struct Fixture {
     allocations: Vec<Allocation>,
     io_writes: usize,
     reset_stuck: bool,
+    second_reset_stuck: bool,
+    reset_attempts: usize,
+    bar_probes: usize,
+    command_writes: usize,
+    master_enables: usize,
+    msi_enabled: bool,
+    failed_bar_probe: bool,
+    failed_master_off: bool,
+    ignore_intx: bool,
+    bad_publish: bool,
+    stuck_clear: bool,
+    failed_release: bool,
     time_ns: u64,
 }
 
@@ -87,7 +99,10 @@ impl Fixture {
             bar_size: 256,
             allocations: Vec::new(),
             io_writes: 0,
-            reset_stuck: false,
+            reset_stuck: false, second_reset_stuck: false,
+            reset_attempts: 0, bar_probes: 0, command_writes: 0, master_enables: 0,
+            msi_enabled: false, failed_bar_probe: false, failed_master_off: false,
+            ignore_intx: false, bad_publish: false, stuck_clear: false, failed_release: false,
             time_ns: 0,
         };
         fixture.reset();
@@ -98,12 +113,19 @@ impl Fixture {
         self.registers[0x37] = 0;
         self.registers[0x38..0x3a].copy_from_slice(&0xfff0u16.to_le_bytes());
         self.registers[0x3a..0x40].fill(0);
+        // QEMU reset clears RX and C+ ring, not the four legacy TxAddr values.
+        self.registers[0x30..0x34].fill(0);
+        self.registers[0xe0..0xec].fill(0);
         for slot in 0..4 {
             let status = 0x10 + slot * 4;
             self.registers[status..status + 4].copy_from_slice(&0x2000u32.to_le_bytes());
         }
     }
 
+    fn addresses_clear(&self) -> bool {
+        self.registers[0x20..0x34].iter().all(|&b| b==0)
+            && self.registers[0xe4..0xec].iter().all(|&b| b==0)
+    }
     fn command(&self) -> u8 {
         let read = u16::from_le_bytes(self.registers[0x38..0x3a].try_into().unwrap());
         let write = u16::from_le_bytes(self.registers[0x3a..0x3c].try_into().unwrap());
@@ -167,20 +189,45 @@ mod drivers {
             with_device(|device| device.pci_command)
         }
 
-        pub fn set_command(_: PciDevice, command: u16) {
-            with_device(|device| device.pci_command = command);
+        pub fn message_interrupts_disabled(_: PciDevice) -> bool {
+            with_device(|device| !device.msi_enabled)
         }
-
-        pub fn read_bar_info(_: PciDevice, index: u8) -> PciBarInfo {
+        pub fn set_command_checked(_: PciDevice, command: u16) -> bool {
             with_device(|device| {
+                device.command_writes += 1;
+                if device.failed_master_off && device.master_enables != 0 && command & 4 == 0 {
+                    return false;
+                }
+                if device.failed_release && device.master_enables != 0 && device.addresses_clear()
+                    && command & 4 == 0 && command & 1 != 0 {
+                    // Fault only after addresses were actually cleared: safe
+                    // retreat cannot assume command restoration succeeded.
+                    device.pci_command = command & !1;
+                    return false;
+                }
+                if command & 4 != 0 && device.pci_command & 4 == 0 {
+                    assert!(!device.addresses_clear(), "BME before real pointers");
+                    device.master_enables += 1;
+                }
+                device.pci_command = if device.ignore_intx { command & !0x400 } else { command };
+                device.pci_command == command
+            })
+        }
+        pub fn read_assigned_io_bar(_: PciDevice, index: u8) -> Option<u32> {
+            (index == 0).then_some(u32::from(BASE))
+        }
+        pub fn probe_quiesced_io_bar(_: PciDevice, index: u8, expected: u32) -> Option<PciBarInfo> {
+            with_device(|device| {
+                device.bar_probes += 1;
                 assert_eq!(device.pci_command & 4, 0);
-                PciBarInfo {
-                    bar: if index == 0 {
-                        PciBar::Io(u32::from(BASE))
-                    } else {
-                        PciBar::Unassigned
-                    },
-                    size: device.bar_size,
+                assert!(device.reset_attempts > 0);
+                assert_eq!(device.registers[0x37]&0x1c,0);
+                assert_eq!(index,0); assert_eq!(expected,u32::from(BASE));
+                if device.failed_bar_probe {
+                    device.pci_command &= !3; // uncertain restore, decode remains off
+                    None
+                } else {
+                    Some(PciBarInfo { bar: PciBar::Io(u32::from(BASE)), size: device.bar_size })
                 }
             })
         }
@@ -224,6 +271,7 @@ mod memory {
 
             pub fn free_frame(&self, address: PhysicalAddress) {
                 with_device(|device| {
+                    let addresses_clear = device.addresses_clear();
                     for allocation in &mut device.allocations {
                         if (allocation.physical..allocation.physical + allocation.words.len() * 8)
                             .contains(&address.0)
@@ -231,6 +279,7 @@ mod memory {
                             if allocation.physical == DMA_BASE as usize {
                                 assert_eq!(device.pci_command & 4, 0);
                                 assert!(!device.reset_stuck);
+                                assert!(addresses_clear, "published DMA freed with stale hardware addresses");
                             }
                             allocation.pages_freed += 1;
                             return;
@@ -293,8 +342,16 @@ mod hal {
             assert_ne!(device.pci_command & 1, 0);
             device.io_writes += 1;
             let offset = (port - BASE) as usize;
-            if offset == 0x37 && bytes == [0x10] && !device.reset_stuck {
-                device.reset();
+            if offset == 0x37 && bytes == [0x10] {
+                device.reset_attempts += 1;
+                if device.reset_stuck || (device.second_reset_stuck && device.reset_attempts >= 2) {
+                    device.reset_stuck = true;
+                    device.registers[offset]=0x10;
+                } else { device.reset(); }
+            } else if offset == 0x20 && bytes.len()==4
+                && ((device.bad_publish && bytes != [0;4])
+                    || (device.stuck_clear && device.master_enables != 0 && bytes == [0;4])) {
+                // Device ignores an address write in either private fault case.
             } else if offset == 0x3e {
                 for (byte, mask) in device.registers[offset..offset + bytes.len()]
                     .iter_mut()
@@ -341,19 +398,25 @@ fn device() -> drivers::pci::PciDevice {
 }
 
 #[test]
-fn probe_requires_a_full_io_bar_and_disables_firmware_bus_master() {
+fn probe_is_read_only_aperture_then_owner_requires_full_bar_after_reset() {
     let expected = ([0x52, 0x54, 0, 0x12, 0x34, 0x56], true);
     assert_eq!(rtl8139::probe(device()), Some(expected));
     with_device(|state| {
         assert_eq!(state.pci_command, 1);
         assert!(state.allocations.is_empty());
         assert_eq!(state.io_writes, 0);
+        assert_eq!(state.reset_attempts, 0);
+        assert_eq!(state.bar_probes, 0);
         state.bar_size = 128;
     });
     assert!(matches!(
         rtl8139::Controller::start(device()),
         Err(StartError::Device)
     ));
+    with_device(|state| {
+        assert_eq!(state.reset_attempts,1); assert_eq!(state.bar_probes,1);
+        assert!(state.allocations.is_empty());
+    });
 }
 
 #[test]
@@ -450,4 +513,90 @@ fn short_write_reaps_multiple_completions_and_makes_tx_writable() {
     controller.submit_packet(&[1; 60]).unwrap();
     assert!(controller.tx_ready());
     assert_eq!(controller.counters().tx_completed, 2);
+}
+
+
+fn serial_write(_: &str) {}
+
+#[test]
+fn firmware_message_irq_and_uncertain_bar_never_admit_dma() {
+    with_device(|state| state.msi_enabled=true);
+    assert!(matches!(rtl8139::Controller::start(device()),Err(StartError::Device)));
+    with_device(|state| {
+        assert_eq!(state.command_writes,0);assert_eq!(state.io_writes,0);
+        state.msi_enabled=false;state.failed_bar_probe=true;
+    });
+    assert!(matches!(rtl8139::Controller::start(device()),Err(StartError::Quarantined)));
+    with_device(|state| {
+        assert!(state.allocations.is_empty());assert_eq!(state.master_enables,0);
+        assert_eq!(state.bar_probes,1);assert_eq!(state.pci_command&7,0);
+    });
+}
+
+#[test]
+fn ignored_pointer_publication_never_enables_dma_and_resets_before_release() {
+    with_device(|state| state.bad_publish=true);
+    assert!(matches!(rtl8139::Controller::start(device()),Err(StartError::Device)));
+    with_device(|state| {
+        assert_eq!(state.master_enables,0);assert_eq!(state.reset_attempts,2);
+        assert!(state.addresses_clear());assert_eq!(state.pci_command&4,0);
+        assert_eq!(state.allocations[0].pages_freed,state.allocations[0].words.len()/512);
+    });
+}
+
+#[test]
+fn stale_tx_pointer_after_confirmed_reset_quarantines_dma_and_never_retries() {
+    let mut controller=rtl8139::Controller::start(device()).unwrap();
+    with_device(|state| state.stuck_clear=true);
+    assert!(!controller.stop());assert!(!controller.stop());drop(controller);
+    with_device(|state| {
+        assert_eq!(state.reset_attempts,2);assert!(!state.addresses_clear());
+        assert_eq!(state.pci_command&7,0);assert_eq!(state.allocations[0].pages_freed,0);
+        assert_ne!(state.allocations[1].pages_freed,0);
+    });
+}
+
+#[test]
+fn unconfirmed_master_off_or_final_restore_never_reclaims_dma() {
+    let mut controller=rtl8139::Controller::start(device()).unwrap();
+    with_device(|state| state.failed_master_off=true);
+    assert!(!controller.stop());drop(controller);
+    with_device(|state| {
+        assert_eq!(state.reset_attempts,2);assert!(!state.addresses_clear());
+        assert_eq!(state.allocations[0].pages_freed,0);
+        *state=Fixture::new();
+    });
+    let mut controller=rtl8139::Controller::start(device()).unwrap();
+    with_device(|state| state.failed_release=true);
+    assert!(!controller.stop());drop(controller);
+    with_device(|state| {
+        assert_eq!(state.reset_attempts,2);assert!(state.addresses_clear());
+        assert_eq!(state.pci_command&7,0);assert_eq!(state.allocations[0].pages_freed,0);
+    });
+}
+
+#[test]
+fn legacy_hardwired_intx_disable_is_the_only_optional_command_bit() {
+    with_device(|state| state.ignore_intx=true);
+    let mut controller=rtl8139::Controller::start(device()).unwrap();
+    assert!(controller.stop());drop(controller);
+    with_device(|state| {
+        assert_eq!(state.pci_command,1);assert!(state.addresses_clear());
+        assert_eq!(state.allocations[0].pages_freed,state.allocations[0].words.len()/512);
+    });
+}
+
+
+#[test]
+fn partial_address_publication_followed_by_unconfirmed_reset_keeps_dma_even_without_bme() {
+    with_device(|state| {state.bad_publish=true;state.second_reset_stuck=true;});
+    assert!(matches!(rtl8139::Controller::start(device()),Err(StartError::Quarantined)));
+    with_device(|state| {
+        assert_eq!(state.master_enables,0);
+        assert_eq!(state.reset_attempts,2);
+        assert!(!state.addresses_clear());
+        assert_eq!(state.pci_command&7,0);
+        assert_eq!(state.allocations[0].pages_freed,0,
+            "pointer publication, not BME enable, is the DMA ownership boundary");
+    });
 }

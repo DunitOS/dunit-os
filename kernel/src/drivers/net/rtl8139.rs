@@ -18,6 +18,7 @@ use core::{
 use dunit_packet_abi::{MAX_FRAME_LEN, MAX_RECORDS, MIN_FRAME_LEN};
 
 const PCI_IO_ENABLE: u16 = 1;
+const PCI_MEMORY_ENABLE: u16 = 1 << 1;
 const PCI_BUS_MASTER: u16 = 1 << 2;
 const PCI_INTX_DISABLE: u16 = 1 << 10;
 const PORT_BYTES: u32 = 256;
@@ -37,6 +38,7 @@ const RX_CONFIG: u16 = 0x44;
 const RX_MISSED: u16 = 0x4c;
 const MEDIA_STATUS: u16 = 0x58;
 const CPLUS_COMMAND: u16 = 0xe0;
+const CPLUS_RX_RING: u16 = 0xe4;
 
 const CHIP_VERSION_MASK: u32 = 0x7cc0_0000;
 const RTL8139C: u32 = 0x7400_0000;
@@ -80,57 +82,108 @@ struct Ports {
     device: PciDevice,
     base: u16,
     restore_command: u16,
+    access_command: u16,
     version: u32,
+    released: bool,
+    quarantined: bool,
 }
 
 impl Ports {
-    fn open(device: PciDevice) -> Option<Self> {
+    fn open(device: PciDevice) -> Result<Self, StartError> {
         if (
-            device.vendor_id,
-            device.device_id,
-            device.class_code,
-            device.subclass,
-            device.prog_if,
-        ) != (0x10ec, 0x8139, 2, 0, 0)
-        {
-            return None;
+            device.vendor_id, device.device_id, device.class_code, device.subclass, device.prog_if,
+        ) != (0x10ec, 0x8139, 2, 0, 0) || !pci::message_interrupts_disabled(device) {
+            return Err(StartError::Device);
         }
         let original_command = pci::command(device);
-        if original_command == u16::MAX {
-            return None;
-        }
+        if original_command == u16::MAX { return Err(StartError::Device); }
         let restore_command = original_command & !PCI_BUS_MASTER;
+        if !pci::set_command_checked(device, restore_command) {
+            Self::quarantine_device(device, restore_command);
+            return Err(StartError::Quarantined);
+        }
+        // Discovery runs before the monotonic timer. Read only the assigned
+        // mandatory register header and never issue destructive BAR sizing.
+        let base = pci::read_assigned_io_bar(device, 0).ok_or(StartError::Device)?;
+        if base == 0 || base & (PORT_BYTES - 1) != 0
+            || base > u16::MAX as u32 + 1 - PORT_BYTES {
+            return Err(StartError::Device);
+        }
+        let wanted = restore_command | PCI_IO_ENABLE | PCI_INTX_DISABLE;
+        let Some(access_command) = Self::checked_legacy_command(device, wanted) else {
+            Self::quarantine_device(device, restore_command);
+            return Err(StartError::Quarantined);
+        };
         let mut ports = Self {
-            device,
-            base: 0,
-            restore_command,
-            version: 0,
+            device, base: base as u16, restore_command, access_command,
+            version: 0, released: false, quarantined: false,
         };
-        if !ports.bus_master(false) {
-            return None;
+        let tx_config = ports.read32(TX_CONFIG);
+        ports.version = tx_config & CHIP_VERSION_MASK;
+        if tx_config == u32::MAX || !matches!(ports.version, RTL8139C | RTL8139C_PLUS) {
+            return Err(ports.finish_error(StartError::Device));
         }
-        let bar = pci::read_bar_info(device, 0);
-        let PciBar::Io(base) = bar.bar else {
-            return None;
-        };
-        if base == 0
-            || base & (PORT_BYTES - 1) != 0
-            || base > u16::MAX as u32 + 1 - PORT_BYTES
-            || bar.size < u64::from(PORT_BYTES)
-        {
-            return None;
+        Ok(ports)
+    }
+
+    /// Older PCI functions can hardwire INTx Disable to zero. Accept only
+    /// that exact documented exception; every other command bit must match.
+    /// A controller interrupt-mask readback is still mandatory on admission.
+    fn checked_legacy_command(device: PciDevice, wanted: u16) -> Option<u16> {
+        if pci::set_command_checked(device, wanted) { return Some(wanted); }
+        let observed = pci::command(device);
+        (wanted & PCI_INTX_DISABLE != 0 && observed == wanted & !PCI_INTX_DISABLE).then_some(observed)
+    }
+
+    fn quarantine_device(device: PciDevice, command: u16) {
+        let wanted = (command | PCI_INTX_DISABLE) & !(PCI_IO_ENABLE | PCI_MEMORY_ENABLE | PCI_BUS_MASTER);
+        if Self::checked_legacy_command(device, wanted).is_none() {
+            crate::serial_write("[NET:rtl8139] PCI quarantine command unconfirmed\r\n");
         }
-        ports.base = base as u16;
-        let enabled = PCI_IO_ENABLE | PCI_INTX_DISABLE;
-        pci::set_command(device, restore_command | enabled);
-        let command = pci::command(device);
-        // Older PCI functions can hardwire INTx Disable to zero. Reset
-        // verifies the device's own interrupt mask before enabling DMA.
-        if command == u16::MAX || command & (PCI_IO_ENABLE | PCI_BUS_MASTER) != PCI_IO_ENABLE {
-            return None;
+    }
+
+    fn quarantine(&mut self) {
+        if self.quarantined { return; }
+        self.quarantined = true;
+        Self::quarantine_device(self.device, self.restore_command);
+        crate::serial_write("[NET:rtl8139] DMA quarantined after unconfirmed ownership retirement\r\n");
+    }
+
+    fn release(&mut self) -> bool {
+        if self.quarantined { return false; }
+        if self.released { return true; }
+        if Self::checked_legacy_command(self.device, self.restore_command & !PCI_BUS_MASTER).is_none() {
+            self.quarantine();
+            return false;
         }
-        ports.version = ports.read32(TX_CONFIG) & CHIP_VERSION_MASK;
-        matches!(ports.version, RTL8139C | RTL8139C_PLUS).then_some(ports)
+        self.released = true;
+        true
+    }
+
+    fn finish_error(&mut self, error: StartError) -> StartError {
+        if self.release() { error } else { StartError::Quarantined }
+    }
+
+    fn validate_resources(&mut self) -> Result<(), StartError> {
+        // Fixed low register header suffices to reset and verify BME-off.
+        // Once the owner has done so, and only then, size/restore the BAR.
+        match pci::probe_quiesced_io_bar(self.device, 0, u32::from(self.base)) {
+            Some(info) if info.size >= u64::from(PORT_BYTES) => {
+                if !matches!(info.bar, PciBar::Io(base) if base == u32::from(self.base)) {
+                    self.quarantine();
+                    return Err(StartError::Quarantined);
+                }
+                crate::serial_write("[NET:rtl8139] verified I/O BAR after reset; BME off\r\n");
+                Ok(())
+            }
+            // Confirmed restoration but unsupported actual register extent.
+            Some(_) => Err(self.finish_error(StartError::Device)),
+            None => {
+                // BAR restoration may be uncertain. Do not touch PIO again.
+                self.quarantine();
+                Err(StartError::Quarantined)
+            }
+        }
     }
 
     fn read8(&self, register: u16) -> u8 {
@@ -169,14 +222,38 @@ impl Ports {
     }
 
     fn bus_master(&self, enabled: bool) -> bool {
-        let current = pci::command(self.device);
-        if current == u16::MAX {
-            return false;
+        if self.released || self.quarantined { return false; }
+        let wanted = self.access_command | if enabled { PCI_BUS_MASTER } else { 0 };
+        // access_command is the exact previously observed optional-INTx value.
+        pci::set_command_checked(self.device, wanted)
+    }
+
+    fn engines_stopped(&self) -> bool {
+        let command = self.read8(COMMAND);
+        command != u8::MAX && command & (RESET | ENABLE_RX_TX) == 0
+            && self.read16(INTERRUPT_MASK) == 0
+            && (self.version != RTL8139C_PLUS || self.read16(CPLUS_COMMAND) & 3 == 0)
+    }
+
+    fn dma_addresses_match(&self, rx: u32, tx: [u32; TX_SLOTS]) -> bool {
+        self.read32(RX_ADDRESS) == rx && (0..TX_SLOTS).all(|slot| {
+            self.read32(TX_ADDRESS + slot as u16 * 4) == tx[slot]
+        }) && (self.version != RTL8139C_PLUS || (self.read32(CPLUS_RX_RING) == 0
+            && self.read32(CPLUS_RX_RING + 4) == 0))
+    }
+
+    /// In particular a reset is not evidence that the RTL8139 TxAddr
+    /// registers were cleared. Clear every reachable legacy/C+ address only
+    /// after real reset, verified BME-off and a validated full aperture.
+    fn clear_dma_addresses(&self) -> bool {
+        if !self.engines_stopped() { return false; }
+        self.write32(RX_ADDRESS, 0);
+        for slot in 0..TX_SLOTS { self.write32(TX_ADDRESS + slot as u16 * 4, 0); }
+        if self.version == RTL8139C_PLUS {
+            self.write32(CPLUS_RX_RING, 0);
+            self.write32(CPLUS_RX_RING + 4, 0);
         }
-        let master = if enabled { PCI_BUS_MASTER } else { 0 };
-        pci::set_command(self.device, (current & !PCI_BUS_MASTER) | master);
-        let readback = pci::command(self.device);
-        readback != u16::MAX && readback & PCI_BUS_MASTER == master
+        self.engines_stopped() && self.dma_addresses_match(0, [0; TX_SLOTS])
     }
 
     fn reset(&self) -> bool {
@@ -203,14 +280,13 @@ impl Ports {
 }
 
 impl Drop for Ports {
-    fn drop(&mut self) {
-        pci::set_command(self.device, self.restore_command);
-    }
+    fn drop(&mut self) { let _ = self.release(); }
 }
 
 pub(super) fn probe(device: PciDevice) -> Option<([u8; 6], bool)> {
-    let ports = Ports::open(device)?;
-    Some((ports.mac()?, ports.link_up()))
+    let mut ports = Ports::open(device).ok()?;
+    let result = ports.mac().map(|mac| (mac, ports.link_up()));
+    if ports.release() { result } else { None }
 }
 
 pub(super) struct Controller {
@@ -230,18 +306,26 @@ pub(super) struct Controller {
 
 impl Controller {
     pub(super) fn start(device: PciDevice) -> Result<Self, StartError> {
-        let mut ports = Ports::open(device).ok_or(StartError::Device)?;
-        ports.restore_command = (ports.restore_command | PCI_INTX_DISABLE) & !PCI_BUS_MASTER;
-        if !ports.reset() {
+        let mut ports = Ports::open(device)?;
+        ports.restore_command |= PCI_INTX_DISABLE;
+        let reset = ports.reset();
+        let master_disabled = ports.bus_master(false);
+        if !reset || !master_disabled {
+            ports.quarantine();
             return Err(StartError::Quarantined);
         }
-        // The C+ variant (including QEMU) resets to the legacy data path.
-        if ports.version == RTL8139C_PLUS && ports.read16(CPLUS_COMMAND) & 3 != 0 {
-            return Err(StartError::Device);
+        ports.validate_resources()?;
+        if !ports.clear_dma_addresses() {
+            ports.quarantine();
+            return Err(StartError::Quarantined);
         }
-        let mac = ports.mac().ok_or(StartError::Device)?;
-        let dma = DmaRegion::allocate_below(DMA_BYTES, 1usize << 32).ok_or(StartError::NoMemory)?;
-        let pending = RxQueue::allocate(MAX_RECORDS).ok_or(StartError::NoMemory)?;
+        let Some(mac) = ports.mac() else { return Err(ports.finish_error(StartError::Device)); };
+        let Some(dma) = DmaRegion::allocate_below(DMA_BYTES, 1usize << 32) else {
+            return Err(ports.finish_error(StartError::NoMemory));
+        };
+        let Some(pending) = RxQueue::allocate(MAX_RECORDS) else {
+            return Err(ports.finish_error(StartError::NoMemory));
+        };
         let mut controller = Self {
             ports,
             dma,
@@ -267,18 +351,20 @@ impl Controller {
 
     fn enable(&mut self) -> bool {
         let ports = &self.ports;
+        if !ports.engines_stopped() { return false; }
         let base = self.dma.physical() as u32;
+        let tx = core::array::from_fn(|slot| base + (TX_OFFSET + slot * TX_BYTES) as u32);
+        // DMA may become visible as soon as the first address is written.
+        // Publish before that write; any partial failure takes normal reset
+        // retirement or permanently retains the backing.
+        self.dma.publish();
         ports.write32(RX_ADDRESS, base);
-        for slot in 0..TX_SLOTS {
-            ports.write32(
-                TX_ADDRESS + slot as u16 * 4,
-                base + (TX_OFFSET + slot * TX_BYTES) as u32,
-            );
+        for (slot, &address) in tx.iter().enumerate() {
+            ports.write32(TX_ADDRESS + slot as u16 * 4, address);
         }
         ports.write32(MULTICAST, u32::MAX);
         ports.write32(MULTICAST + 4, u32::MAX);
-        self.dma.publish();
-        if !ports.bus_master(true) {
+        if !ports.engines_stopped() || !ports.dma_addresses_match(base, tx) || !ports.bus_master(true) {
             return false;
         }
 
@@ -526,10 +612,13 @@ impl Hardware for Controller {
         self.failed = true;
         let reset = self.ports.reset();
         let master_disabled = self.ports.bus_master(false);
-        let stopped =
-            reset && master_disabled && self.ports.read8(COMMAND) & (RESET | ENABLE_RX_TX) == 0;
+        let stopped = reset && master_disabled && self.ports.clear_dma_addresses()
+            && self.ports.release();
         if stopped {
             unsafe { self.dma.retire_after_reset() };
+            crate::serial_write("[NET:rtl8139] reset, BME off, DMA bases clear; DMA retired\r\n");
+        } else {
+            self.ports.quarantine();
         }
         self.stopped = Some(stopped);
         stopped

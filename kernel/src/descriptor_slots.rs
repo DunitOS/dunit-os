@@ -66,13 +66,23 @@ impl<E> DescriptorSlots<E> {
     /// The actual owner must hold exclusive task/scope access until it
     /// installs this slot; the number alone confers no authority.
     pub(crate) fn first_free(&self, minimum: u32) -> Result<DescriptorSlot, SlotError> {
-        if DescriptorSlot::new(minimum).is_none() {
+        self.first_free_in(minimum..MAX_DESCRIPTOR_SLOTS)
+    }
+
+    fn first_free_in(&self, mut allowed: core::ops::Range<u32>) -> Result<DescriptorSlot, SlotError> {
+        if allowed.start >= allowed.end || allowed.end > MAX_DESCRIPTOR_SLOTS {
             return Err(SlotError::Invalid);
         }
-        (minimum..MAX_DESCRIPTOR_SLOTS)
-            .find(|fd| !self.entries.contains_key(fd))
-            .map(DescriptorSlot)
-            .ok_or(SlotError::Full)
+        allowed.find(|fd| !self.entries.contains_key(fd))
+            .map(DescriptorSlot).ok_or(SlotError::Full)
+    }
+
+    fn validate_dup_source(&self, old: u32, allowed: &core::ops::Range<u32>) -> Result<(), SlotError> {
+        if allowed.start >= allowed.end || allowed.end > MAX_DESCRIPTOR_SLOTS
+            || !allowed.contains(&old) || self.get(&old).is_none() {
+            return Err(SlotError::Invalid);
+        }
+        Ok(())
     }
 
     /// Plan dup/dup2 while the owner holds exclusive table access. A caller
@@ -82,12 +92,9 @@ impl<E> DescriptorSlots<E> {
         &self,
         old: u32,
         new: Option<u32>,
-        mut allowed: core::ops::Range<u32>,
+        allowed: core::ops::Range<u32>,
     ) -> Result<DupDestination, SlotError> {
-        if allowed.start >= allowed.end || allowed.end > MAX_DESCRIPTOR_SLOTS
-            || !allowed.contains(&old) || self.get(&old).is_none() {
-            return Err(SlotError::Invalid);
-        }
+        self.validate_dup_source(old, &allowed)?;
         let slot = if let Some(new) = new {
             if !allowed.contains(&new) { return Err(SlotError::Invalid); }
             if new == old { return Ok(DupDestination::Same); }
@@ -95,10 +102,25 @@ impl<E> DescriptorSlots<E> {
         } else {
             // A full admitted subrange remains full even if another (possibly
             // protected) slot in the larger table happens to be vacant.
-            allowed.find(|fd| !self.entries.contains_key(fd))
-                .map(DescriptorSlot).ok_or(SlotError::Full)?
+            self.first_free_in(allowed)?
         };
         Ok(DupDestination::Install(slot))
+    }
+
+    /// Fcntl duplicate-from-minimum must find a vacant slot, never replace.
+    /// A valid ABI minimum below the admitted range is clamped upward; a
+    /// valid minimum beyond the range has no available slots.
+    pub(crate) fn dup_from_minimum(
+        &self,
+        old: u32,
+        minimum: u32,
+        allowed: core::ops::Range<u32>,
+    ) -> Result<DescriptorSlot, SlotError> {
+        self.validate_dup_source(old, &allowed)?;
+        if minimum >= MAX_DESCRIPTOR_SLOTS { return Err(SlotError::Invalid); }
+        let start = minimum.max(allowed.start);
+        if start >= allowed.end { return Err(SlotError::Full); }
+        self.first_free_in(start..allowed.end)
     }
 
     pub(crate) fn len(&self) -> usize {

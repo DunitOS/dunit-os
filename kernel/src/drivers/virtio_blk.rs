@@ -13,6 +13,10 @@ use core::sync::atomic::{fence, AtomicBool, Ordering};
 
 const VIRTIO_VENDOR_ID: u16 = 0x1AF4;
 const VIRTIO_BLK_LEGACY_DEVICE_ID: u16 = 0x1001;
+const VIRTIO_BLK_MODERN_DEVICE_ID: u16 = 0x1042;
+#[path = "virtio_blk/modern.rs"]
+mod modern;
+use modern::Modern;
 const VD0_NAME: &str = "vd0";
 const PAGE_SIZE: usize = 4096;
 const SECTOR_SIZE: usize = 512;
@@ -68,8 +72,12 @@ impl Request<'_> {
     }
 }
 
+enum Transport {
+    Legacy(u16),
+    Modern(Modern),
+}
 struct VirtioBlkDevice {
-    io_base: u16,
+    transport: Transport,
     capacity_sectors: u64,
     readonly: bool,
     flush: bool,
@@ -105,12 +113,12 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 
 pub fn init() {
     if STARTED.swap(true, Ordering::AcqRel) { return; }
-    let Some(device) = find_legacy_virtio_blk() else {
-        crate::serial_write("[VIRTIO-BLK] no legacy virtio-blk device\r\n");
+    let Some(device) = find_virtio_blk() else {
+        crate::serial_write("[VIRTIO-BLK] no supported virtio-blk device\r\n");
         return;
     };
 
-    match init_device(device) {
+    match if device.device_id == VIRTIO_BLK_MODERN_DEVICE_ID { init_modern(device) } else { init_device(device) } {
         Some(vd0) => {
             let capacity = vd0.capacity_sectors;
             let readonly = vd0.readonly;
@@ -140,17 +148,17 @@ pub fn init() {
     }
 }
 
-fn find_legacy_virtio_blk() -> Option<pci::PciDevice> {
-    let mut found = None;
+fn find_virtio_blk() -> Option<pci::PciDevice> {
+    // Keep established vd0 selection on transitional/legacy media. Only choose
+    // a modern-only function when no legacy candidate exists.
+    let (mut legacy, mut modern) = (None, None);
     pci::for_each_device(|dev| {
-        if found.is_none()
-            && dev.vendor_id == VIRTIO_VENDOR_ID
-            && dev.device_id == VIRTIO_BLK_LEGACY_DEVICE_ID
-        {
-            found = Some(dev);
+        if dev.vendor_id == VIRTIO_VENDOR_ID {
+            if dev.device_id == VIRTIO_BLK_LEGACY_DEVICE_ID && legacy.is_none() { legacy = Some(dev); }
+            if dev.device_id == VIRTIO_BLK_MODERN_DEVICE_ID && modern.is_none() { modern = Some(dev); }
         }
     });
-    found
+    legacy.or(modern)
 }
 
 /// With legacy feature negotiation, accepting FLUSH *without* CONFIG_WCE
@@ -204,8 +212,6 @@ fn init_device(dev: pci::PciDevice) -> Option<VirtioBlkDevice> {
         fail_device(io_base);
         return None;
     };
-    let queue_bytes = layout.bytes();
-
     let capacity_low = inl(io_base + REG_CONFIG) as u64;
     let capacity_high = inl(io_base + REG_CONFIG + 4) as u64;
     let capacity = (capacity_high << 32) | capacity_low;
@@ -214,68 +220,59 @@ fn init_device(dev: pci::PciDevice) -> Option<VirtioBlkDevice> {
         return None;
     }
 
-    let (queue_phys, queue_virt) = match alloc_contiguous_queue(queue_bytes) {
-        Some(queue) => queue,
-        None => {
-            fail_device(io_base);
-            return None;
-        }
-    };
-    unsafe {
-        core::ptr::write_bytes(queue_virt as *mut u8, 0, queue_bytes);
-    }
+    let Some(dma) = allocate_dma(layout) else { fail_device(io_base); return None; };
+    outl(io_base + REG_QUEUE_PFN, (dma.queue_phys / 4096) as u32);
+    outb(io_base + REG_DEVICE_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_DRIVER_OK);
+    Some(VirtioBlkDevice {
+        transport: Transport::Legacy(io_base), capacity_sectors: capacity,
+        readonly, flush, dma: Some(dma), avail_idx: 0, used_idx: 0, failed: false,
+    })
+}
+
+fn allocate_dma(layout: Layout) -> Option<VirtioBlkDma> {
+    let queue_bytes = layout.bytes();
+    let (queue_phys, queue_virt) = alloc_contiguous_queue(queue_bytes)?;
+    unsafe { core::ptr::write_bytes(queue_virt as *mut u8, 0, queue_bytes); }
     let (meta_phys, meta_virt) = match alloc_frame_pair() {
         Some(frame) => frame,
-        None => {
-            free_queue(queue_phys, (queue_bytes + 4095) / 4096);
-            fail_device(io_base);
-            return None;
-        }
+        None => { free_queue(queue_phys, queue_bytes.div_ceil(PAGE_SIZE)); return None; }
     };
-    unsafe {
-        core::ptr::write_bytes(meta_virt as *mut u8, 0, PAGE_SIZE);
-    }
-    let data_page_count = queue_size.saturating_sub(2).clamp(1, BLOCK_DMA_PAGES);
+    unsafe { core::ptr::write_bytes(meta_virt as *mut u8, 0, PAGE_SIZE); }
+    let data_page_count = layout.size().saturating_sub(2).clamp(1, BLOCK_DMA_PAGES);
     let mut data_pages = [DmaPage::ZERO; BLOCK_DMA_PAGES];
     for index in 0..data_page_count {
         let Some((phys, virt)) = alloc_frame_pair() else {
-            for prev in 0..index {
-                free_dma_page(data_pages[prev]);
-            }
+            for &page in &data_pages[..index] { free_dma_page(page); }
             free_queue(meta_phys, 1);
-            free_queue(queue_phys, (queue_bytes + 4095) / 4096);
-            fail_device(io_base);
+            free_queue(queue_phys, queue_bytes.div_ceil(PAGE_SIZE));
             return None;
         };
-        unsafe {
-            core::ptr::write_bytes(virt as *mut u8, 0, PAGE_SIZE);
-        }
+        unsafe { core::ptr::write_bytes(virt as *mut u8, 0, PAGE_SIZE); }
         data_pages[index] = DmaPage { phys: phys as u64, virt };
     }
-    outl(io_base + REG_QUEUE_PFN, (queue_phys / 4096) as u32);
+    Some(VirtioBlkDma { queue_phys, queue_virt, layout, meta_phys, meta_virt, data_pages, data_page_count })
+}
 
-    outb(
-        io_base + REG_DEVICE_STATUS,
-        STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_DRIVER_OK,
-    );
-
+fn init_modern(dev: pci::PciDevice) -> Option<VirtioBlkDevice> {
+    let mut modern = Modern::claim(dev)?;
+    let Some((layout, capacity, readonly, flush)) = modern.prepare() else {
+        let _ = modern.stop();
+        return None;
+    };
+    let Some(dma) = allocate_dma(layout) else { let _ = modern.stop(); return None; };
+    // Retain every page before the first device-visible physical pointer. An
+    // unconfirmed stop deliberately leaks allocated pages, never recycles them.
+    if modern.start(&dma, capacity, flush).is_none() {
+        if modern.stop() { dma.release_after_reset(); }
+        else { crate::serial_write("[VIRTIO-BLK] modern setup unconfirmed; DMA quarantined\r\n"); }
+        return None;
+    }
+    crate::serial_write("[VIRTIO-BLK] modern PCI_CFG transport; VERSION_1; split queue entries=");
+    write_dec(layout.size() as u64);
+    crate::serial_write(if flush { "; cache=write-through+flush\r\n" } else { "; cache=no negotiated writeback\r\n" });
     Some(VirtioBlkDevice {
-        io_base,
-        capacity_sectors: capacity,
-        readonly,
-        flush,
-        dma: Some(VirtioBlkDma {
-            queue_phys,
-            queue_virt,
-            layout,
-            meta_phys,
-            meta_virt,
-            data_pages,
-            data_page_count,
-        }),
-        avail_idx: 0,
-        used_idx: 0,
-        failed: false,
+        transport: Transport::Modern(modern), capacity_sectors: capacity,
+        readonly, flush, dma: Some(dma), avail_idx: 0, used_idx: 0, failed: false,
     })
 }
 
@@ -426,7 +423,11 @@ unsafe fn submit(
     // Boot I/O can precede HPET initialization. Preserve the bounded spin
     // fallback there and on systems whose only clock depends on interrupts.
     let deadline = clock::is_high_resolution().then(|| Deadline::after_ms(COMPLETION_TIMEOUT_MS));
-    outw(dev.io_base + REG_QUEUE_NOTIFY, 0);
+    match &dev.transport {
+        Transport::Legacy(io_base) => outw(*io_base + REG_QUEUE_NOTIFY, 0),
+        Transport::Modern(modern) if modern.notify() => (),
+        Transport::Modern(_) => { offline(dev); return Err(BlockError::Io); }
+    }
 
     let completed = wait_for_used(ring, dev.used_idx, deadline);
     if completed == dev.used_idx {
@@ -439,18 +440,29 @@ unsafe fn submit(
         offline(dev);
         return Err(BlockError::Io);
     }
-    if completed != dev.used_idx.wrapping_add(1)
-        || !matches!(ring.completion(dev.used_idx, 1), Ok(Some(entry)) if entry.id == 0)
-    {
+    let entry = if completed == dev.used_idx.wrapping_add(1) {
+        ring.completion(dev.used_idx, 1).ok().flatten().filter(|entry| entry.id == 0)
+    } else { None };
+    let Some(entry) = entry else {
         crate::serial_write("[VIRTIO-BLK] invalid completion\r\n");
         offline(dev);
         return Err(BlockError::Io);
+    };
+    let status = core::ptr::read_volatile(status_ptr);
+    if let Transport::Modern(modern) = &dev.transport {
+        let expected = 1 + if matches!(&request, Request::Read(_)) { chunk as u32 } else { 0 };
+        // A successful read must account for every data byte and status. Error
+        // reports may include less data, but cannot include impossible lengths
+        // or a missing/unknown status. Never copy a partial successful read.
+        if !modern.completed() || !matches!(status, 0..=2) || entry.length == 0
+            || entry.length > expected || (status == 0 && entry.length != expected)
+        {
+            offline(dev);
+            return Err(BlockError::Io);
+        }
     }
     dev.used_idx = dev.used_idx.wrapping_add(1);
-
-    if core::ptr::read_volatile(status_ptr) != 0 {
-        return Err(BlockError::Io);
-    }
+    if status != 0 { return Err(BlockError::Io); }
     #[cfg(feature = "boot-smoke-tests")]
     {
         let elapsed = clock::monotonic_ns().saturating_sub(started);
@@ -551,7 +563,11 @@ fn reset_device(io_base: u16) -> bool {
 
 fn offline(dev: &mut VirtioBlkDevice) {
     dev.failed = true;
-    if reset_device(dev.io_base) {
+    let stopped = match &dev.transport {
+        Transport::Legacy(io_base) => reset_device(*io_base),
+        Transport::Modern(modern) => modern.stop(),
+    };
+    if stopped {
         fence(Ordering::SeqCst);
         if let Some(dma) = dev.dma.take() {
             dma.release_after_reset();

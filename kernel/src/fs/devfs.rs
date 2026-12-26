@@ -216,6 +216,13 @@ impl FileSystem for DevFs {
         }
     }
 
+    fn append_write(&mut self, handle: FileHandle, buf: &[u8]) -> Result<usize> {
+        // Device seek is a stateless compatibility check (0 for seekable
+        // pseudo-devices, Unsupported for audio). Keep its existing result.
+        self.seek(handle, 0, 2)?;
+        self.write(handle, buf)
+    }
+
     fn fsync(&mut self, handle: FileHandle) -> Result<()> {
         let entry = self
             .handles

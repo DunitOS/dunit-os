@@ -9,12 +9,12 @@ crate-type = ["staticlib"]
 
 [dependencies]
 dunit_file_cap_abi = { path = "../abi/file-cap" }
+dunit_wait_abi = { path = "../abi/wait-set" }
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 dunit_socket_abi = { path = "../abi/socket" }
 dunit_packet_abi = { path = "../abi/packet" }
 dunit_pointer_abi = { path = "../abi/pointer-input" }
-dunit_wait_abi = { path = "../abi/wait-set" }
 bitflags = "2.11"
 # Shared terminal color-theme presets (single source of truth), also linked by
 # the userspace stack (dwm_settings -> gui_terminal). Pure const data, no_std.
@@ -44,6 +44,8 @@ arm-secondary-tlbi-probe = ["arm-secondary-mailbox-probe"]
 arm-secondary-async-irq-probe = ["arm-secondary-tlbi-probe"]
 # Private AP high-half no_std Rust bounded mailbox service.
 arm-secondary-rust-service-probe = ["arm-secondary-async-irq-probe"]
+# Private simultaneous AP Rust atomic contention on one coherent page.
+arm-secondary-atomic-probe = ["arm-secondary-rust-service-probe"]
 # Private display-master fixed VirGL experiments, disabled in normal kernel.
 private-g3-virgl = []
 g3-reset-fixture = ["private-g3-virgl"]

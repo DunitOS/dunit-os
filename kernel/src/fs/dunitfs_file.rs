@@ -91,6 +91,12 @@ impl DunitFs {
         result
     }
 
+    fn note_payload_write(&mut self) {
+        if self.geom.version == super::Version::V3 {
+            self.payload_needs_barrier = true;
+        }
+    }
+
     fn zero_extension(&mut self, index: usize, old_end: u64, new_end: u64) -> Result<()> {
         let node = self.nodes[index].as_ref().expect("live filesystem node");
         let (extents, count) = (node.extents, node.extent_count);
@@ -115,6 +121,7 @@ impl DunitFs {
                 None
             };
             self.readahead.invalidate(physical, blocks);
+            self.note_payload_write();
             io::zero_partition_blocks(
                 self.device,
                 self.partition_start,
@@ -195,6 +202,7 @@ impl DunitFs {
                     .min(io::MAX_IO_BATCH_BLOCKS);
                 let bytes = blocks * BLOCK_SIZE;
                 self.readahead.invalidate(physical, blocks as u64);
+                self.note_payload_write();
                 io::write_partition_blocks(
                     self.device,
                     self.partition_start,
@@ -213,6 +221,7 @@ impl DunitFs {
                 self.read_data_block(physical, &mut sector)?;
             }
             sector[within..within + count].copy_from_slice(&input[done..done + count]);
+            self.note_payload_write();
             self.write_raw(physical, &sector)?;
             done += count;
         }

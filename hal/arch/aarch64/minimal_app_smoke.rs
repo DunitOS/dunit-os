@@ -16,6 +16,7 @@ use crate::{
     native_call::{numbers::{Syscall, EBADF, EFAULT, EINVAL, ENOMEM, ENOSYS, EACCES, ENFILE, EIO, EOPNOTSUPP}, CallSite},
     native_cwd::{self, WorkingDirectory},
     native_file_meta::{self, StatRequest},
+    native_fd_control::{DescriptorControl, CREATE_PIPE, READ},
     native_mmap::MmapRequest,
     native_fsck::{self, FsckRequest},
     native_read::{self, ReadRequest},
@@ -26,7 +27,7 @@ use crate::{
     user_vm::{UserBounds, PAGE_SIZE, USER_MMAP_BASE},
 };
 use alloc::{sync::Arc, vec::Vec};
-use core::fmt::Write;
+use core::{fmt::Write, sync::atomic::{AtomicU32, Ordering}};
 use limine::memory_map::Entry;
 
 const MAX_SELECTOR: usize = 512;
@@ -122,11 +123,19 @@ impl DirectoryOwner {
 enum ScopedTarget {
     Input(Arc<OpenFile>),
     // A real description from the pinned backend grant, never a global FD.
-    Granted(Arc<OpenFile>),
+    Granted(Arc<GrantedDescription>),
     Output(FileHandle),
+}
+/// The real read-only backend description and its status are shared by all
+/// aliases. Reopen creates a fresh object; a local flag belongs only to its
+/// binding. This is not a writable VFS or an exec/spawn service.
+struct GrantedDescription {
+    file: Arc<OpenFile>,
+    status: AtomicU32,
 }
 struct ScopedFd {
     identity: u64,
+    cloexec: bool,
     target: ScopedTarget,
 }
 impl DescriptorBinding for ScopedFd {
@@ -196,7 +205,7 @@ impl Streams {
         let slot = streams.slots.first_free(0).ok()?;
         if slot.number() != 0 { return None; }
         assert!(streams.slots.install(slot, ScopedFd {
-            identity: 0, target: ScopedTarget::Input(input),
+            identity: 0, cloexec: false, target: ScopedTarget::Input(input),
         }).is_none());
         // These paths only exist inside the owned unmounted capture backend.
         for (i, path) in ["/stdout", "/stderr"].into_iter().enumerate() {
@@ -205,7 +214,7 @@ impl Streams {
             if slot.number() != i as u32 + 1 { return None; }
             let writer = streams.capture.open(path, flags).ok()?;
             assert!(streams.slots.install(slot, ScopedFd {
-                identity: 0, target: ScopedTarget::Output(writer),
+                identity: 0, cloexec: false, target: ScopedTarget::Output(writer),
             }).is_none());
             streams.readers[i] = Some(streams.capture.open(path, OpenFlags::READ).ok()?);
         }
@@ -214,7 +223,8 @@ impl Streams {
 
     fn input(&self, raw: u64) -> Option<&Arc<OpenFile>> {
         match &self.slots.get(&u32::try_from(raw).ok()?)?.target {
-            ScopedTarget::Input(file) | ScopedTarget::Granted(file) => Some(file),
+            ScopedTarget::Input(file) => Some(file),
+            ScopedTarget::Granted(description) => Some(&description.file),
             ScopedTarget::Output(_) => None,
         }
     }
@@ -228,7 +238,7 @@ impl Streams {
 
     fn granted(&self, raw: u64) -> Option<&Arc<OpenFile>> {
         match &self.slots.get(&slot_number(raw).ok()?)?.target {
-            ScopedTarget::Granted(file) => Some(file),
+            ScopedTarget::Granted(description) => Some(&description.file),
             _ => None,
         }
     }
@@ -238,8 +248,8 @@ impl Streams {
         let mode = OpenFlags::from_bits(flags & !(64 | 128));
         if !mode.is_valid() { return Err(EINVAL); }
         if mode != OpenFlags::READ { return Err(EACCES); }
-        // Legal descriptor modifiers have no admitted behavior here; do not
-        // silently ignore them.
+        // Preserve V3's original Open contract: modifiers are not applied by
+        // Open. Explicit Fcntl on the resulting owned description is separate.
         if flags & (64 | 128) != 0 { return Err(EOPNOTSUPP); }
         let grant = self.file_grant.as_ref().ok_or(ENOSYS)?;
         grant.authorize(cwd, path).map_err(native_read::vfs_error_to_errno)?;
@@ -250,7 +260,10 @@ impl Streams {
         // Real OpenFile creation on the pinned backend only after path and
         // local-capacity preflight. No global numeric descriptor is exposed.
         let file = grant.reopen().map_err(native_read::vfs_error_to_errno)?;
-        assert!(self.slots.install(slot, ScopedFd { identity: 0, target: ScopedTarget::Granted(file) }).is_none());
+        let description = Arc::new(GrantedDescription { file, status: AtomicU32::new(READ) });
+        assert!(self.slots.install(slot, ScopedFd {
+            identity: 0, cloexec: false, target: ScopedTarget::Granted(description),
+        }).is_none());
         if previous.is_some_and(|binding| self.slots.get_matching(slot.number(), binding).is_some()) {
             drop(self.slots.remove(&slot.number()));
             return Err(EIO);
@@ -266,32 +279,71 @@ impl Streams {
         // lowest-free dup. Preserve that existing convention, not a Linux
         // dup3 ABI. Only authentic granted read slots may be duplicated.
         let old = slot_number(old)?;
-        let ScopedTarget::Granted(target) = &self.slots.get(&old).ok_or(EBADF)?.target else {
-            return Err(EBADF);
-        };
+        self.granted(u64::from(old)).ok_or(EBADF)?;
         let new = if (new as i64) < 0 { None } else { Some(slot_number(new)?) };
-        let stats = self.grant_stats.as_mut().ok_or(EIO)?;
         let scope = 3..3 + MAX_GRANTED_OPEN as u32;
         let slot = match self.slots.dup_destination(old, new, scope) {
             Ok(DupDestination::Same) => {
-                stats.self_dups += 1;
+                self.grant_stats.as_mut().ok_or(EIO)?.self_dups += 1;
                 return Ok(i64::from(old));
             }
             Ok(DupDestination::Install(slot)) => slot,
             Err(SlotError::Invalid) => return Err(EBADF),
             Err(SlotError::Full) => return Err(ENFILE),
         };
-        let index = slot.number() as usize - 3;
+        self.install_granted_alias(old, slot, false)
+    }
+
+    fn fcntl_granted(&mut self, fd: u64, command: u64, arg: u64) -> Result<i64, i64> {
+        // Command 6 is a different syscall form, not a descriptor control.
+        // This scope owns no pipe creation service or output pointer grant.
+        if command == u64::from(CREATE_PIPE) { return Err(EOPNOTSUPP); }
+        let fd = slot_number(fd)?;
+        let entry = self.slots.get_mut(&fd).ok_or(EBADF)?;
+        let ScopedTarget::Granted(description) = &entry.target else { return Err(EBADF); };
+        let control = DescriptorControl::decode(u32::try_from(command).map_err(|_| EOPNOTSUPP)?, arg)?;
+        match control {
+            DescriptorControl::GetFlags => Ok(i64::from(entry.cloexec)),
+            DescriptorControl::SetCloexec(value) => {
+                entry.cloexec = value;
+                Ok(0)
+            }
+            DescriptorControl::GetStatus => Ok(i64::from(description.status.load(Ordering::SeqCst))),
+            DescriptorControl::SetStatus(update) => {
+                // Same access-preserving status calculation as x86. These
+                // read-only regular MemFS descriptions complete reads without
+                // blocking. APPEND is observable status, never write access.
+                let current = description.status.load(Ordering::SeqCst);
+                description.status.store(update.apply(current), Ordering::SeqCst);
+                Ok(0)
+            }
+            DescriptorControl::Duplicate { minimum, cloexec } => {
+                let slot = self.slots.dup_from_minimum(fd, minimum, 3..3 + MAX_GRANTED_OPEN as u32)
+                    .map_err(|error| match error {
+                        SlotError::Invalid => EBADF,
+                        SlotError::Full => ENFILE,
+                    })?;
+                self.install_granted_alias(fd, slot, cloexec)
+            }
+        }
+    }
+
+    fn install_granted_alias(&mut self, old: u32, slot: DescriptorSlot, cloexec: bool) -> Result<i64, i64> {
+        let ScopedTarget::Granted(target) = &self.slots.get(&old).ok_or(EBADF)?.target else {
+            return Err(EBADF);
+        };
+        let index = (slot.number() as usize).checked_sub(3).filter(|i| *i < MAX_GRANTED_OPEN).ok_or(EBADF)?;
+        let stats = self.grant_stats.as_mut().ok_or(EIO)?;
         let previous = self.slots.get(&slot.number());
         if previous.is_some_and(|entry| !matches!(entry.target, ScopedTarget::Granted(_))) {
             return Err(EBADF);
         }
         let displaced_id = previous.map(DescriptorBinding::binding);
         let retired_id = stats.retired_binding[index];
-        // Alias the exact existing OpenFile Arc (and therefore the real
-        // shared cursor), not a reopen or any global numeric FD. Clone before
-        // replacing, so even dup2 over another alias cannot destroy the source.
-        let alias = ScopedFd { identity: 0, target: ScopedTarget::Granted(Arc::clone(target)) };
+        // Alias the same actual shared status and OpenFile (and therefore
+        // the cursor), not a reopen or any global numeric FD. Clone before
+        // replacement, so even dup2 over another alias cannot destroy it.
+        let alias = ScopedFd { identity: 0, cloexec, target: ScopedTarget::Granted(Arc::clone(target)) };
         let displaced = self.slots.install(slot, alias);
         if displaced.as_ref().map(DescriptorBinding::binding) != displaced_id
             || displaced_id.is_some_and(|id| self.slots.get_matching(slot.number(), id).is_some())
@@ -749,6 +801,8 @@ fn run_selected<'a>(
     let mut entries=0u32;
     let mut longest_entry_ns=0u64;
     let mut sleeps = registered_sleep::SleepState::new();
+    let mut deadlines = registered_deadline::DeadlineState::new();
+    let mut waits = registered_wait_set::WaitSetState::new();
     for _ in 0..MAX_TRAPS {
         if overall.expired(){
             writeln!(uart,"[ARM-APP-FAIL] overall job deadline reached").ok()?;
@@ -794,15 +848,20 @@ fn run_selected<'a>(
             return None;
         }
         let args = site.call.args();
-        if matches!(site.call.decode(), Some(Syscall::Sleep)) {
-            match sleeps.run(&mut execution, actual, root, args[0], overall, uart)? {
-                registered_sleep::Outcome::Immediate(result) => {
+        if matches!(site.call.decode(), Some(Syscall::Sleep | Syscall::WaitSetWait)) {
+            let outcome = match site.call.decode() {
+                Some(Syscall::Sleep) => sleeps.run(&mut deadlines, &mut execution, actual, root, args[0], overall, uart)?,
+                Some(Syscall::WaitSetWait) => waits.run(&mut deadlines, &mut execution, actual, root, args, overall, uart)?,
+                _ => unreachable!(),
+            };
+            match outcome {
+                registered_deadline::DispatchOutcome::Immediate(result) => {
                     execution.returned_resources_mut(actual)?.frame.set_result_bits(result as u64);
                     execution.publish_ready(actual)?;
                 }
-                // The exact blocked record has already received its
-                // successful result and become Ready on a real IRQ.
-                registered_sleep::Outcome::Woken => {},
+                // The exact blocked record has already received checked
+                // result/copy and become Ready on a real IRQ.
+                registered_deadline::DispatchOutcome::Woken => {},
             }
             continue;
         }
@@ -858,6 +917,9 @@ fn run_selected<'a>(
             }
             Some(Syscall::Dup) if streams.file_grant.is_some() => {
                 streams.dup_granted(args[0], args[1]).unwrap_or_else(|e| e)
+            }
+            Some(Syscall::Fcntl) if streams.file_grant.is_some() => {
+                streams.fcntl_granted(args[0], args[1], args[2]).unwrap_or_else(|e| e)
             }
             Some(Syscall::Stat) if streams.file_grant.is_some() => {
                 scoped_stat(space, streams, directory.current.as_str(), args)
@@ -987,6 +1049,7 @@ fn run_selected<'a>(
         }
     }
     sleeps.report(id, uart)?;
+    waits.report(id, uart)?;
     writeln!(uart,"[ARM-APP-TIMER] entries={} max_entry_observed_ns={} job_elapsed_ns={} entry_budget_ns={} job_budget_ns={}",
         entries,longest_entry_ns,job_elapsed,Watchdog::ENTRY_LIMIT_NS,MAX_JOB_NS).ok()?;
     writeln!(uart,"[ARM-APP-OWNER] retired id={} Exit({}) getpid_calls={}; actual root/frame/streams/cwd retired, one-shot result",id.raw(),code,pid_reads).ok()?;
@@ -1125,3 +1188,9 @@ mod wait_app_smoke;
 
 #[path = "registered_sleep.rs"]
 mod registered_sleep;
+
+#[path = "registered_deadline.rs"]
+mod registered_deadline;
+
+#[path = "registered_wait_set.rs"]
+mod registered_wait_set;

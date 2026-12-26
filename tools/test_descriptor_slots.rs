@@ -152,3 +152,59 @@ fn dup_planner_bounds_authority_and_preserves_noop_binding() {
     assert_eq!(table.len(),5);
     assert_eq!(Arc::strong_count(&target),6);
 }
+
+#[path="../kernel/src/native_call.rs"] mod native_call;
+#[path="../kernel/src/native_fd_control.rs"] mod native_fd_control;
+
+#[test]
+fn fcntl_control_preserves_access_and_existing_argument_contract() {
+    use native_fd_control::{DescriptorControl as C, CREATE_PIPE};
+    use native_call::numbers::{EINVAL,EOPNOTSUPP};
+    assert_eq!(C::decode(0,u64::MAX),Ok(C::GetFlags));
+    assert_eq!(C::decode(1,0),Ok(C::SetCloexec(false)));
+    assert_eq!(C::decode(1,1),Ok(C::SetCloexec(true)));
+    assert_eq!(C::decode(1,2),Err(EINVAL));
+    assert_eq!(C::decode(1,1<<32),Err(EINVAL));
+    assert_eq!(C::decode(2,u64::MAX),Ok(C::GetStatus));
+    let C::SetStatus(flags)=C::decode(3,2|16|64).unwrap() else { panic!("status") };
+    assert!(flags.nonblocking());
+    assert_eq!(flags.apply(1),1|16|64);
+    assert_eq!(flags.apply(2),2|16|64);
+    let C::SetStatus(clear)=C::decode(3,1).unwrap() else { panic!("status") };
+    assert!(!clear.nonblocking());
+    assert_eq!(clear.apply(2|16|64),2);
+    assert_eq!(C::decode(3,128),Err(EOPNOTSUPP));
+    assert_eq!(C::decode(3,1<<32),Err(EOPNOTSUPP));
+    assert_eq!(C::decode(4,0),Ok(C::Duplicate{minimum:0,cloexec:false}));
+    assert_eq!(C::decode(5,1023),Ok(C::Duplicate{minimum:1023,cloexec:true}));
+    assert_eq!(C::decode(5,1024),Err(EINVAL));
+    assert_eq!(C::decode(4,u64::MAX),Err(EINVAL));
+    assert_eq!(C::decode(CREATE_PIPE,0),Err(EOPNOTSUPP));
+    assert_eq!(C::decode(u32::MAX,0),Err(EOPNOTSUPP));
+}
+
+#[test]
+fn duplicate_from_minimum_is_vacant_bounded_and_never_replaces() {
+    let count=Arc::new(AtomicUsize::new(0));
+    let target=Arc::new(Target{drops:count.clone()});
+    let mut table=DescriptorSlots::new();
+    for fd in [0,3,5] {
+        assert!(table.install(DescriptorSlot::new(fd).unwrap(),Entry {
+            target:target.clone(),identity:0,cloexec:true,
+        }).is_none());
+    }
+    let old=table.get(&3).unwrap().identity;
+    assert_eq!(table.dup_from_minimum(3,0,3..7),Ok(DescriptorSlot::new(4).unwrap()));
+    assert_eq!(table.dup_from_minimum(3,5,3..7),Ok(DescriptorSlot::new(6).unwrap()));
+    assert_eq!(table.dup_from_minimum(3,6,3..7),Ok(DescriptorSlot::new(6).unwrap()));
+    assert_eq!(table.dup_from_minimum(3,7,3..7),Err(SlotError::Full));
+    assert_eq!(table.dup_from_minimum(3,1023,3..7),Err(SlotError::Full));
+    assert_eq!(table.dup_from_minimum(3,1024,3..7),Err(SlotError::Invalid));
+    assert_eq!(table.dup_from_minimum(0,0,3..7),Err(SlotError::Invalid));
+    assert_eq!(table.dup_from_minimum(4,0,3..7),Err(SlotError::Invalid));
+    assert_eq!(table.dup_from_minimum(3,0,0..1024),Ok(DescriptorSlot::new(1).unwrap()));
+    assert_eq!(table.get(&3).unwrap().identity,old);
+    assert!(table.get(&3).unwrap().cloexec);
+    assert_eq!(table.len(),3);
+    assert_eq!(Arc::strong_count(&target),4);
+}

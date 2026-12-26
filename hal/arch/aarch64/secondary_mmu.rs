@@ -1,6 +1,8 @@
 //! AP-owned identity and high-half translation roots, never shared with
 //! the BSP or a user root. Source-only private hardware qualification.
 use super::super::mmu::{translated, Mmu, Probe, SecondaryAccess};
+#[cfg(feature = "arm-secondary-atomic-probe")]
+use super::MAX_CPUS;
 use super::{cache_transfer, Context, SecondaryGic};
 use crate::{boot_frames::PAGE_SIZE, pmm_pool::PhysicalMemoryManager};
 use core::arch::asm;
@@ -13,6 +15,18 @@ pub(super) const GUARD_HIGH: usize = STACK_HIGH - PAGE_SIZE;
 pub(super) const HANDSHAKE_HIGH: usize = 0xffff_8000_0003_0000;
 const MASK: usize = (1usize << 48) - 1;
 const MAX_MAPS: usize = 9;
+/// A deliberately shared, separately owned coherent fixture page, never
+/// a PMM allocator or general scheduling data structure.
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+pub(super) struct SharedSpec {
+    pub(super) phys: usize,
+    pub(super) index: usize,
+    pub(super) count: usize,
+}
+#[cfg(feature = "arm-secondary-atomic-probe")]
+pub(super) const ATOMIC_HIGH: usize = 0xffff_8000_0007_0000;
+
 #[cfg(feature = "arm-secondary-tlbi-probe")]
 pub(super) const PROBE_HIGH: usize = 0xffff_8000_0004_0000;
 #[cfg(feature = "arm-secondary-tlbi-probe")]
@@ -192,6 +206,8 @@ pub(super) struct ApRoots<'p> {
     mair: u64,
     #[cfg(feature = "arm-secondary-rust-service-probe")]
     compute: super::secondary_compute::ComputeImage,
+    #[cfg(feature = "arm-secondary-atomic-probe")]
+    shared: Option<SharedSpec>,
     #[cfg(feature = "arm-secondary-tlbi-probe")]
     probe: Option<ProbeFrames<'p>>,
 }
@@ -205,6 +221,7 @@ impl<'p> ApRoots<'p> {
         gic: SecondaryGic,
         local: usize,
         #[allow(unused_variables)] probe_target: Option<u64>,
+        #[allow(unused_variables)] shared: Option<SharedSpec>,
     ) -> Option<Self> {
         let mut low = Root::new(pool, hhdm)?;
         let mut high = Root::new(pool, hhdm)?;
@@ -268,6 +285,13 @@ impl<'p> ApRoots<'p> {
             )?;
             image
         };
+        #[cfg(feature = "arm-secondary-atomic-probe")]
+        if let Some(spec) = shared {
+            if spec.count < 2 || spec.count > MAX_CPUS - 1 || spec.index >= spec.count {
+                return None;
+            }
+            high.map(ATOMIC_HIGH & MASK, spec.phys, SecondaryAccess::ReadWrite)?;
+        }
         low.clean()?;
         high.clean()?;
         #[cfg(feature = "arm-secondary-tlbi-probe")]
@@ -281,6 +305,8 @@ impl<'p> ApRoots<'p> {
             mair,
             #[cfg(feature = "arm-secondary-rust-service-probe")]
             compute,
+            #[cfg(feature = "arm-secondary-atomic-probe")]
+            shared,
             #[cfg(feature = "arm-secondary-tlbi-probe")]
             probe,
         })
@@ -303,6 +329,15 @@ impl<'p> ApRoots<'p> {
             c.rust_compute_entry =
                 (super::secondary_compute::COMPUTE_HIGH + self.compute.entry_offset) as u64;
             c.rust_compute_phys = self.compute.phys as u64;
+        }
+        #[cfg(feature = "arm-secondary-atomic-probe")]
+        if let Some(spec) = self.shared {
+            c.atomic_entry =
+                (super::secondary_compute::COMPUTE_HIGH + self.compute.atomic_offset) as u64;
+            c.atomic_shared_va = ATOMIC_HIGH as u64;
+            c.atomic_shared_phys = spec.phys as u64;
+            c.atomic_index = spec.index as u64;
+            c.atomic_count = spec.count as u64;
         }
         #[cfg(feature = "arm-secondary-tlbi-probe")]
         if let Some(probe) = &self.probe {
@@ -367,7 +402,8 @@ pub(super) fn prove_oom(
         let child =
             PhysicalMemoryManager::new(phys.checked_add(PAGE_SIZE)?, CHILD * PAGE_SIZE, bitmap);
         let data = phys.checked_add((1 + CHILD) * PAGE_SIZE)?;
-        if ApRoots::prepare(&child, hhdm, entry, entry_len, data, gic, local, None).is_some() {
+        if ApRoots::prepare(&child, hhdm, entry, entry_len, data, gic, local, None, None).is_some()
+        {
             return None;
         }
         (child.available_memory() == CHILD * PAGE_SIZE).then_some(())

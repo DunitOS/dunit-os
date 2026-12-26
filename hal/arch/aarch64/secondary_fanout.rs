@@ -5,6 +5,9 @@
 use super::*;
 use crate::pmm_pool::PhysicalAddress;
 use secondary_mmu::ApRoots;
+#[cfg(feature = "arm-secondary-atomic-probe")]
+#[path = "secondary_contention.rs"]
+mod contention;
 #[cfg(feature = "arm-secondary-mailbox-probe")]
 #[path = "secondary_mailbox.rs"]
 mod mailbox;
@@ -51,6 +54,7 @@ impl<'p> Job<'p> {
         wait_ticks: u64,
         mailbox_rounds: u64,
         tlbi: bool,
+        shared: Option<secondary_mmu::SharedSpec>,
     ) -> Option<Self> {
         if index >= MAX_APS || affinity_info(method, target) != OFF {
             return None;
@@ -92,6 +96,7 @@ impl<'p> Job<'p> {
                 gic,
                 local,
                 tlbi.then_some(target),
+                shared,
             )?;
             let root_pair = roots.roots();
             roots.populate(&mut context, entry, phys, sender);
@@ -414,10 +419,10 @@ fn prove_prepare_oom(
             PhysicalMemoryManager::new(phys.checked_add(PAGE_SIZE)?, CHILD * PAGE_SIZE, bitmap);
         let budget = frequency().checked_mul(4)?;
         let first = Job::prepare(
-            &child, hhdm, kernel, method, a.0, entry, gic, a.1, 0, budget, 0, false,
+            &child, hhdm, kernel, method, a.0, entry, gic, a.1, 0, budget, 0, false, None,
         )?;
         let second = Job::prepare(
-            &child, hhdm, kernel, method, b.0, entry, gic, b.1, 1, budget, 0, false,
+            &child, hhdm, kernel, method, b.0, entry, gic, b.1, 1, budget, 0, false, None,
         );
         let exhausted = second.is_none();
         if let Some(second) = second {
@@ -464,7 +469,7 @@ fn prove_abort(
     let mut jobs: [Option<Job<'_>>; 2] = [None, None];
     for (index, (target, local)) in [a, b].into_iter().enumerate() {
         let Some(job) = Job::prepare(
-            pool, hhdm, kernel, method, target, entry, gic, local, index, budget, 0, false,
+            pool, hhdm, kernel, method, target, entry, gic, local, index, budget, 0, false, None,
         ) else {
             release_unsubmitted(&mut jobs, pool, kernel)?;
             return None;
@@ -617,8 +622,24 @@ pub(super) fn prove(
             (b, lb),
             uart,
         )?;
+        #[cfg(feature = "arm-secondary-atomic-probe")]
+        contention::prove_prepare_oom(pool, hhdm, kernel, method, entry, gic, (a, la), uart)?;
+        #[cfg(feature = "arm-secondary-atomic-probe")]
+        contention::prove_incomplete(
+            pool,
+            hhdm,
+            kernel,
+            method,
+            entry,
+            gic,
+            (a, la),
+            (b, lb),
+            uart,
+        )?;
     }
     let budget = frequency().checked_mul(4)?;
+    #[cfg(feature = "arm-secondary-atomic-probe")]
+    let shared_owner = contention::Owner::new(pool, hhdm, kernel, topology.count() - 1)?;
     let mut jobs: [Option<Job<'_>>; MAX_APS] = core::array::from_fn(|_| None);
     let mut count = 0;
     // Complete preparation of all owned AP resources before any CPU_ON.
@@ -627,20 +648,39 @@ pub(super) fn prove(
             Some(local) => local,
             None => {
                 release_unsubmitted(&mut jobs, pool, kernel)?;
+                #[cfg(feature = "arm-secondary-atomic-probe")]
+                shared_owner.release(pool, kernel)?;
                 return None;
             }
         };
         if count == 0 {
-            secondary_mmu::prove_oom(
+            if secondary_mmu::prove_oom(
                 pool,
                 hhdm,
                 entry,
                 secondary_entry::extent().1 - secondary_entry::extent().0,
                 gic,
                 local,
-            )?;
-            writeln!(uart,"[Green Tea] ARM AP temporary roots: bounded child PMM OOM rollback, borrowed pages retained, no remote publication OK").ok()?;
+            ).is_none()
+                || writeln!(uart,"[Green Tea] ARM AP temporary roots: bounded child PMM OOM rollback, borrowed pages retained, no remote publication OK").is_err()
+            {
+                release_unsubmitted(&mut jobs,pool,kernel)?;
+                #[cfg(feature = "arm-secondary-atomic-probe")]
+                shared_owner.release(pool,kernel)?;
+                return None;
+            }
         }
+        #[cfg(feature = "arm-secondary-atomic-probe")]
+        let shared_spec = match shared_owner.spec(count) {
+            Some(spec) => Some(spec),
+            None => {
+                release_unsubmitted(&mut jobs, pool, kernel)?;
+                shared_owner.release(pool, kernel)?;
+                return None;
+            }
+        };
+        #[cfg(not(feature = "arm-secondary-atomic-probe"))]
+        let shared_spec = None;
         match Job::prepare(
             pool,
             hhdm,
@@ -654,10 +694,13 @@ pub(super) fn prove(
             budget,
             MAILBOX_ROUNDS,
             cfg!(feature = "arm-secondary-tlbi-probe"),
+            shared_spec,
         ) {
             Some(job) => jobs[count] = Some(job),
             None => {
                 release_unsubmitted(&mut jobs, pool, kernel)?;
+                #[cfg(feature = "arm-secondary-atomic-probe")]
+                shared_owner.release(pool, kernel)?;
                 return None;
             }
         }
@@ -665,6 +708,8 @@ pub(super) fn prove(
     }
     if count != topology.count() - 1 || !independent(&jobs) {
         release_unsubmitted(&mut jobs, pool, kernel)?;
+        #[cfg(feature = "arm-secondary-atomic-probe")]
+        shared_owner.release(pool, kernel)?;
         return None;
     }
     let mut submitted = true;
@@ -722,7 +767,9 @@ pub(super) fn prove(
         return None;
     }
     let mut qualified = fanout;
-    for slot in &mut jobs {
+    #[cfg(feature = "arm-secondary-atomic-probe")]
+    let mut evidence = contention::Evidence::default();
+    for (_index, slot) in jobs.iter_mut().enumerate() {
         if let Some(job) = slot.take() {
             let target = job.target;
             let phys = job.arena.as_usize();
@@ -753,6 +800,15 @@ pub(super) fn prove(
                             writeln!(uart,"[ARM-SECONDARY-FAIL] AP TLBI affinity={:#x} state={:#x} checks={:#x} fault-stage={} ESR={:#x} FAR={:#x}",target,snapshot.state,snapshot.probe_checks,snapshot.probe_fault_stage,snapshot.probe_fault_esr,snapshot.probe_fault_far).ok()?;
                         }
                     }
+                    #[cfg(feature = "arm-secondary-atomic-probe")]
+                    {
+                        if !evidence.observe(&snapshot, _index, count, &shared_owner) {
+                            qualified = false;
+                            writeln!(uart,"[ARM-SECONDARY-FAIL] AP atomic affinity={:#x} state={:#x} ticket={} stale={} attempts={} done={}",target,snapshot.state,snapshot.atomic_ticket,snapshot.atomic_stale,snapshot.atomic_attempted,snapshot.atomic_done).ok()?;
+                        } else {
+                            writeln!(uart,"[Green Tea] ARM AP atomic affinity={:#x}: ticket={} stale-first-CAS={} retries={} actual Rust PC={:#x}",target,snapshot.atomic_ticket,snapshot.atomic_stale,snapshot.atomic_retries,snapshot.atomic_pc).ok()?;
+                        }
+                    }
                     if validate_snapshot(
                         &snapshot,
                         result,
@@ -772,6 +828,14 @@ pub(super) fn prove(
                 }
                 None => qualified = false,
             }
+        }
+    }
+    #[cfg(feature = "arm-secondary-atomic-probe")]
+    {
+        qualified &= shared_owner.verify(&evidence);
+        shared_owner.release(pool, kernel)?;
+        if qualified && pool.available_memory() == baseline {
+            writeln!(uart,"[Green Tea] ARM AP atomic contention: {} APs actual counter-zero rendezvous, one winning CAS and {} genuine stale CAS losers, unique tickets, all OFF and exact shared-page/PMM reclaim",count,count-1).ok()?;
         }
     }
     if !qualified || pool.available_memory() != baseline {

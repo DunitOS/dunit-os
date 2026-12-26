@@ -838,7 +838,8 @@ fn sys_dup(oldfd: u32, newfd: i64) -> i64 {
         Ok(result) => result,
         Err(error) => return process_error_to_errno(error),
     };
-    // dup2 may have displaced an open fd whose last reference is now gone.
+    // dup2 already committed the new binding; a displaced target's final
+    // close error cannot roll it back or change dup2's success result.
     apply_fd_cleanup(cleanup);
     new_fd as i64
 }
@@ -1153,17 +1154,23 @@ fn sys_rename(
 fn sys_close(fd: u32) -> i64 {
     if !is_valid_fd_number(fd) { return EBADF; }
     match crate::process::drop_fd(fd) {
-        Ok(cleanup) => { apply_fd_cleanup(cleanup); 0 }
+        Ok(cleanup) => apply_fd_cleanup_checked(cleanup).map(|_| 0).unwrap_or_else(|error| error),
         Err(error) => process_error_to_errno(error),
     }
 }
 
-/// Finish a close/dup2 that dropped the last reference to a shared object.
+/// Replacement, spawn actions and teardown preserve their already-committed
+/// outcome even when a displaced description's last close reports an error.
 fn apply_fd_cleanup(cleanup: crate::process::FdCleanup) {
+    let _ = apply_fd_cleanup_checked(cleanup);
+}
+
+/// Explicit native Close reports its own synchronous final backend result.
+fn apply_fd_cleanup_checked(cleanup: crate::process::FdCleanup) -> Result<(), i64> {
     match cleanup {
         crate::process::FdCleanup::None => {}
         crate::process::FdCleanup::CloseVfs(vfs_fd) => {
-            let _ = crate::fs::vfs::close_fd(vfs_fd);
+            return crate::fs::vfs::close_fd(vfs_fd).map_err(vfs_error_to_errno);
         }
         crate::process::FdCleanup::ClosePacket(generation) => {
             crate::drivers::net::packet::close(generation);
@@ -1176,6 +1183,7 @@ fn apply_fd_cleanup(cleanup: crate::process::FdCleanup) {
             crate::wait_set::destroy(id);
         }
     }
+    Ok(())
 }
 
 fn sys_fsync(fd: u32) -> i64 {

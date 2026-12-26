@@ -197,3 +197,38 @@ close and fresh generation reuse, final shared-description retirement, and
 actual per-owner stdin/stdout with two independently registered owners.
 No transfer, stdio redirection, general process descriptor namespace or
 new ABI is claimed.
+
+V3 admits existing native Fcntl commands 0–5 on the actual granted
+regular-file slots only. Descriptor CLOEXEC state is per binding; both
+Dup and Fcntl minimum duplication use the same actual shared description
+and byte cursor. Fcntl minimum duplication requests a vacant slot at or
+above the minimum within the grant, never replaces an existing slot.
+The two alias forms respectively clear or set CLOEXEC. A valid ABI
+minimum below slot 3 is clamped to 3; if none is free at or above the
+minimum in 3..6, ENFILE is returned. A minimum outside the native fd
+range is EINVAL. Same-slot Dup preserves that slot's CLOEXEC; dup2 into
+another slot clears it. Independent Open creates new status state.
+
+The shared architecture-neutral command decoder preserves the existing
+x86 argument/errno and access-mode calculation; actual backend effects and
+cleanup remain with the owner. The private read-only regular description
+can report APPEND and NONBLOCK status bits jointly across aliases without
+granting write access. Its reads are synchronous actual MemFS reads, and
+its writes remain denied; no writable ARM VFS or blocking pipe service is
+claimed. Original V3 Open's unsupported modifiers remain explicit errors;
+the new explicit Fcntl acts only on an already-owned description. CLOEXEC
+is real per-binding state, but no private exec transition is added.
+Fcntl command 6 (pipe creation) and unknown commands return EOPNOTSUPP;
+no ambient namespace, stdio control/duplication, transfer, or new ABI
+is admitted. V1/V2 and child-wait do not gain this service.
+
+External SDK fixture `arm64_scoped_fcntl` exercises both actual V3 ARM
+owners and ordinary x86 Process dispatch: validated command and flag
+errors, per-binding CLOEXEC, shared status/cursor across aliases, minimum
+duplication, real reopen independence, failed write and safe cleanup. The
+ordinary x86 test exposed a pre-existing permission-ordering defect: a
+read-only description with APPEND enabled could seek to EOF before its
+backend denied a write. The OpenFile now retains its immutable actual
+open-time write access and rejects that write before any append seek,
+with the same PermissionDenied result. Writable append and backend
+mutation checks remain unchanged.

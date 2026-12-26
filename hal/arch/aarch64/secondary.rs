@@ -18,6 +18,9 @@ use crate::{
 };
 use core::{arch::asm, fmt::Write, mem::offset_of, ptr};
 use limine::memory_map::{Entry, EntryType};
+#[cfg(feature = "arm-secondary-atomic-probe")]
+#[path = "secondary_atomic.rs"]
+mod secondary_atomic;
 #[cfg(feature = "arm-secondary-mailbox-probe")]
 #[path = "secondary_compute.rs"]
 mod secondary_compute;
@@ -138,6 +141,18 @@ struct Context {
     rust_calls: u64,
     rust_rejects: u64,
     rust_observed_pc: u64,
+    atomic_entry: u64,
+    atomic_shared_va: u64,
+    atomic_shared_phys: u64,
+    atomic_index: u64,
+    atomic_count: u64,
+    atomic_checks: u64,
+    atomic_attempted: u64,
+    atomic_done: u64,
+    atomic_ticket: u64,
+    atomic_stale: u64,
+    atomic_retries: u64,
+    atomic_pc: u64,
 }
 const _: () = {
     assert!(core::mem::size_of::<Context>() <= PAGE_SIZE);
@@ -558,6 +573,7 @@ fn qualify_one(
         phys,
         gic,
         local,
+        None,
         None,
     ) {
         Some(roots) => roots,

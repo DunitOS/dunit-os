@@ -21,6 +21,8 @@ pub(crate) mod task_identity;
 #[cfg(any(target_arch="x86_64",feature="arm-el0-probe",test))]
 pub(crate) mod native_wait_status;
 #[cfg(any(target_arch="x86_64",feature="arm-el0-probe",test))]
+pub(crate) mod native_wait_set;
+#[cfg(any(target_arch="x86_64",feature="arm-el0-probe",test))]
 pub(crate) mod runnable_queue;
 // Native call numbers and register envelopes do not grant any service. ARM
 // compiles the boundary only for its private, opt-in EL0 qualification today.
@@ -34,6 +36,8 @@ mod native_system_stats;
 mod native_read;
 #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", feature = "arm-el0-probe")))]
 mod native_file_meta;
+#[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", feature = "arm-el0-probe")))]
+mod native_fd_control;
 #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", feature = "arm-el0-probe")))]
 mod native_cwd;
 #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", feature = "arm-el0-probe")))]
@@ -50,7 +54,6 @@ pub mod user_vm;
 extern crate alloc;
 #[cfg(target_arch = "aarch64")]
 mod allocator;
-#[cfg(target_arch = "aarch64")]
 #[path = "drivers/virtio_pci_caps.rs"]
 mod virtio_pci_caps;
 #[cfg(target_arch="aarch64")]

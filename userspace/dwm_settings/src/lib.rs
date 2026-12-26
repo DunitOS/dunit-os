@@ -849,9 +849,10 @@ impl Notifications {
 
 /// Window/session restore policy (`[session]` table). When `restore` is on, the
 /// compositor persists each window's geometry (keyed by app id) to the session
-/// store `SESSION_PATH` and re-applies it when the app opens again. The geometry
+/// store `USER_SESSION_PATH` and re-applies it when the app opens again. The geometry
 /// data lives in its own file (`[window.<id>]` tables); this table is just the
-/// master toggle. RAM-only until DunitFS v2, then it survives reboots unchanged.
+/// master toggle. A mounted Data volume persists the file across normal reboots;
+/// without one, live storage is RAM-only. Older layouts retain `SESSION_PATH`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Session {
     pub restore: bool,
@@ -1435,6 +1436,6 @@ mod app_config;
 pub use app_config::{APPS_DIR, WIDGETS_DIR, TerminalCfg, FilesCfg, CalcCfg, DemoCfg, WidgetCfg, ClockStyle};
 mod config_store;
 mod session_store;
-pub use session_store::{WinGeom, load_session, save_session, SESSION_PATH, MAX_SESSION};
+pub use session_store::{WinGeom, load_session, save_session, SESSION_PATH, USER_SESSION_PATH, MAX_SESSION};
 
 pub mod window_navigation;

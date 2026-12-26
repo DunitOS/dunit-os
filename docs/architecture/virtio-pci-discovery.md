@@ -3,9 +3,9 @@
 The shared `kernel/src/drivers/virtio_pci_caps.rs` decoder accepts a bounded
 read-only conventional PCI DWORD reader. It is independent of CPU ISA and
 ECAM/legacy PCI accessor implementation. The AArch64 bootstrap supplies the
-existing checked, temporary, EL1-only read-only Device mapping; the x86 GPU
-transport is unchanged until it can consume the shared decoder with its own
-driver-level BAR sizing/ownership validation.
+existing checked, temporary, EL1-only read-only Device mapping. The x86
+modern-only VirtIO block owner now consumes the same decoder and an optional
+PCI_CFG capability position; the existing x86 GPU transport is unchanged.
 
 The decoder checks the VirtIO vendor/device identifier, type-0 header and
 capability-list status, exact pointer alignment/bounds, repeated pointers,
@@ -21,7 +21,10 @@ Do **not** make a blanket snapshot of PCI config bytes on VirtIO devices:
 the indirect PCI_CFG data field can itself trigger a device register access.
 Only the list headers, known common/notify/ISR/device capability metadata,
 notify multiplier and BAR indicator registers are read. Unsupported
-capability bodies, including indirect PCI_CFG, are not accessed.
+capability bodies, including indirect PCI_CFG selector/data, are not accessed
+by discovery. An owning x86 block driver can later use the standard device-local
+PCI_CFG mechanism described in [the transport boundary](virtio-transport.md).
+The read-only ARM64 bootstrap does not execute this mechanism.
 
 A firmware-window candidate proves only an enclosing CPU/PCI window for
 the advertised metadata. It cannot prove the true BAR aperture length or
