@@ -245,9 +245,9 @@ pub fn init() {
         return;
     };
     if let Some(device) = virtio_gpu::VirtioGpu::detect(boot) {
-        let framebuffer = device.current_framebuffer();
+        let framebuffer = device.usable_framebuffer();
         let mut state = STATE.lock();
-        state.framebuffer = Some(framebuffer);
+        state.framebuffer = framebuffer;
         state.backend = Backend::VirtioGpu(device);
         drop(state);
         crate::serial_write("[DISPLAY] backend: virtio-gpu\r\n");
@@ -529,5 +529,91 @@ fn clip_rect(
         let cw = rw.min(framebuffer.width.saturating_sub(x));
         let ch = rh.min(framebuffer.height.saturating_sub(y));
         (cw > 0 && ch > 0).then_some((x, y, cw, ch))
+    })
+}
+
+
+/// Secure first G3 slice. ACCESS spans the entire synchronous request, so mode
+/// changes, lease transfer and owner exit cannot race the private resource.
+pub(crate) fn gpu_limits(pid:u64)->Result<(u32,u32), DisplayError> {
+    let _access=ACCESS.lock();
+    let state=STATE.lock();
+    if pid==0 || state.owner!=pid {return Err(DisplayError::AccessDenied);}
+    match &state.backend {
+        Backend::VirtioGpu(device)=>device.g3_limits().ok_or(DisplayError::Unsupported),
+        _=>Err(DisplayError::Unsupported),
+    }
+}
+// A G3 request may reset the whole VirtIO device. Restore ordinary 2D
+// only after acknowledged reset; release old scanout pins after locks drop.
+// Return original DeviceLost to the optical caller, never claim that the
+// failed GPU operation was completed by the recovered 2D backend.
+fn gpu_operation(
+    pid:u64,
+    op:impl FnOnce(&mut virtio_gpu::VirtioGpu)->Result<(),DisplayError>
+)->Result<(),DisplayError>{
+    let (result,retired)={
+        let _access=ACCESS.lock();
+        let mut state=STATE.lock();
+        if pid==0||state.owner!=pid{return Err(DisplayError::AccessDenied);}
+        let (result,retired,recovered) = match &mut state.backend {
+            Backend::VirtioGpu(device)=>{
+                let result=op(device);
+                if result==Err(DisplayError::DeviceLost) && device.g3_reset_acknowledged() {
+                    let retired=device.release_shared_slots();
+                    let recovered=device.g3_recover_display().ok();
+                    (result,retired,recovered)
+                } else {
+                    (result,alloc::vec::Vec::new(),None)
+                }
+            },
+            _=>(Err(DisplayError::Unsupported),alloc::vec::Vec::new(),None),
+        };
+        if result == Err(DisplayError::DeviceLost) {
+            // Never hand the CPU or compositor an old quarantined DMA
+            // pointer. Only a verified recovered scanout gets published.
+            state.framebuffer = recovered;
+            if let Some(fb)=recovered {
+                crate::input::set_mouse_bounds(fb.width as usize,fb.height as usize);
+            } else {
+                crate::input::set_mouse_bounds(0,0);
+                crate::serial_write("[G3-RECOVERY] no qualified scanout; framebuffer withdrawn\r\n");
+            }
+        }
+        (result,retired)
+    };
+    if !retired.is_empty(){crate::process::unpin_shared_frames(&retired);}
+    result
+}
+pub(crate) fn gpu_canary(pid:u64,width:u32,height:u32,xrgb:u32)->Result<(),DisplayError> {
+    if width==0||height==0||width>64||height>64||xrgb&0xff000000!=0 {
+        return Err(DisplayError::InvalidMode);
+    }
+    gpu_operation(pid,|device|{
+        let (w,h)=device.g3_limits().ok_or(DisplayError::Unsupported)?;
+        if width>w || height>h {return Err(DisplayError::InvalidMode);}
+        device.g3_canary(width,height,xrgb)
+    })
+}
+
+pub(crate) fn gpu_glass_limits(pid:u64)->Result<(u32,u32),DisplayError> {
+    let _access=ACCESS.lock();
+    let state=STATE.lock();
+    if pid==0||state.owner!=pid{return Err(DisplayError::AccessDenied);}
+    match &state.backend {
+        Backend::VirtioGpu(device)=>device.g3_glass_limits().ok_or(DisplayError::Unsupported),
+        _=>Err(DisplayError::Unsupported),
+    }
+}
+pub(crate) fn gpu_glass(pid:u64,width:u32,height:u32,params:[u32;4],
+    source:&[u32],dest:&mut[u32])->Result<(),DisplayError> {
+    if width==0||height==0||width>127||height>127||params[0]>64||
+        params[0]>width.min(height)/2||params[1]>8||params[2]>16{return Err(DisplayError::InvalidMode);}
+    let n=width as usize*height as usize;
+    if source.len()!=n||dest.len()!=n{return Err(DisplayError::InvalidMode);}
+    gpu_operation(pid,|device|{
+        let (w,h)=device.g3_glass_limits().ok_or(DisplayError::Unsupported)?;
+        if width>w||height>h{return Err(DisplayError::InvalidMode);}
+        device.g3_glass(width,height,params,source,dest)
     })
 }

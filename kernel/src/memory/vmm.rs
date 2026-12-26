@@ -1068,6 +1068,52 @@ fn mapped_cache_type(reference:usize)->Option<PageFlags> {
     None
 }
 
+/// Verify the existing kernel boot mapping really covers an exact device
+/// aperture. No new mapping, no HHDM arithmetic guess, and no user-accessible
+/// or read-only leaf is accepted. MMIO publication is serialized while walking
+/// the actual kernel page tables (including firmware large-page mappings).
+#[cfg(feature = "private-g3-virgl")]
+pub(crate) fn kernel_writable_mapping_matches(mut virtual_address: usize, mut physical: usize, bytes: usize) -> bool {
+    if bytes == 0 || virtual_address < 0xffff_8000_0000_0000 || physical.checked_add(bytes).is_none() {
+        return false;
+    }
+    let Some(end) = virtual_address.checked_add(bytes) else { return false; };
+    let _mappings = MMIO_STATE.lock();
+    let root = KERNEL_ROOT_FRAME.load(Ordering::Acquire);
+    if root == UNINITIALIZED_ROOT { return false; }
+    while virtual_address < end {
+        let mut table = root;
+        let mut all_user = true;
+        let mut step = 0;
+        for shift in [39, 30, 21, 12] {
+            let entry = unsafe { page_table_from_phys(PhysicalAddress(table)) }
+                .get_entry((virtual_address >> shift) & 0x1ff).load();
+            if entry & (PageFlags::PRESENT | PageFlags::WRITABLE).bits()
+                != (PageFlags::PRESENT | PageFlags::WRITABLE).bits() {
+                return false;
+            }
+            all_user &= entry & PageFlags::USER.bits() != 0;
+            let huge = entry & PageFlags::HUGE.bits() != 0;
+            if shift == 39 && huge { return false; }
+            if shift == 12 || huge {
+                let size = 1usize << shift;
+                let offset = virtual_address & (size - 1);
+                let base = ((entry & PTE_ADDR_MASK) as usize) & !(size - 1);
+                // The large-page PAT bit is removed by the base alignment.
+                if all_user || base.checked_add(offset) != Some(physical) { return false; }
+                step = (size - offset).min(end - virtual_address);
+                break;
+            }
+            table = (entry & PTE_ADDR_MASK) as usize;
+            if table == 0 { return false; }
+        }
+        if step == 0 { return false; }
+        virtual_address += step;
+        physical += step;
+    }
+    true
+}
+
 /// Extend a framebuffer with the same PAT/cache type as its boot mapping.
 /// Matching aliases is essential: register MMIO uses UC, but framebuffer writes
 /// need the bootloader's framebuffer cache type (normally write combining).

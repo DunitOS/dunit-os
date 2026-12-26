@@ -60,6 +60,7 @@ impl VirtioGpu {
         rects: &[(u32, u32, u32, u32)],
         pins: &mut SharedPins,
     ) -> Result<u64, DisplayError> {
+        if self.legacy_framebuffer.is_some() { return Err(DisplayError::Unsupported); }
         if self.failed {
             return Err(DisplayError::DeviceLost);
         }
@@ -74,6 +75,9 @@ impl VirtioGpu {
             return Err(DisplayError::InvalidMode);
         }
 
+        // A newly created host image has no valid previous pixels. This is
+        // especially important after confirmed reset/recreated scanout.
+        let fresh = !self.shared_slots.iter().any(|s|s.shared_id==shared_id&&s.width==width&&s.height==height);
         let res_id = if let Some(pos) = self
             .shared_slots
             .iter()
@@ -121,7 +125,7 @@ impl VirtioGpu {
         self.switch_shared_scanout(res_id)?;
 
         let default_full = [(0u32, 0u32, self.cur_w, self.cur_h)];
-        let slice = if rects.is_empty() { &default_full[..] } else { rects };
+        let slice = if fresh || rects.is_empty() { &default_full[..] } else { rects };
         for &(rx, ry, rw, rh) in slice {
             let cx = rx.min(self.cur_w);
             let cy = ry.min(self.cur_h);
@@ -252,12 +256,13 @@ impl VirtioGpu {
                 0,
             );
 
-            if q.submit_and_wait(&self.notify).is_err() {
+            if q.submit_and_wait(&self.notify) != Ok(resp_size) {
                 self.quarantine();
                 return Err(DisplayError::DeviceLost);
             }
             let resp = core::ptr::read_volatile((self.cmd_dma.virt + resp_offset) as *const CtrlHdr);
             if resp.flags & VIRTIO_GPU_FLAG_FENCE == 0 || resp.fence_id != CONTROL_FENCE_ID {
+                self.quarantine();
                 return Err(DisplayError::DeviceLost);
             }
             if resp.cmd_type == VIRTIO_GPU_RESP_OK_NODATA {

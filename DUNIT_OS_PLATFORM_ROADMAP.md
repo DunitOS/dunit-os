@@ -367,6 +367,16 @@ GPU qualification belongs to the [bare-metal roadmap](DUNIT_OS_BARE_METAL_ROADMA
 
 ### G3 — 3D / GPU Command Submission Boundary *(Post-G2 / Optional)*
 
+- [x] Qualify a narrow fixed VirGL shader transport on QEMU with a software
+  host renderer, using active-display-lease-gated synchronous private images,
+  actual 3D command fences and readback verification. The optional WM
+  experiment applies it only to a supported complete small card; larger
+  surfaces, ordinary unsupported hardware and default builds remain CPU.
+  [Experimental G3 ABI and measurements](docs/architecture/g3-shader-prototype.md).
+  This does not qualify a persistent compositor resource ABI, direct GPU scanout,
+  hardware acceleration or 60-Hz desktop throughput.
+
+
 - [ ] Use OP9 results to identify a rendering workload that needs a separate 3D
   path. Once G2, P0 and P1 are stable, evaluate VirGL or Venus in QEMU, or
   evaluate a native driver on an explicitly supported device.

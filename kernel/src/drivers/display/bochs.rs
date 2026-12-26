@@ -223,6 +223,95 @@ impl BochsVbe {
     }
 }
 
+/// Private G3 last-resort scanout. This is *not* generic Bochs detection:
+/// only the same unique VGA-class VirtIO PCI function whose BAR0 exactly
+/// backs the original verified 32-bit boot framebuffer can qualify. We keep
+/// the original fixed geometry; boot memory must never be treated as a larger
+/// aperture merely because DISPI accepts a mode.
+#[cfg(feature = "private-g3-virgl")]
+pub(super) struct LegacyVgaFallback {
+    dev: pci::PciDevice,
+    bar: pci::PciBar,
+    physical: usize,
+    framebuffer: Framebuffer,
+}
+
+#[cfg(feature = "private-g3-virgl")]
+impl LegacyVgaFallback {
+    pub(super) fn prepare(boot: Framebuffer, dev: pci::PciDevice) -> Option<Self> {
+        // QEMU virtio-vga is PCI VGA, while standalone virtio-gpu is not.
+        if dev.vendor_id != 0x1af4 || dev.device_id != 0x1050 || dev.class_code != 3 || dev.subclass != 0
+            || boot.pitch != boot.width.checked_mul(4)?
+            || boot.width > u16::MAX as u32 || boot.height > u16::MAX as u32 {
+            return None;
+        }
+        // DISPI uses legacy global ports. Never guess which of multiple VGA
+        // devices decodes those ports or touch an unrelated VGA aperture.
+        let mut vga = 0;
+        pci::for_each_device(|d| { if d.class_code == 3 && d.subclass == 0 { vga += 1; } });
+        if vga != 1 { return None; }
+        let info = pci::read_bar_info(dev, 0); // measured before GPU admission
+        let physical = match info.bar {
+            pci::PciBar::Memory32(p) => p as usize,
+            pci::PciBar::Memory64(p) => usize::try_from(p).ok()?,
+            _ => return None,
+        };
+        let bytes = boot.byte_len()?;
+        if physical == 0 || bytes == 0 || bytes as u64 > info.size
+            || !vmm::kernel_writable_mapping_matches(boot.address, physical, bytes) {
+            return None;
+        }
+        let id = read_reg(VBE_DISPI_INDEX_ID);
+        let enable = read_reg(VBE_DISPI_INDEX_ENABLE);
+        let required = VBE_DISPI_ENABLED | VBE_DISPI_LFB_ENABLED;
+        let vram = u64::from(read_reg(VBE_DISPI_INDEX_VIDEO_MEMORY_64K)) * 65536;
+        if !(0xB0C0..=0xB0C5).contains(&id) || enable & required != required || bytes as u64 > vram
+            || read_reg(VBE_DISPI_INDEX_XRES) != boot.width as u16
+            || read_reg(VBE_DISPI_INDEX_YRES) != boot.height as u16
+            || read_reg(VBE_DISPI_INDEX_BPP) != 32
+            || read_reg(VBE_DISPI_INDEX_VIRT_WIDTH) != boot.width as u16
+            || read_reg(VBE_DISPI_INDEX_X_OFFSET) != 0 || read_reg(VBE_DISPI_INDEX_Y_OFFSET) != 0 {
+            return None;
+        }
+        Some(Self { dev, bar: info.bar, physical, framebuffer: boot })
+    }
+
+    pub(super) fn matches(&self, width: u32, height: u32) -> bool {
+        self.framebuffer.width == width && self.framebuffer.height == height
+    }
+
+    pub(super) fn framebuffer(&self) -> Framebuffer { self.framebuffer }
+
+    /// Caller has verified device status zero and retired all shared pins.
+    /// A failed program/readback is terminal; do not re-enable DMA or try
+    /// arbitrary other adapters. Existing published DMA remains quarantined.
+    pub(super) fn activate(&self) -> Result<(), DisplayError> {
+        let fb = self.framebuffer;
+        let bytes = fb.byte_len().ok_or(DisplayError::DeviceLost)?;
+        if pci::read_bar_decoded(self.dev, 0) != self.bar
+            || !vmm::kernel_writable_mapping_matches(fb.address, self.physical, bytes) {
+            return Err(DisplayError::DeviceLost);
+        }
+        const BUS_MASTER: u16 = 1 << 2;
+        const MEMORY: u16 = 1 << 1;
+        pci::set_command(self.dev, pci::command(self.dev) & !BUS_MASTER);
+        if pci::command(self.dev) & (BUS_MASTER | MEMORY) != MEMORY {
+            return Err(DisplayError::DeviceLost);
+        }
+        if !program_mode([fb.width as u16, fb.height as u16, 32,
+                          VBE_DISPI_ENABLED | VBE_DISPI_LFB_ENABLED, fb.width as u16, 0, 0]) {
+            return Err(DisplayError::DeviceLost);
+        }
+        // This is the verified legacy VRAM mapping, not old DMA backing.
+        // Clear it before exposing it; the compositor must redraw a full frame.
+        for offset in 0..bytes / 4 {
+            unsafe { core::ptr::write_volatile((fb.address as *mut u32).add(offset), 0); }
+        }
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
 fn program_mode(registers: [u16; 7]) -> bool {
     write_reg(VBE_DISPI_INDEX_ENABLE, VBE_DISPI_DISABLED);
     write_reg(VBE_DISPI_INDEX_XRES, registers[0]);

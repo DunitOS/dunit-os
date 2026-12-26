@@ -123,6 +123,7 @@ pub enum Syscall {
     DisplayMoveCursor = 116,
     DisplayPresentShared = 117,
     Execve = 118,
+    DisplayGpuOp = 119,
 }
 
 impl Syscall {
@@ -247,6 +248,7 @@ impl Syscall {
             116 => Some(Self::DisplayMoveCursor),
             117 => Some(Self::DisplayPresentShared),
             118 => Some(Self::Execve),
+            119 => Some(Self::DisplayGpuOp),
             _ => None,
         }
     }

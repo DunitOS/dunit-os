@@ -5,6 +5,7 @@ use core::panic::PanicInfo;
 use libdunit::wait_set::{self, Event, Interest, INFINITE, READ};
 
 mod same_backing;
+mod g3_recovery;
 
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
@@ -69,6 +70,14 @@ fn release_last_reader(handle: u32, address: usize, bytes: usize, display: u32, 
 #[no_mangle]
 pub extern "C" fn _start(argc: usize, argv: *const *const u8, envp: *const *const u8) -> ! {
     libdunit::init_runtime(argc, argv, envp);
+    if libdunit::arg(1) == Some("g3-recovery") {
+        require(argc == 2, "G3 recovery arguments");
+        g3_recovery::run(true);
+    }
+    if libdunit::arg(1) == Some("g3-default") {
+        require(argc == 2, "G3 default arguments");
+        g3_recovery::run(false);
+    }
     if libdunit::arg(1) == Some("same-backing") {
         require(argc == 2, "same-backing arguments");
         same_backing::run();

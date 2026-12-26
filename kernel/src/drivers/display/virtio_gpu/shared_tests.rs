@@ -35,6 +35,18 @@ impl FakeDevice {
             fb_dma: dma(0),
             cursor_dma: dma(0),
             backing_dma: dma(self.backing.as_mut_ptr() as usize),
+            g3_extent: None,
+            g3_ticket: 1,
+            g3_shader_caps: false,
+            g3_canary_passed: false,
+            can_restore_2d: false,
+            #[cfg(feature = "private-g3-virgl")]
+            legacy_candidate: None,
+            legacy_framebuffer: None,
+            notify_multiplier: 0,
+            cursor_pos: CursorPos::default(),
+            cursor_visible: false,
+            cursor_available: true,
             budget_px: 1,
             cur_w: 1,
             cur_h: 1,
@@ -110,4 +122,60 @@ fn cursor_bad_completion_quarantines_all_shared_scratch_before_retry() {
     assert_eq!(gpu.queues[1].used_idx, 0);
     assert_eq!(gpu.move_cursor(2, 2, true), Err(DisplayError::DeviceLost));
     assert_eq!(gpu.queues[1].avail_idx, 1);
+}
+
+#[test]
+fn recovered_fixed_vga_never_accepts_new_shared_slots_or_unknown_fences() {
+    let mut device = FakeDevice::new();
+    let mut gpu = device.driver();
+    gpu.failed = true;
+    assert!(gpu.usable_framebuffer().is_none());
+    gpu.reset_confirmed = true;
+    assert_eq!(gpu.release_shared_slots(), [20, 30]);
+    let before = gpu.fence_seq;
+    let fb = Framebuffer { address: 0x1234, width: 1, height: 1, pitch: 4 };
+    // Synthetic proof of already-qualified legacy dispatch only; activation
+    // and register/mapping checks are exercised by the native fixture.
+    gpu.legacy_framebuffer = Some(fb);
+    assert_eq!(gpu.usable_framebuffer().unwrap().address, fb.address);
+    let mut pins = SharedPins::default();
+    assert_eq!(gpu.present_shared(41, &[], 1, 1, &[], &mut pins), Err(DisplayError::Unsupported));
+    assert!(!pins.retained && pins.retired.is_empty());
+    assert_eq!(gpu.set_mode(2, 1), Err(DisplayError::Unsupported));
+    assert_eq!(gpu.set_cursor(&[0], 1, 1, 0, 0), Err(DisplayError::Unsupported));
+    assert_eq!(gpu.move_cursor(0, 0, true), Err(DisplayError::Unsupported));
+    assert_eq!(gpu.fence_seq, before);
+    assert!(!gpu.fence_completed(before + 1));
+    assert_eq!(gpu.queues[0].avail_idx, 0);
+}
+
+#[test]
+fn rejects_malformed_used_lengths_before_response_decode() {
+    // Correct used index/head but an impossible device-written length.
+    for written in [0u64, 23, 25] {
+        let mut device = FakeDevice::new();
+        device.ring[512] = 1 << 16;
+        device.ring[513] = written;
+        let mut gpu = device.driver();
+        assert_eq!(
+            gpu.submit_nodata(&CtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_FLUSH)),
+            Err(DisplayError::DeviceLost)
+        );
+        assert!(gpu.failed && gpu.reset_confirmed);
+        assert_eq!(gpu.queues[0].used_idx, 1);
+    }
+}
+
+#[test]
+fn pending_cursor_prevents_control_scratch_overwrite() {
+    let mut device = FakeDevice::new();
+    device.command[0] = 0x1122334455667788;
+    let mut gpu = device.driver();
+    gpu.queues[1].avail_idx = 1;
+    assert_eq!(
+        gpu.submit_nodata(&CtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_FLUSH)),
+        Err(DisplayError::DeviceLost)
+    );
+    assert_eq!(device.command[0], 0x1122334455667788);
+    assert_eq!(gpu.queues[0].avail_idx, 0);
 }

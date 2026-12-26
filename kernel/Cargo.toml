@@ -30,6 +30,9 @@ default = []
 boot-smoke-tests = []
 # Private external ELF / EL0 exception mechanism qualification only.
 arm-el0-probe = []
+# Private display-master fixed VirGL experiments, disabled in normal kernel.
+private-g3-virgl = []
+g3-reset-fixture = ["private-g3-virgl"]
 
 [profile.dev]
 panic = "abort"

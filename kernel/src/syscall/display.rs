@@ -440,3 +440,58 @@ pub(super) fn sys_display_present_shared(
     }
     0
 }
+
+
+/// V1 is synchronous: requests contain no user output pointer, DMA address,
+/// shared memory or token. Return only after a bounded terminal GPU operation.
+pub(super) fn sys_display_gpu_op(op:u64, request:*const u8, size:usize)->i64 {
+    use super::gpu_request::{self, Request};
+    let pid=match caller_pid(){Ok(pid)=>pid,Err(e)=>return e};
+    // Reject non-owners before reading their pointer. The driver checks
+    // ownership again under show/display access locks for dispatch.
+    if pid==0 || driver::owner()!=pid {return EACCES;}
+    if !gpu_request::bounds(op,size){return EINVAL;}
+    if op==gpu_request::GLASS {
+        if let Err(e)=validate_user_mapping(request as u64,size,true){return e;}
+    }
+    let raw=match copy_buffer_from_user(request,size){Ok(bytes)=>bytes,Err(e)=>return e};
+    if op==gpu_request::GLASS {
+        let Some(g)=gpu_request::parse_glass(&raw) else {return EINVAL;};
+        let pixels=(g.width as usize)*(g.height as usize);
+        let mut source=alloc::vec::Vec::<u32>::new();
+        let mut dest=alloc::vec::Vec::<u32>::new();
+        if source.try_reserve_exact(pixels).is_err()||dest.try_reserve_exact(pixels).is_err(){return ENOMEM;}
+        for p in raw[gpu_request::GLASS_HEADER_SIZE..].chunks_exact(4) {
+            source.push(u32::from_le_bytes([p[0],p[1],p[2],p[3]])|0xff000000);
+        }
+        dest.resize(pixels,0);
+        if let Err(e)=driver::gpu_glass(pid,g.width,g.height,g.params,&source,&mut dest){
+            return display_errno(e);
+        }
+        // GPU work is terminal and all private resources retired. Failed
+        // copyout cannot orphan DMA or expose unfinished GPU pixels.
+        let mut output=raw;
+        for (bytes,pixel) in output[gpu_request::GLASS_HEADER_SIZE..].chunks_exact_mut(4).zip(dest) {
+            bytes.copy_from_slice(&(pixel|0xff000000).to_le_bytes());
+        }
+        return copy_buffer_to_user(request as *mut u8,&output)
+            .map(|()|0).unwrap_or_else(|e|e);
+    }
+    match gpu_request::parse(op,&raw) {
+        Some(Request::Query)=>{
+            if op==gpu_request::GLASS_QUERY {
+                return match driver::gpu_glass_limits(pid){
+                    Ok((w,h))=>gpu_request::glass_limits(w,h).unwrap_or(EOPNOTSUPP),
+                    Err(e)=>display_errno(e),
+                };
+            }
+            match driver::gpu_limits(pid) {
+                Ok((w,h))=>gpu_request::limits(w,h).unwrap_or(EOPNOTSUPP),
+                Err(e)=>display_errno(e),
+            }
+        },
+        Some(Request::Canary{width,height,xrgb})=>
+            driver::gpu_canary(pid,width,height,xrgb).map(|()|0).unwrap_or_else(display_errno),
+        None=>EINVAL,
+    }
+}

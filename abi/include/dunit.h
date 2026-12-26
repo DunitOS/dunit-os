@@ -23,5 +23,6 @@
 #include <dunit/packet.h>
 #include <dunit/socket.h>
 #include <dunit/ui.h>
+#include <dunit/display_gpu.h>
 
 #endif /* DUNIT_H */

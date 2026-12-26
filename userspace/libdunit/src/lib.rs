@@ -4,6 +4,7 @@ extern crate alloc;
 #[cfg(target_os = "none")]
 mod allocator;
 pub mod shared_buffer;
+pub mod display_gpu;
 pub mod process;
 pub mod wait_set;
 pub mod pointer;

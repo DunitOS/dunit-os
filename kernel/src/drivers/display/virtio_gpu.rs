@@ -12,6 +12,10 @@ use crate::memory::vmm;
 use crate::virtio_split_ring::{before_notify, Layout, DESC_BYTES};
 use core::sync::atomic::{fence, Ordering};
 
+#[path = "virtio_gpu/g3.rs"]
+mod g3;
+#[path = "virtio_gpu/g3_shader.rs"]
+mod g3_shader;
 #[path = "virtio_gpu/shared.rs"]
 mod shared;
 use shared::SharedSlot;
@@ -382,7 +386,7 @@ impl Virtq {
 
     /// One chain is outstanding per queue. All command/buffer writes precede
     /// the shared release publication; consume only the expected head.
-    unsafe fn submit_and_wait(&mut self, notify: &MmioSlice) -> Result<(), DisplayError> {
+    unsafe fn submit_and_wait(&mut self, notify: &MmioSlice) -> Result<usize, DisplayError> {
         let bytes = self.dma.pages.checked_mul(4096).ok_or(DisplayError::DeviceLost)?;
         let ring = self.layout.memory(self.dma.virt, bytes).ok_or(DisplayError::DeviceLost)?;
         if self.avail_idx != self.used_idx {
@@ -399,7 +403,7 @@ impl Virtq {
         match ring.completion(self.used_idx, 1) {
             Ok(Some(entry)) if entry.id == 0 => {
                 self.used_idx = self.used_idx.wrapping_add(1);
-                Ok(())
+                Ok(entry.length as usize)
             }
             _ => Err(DisplayError::DeviceLost),
         }
@@ -421,6 +425,7 @@ struct VirtioCaps {
     common: PciCapRegion,
     notify: PciCapRegion,
     isr: Option<PciCapRegion>,
+    config: Option<PciCapRegion>,
 }
 
 pub struct VirtioGpu {
@@ -432,6 +437,20 @@ pub struct VirtioGpu {
     fb_dma: DmaRegion,
     cursor_dma: DmaRegion,
     backing_dma: DmaRegion,
+    g3_extent: Option<u32>,
+    g3_ticket: u32,
+    g3_shader_caps: bool,
+    g3_canary_passed: bool,
+    can_restore_2d: bool,
+    #[cfg(feature = "private-g3-virgl")]
+    legacy_candidate: Option<super::bochs::LegacyVgaFallback>,
+    // Published only after status-zero reset, no shared pins, disabled PCI
+    // bus master and verified independent VGA mode. No old DMA is reused.
+    legacy_framebuffer: Option<Framebuffer>,
+    notify_multiplier: u32,
+    cursor_pos: CursorPos,
+    cursor_visible: bool,
+    cursor_available: bool,
     budget_px: u32,
     cur_w: u32,
     cur_h: u32,
@@ -461,6 +480,8 @@ impl VirtioGpu {
             }
         });
         let dev = candidate?;
+        #[cfg(feature = "private-g3-virgl")]
+        let legacy_candidate = super::bochs::LegacyVgaFallback::prepare(boot, dev);
         let caps = parse_virtio_caps(dev)?;
         let mut common = map_cap_slice(dev, &caps.common)?;
         let mut notify = map_cap_slice(dev, &caps.notify)?;
@@ -477,29 +498,17 @@ impl VirtioGpu {
         common.write_u8(COMMON_DEVICE_STATUS, STATUS_ACKNOWLEDGE);
         common.write_u8(COMMON_DEVICE_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER);
 
-        common.write_u32(COMMON_DEVICE_FEATURE_SELECT, 1);
-        let feat_hi = common.read_u32(COMMON_DEVICE_FEATURE);
-        if (feat_hi & VIRTIO_F_VERSION_1_HI) == 0 {
-            fail_device(&common);
-            return None;
-        }
-
-        common.write_u32(COMMON_DRIVER_FEATURE_SELECT, 0);
-        common.write_u32(COMMON_DRIVER_FEATURE, 0);
-        common.write_u32(COMMON_DRIVER_FEATURE_SELECT, 1);
-        common.write_u32(COMMON_DRIVER_FEATURE, VIRTIO_F_VERSION_1_HI);
-
-        common.write_u8(
-            COMMON_DEVICE_STATUS,
-            STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK,
-        );
-        if (common.read_u8(COMMON_DEVICE_STATUS) & STATUS_FEATURES_OK) == 0 {
-            fail_device(&common);
-            return None;
-        }
-        common.write_u16(COMMON_MSIX_CONFIG, 0xFFFF);
-
-        if common.read_u16(COMMON_NUM_QUEUES) < 2 {
+        // Production must never negotiate VirGL or send capset probes, even if
+        // a GL-capable host offers it. G3 and its recovery remain private.
+        let config = if cfg!(feature = "private-g3-virgl") {
+            common.write_u32(COMMON_DEVICE_FEATURE_SELECT, 0);
+            let offered = common.read_u32(COMMON_DEVICE_FEATURE) & g3::FEATURE != 0;
+            caps.config.as_ref().filter(|c| offered && c.offset % 4 == 0)
+                .and_then(|c| map_cap_prefix(dev, c, 16))
+        } else {
+            None
+        };
+        if !accept_features(&common, if config.is_some() { g3::FEATURE } else { 0 }) {
             fail_device(&common);
             return None;
         }
@@ -544,6 +553,18 @@ impl VirtioGpu {
             fb_dma,
             cursor_dma,
             backing_dma,
+            g3_extent: None,
+            g3_ticket: 1,
+            g3_shader_caps: false,
+            g3_canary_passed: false,
+            can_restore_2d: config.is_some(),
+            #[cfg(feature = "private-g3-virgl")]
+            legacy_candidate: if config.is_some() { legacy_candidate } else { None },
+            legacy_framebuffer: None,
+            notify_multiplier: caps.notify.notify_off_multiplier,
+            cursor_pos: CursorPos::default(),
+            cursor_visible: false,
+            cursor_available: true,
             budget_px,
             cur_w: boot.width,
             cur_h: boot.height,
@@ -589,6 +610,19 @@ impl VirtioGpu {
             return None;
         }
 
+        if let Some(config) = config {
+            #[cfg(feature = "private-g3-virgl")]
+            if gpu.legacy_candidate.is_some() {
+                crate::serial_write("[G3-RECOVERY] independent VGA boot backing verified\r\n");
+            }
+            gpu.g3_extent = gpu.detect_g3(config.read_u32(12)); // num_capsets
+            if gpu.failed {
+                // Keep the quarantined object even on unsuccessful recovery.
+                // Falling through to generic Bochs detection would publish an
+                // unqualified boot mapping after uncertain GPU DMA.
+                let _ = gpu.g3_recover_display();
+            }
+        }
         Some(gpu)
     }
 
@@ -601,6 +635,12 @@ impl VirtioGpu {
     }
 
     pub fn query_modes(&self, out: &mut [Mode]) -> usize {
+        if let Some(fb) = self.legacy_framebuffer {
+            if out.is_empty() { return 0; }
+            out[0] = Mode { width: fb.width, height: fb.height };
+            return 1;
+        }
+        if self.failed { return 0; }
         let mut n = 0;
         for &(w, h) in CANDIDATE_MODES.iter() {
             if n >= out.len() {
@@ -624,7 +664,13 @@ impl VirtioGpu {
         n
     }
 
+    pub(super) fn usable_framebuffer(&self) -> Option<Framebuffer> {
+        if self.failed && self.legacy_framebuffer.is_none() { None }
+        else { Some(self.current_framebuffer()) }
+    }
+
     pub(super) fn current_framebuffer(&self) -> Framebuffer {
+        if let Some(fb) = self.legacy_framebuffer { return fb; }
         Framebuffer {
             address: self.fb_dma.virt,
             width: self.cur_w,
@@ -634,6 +680,9 @@ impl VirtioGpu {
     }
 
     pub fn set_mode(&mut self, width: u32, height: u32) -> Result<(), DisplayError> {
+        if let Some(fb) = self.legacy_framebuffer {
+            return if width == fb.width && height == fb.height { Ok(()) } else { Err(DisplayError::Unsupported) };
+        }
         if self.failed {
             return Err(DisplayError::DeviceLost);
         }
@@ -667,6 +716,12 @@ impl VirtioGpu {
     }
 
     pub fn present(&mut self, rect: Option<(u32, u32, u32, u32)>) -> Result<(), DisplayError> {
+        if self.legacy_framebuffer.is_some() {
+            // Legacy scanout reads the aperture directly. Finish CPU WC
+            // stores; never send a command to the retired VirtIO queues.
+            fence(Ordering::SeqCst);
+            return Ok(());
+        }
         if self.failed {
             return Err(DisplayError::DeviceLost);
         }
@@ -741,9 +796,11 @@ impl VirtioGpu {
         hot_x: i32,
         hot_y: i32,
     ) -> Result<(), DisplayError> {
+        if self.legacy_framebuffer.is_some() { return Err(DisplayError::Unsupported); }
         if self.failed {
             return Err(DisplayError::DeviceLost);
         }
+        if !self.cursor_available { return Err(DisplayError::Unsupported); }
         if width == 0 || height == 0 || pixels.is_empty() {
             self.cursor_hot_x = 0;
             self.cursor_hot_y = 0;
@@ -763,6 +820,33 @@ impl VirtioGpu {
         if width > CURSOR_DIM || height > CURSOR_DIM || pixels.len() < (width as usize) * (height as usize) {
             return Err(DisplayError::InvalidMode);
         }
+        self.ensure_cursor_resource()?;
+        unsafe {
+            core::ptr::write_bytes(self.cursor_dma.virt as *mut u8, 0, (CURSOR_DIM * CURSOR_DIM * 4) as usize);
+            let dst = self.cursor_dma.virt as *mut u32;
+            for row in 0..height as usize {
+                let src_off = row * width as usize;
+                let dst_off = row * CURSOR_DIM as usize;
+                for col in 0..width as usize {
+                    core::ptr::write_volatile(dst.add(dst_off + col), pixels[src_off + col]);
+                }
+            }
+        }
+        self.upload_cursor()?;
+        self.cursor_hot_x = hot_x.clamp(0, CURSOR_DIM as i32 - 1) as u32;
+        self.cursor_hot_y = hot_y.clamp(0, CURSOR_DIM as i32 - 1) as u32;
+        let cmd = CmdUpdateCursor {
+            hdr: CtrlHdr::new(VIRTIO_GPU_CMD_UPDATE_CURSOR),
+            pos: CursorPos::default(),
+            resource_id: self.cursor_resource_id,
+            hot_x: self.cursor_hot_x,
+            hot_y: self.cursor_hot_y,
+            padding: 0,
+        };
+        self.submit_cursor_cmd(&cmd)
+    }
+
+    fn ensure_cursor_resource(&mut self) -> Result<(), DisplayError> {
         if self.cursor_resource_id == 0 {
             let rid = self.next_resource_id;
             self.next_resource_id = self.next_resource_id.wrapping_add(1).max(1);
@@ -785,17 +869,10 @@ impl VirtioGpu {
             self.submit_nodata(&attach)?;
             self.cursor_resource_id = rid;
         }
-        unsafe {
-            core::ptr::write_bytes(self.cursor_dma.virt as *mut u8, 0, (CURSOR_DIM * CURSOR_DIM * 4) as usize);
-            let dst = self.cursor_dma.virt as *mut u32;
-            for row in 0..height as usize {
-                let src_off = row * width as usize;
-                let dst_off = row * CURSOR_DIM as usize;
-                for col in 0..width as usize {
-                    core::ptr::write_volatile(dst.add(dst_off + col), pixels[src_off + col]);
-                }
-            }
-        }
+        Ok(())
+    }
+
+    fn upload_cursor(&mut self) -> Result<(), DisplayError> {
         let full = GpuRect {
             x: 0,
             y: 0,
@@ -803,30 +880,22 @@ impl VirtioGpu {
             height: CURSOR_DIM,
         };
         let transfer = CmdTransferToHost2d {
-            hdr: CtrlHdr::new(VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D),
+            hdr: CtrlHdr::fenced(VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D),
             r: full,
             offset: 0,
             resource_id: self.cursor_resource_id,
             padding: 0,
         };
-        self.submit_nodata(&transfer)?;
-        self.cursor_hot_x = hot_x.clamp(0, CURSOR_DIM as i32 - 1) as u32;
-        self.cursor_hot_y = hot_y.clamp(0, CURSOR_DIM as i32 - 1) as u32;
-        let cmd = CmdUpdateCursor {
-            hdr: CtrlHdr::new(VIRTIO_GPU_CMD_UPDATE_CURSOR),
-            pos: CursorPos::default(),
-            resource_id: self.cursor_resource_id,
-            hot_x: self.cursor_hot_x,
-            hot_y: self.cursor_hot_y,
-            padding: 0,
-        };
-        self.submit_cursor_cmd(&cmd)
+        // The cursorq update must observe the completed controlq upload.
+        self.submit_fenced(&transfer)
     }
 
     pub fn move_cursor(&mut self, x: i32, y: i32, visible: bool) -> Result<(), DisplayError> {
+        if self.legacy_framebuffer.is_some() { return Err(DisplayError::Unsupported); }
         if self.failed {
             return Err(DisplayError::DeviceLost);
         }
+        if !self.cursor_available { return Err(DisplayError::Unsupported); }
         let resource_id = if visible { self.cursor_resource_id } else { 0 };
         let cmd = CmdUpdateCursor {
             hdr: CtrlHdr::new(VIRTIO_GPU_CMD_MOVE_CURSOR),
@@ -845,7 +914,9 @@ impl VirtioGpu {
     }
 
     pub fn fence_completed(&self, seq: u64) -> bool {
-        !self.failed && self.fence_seq >= seq
+        // A legacy fallback generates no new GPU fences. Only a sequence
+        // that was actually completed before reset can remain successful.
+        (!self.failed || self.legacy_framebuffer.is_some()) && self.fence_seq >= seq
     }
 
     fn submit_cursor_cmd(&mut self, req: &CmdUpdateCursor) -> Result<(), DisplayError> {
@@ -858,10 +929,12 @@ impl VirtioGpu {
             core::ptr::write_volatile(virt as *mut CmdUpdateCursor, *req);
             let q = &mut self.queues[1];
             write_desc(q.desc_virt(), 0, phys, req_size as u32, 0, 0);
-            if q.submit_and_wait(&self.notify).is_err() {
+            if q.submit_and_wait(&self.notify) != Ok(0) {
                 self.quarantine();
                 return Err(DisplayError::DeviceLost);
             }
+            self.cursor_pos = req.pos;
+            self.cursor_visible = req.resource_id != 0;
             Ok(())
         }
     }
@@ -982,30 +1055,37 @@ impl VirtioGpu {
         self.ensure_queues_idle()?;
         let req_size = core::mem::size_of::<Req>();
         let resp_size = core::mem::size_of::<Resp>();
-        let resp_offset = (req_size + 15) & !15;
-        if resp_offset + resp_size > 4096 {
-            return Err(DisplayError::InvalidMode);
-        }
+        if req_size > 4096 { return Err(DisplayError::InvalidMode); }
+        unsafe { core::ptr::write_volatile(self.cmd_dma.virt as *mut Req, *req); }
+        let (addr, written) = self.control_exchange(req_size, resp_size)?;
+        if written != resp_size { return Err(DisplayError::Io); }
+        Ok(unsafe { core::ptr::read_volatile(addr as *const Resp) })
+    }
 
-        let req_virt = self.cmd_dma.virt;
+    /// The kernel has initialized req_size bytes in cmd_dma. Return the response
+    /// location and device-reported used bytes, not the descriptor capacity.
+    fn control_exchange(&mut self, req_size: usize, resp_size: usize) -> Result<(usize, usize), DisplayError> {
+        self.ensure_queues_idle()?;
+        if req_size > 4096 || resp_size > 4096 { return Err(DisplayError::InvalidMode); }
+        let resp_offset = (req_size + 15) & !15;
+        if resp_offset + resp_size > 4096 { return Err(DisplayError::InvalidMode); }
         let resp_virt = self.cmd_dma.virt + resp_offset;
         let req_phys = self.cmd_dma.phys as u64;
         let resp_phys = (self.cmd_dma.phys + resp_offset) as u64;
-
         unsafe {
-            core::ptr::write_volatile(req_virt as *mut Req, *req);
             core::ptr::write_bytes(resp_virt as *mut u8, 0, resp_size);
-
             let q = &mut self.queues[0];
             write_desc(q.desc_virt(), 0, req_phys, req_size as u32, VRING_DESC_F_NEXT, 1);
             write_desc(q.desc_virt(), 1, resp_phys, resp_size as u32, VRING_DESC_F_WRITE, 0);
 
-            if q.submit_and_wait(&self.notify).is_err() {
-                self.quarantine();
-                return Err(DisplayError::DeviceLost);
-            }
-
-            Ok(core::ptr::read_volatile(resp_virt as *const Resp))
+            let written = match q.submit_and_wait(&self.notify) {
+                Ok(n) if (core::mem::size_of::<CtrlHdr>()..=resp_size).contains(&n) => n,
+                _ => {
+                    self.quarantine();
+                    return Err(DisplayError::DeviceLost);
+                }
+            };
+            Ok((resp_virt, written))
         }
     }
 
@@ -1026,6 +1106,19 @@ impl VirtioGpu {
     }
 }
 
+fn accept_features(common: &MmioSlice, low: u32) -> bool {
+    common.write_u32(COMMON_DEVICE_FEATURE_SELECT, 1);
+    if common.read_u32(COMMON_DEVICE_FEATURE) & VIRTIO_F_VERSION_1_HI == 0 { return false; }
+    common.write_u32(COMMON_DRIVER_FEATURE_SELECT, 0);
+    common.write_u32(COMMON_DRIVER_FEATURE, low);
+    common.write_u32(COMMON_DRIVER_FEATURE_SELECT, 1);
+    common.write_u32(COMMON_DRIVER_FEATURE, VIRTIO_F_VERSION_1_HI);
+    common.write_u8(COMMON_DEVICE_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK);
+    if common.read_u8(COMMON_DEVICE_STATUS) & STATUS_FEATURES_OK == 0 { return false; }
+    common.write_u16(COMMON_MSIX_CONFIG, 0xFFFF);
+    common.read_u16(COMMON_NUM_QUEUES) >= 2
+}
+
 fn setup_queue(
     common: &MmioSlice,
     notify: &MmioSlice,
@@ -1043,7 +1136,6 @@ fn setup_queue(
         fail_device(common);
         return None;
     };
-    common.write_u16(COMMON_QUEUE_SIZE, size as u16);
 
     let dma = match DmaRegion::allocate(QUEUE_PAGES) {
         Some(d) => d,
@@ -1060,20 +1152,27 @@ fn setup_queue(
         avail_idx: 0,
         used_idx: 0,
     };
+    configure_queue(common, notify, notify_off_multiplier, &mut vq)?;
+    Some(vq)
+}
+
+fn configure_queue(common: &MmioSlice, notify: &MmioSlice, multiplier: u32, vq: &mut Virtq) -> Option<()> {
+    common.write_u16(COMMON_QUEUE_SELECT, vq.index);
+    if common.read_u16(COMMON_QUEUE_ENABLE) != 0 || (common.read_u16(COMMON_QUEUE_SIZE) as usize) < vq.layout.size() {
+        return None;
+    }
+    let off = (common.read_u16(COMMON_QUEUE_NOTIFY_OFF) as usize).checked_mul(multiplier as usize)?;
+    if off.checked_add(2)? > notify.length { return None; }
+    vq.notify_offset = off;
+    common.write_u16(COMMON_QUEUE_SIZE, vq.layout.size() as u16);
     common.write_u64_split(COMMON_QUEUE_DESC_LO, COMMON_QUEUE_DESC_HI, vq.desc_phys());
     common.write_u64_split(COMMON_QUEUE_DRIVER_LO, COMMON_QUEUE_DRIVER_HI, vq.avail_phys());
     common.write_u64_split(COMMON_QUEUE_DEVICE_LO, COMMON_QUEUE_DEVICE_HI, vq.used_phys());
     common.write_u16(COMMON_QUEUE_MSIX_VECTOR, 0xFFFF);
 
-    let notify_off = common.read_u16(COMMON_QUEUE_NOTIFY_OFF) as usize;
-    let byte_off = notify_off.checked_mul(notify_off_multiplier as usize)?;
-    if byte_off + 2 > notify.length {
-        fail_device(common);
-        return None;
-    }
-    vq.notify_offset = byte_off;
+    fence(Ordering::SeqCst);
     common.write_u16(COMMON_QUEUE_ENABLE, 1);
-    Some(vq)
+    Some(())
 }
 
 fn parse_virtio_caps(dev: PciDevice) -> Option<VirtioCaps> {
@@ -1085,6 +1184,7 @@ fn parse_virtio_caps(dev: PciDevice) -> Option<VirtioCaps> {
     let mut common: Option<PciCapRegion> = None;
     let mut notify: Option<PciCapRegion> = None;
     let mut isr: Option<PciCapRegion> = None;
+    let mut config: Option<PciCapRegion> = None;
 
     let mut visited = 0u8;
     while ptr >= 0x40 && visited < 48 {
@@ -1115,6 +1215,7 @@ fn parse_virtio_caps(dev: PciDevice) -> Option<VirtioCaps> {
                     VIRTIO_PCI_CAP_COMMON_CFG if common.is_none() => common = Some(region),
                     VIRTIO_PCI_CAP_NOTIFY_CFG if notify.is_none() => notify = Some(region),
                     VIRTIO_PCI_CAP_ISR_CFG if isr.is_none() => isr = Some(region),
+                    4 if config.is_none() => config = Some(region), // VIRTIO_PCI_CAP_DEVICE_CFG
                     _ => {}
                 }
             }
@@ -1130,22 +1231,28 @@ fn parse_virtio_caps(dev: PciDevice) -> Option<VirtioCaps> {
         common: common?,
         notify: notify?,
         isr,
+        config,
     })
 }
 
 fn map_cap_slice(dev: PciDevice, cap: &PciCapRegion) -> Option<MmioSlice> {
+    map_cap_prefix(dev, cap, cap.length)
+}
+
+fn map_cap_prefix(dev: PciDevice, cap: &PciCapRegion, length: u32) -> Option<MmioSlice> {
+    if length == 0 || length > cap.length { return None; }
     let info = pci::read_bar_info(dev, cap.bar);
     let bar_phys = match info.bar {
         PciBar::Memory32(p) => p as u64,
         PciBar::Memory64(p) => p,
         _ => return None,
     };
-    let end = (cap.offset as u64).checked_add(cap.length as u64)?;
+    let end = (cap.offset as u64).checked_add(length as u64)?;
     if end > info.size {
         return None;
     }
     let phys = bar_phys.checked_add(cap.offset as u64)?;
-    MmioSlice::map(usize::try_from(phys).ok()?, cap.length as usize)
+    MmioSlice::map(usize::try_from(phys).ok()?, length as usize)
 }
 
 fn reset_device(common: &MmioSlice) -> bool {

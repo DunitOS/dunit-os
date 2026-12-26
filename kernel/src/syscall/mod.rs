@@ -1,8 +1,9 @@
 mod display;
+mod gpu_request;
 pub use display::FbInfo;
 use display::{sys_get_framebuffer, sys_get_terminal_cursor, sys_draw_pixel,
     sys_draw_rect, sys_fb_present, sys_set_video_mode,
-    sys_display_set_cursor, sys_display_move_cursor, sys_display_present_shared};
+    sys_display_set_cursor, sys_display_move_cursor, sys_display_present_shared, sys_display_gpu_op};
 pub(crate) mod native_fd;
 mod packet;
 pub(crate) mod net_socket;
@@ -251,7 +252,7 @@ fn installed_seat_allows(syscall: Syscall) -> bool {
     }
     match syscall {
         Syscall::HandleDisplayAcquire | Syscall::HandleInputAcquire => true,
-        Syscall::GetFramebuffer | Syscall::FbPresent =>
+        Syscall::GetFramebuffer | Syscall::FbPresent | Syscall::DisplayGpuOp =>
             installed_session::seat_allows(pid, SeatUse::OwnedBy(crate::handle::display_owner())),
         // Pointer dispatch additionally checks the actual input master handle
         // and generation before touching user memory or the queue.
@@ -304,7 +305,7 @@ fn dispatch_native_call(call: NativeCall) -> i64 {
     if matches!(syscall,
         Syscall::HandleDisplayAcquire | Syscall::GetFramebuffer | Syscall::DrawPixel
         | Syscall::DrawRect | Syscall::FbPresent | Syscall::SetVideoMode
-        | Syscall::DisplaySetCursor | Syscall::DisplayMoveCursor | Syscall::DisplayPresentShared
+        | Syscall::DisplaySetCursor | Syscall::DisplayMoveCursor | Syscall::DisplayPresentShared | Syscall::DisplayGpuOp
         | Syscall::HandleInputAcquire | Syscall::GetKey | Syscall::GetChar | Syscall::GetKeyEvent
         | Syscall::GetMousePos | Syscall::GetMouseState | Syscall::ReadPointerEvent)
         && crate::hal::installed_root_mode() != crate::hal::InstalledRootMode::Default
@@ -426,6 +427,7 @@ fn dispatch_native_call(call: NativeCall) -> i64 {
             arg4 as u32,
             arg5 as *mut u32,
         ),
+        Syscall::DisplayGpuOp => sys_display_gpu_op(arg0, arg1 as *const u8, arg2 as usize),
         Syscall::NetQueueOpen => packet::open(arg0, arg1 as *const u8, arg2 as usize),
         Syscall::HandleRead => sys_handle_read(arg0 as u32, arg1 as *mut u8, arg2 as usize),
         Syscall::HandleWrite => sys_handle_write(arg0 as u32, arg1 as *const u8, arg2 as usize),

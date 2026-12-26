@@ -343,6 +343,25 @@ Syscalls 115–117 are `DISPLAY_MASTER`-gated operations on the active display l
   `TRANSFER_TO_HOST_2D`/`RESOURCE_FLUSH`, optionally returning a poll/WaitSet-ready
   completion fence FD (`EOPNOTSUPP` when the active backend lacks GPU DMA).
 
+## Narrow experimental G3 capability bring-up
+
+Syscall 119, `DisplayGpuOp(op, request, request_bytes)`, is synchronous
+and requires the caller's active `DISPLAY_MASTER` lease. Its v1 operation
+records are explicit little-endian fields in `include/dunit/display_gpu.h`.
+QUERY reports feature bits and maximum canary extent. CANARY requests a
+private offscreen operation with a device-fenced, verified pixel readback.
+Both return negative errno on invalid input, unauthorized, unsupported or
+device failure. No caller buffer is imported, no pixels are shown on the
+desktop, no persistent resource handles or asynchronously pending fences
+are exposed. This is a narrow G3 bring-up contract, **not** an accelerated
+desktop API. Existing shared scanout remains v0 compatible.
+The separate GLASS_QUERY and GLASS operations report and process a bounded
+private fixed-shader XRGB8888 tile (maximum 127×127; no arbitrary shaders).
+The exact 32-byte request header is followed by tightly packed pixels,
+with complete input copied and validated; successful synchronous completion
+replaces that caller buffer. No display output or user-memory DMA. This is
+not halo-aware rendering or full desktop acceleration.
+
 ## Native Ethernet packet queue
 
 `NetDeviceGrant` (95) inserts a nontransferable device handle into a selected

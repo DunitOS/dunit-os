@@ -126,3 +126,4 @@
 116	DisplayMoveCursor
 117	DisplayPresentShared
 118	Execve
+119	DisplayGpuOp
