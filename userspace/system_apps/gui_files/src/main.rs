@@ -953,6 +953,23 @@ mod tests {
     use dunit::ui::{Application, Key, PopupCommand};
 
     #[test]
+    fn compact_rename_drop_geometry() {
+        let config=dwm_settings::validate_document(include_str!("../../../../assets/dwm/default.toml")).unwrap();
+        let profile=dwm_settings::appearance::profile(include_str!("../../../../assets/dwm/sdk/dark.dss"),&config);
+        let theme=dunit::ui::Theme::parse_shell(&profile,include_str!("../../../../assets/dwm/sdk/shell.dss"),
+            include_str!("../../../../assets/dwm/sdk/base.dss"),
+            "Stack#browser { width: fill; height: fill; background: #00000000; } Stack#files { width: fill; height: fill; background: #00000000; } Input#name { height: 30; }").unwrap();
+        let font=dunit::ui::Font::parse(include_bytes!("../../../../assets/fonts/DejaVuSans.ttf").to_vec()).unwrap();
+        let mut render=Renderer::new(font,theme.cascade,Color::rgba(0,0,0,0));
+        let app=Application::new(Controls{
+            mode:Mode::Text{rename:true,text:".anchor".into()},
+            enabled:[true;8],pending:None,
+        }).unwrap();
+        render.render_application(&app,500,600).unwrap();
+        assert_eq!(render.hit_key(110.,300.),Some("name"),"{:?}",render.widget_rect("name"));
+    }
+
+    #[test]
     fn queued_rename_select_all_is_visible_to_copy() {
         let enabled = [true; 8];
         let mut app = Application::new(Controls {

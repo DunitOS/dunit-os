@@ -166,3 +166,18 @@ fn export_host_review_frames(){
     chrome.apply(&mut files,Command::ToggleMenu(MenuKind::View));
     render("menu.rgba",&mut chrome,&mut files);
 }
+
+#[test]
+fn compact_matrix_anchor_and_first_tile_hit() {
+    let (pal,bg)=palette();
+    let mut files=Files::fixture(pal,bg,"/tmp/matrix-rename-target",vec![
+        item(".anchor",IconKind::Text,Some(6)),
+    ]);
+    let mut chrome=test_chrome();
+    chrome.update_layout(&mut files,500,600);
+    assert!(hit_cell(&files,63,66).is_none());
+    chrome.apply(&mut files,Command::ToggleHidden);
+    assert!(matches!(hit_cell(&files,63,66),Some(Hit::Item(0))));
+    files.choose(0,0);
+    assert_eq!(files.single_index().map(|idx|files.items[idx].name.as_str()),Some(".anchor"));
+}

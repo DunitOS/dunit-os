@@ -1,0 +1,181 @@
+//! Host tests exercise the production component tree, DSS and native SDK
+//! renderer instead of replacing the settings UI with a mock.
+use super::*;
+use dunit::ui::{Application,Font,Renderer,Theme as SdkTheme,PointerEvent};
+use alloc::vec;
+
+const DOCUMENT:&str=include_str!("../../../../assets/dwm/default.toml");
+const THEMES:&[(&str,&str)]=&[
+    ("Dunit-Frost.toml",include_str!("../../../../assets/dwm/themes/Dunit-Frost.toml")),
+    ("green-tea.toml",include_str!("../../../../assets/dwm/themes/green-tea.toml")),
+    ("macos-light.toml",include_str!("../../../../assets/dwm/themes/macos-light.toml")),
+    ("mojave-dark.toml",include_str!("../../../../assets/dwm/themes/mojave-dark.toml")),
+    ("nord.toml",include_str!("../../../../assets/dwm/themes/nord.toml")),
+    ("symbolic-dark.toml",include_str!("../../../../assets/dwm/themes/symbolic-dark.toml")),
+];
+fn palette()->Vec<u32>{
+    include_str!("../../../../assets/dwm/palettes/default.toml").split('"').filter_map(|s|{
+        let hex=s.strip_prefix('#')?;
+        let n=u32::from_str_radix(hex,16).ok()?;
+        Some(if hex.len()==6{n|0xff000000}else{n})
+    }).collect()
+}
+fn fixture(document:&str)->App{
+    let config=dwm_settings::validate_document(document).unwrap();
+    let s=config.settings;
+    let mut palette=palette();
+    for i in 0..NCOLORS{
+        let color=color_get(&s.theme,i);
+        if !palette.contains(&color){palette.push(color);}
+    }
+    let color_idx=core::array::from_fn(|i|palette.iter().position(|&p|p==color_get(&s.theme,i)).unwrap());
+    let themes:Vec<_>=THEMES.iter().map(|(name,_)|alloc::format!("/assets/dwm/themes/{name}")).collect();
+    type Cache=(Vec<Option<settings_view::ThemePreview>>,Vec<Option<settings_art::Art>>);
+    static CACHE:std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeMap<String,Cache>>>=std::sync::OnceLock::new();
+    let mut cache=CACHE.get_or_init(||std::sync::Mutex::new(std::collections::BTreeMap::new())).lock().unwrap();
+    let (previews,icons)=cache.entry(document.into()).or_insert_with(||{
+        let previews=THEMES.iter().map(|(_,source)|dwm_settings::apply_overlay(&s,source).ok().map(|candidate|settings_view::ThemePreview{
+            theme:candidate.theme,sdk_theme:candidate.desktop.sdk_theme.as_str().into(),artwork:settings_art::preview(&candidate)
+        })).collect();
+        (previews,settings_art::sidebar_icons(&s))
+    }).clone();
+    let full=THEMES.iter().map(|(_,source)|dwm_settings::validate_document(source).is_ok_and(|c|c.valid&&!c.apps.apps.is_empty())).collect();
+    App{s,palette,color_idx,res_idx:0,page:0,advanced_colors:false,icons,search:String::new(),
+        status:"Changes apply to the active desktop profile.",document_error:String::new(),error:false,
+        scripts_directory:"/assets/dwm/scripts".into(),
+        script_layouts:vec!["/assets/dwm/scripts/columns.lua".into(),"/assets/dwm/scripts/frost.lua".into(),"/assets/dwm/scripts/monocle.lua".into()],
+        scripts_listing_status:"Folder and runner can be changed in terminal setup.",
+        themes,theme_previews:previews,theme_full_desktop:full,style_colors:Vec::new(),
+        themes_listing_status:"Choose a theme to validate, save and apply it.",
+        editor:Some(Editor::new(document.into())),editor_page:0,
+        profiles:vec!["/assets/dwm/default.toml".into(),"/assets/dwm/frost-desktop.toml".into(),"/assets/dwm/multi-panel-desktop.toml".into()],
+        profile_path:"/assets/dwm/frost-desktop.toml".into(),reload:false,pending:None}
+}
+fn renderer(app:&mut App,document:&str)->Renderer{
+    let cfg=dwm_settings::validate_document(document).unwrap();
+    let profile=if cfg.settings.desktop.sdk_theme.as_str().ends_with("/light.dss"){
+        include_str!("../../../../assets/dwm/sdk/light.dss")
+    }else{include_str!("../../../../assets/dwm/sdk/dark.dss")};
+    let profile=dwm_settings::appearance::profile(profile,&cfg);
+    let overlay=settings_view::prepare_style(app);
+    let theme=SdkTheme::parse_shell(&profile,include_str!("../../../../assets/dwm/sdk/shell.dss"),
+        include_str!("../../../../assets/dwm/sdk/base.dss"),&overlay).expect("production app style parses with the shared SDK token contract");
+    let font=Font::parse(include_bytes!("../../../../assets/fonts/DejaVuSans.ttf").to_vec()).unwrap();
+    Renderer::new(font,theme.cascade,theme.background)
+}
+fn has(view:&View<Message>,key:&str)->bool{
+    view.key()==key||view.children().iter().any(|child|has(child,key))
+}
+#[test]
+fn actual_13_pages_validate_and_render_with_original_semantic_ids(){
+    for page in 0..PAGES.len(){
+        let mut model=fixture(DOCUMENT);model.page=page;
+        let mut r=renderer(&mut model,DOCUMENT);
+        let app=Application::new(model).unwrap_or_else(|e|panic!("page {page}: {e:?}"));
+        let key=alloc::format!("content{page}");assert!(has(app.view(),&key));
+        for n in 0..PAGES.len(){assert!(has(app.view(),&alloc::format!("page{n}")));}
+        r.render_application(&app,W,H).unwrap_or_else(|e|panic!("page {page}: {e:?}"));
+        assert_eq!(r.pixels().len(),W as usize*H as usize);
+        assert!(r.widget_rect("sidebar").is_some());
+        assert!(r.widget_rect("heading").is_some());
+    }
+}
+#[test]
+fn search_filters_real_pages_and_not_unimplemented_services(){
+    let mut a=fixture(DOCUMENT);
+    a.update(Message::Search("blur".into()));
+    let view=a.view();assert!(has(&view,"page0"));assert!(has(&view,"page1"));assert!(!has(&view,"page12"));
+    a.update(Message::Search("resolution".into()));let view=a.view();assert!(has(&view,"page3"));assert!(!has(&view,"page4"));
+    a.update(Message::Search("Bluetooth".into()));let view=a.view();assert!(has(&view,"no-search-results"));assert!(!has(&view,"page3"));
+    a.update(Message::Search(String::new()));assert!(has(&a.view(),"page12"));
+}
+#[test]
+fn changes_use_existing_model_and_sparse_config_patch(){
+    // Exercise a real schema-2 profile with components, not the schema-1
+    // default which intentionally has no explicit [components.*] tables.
+    let source=include_str!("../../../../assets/dwm/multi-panel-desktop.toml");
+    let mut a=fixture(source);
+    let before=a.s;
+    a.apply(Action::ColorChoose(8,0));assert_eq!(a.s.theme.launcher,a.palette[0]);
+    a.apply(Action::IntSet(0,44));assert_eq!(a.s.layout.panel_h,44);
+    a.apply(Action::Toggle(0));assert_ne!(a.s.effects.blur,before.effects.blur);
+    a.apply(Action::ResSelect(3));assert_eq!((a.s.display.width,a.s.display.height),(1600,900));
+    a.apply(Action::ScriptSelect(2));assert_eq!(a.s.scripts.layout.as_str(),"/assets/dwm/scripts/monocle.lua");
+    a.apply(Action::ScriptTimeoutSet(1234));assert_eq!(a.s.scripts.timeout_ms,1234);
+    let patch=dwm_settings::scalar_changes(&before,&a.s).unwrap();
+    let after=dwm_settings::apply_scalar_overlay(source,&patch).unwrap();
+    let cfg=dwm_settings::validate_document(&after).unwrap();assert!(cfg.valid);
+    assert_eq!(cfg.settings.layout.panel_h,44);assert_eq!(cfg.settings.display.width,1600);
+    assert!(after.contains("[application.gui_files]"));assert!(after.contains("[components."));
+}
+#[test]
+fn native_pointer_hit_activates_entire_sidebar_and_theme_tile(){
+    let mut a=fixture(DOCUMENT);let mut r=renderer(&mut a,DOCUMENT);
+    let mut app=Application::new(a).unwrap();r.render_application(&app,W,H).unwrap();
+    let rect=r.widget_rect("page3").unwrap();
+    let target=r.hit_key(rect.x+rect.w/2.,rect.y+rect.h/2.).unwrap().to_string();
+    assert_eq!(target,"page3");
+    app.pointer(PointerEvent::Down,Some(&target)).unwrap();
+    app.pointer(PointerEvent::Up,Some(&target)).unwrap();
+    assert!(matches!(app.component().pending,Some(Action::SelectPage(3))));
+    let rect=r.widget_rect("overlay2").unwrap();
+    let target=r.hit_key(rect.x+rect.w/2.,rect.y+20.).unwrap().to_string();
+    assert_eq!(target,"overlay2");
+    app.pointer(PointerEvent::Down,Some(&target)).unwrap();
+    app.pointer(PointerEvent::Up,Some(&target)).unwrap();
+    assert!(matches!(app.component().pending,Some(Action::ImportTheme(2))));
+}
+#[test]
+fn actual_theme_card_palette_and_light_theme_are_not_mocked(){
+    let mut a=fixture(DOCUMENT);
+    assert_eq!(a.theme_previews[2].as_ref().unwrap().theme.menu,0xfff8f9fc);
+    assert_eq!(a.theme_previews[3].as_ref().unwrap().theme.menu,0xff252527);
+    let mut r=renderer(&mut a,DOCUMENT);let app=Application::new(a).unwrap();r.render_application(&app,W,H).unwrap();
+    let dark=r.pixels().to_vec();
+    let patch=dwm_settings::normalize_overlay(&fixture(DOCUMENT).s,THEMES[2].1).unwrap();
+    let doc=dwm_settings::apply_scalar_overlay(DOCUMENT,&patch).unwrap();
+    let mut light=fixture(&doc);assert_eq!(light.s.desktop.sdk_theme.as_str(),"/assets/dwm/sdk/light.dss");
+    let mut render=renderer(&mut light,&doc);render.render_application(&Application::new(light).unwrap(),W,H).unwrap();
+    assert_ne!(dark,render.pixels());
+    assert!(app.component().icons.iter().all(Option::is_some));
+    assert!(fixture(&doc).icons.iter().all(Option::is_some));
+    assert!(fixture(DOCUMENT).theme_previews[2].as_ref().unwrap().artwork.is_some());
+}
+#[test]
+fn export_host_review_frames(){
+    let Ok(out)=std::env::var("DUNIT_SETTINGS_REVIEW")else{return;};
+    let out=std::path::Path::new(&out);std::fs::create_dir_all(out).unwrap();
+    let source=fixture(DOCUMENT);
+    let light_patch=dwm_settings::normalize_overlay(&source.s,THEMES[2].1).unwrap();
+    let light_doc=dwm_settings::apply_scalar_overlay(DOCUMENT,&light_patch).unwrap();
+    for(name,page,doc,query)in[
+        ("appearance-dark",0,DOCUMENT,""),("appearance-light",0,light_doc.as_str(),""),
+        ("effects-dark",1,DOCUMENT,""),("displays-dark",3,DOCUMENT,""),
+        ("themes-dark",5,DOCUMENT,""),("source-dark",6,DOCUMENT,""),
+        ("search-dark",0,DOCUMENT,"resolution"),("advanced-dark",0,DOCUMENT,""),
+    ]{
+        let mut model=fixture(doc);model.page=page;model.search=query.into();model.advanced_colors=name=="advanced-dark";
+        let mut renderer=renderer(&mut model,doc);
+        let app=Application::new(model).unwrap();renderer.render_application(&app,W,H).unwrap();
+        let mut rgba=Vec::with_capacity(W as usize*H as usize*4);
+        for &p in renderer.pixels(){rgba.extend_from_slice(&[(p>>16)as u8,(p>>8)as u8,p as u8,(p>>24)as u8]);}
+        std::fs::write(out.join(format!("{name}.rgba")),rgba).unwrap();
+        for key in ["page0","page1","page3","page5","page6","search","overlay2","overlay3","advanced-colors","back-appearance","quick-effect0","effect0","geometryslider3","resprev","resolutionvalue","layoutvalue","colorvalue0"]{
+            if let Some(rect)=renderer.widget_rect(key){std::println!("{name} {key} {rect:?}");}
+        }
+    }
+}
+
+#[test]
+fn compact_profile_transfer_geometry() {
+    let mut model=fixture(DOCUMENT);model.page=12;model.profile_path="0".into();
+    let mut render=renderer(&mut model,DOCUMENT);
+    let app=Application::new(model).unwrap();
+    render.render_application(&app,500,600).unwrap();
+    // The production matrix resizes both windows to 500x600. Ensure its
+    // real pointer gestures target visible controls, not adjacent pages.
+    assert_eq!(render.hit_key(60.,501.),Some("page12"));
+    assert_eq!(render.hit_key(280.,100.),Some("profilepath"));
+    assert_eq!(render.hit_key(269.,100.),Some("profilepath"));
+    assert_eq!(render.input_index_at("profilepath",269.,100.),Some(0));
+}

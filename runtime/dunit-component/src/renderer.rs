@@ -1,7 +1,7 @@
 use crate::{Color, Result, UiError, View};
 use alloc::{collections::BTreeMap, string::String, sync::Arc, vec::Vec};
 use dunit_render::{
-    paint_clipped_with_prepared_inputs, PreparedInput, ScrollArea, Surface, TextInput,
+    paint_clipped_with_images, PreparedInput, ScrollArea, Surface, TextInput,
 };
 #[path = "collection_layout.rs"]
 mod collection_layout;
@@ -59,6 +59,7 @@ pub struct RenderStats {
     pub animation_time_ms: Option<u64>,
 }
 struct Snapshot {
+    images: Vec<Option<Arc<crate::RasterImage>>>,
     lists: Vec<Option<dunit_render::ListPaint>>,
     list_current: Vec<Option<(String, usize)>>,
     overlays: overlays::Scene,
@@ -609,6 +610,7 @@ impl Renderer {
             })
             .collect();
         let next = Snapshot {
+            images: views.iter().map(|view| view.image.clone()).collect(),
             lists,
             list_current,
             modal_owner,
@@ -682,7 +684,7 @@ impl Renderer {
             );
             let rect = damage.rect();
             surface.with_clip(rect, |s| s.clear(self.background));
-            let painted = paint_clipped_with_prepared_inputs(
+            let painted = paint_clipped_with_images(
                 &next.tree,
                 &next.layout,
                 &|id| next.styles[id.0 as usize].clone(),
@@ -695,6 +697,7 @@ impl Renderer {
                 &|id| next.progress[id.0 as usize],
                 &|id| next.lists[id.0 as usize].as_ref(),
                 &|id| next.input_layouts[id.0 as usize].as_deref(),
+                &|id| next.images[id.0 as usize].as_deref(),
             );
             let painted =
                 painted.and_then(|()| next.overlays.paint(&self.font, &mut surface, rect));
@@ -842,6 +845,7 @@ fn diff(old: &Snapshot, new: &Snapshot, width: u32, height: u32) -> Option<Damag
             && a.attrs == b.attrs
             && ra == rb
             && old.styles[a.id.0 as usize] == new.styles[b.id.0 as usize]
+            && old.images[a.id.0 as usize] == new.images[b.id.0 as usize]
             && old.lists[a.id.0 as usize] == new.lists[b.id.0 as usize]
             && old.inputs[a.id.0 as usize] == new.inputs[b.id.0 as usize]
             && old.sliders[a.id.0 as usize] == new.sliders[b.id.0 as usize]
@@ -928,6 +932,9 @@ fn measure_widget<M>(
     id: dunit_ui::NodeId,
 ) -> (f32, f32) {
     let n = tree.node(id);
+    if let Some(image) = &views[id.0 as usize].image {
+        return (image.width() as f32, image.height() as f32);
+    }
     Widget::from_tag(n.kind.tag())
         .map(|w| {
             intrinsic_size(

@@ -33,6 +33,29 @@ mod text_input;
 pub use prepared_input::PreparedInput;
 
 pub use effects::visual_bounds;
+
+/// Immutable, bounded straight-alpha RGBA image for a retained image leaf.
+/// Dimensions describe actual pixels, not a resampling request. Construct
+/// once and share through Arc when rebuilding an application's view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RasterImage {
+    width: u32,
+    height: u32,
+    rgba: alloc::vec::Vec<u8>,
+}
+impl RasterImage {
+    pub fn new(width: u32, height: u32, rgba: alloc::vec::Vec<u8>) -> Option<Self> {
+        if width == 0 || height == 0 || width > 1024 || height > 1024
+            || (width as usize).checked_mul(height as usize)?.checked_mul(4)? != rgba.len()
+        {
+            return None;
+        }
+        Some(Self { width, height, rgba })
+    }
+    pub fn width(&self) -> u32 { self.width }
+    pub fn height(&self) -> u32 { self.height }
+    pub fn rgba(&self) -> &[u8] { &self.rgba }
+}
 pub use font_catalog::{CatalogLine, CatalogLines, FontCatalog, MAX_FONT_CATALOG_FACES};
 pub use paint::{
     paint, paint_clipped, paint_clipped_with_inputs, paint_clipped_with_progress,
@@ -48,7 +71,7 @@ pub type PaintResult = core::result::Result<(), alloc::collections::TryReserveEr
 
 mod list;
 pub use list::{ListPaint, ListRowPaint, TreeRowPaint};
-pub use paint::{paint_clipped_with_lists, paint_clipped_with_prepared_inputs, PreparedInputOf};
+pub use paint::{paint_clipped_with_lists, paint_clipped_with_prepared_inputs, paint_clipped_with_images, PreparedInputOf, ImageOf};
 mod table;
 pub use table::TablePaint;
 

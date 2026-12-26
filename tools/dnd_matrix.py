@@ -15,6 +15,14 @@ TEXT_CONTROLS={
     'gui_editor': (30,87,'editor'),
     'gui_reader': (95,51,'reader'),
 }
+# Files opens in Icon view. Its compact 500px layout omits Places, so
+# the first tile is local x=63, y=66 rather than the old list hit point.
+FILES_FIRST=(63,66)
+# Actual Settings SDK layout at 500x600: Profile navigation and the
+# visible beginning of its path input. See compact_profile_transfer_geometry.
+SETTINGS_PROFILE_PAGE=(60,501)
+SETTINGS_PROFILE_INPUT=(280,100)
+SETTINGS_PROFILE_GLYPH=(269,100)
 RENAME_ALIAS='m77_t_files_rename'
 RENAME_DIRECTORY='/tmp/matrix-rename-target'
 IMAGE_ALIAS='m77_s_image_files'
@@ -179,12 +187,16 @@ def prepare(overlay, *, diagnostics_dir=None):
         activate(source_id,src);activate(target_id,dst)
         # Prepare an empty receiving field or an actual shell echo command.
         if dst=='gui_settings':
-            click(660,560);profile_pages+=1;wait('gui_settings: page 12',profile_pages)
-            click(820,270);key('ctrl','a');key('backspace')
+            click(600+SETTINGS_PROFILE_PAGE[0],100+SETTINGS_PROFILE_PAGE[1]);profile_pages+=1;wait('gui_settings: page 12',profile_pages)
+            click(600+SETTINGS_PROFILE_INPUT[0],100+SETTINGS_PROFILE_INPUT[1]);key('ctrl','a');key('backspace')
         elif dst=='gui_files' and cell['expected']!='file_copy':
             # Select the existing file; the real menu's enabled rows start
             # Open, Edit, New Folder, Rename. The SDK focuses the dialog input.
-            key('home');click(760,166,'right');key('home')
+            # The anchor is deliberately hidden; reveal it with the real
+            # browser command before selecting it. Keep the exact clipboard
+            # readback of .anchor (and the negative sentinel) unchanged.
+            key('ctrl','h')
+            key('home');click(600+FILES_FIRST[0],100+FILES_FIRST[1],'right');key('home')
             if widget_diagnostics:screenshot(f'{case_index}-files-menu')
             for _ in range(3):key('down')
             if widget_diagnostics:screenshot(f'{case_index}-files-menu-choice')
@@ -222,8 +234,8 @@ def prepare(overlay, *, diagnostics_dir=None):
             if widget_diagnostics:screenshot(f'{case_index}-{src}-after-source')
             key('ctrl','c');published+=1;wait('[XFR] clipboard transfer=',published)
         elif src=='gui_settings':
-            click(160,560);profile_pages+=1;wait('gui_settings: page 12',profile_pages)
-            click(320,270);key('ctrl','a');type_text('0');key('ctrl','a')
+            click(100+SETTINGS_PROFILE_PAGE[0],100+SETTINGS_PROFILE_PAGE[1]);profile_pages+=1;wait('gui_settings: page 12',profile_pages)
+            click(100+SETTINGS_PROFILE_INPUT[0],100+SETTINGS_PROFILE_INPUT[1]);key('ctrl','a');type_text('0');key('ctrl','a')
             # Verify the source selection was processed before testing drag.
             key('ctrl','c');published+=1;wait('[XFR] clipboard transfer=',published)
         elif src=='gui_calc':
@@ -233,7 +245,7 @@ def prepare(overlay, *, diagnostics_dir=None):
             click(150,150);key('ctrl','l');type_text('echo 0',True);delay(250)
             move(109,132);button(True);move(117,132);button(False);delay()
         elif src=='gui_files':
-            click(260,166)
+            click(100+FILES_FIRST[0],100+FILES_FIRST[1])
             if move_files:
                 key('ctrl','a');key('ctrl','c');published+=1
                 wait('[XFR] clipboard transfer=',published)
@@ -242,8 +254,8 @@ def prepare(overlay, *, diagnostics_dir=None):
         focus(source_id)
         # Keep each narrow-glyph pointer gesture independent of earlier cases.
         motion(-127,-127,24);position[:]=[0,0]
-        sx,sy=(306,277) if src=='gui_settings' else (109,132) if src=='gui_terminal' else (260,166) if src=='gui_files' else (150,150)
-        tx,ty=(812,270) if dst=='gui_settings' else (900,300) if dst=='gui_files' and cell['expected']=='file_copy' else (710,400) if dst=='gui_files' else (900,400)
+        sx,sy=(100+SETTINGS_PROFILE_GLYPH[0],100+SETTINGS_PROFILE_GLYPH[1]) if src=='gui_settings' else (109,132) if src=='gui_terminal' else (100+FILES_FIRST[0],100+FILES_FIRST[1]) if src=='gui_files' else (150,150)
+        tx,ty=(600+SETTINGS_PROFILE_INPUT[0],100+SETTINGS_PROFILE_INPUT[1]) if dst=='gui_settings' else (900,300) if dst=='gui_files' and cell['expected']=='file_copy' else (710,400) if dst=='gui_files' else (900,400)
         if src in TEXT_CONTROLS:sx,sy=field(src,100)
         if dst in TEXT_CONTROLS:tx,ty=field(dst,600)
         move(sx,sy);screenshot('source');button(True);move(sx+20,sy)

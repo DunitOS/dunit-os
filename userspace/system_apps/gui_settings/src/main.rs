@@ -1,15 +1,18 @@
-#![no_std]
-#![no_main]
+#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(test), no_main)]
 
 //! Source-preserving desktop editor over retained SDK controls.
 //! The application validates and saves documents; SDK owns input and painting.
 
 extern crate alloc;
 
-use dunit::ui::{Attrs, Component, ComponentWindow, InputOptions, Sizing, View};
+use dunit::ui::{Component, ComponentWindow, View};
 use dunit::window::WindowEvent;
 
 mod document_editor;
+mod settings_view;
+mod settings_art;
+#[cfg(test)] mod settings_tests;
 use document_editor::{Editor, Section};
 
 use alloc::string::String;
@@ -21,8 +24,8 @@ fn log(message: &str) {
     let _ = dunit::println!("{}", message);
 }
 
-const W: u32 = 600;
-const H: u32 = 600;
+const W: u32 = 800;
+const H: u32 = 710;
 const NCOLORS: usize = 17;
 const COLOR_LABELS: [&str; NCOLORS] = [
     "Desktop background",
@@ -45,7 +48,7 @@ const COLOR_LABELS: [&str; NCOLORS] = [
 ];
 
 const NTOGGLES: usize = 3;
-const TOGGLE_LABELS: [&str; NTOGGLES] = ["Background blur", "Gradients", "Animations"];
+const TOGGLE_LABELS: [&str; NTOGGLES] = ["Background blur", "Gradient fills", "Animations"];
 
 /// One geometry stepper: which field, the increment, and a sane clamp range.
 struct IntSpec {
@@ -198,15 +201,21 @@ fn int_get(s: &Settings, i: usize) -> i32 {
 #[derive(Clone, Copy)]
 enum Action {
     SelectPage(usize),
+    AdvancedColors(bool),
     ColorPrev(usize),
     ColorNext(usize),
+    ColorChoose(usize, usize),
     Toggle(usize),
     IntDelta(usize, i32),
+    IntSet(usize, i32),
     ResPrev,
     ResNext,
+    ResSelect(usize),
     ScriptsToggle,
     ScriptLayout(i32),
+    ScriptSelect(usize),
     ScriptTimeout(i32),
+    ScriptTimeoutSet(u32),
     ImportTheme(usize),
     ImportDesktop(usize),
     SelectProfile(usize),
@@ -226,6 +235,9 @@ struct App {
     palette: Vec<u32>,
     res_idx: usize,
     page: usize,
+    advanced_colors: bool,
+    icons: Vec<Option<settings_art::Art>>,
+    search: String,
     status: &'static str,
     document_error: String,
     error: bool,
@@ -233,6 +245,9 @@ struct App {
     scripts_directory: String,
     scripts_listing_status: &'static str,
     themes: Vec<String>,
+    theme_previews: Vec<Option<settings_view::ThemePreview>>,
+    theme_full_desktop: Vec<bool>,
+    style_colors: Vec<u32>,
     themes_listing_status: &'static str,
     editor: Option<Editor>,
     editor_page: usize,
@@ -293,8 +308,11 @@ impl App {
             palette,
             res_idx,
             page: 0,
+            advanced_colors: false,
+            icons: Vec::new(),
+            search: String::new(),
             status: if valid_palette {
-                "Settings saved to the active desktop profile."
+                "Changes apply to the active desktop profile."
             } else {
                 "Cannot read palette: using current theme colors. Set desktop.palette in setup."
             },
@@ -304,6 +322,9 @@ impl App {
             scripts_directory: String::new(),
             scripts_listing_status: "",
             themes: Vec::new(),
+            theme_previews: Vec::new(),
+            theme_full_desktop: Vec::new(),
+            style_colors: Vec::new(),
             themes_listing_status: "",
             editor: None,
             editor_page: 0,
@@ -312,7 +333,9 @@ impl App {
             pending: None,
             profile_path: String::new(),
         };
+        app.icons = settings_art::sidebar_icons(&app.s);
         app.refresh_scripts();
+        app.refresh_themes();
         app
     }
 
@@ -410,8 +433,11 @@ impl App {
         self.profiles.dedup();
     }
 
+    #[inline(never)]
     fn refresh_themes(&mut self) {
         self.themes.clear();
+        self.theme_previews.clear();
+        self.theme_full_desktop.clear();
         let directory = self.s.desktop.themes.as_str();
         if !directory.starts_with('/') || directory.split('/').any(|p| p == "..") {
             self.themes_listing_status = "Invalid theme folder; edit desktop.themes in setup.";
@@ -441,6 +467,18 @@ impl App {
         }
         self.themes.sort_unstable();
         self.themes.dedup();
+        for path in &self.themes {
+            let preview = dwm_settings::load_overlay(&self.s,path).ok().map(|candidate|settings_view::ThemePreview {
+                theme: candidate.theme,
+                sdk_theme: String::from(candidate.desktop.sdk_theme.as_str()),
+                artwork: settings_art::preview(&candidate),
+            });
+            self.theme_previews.push(preview);
+            let full=dwm_settings::load_document_from(path).ok()
+                .and_then(|text|dwm_settings::validate_installed_document(&text).ok())
+                .is_some_and(|config|config.valid && !config.apps.apps.is_empty());
+            self.theme_full_desktop.push(full);
+        }
         self.themes_listing_status = if self.themes.is_empty() {
             "No .toml themes in this folder."
         } else {
@@ -511,8 +549,9 @@ impl App {
                 }
             }
             Action::RevertDocument => self.refresh_document(),
+            Action::AdvancedColors(show) => { self.advanced_colors = show; }
             Action::SelectPage(page) => {
-                self.page = page;
+                self.page = page; self.advanced_colors = false;
 
                 if let Some(editor) = &mut self.editor {
                     editor.selected = None;
@@ -521,7 +560,7 @@ impl App {
                 if page == 4 {
                     self.refresh_scripts();
                 }
-                if page == 5 {
+                if page == 0 || page == 5 {
                     self.refresh_themes();
                 }
                 if page == 12 {
@@ -532,6 +571,12 @@ impl App {
                 }
             }
             Action::ScriptsToggle => self.s.scripts.enabled = !self.s.scripts.enabled,
+            Action::ScriptTimeoutSet(value) => self.s.scripts.timeout_ms=value.clamp(50,5000),
+            Action::ScriptSelect(index) => {
+                if let Some(path)=self.script_layouts.get(index){
+                    dwm_settings::parse_into(&alloc::format!("[scripts]\nlayout = \"{}\"\n",path),&mut self.s);
+                }
+            }
             Action::ScriptTimeout(delta) => {
                 self.s.scripts.timeout_ms =
                     (self.s.scripts.timeout_ms as i32 + delta).clamp(50, 5000) as u32;
@@ -564,7 +609,25 @@ impl App {
                 self.color_idx[i] = (self.color_idx[i] + 1) % self.palette.len();
                 *color_ref(&mut self.s.theme, i) = self.palette[self.color_idx[i]];
             }
+            Action::ColorChoose(i,index) => {
+                if i<NCOLORS && index<self.palette.len(){
+                    self.color_idx[i]=index;
+                    *color_ref(&mut self.s.theme,i)=self.palette[index];
+                }
+            }
             Action::Toggle(i) => toggle_flip(&mut self.s.effects, i),
+            Action::IntSet(i,value) => {
+                if let Some(spec)=INT_SPECS.get(i){
+                    *int_ref(&mut self.s,i)=value.clamp(spec.min,spec.max);
+                }
+            }
+            Action::ResSelect(index) => {
+                if let Some(&(w,h))=RES_PRESETS.get(index){
+                    self.res_idx=index;
+                    self.s.display.width=w;
+                    self.s.display.height=h;
+                }
+            }
             Action::IntDelta(i, d) => {
                 let (min, max) = (INT_SPECS[i].min, INT_SPECS[i].max);
                 let r = int_ref(&mut self.s, i);
@@ -590,6 +653,17 @@ impl App {
     #[inline(never)]
     fn activate(&mut self, a: Action) {
         self.document_error.clear();
+        let stale=match a {
+            Action::ColorChoose(i,j)=>i>=NCOLORS||j>=self.palette.len(),
+            Action::IntSet(i,_)=>i>=NINTS,
+            Action::ResSelect(i)=>i>=NRES,
+            Action::ScriptSelect(i)=>i>=self.script_layouts.len(),
+            Action::SelectPage(i)=>i>=PAGES.len(),
+            Action::ImportTheme(i)|Action::ImportDesktop(i)=>i>=self.themes.len(),
+            Action::SelectProfile(i)=>i>=self.profiles.len(),
+            _=>false,
+        };
+        if stale {self.status="Selection is no longer available.";self.error=true;return;}
         if matches!(
             a,
             Action::SaveDocument | Action::ImportDesktop(_) | Action::ImportProfile
@@ -646,7 +720,9 @@ impl App {
                 }
                 Ok(()) => {
                     self.refresh_document();
+                    let old_icons=self.s.desktop.icon_theme;
                     self.s = dwm_settings::load();
+                    if self.s.desktop.icon_theme != old_icons { self.icons=settings_art::sidebar_icons(&self.s); }
                     self.refresh_color_choices();
                     self.reload = true;
                     self.error = false;
@@ -665,7 +741,7 @@ impl App {
         }
         if matches!(
             a,
-            Action::SelectPage(_)
+            Action::SelectPage(_) | Action::AdvancedColors(_)
                 | Action::InsertLine
                 | Action::NewTable
                 | Action::DeleteLine
@@ -727,11 +803,10 @@ impl App {
             self.refresh_document();
         }
         if let Action::ImportTheme(index) = a {
+            if self.s.desktop.icon_theme != previous.desktop.icon_theme { self.icons=settings_art::sidebar_icons(&self.s); }
             self.refresh_color_choices();
-            log(&alloc::format!(
-                "gui_settings: theme saved {}",
-                self.themes[index]
-            ));
+            log(&alloc::format!("gui_settings: theme saved {}",self.themes[index]));
+            self.refresh_themes();
         }
         self.reload = true;
         self.status = "Saved and desktop reload requested (session RAM).";
@@ -741,18 +816,18 @@ impl App {
 
 const PAGES: [&str; 13] = [
     "Appearance",
-    "Animations",
-    "Desktop geometry",
-    "Display",
-    "Lua Scripts",
+    "Effects & Motion",
+    "Desktop & Dock",
+    "Displays",
+    "Lua Layout",
     "Themes",
     "Panels",
     "Typography",
     "Widgets",
-    "Keybindings",
+    "Keyboard",
     "Window Rules",
-    "Lua event hook",
-    "Desktop profiles",
+    "Lua Events",
+    "Desktop Profiles",
 ];
 #[derive(Clone)]
 enum Message {
@@ -761,6 +836,7 @@ enum Message {
     Line(usize, String),
     SelectLine(usize),
     Profile(String),
+    Search(String),
     Open(String),
     Reloaded(bool),
 }
@@ -808,6 +884,7 @@ impl Component for App {
                 self.status =
                     "Draft only. Apply validates and saves; Revert reloads the saved document.";
             }
+            Message::Search(text) => {self.search=text;}
             Message::Profile(text) => {
                 self.profile_path = text;
                 self.document_error.clear();
@@ -844,320 +921,9 @@ impl Component for App {
         }
     }
     fn view(&self) -> View<Message> {
-        let nav = PAGES
-            .iter()
-            .enumerate()
-            .map(|(i, label)| {
-                action(alloc::format!("page{}", i), *label, Action::SelectPage(i)).class(
-                    if self.page == i {
-                        "selected"
-                    } else {
-                        "navigation"
-                    },
-                )
-            })
-            .collect();
-        let mut rows = alloc::vec![
-            View::text("heading", PAGES[self.page]).class("heading"),
-            View::text(
-                "hint",
-                if self.editor_section().is_some() {
-                    "Edit a draft, then Apply to validate and reload."
-                } else {
-                    "Changes save and apply to the current desktop."
-                }
-            )
-        ];
-        if self.page == 0 {
-            for (i, label) in COLOR_LABELS.iter().enumerate() {
-                rows.push(
-                    View::column(
-                        alloc::format!("color{}", i),
-                        alloc::vec![
-                            View::text(alloc::format!("colorlabel{}", i), *label),
-                            View::row(
-                                alloc::format!("colorrow{}", i),
-                                alloc::vec![
-                                    action(alloc::format!("prev{}", i), "<", Action::ColorPrev(i)),
-                                    View::text(
-                                        alloc::format!("colorvalue{}", i),
-                                        alloc::format!("#{:08X}", color_get(&self.s.theme, i))
-                                    ),
-                                    action(alloc::format!("next{}", i), ">", Action::ColorNext(i))
-                                ]
-                            )
-                        ],
-                    )
-                    .class("field"),
-                );
-            }
-        }
-        if self.page == 1 {
-            for (i, label) in TOGGLE_LABELS.iter().enumerate() {
-                rows.push(View::switch(
-                    alloc::format!("effect{}", i),
-                    *label,
-                    toggle_get(&self.s.effects, i),
-                    Message::Action(Action::Toggle(i)),
-                ));
-            }
-        }
-        for (i, spec) in INT_SPECS.iter().enumerate() {
-            if (self.page == 1 && i >= 3) || (self.page == 2 && i < 3) {
-                rows.push(
-                    View::column(
-                        alloc::format!("geometry{}", i),
-                        alloc::vec![
-                            View::text(alloc::format!("geometrylabel{}", i), spec.label),
-                            View::row(
-                                alloc::format!("geometryrow{}", i),
-                                alloc::vec![
-                                    action(
-                                        alloc::format!("less{}", i),
-                                        "-",
-                                        Action::IntDelta(i, -spec.step)
-                                    ),
-                                    View::text(
-                                        alloc::format!("number{}", i),
-                                        alloc::format!("{}", int_get(&self.s, i))
-                                    ),
-                                    action(
-                                        alloc::format!("more{}", i),
-                                        "+",
-                                        Action::IntDelta(i, spec.step)
-                                    )
-                                ]
-                            )
-                        ],
-                    )
-                    .class("field"),
-                );
-            }
-        }
-        if self.page == 3 {
-            let (w, h) = RES_PRESETS[self.res_idx];
-            rows.push(View::text("resolutionlabel", "Desktop resolution"));
-            rows.push(View::row(
-                "resolution",
-                alloc::vec![
-                    action("resprev", "<", Action::ResPrev),
-                    action("resnext", ">", Action::ResNext),
-                    View::text(
-                        "resolutionvalue",
-                        if w == 0 || h == 0 {
-                            String::from("Keep boot mode")
-                        } else {
-                            alloc::format!("{}x{}", w, h)
-                        }
-                    )
-                ],
-            ));
-            rows.push(View::text(
-                "resolutionhint",
-                "The desktop rebuilds buffers after a mode change.",
-            ));
-        }
-        if self.page == 4 {
-            rows.push(View::switch(
-                "scriptsenabled",
-                "Lua window policy",
-                self.s.scripts.enabled,
-                Message::Action(Action::ScriptsToggle),
-            ));
-            rows.push(View::text("layoutlabel", "Layout script"));
-            rows.push(View::row(
-                "layout",
-                alloc::vec![
-                    action("layoutprev", "<", Action::ScriptLayout(-1)),
-                    action("layoutnext", ">", Action::ScriptLayout(1)),
-                    View::text(
-                        "layoutvalue",
-                        self.s
-                            .scripts
-                            .layout
-                            .as_str()
-                            .rsplit('/')
-                            .next()
-                            .unwrap_or("")
-                    )
-                ],
-            ));
-            rows.push(View::text(
-                "scriptsdirectory",
-                self.scripts_directory.clone(),
-            ));
-            rows.push(View::text("scriptsstatus", self.scripts_listing_status));
-            rows.push(View::text("timeoutlabel", "Runner timeout (ms)"));
-            rows.push(View::row(
-                "timeout",
-                alloc::vec![
-                    action("timeoutless", "-", Action::ScriptTimeout(-50)),
-                    View::text(
-                        "timeoutvalue",
-                        alloc::format!("{}", self.s.scripts.timeout_ms)
-                    ),
-                    action("timeoutmore", "+", Action::ScriptTimeout(50))
-                ],
-            ));
-            rows.push(View::text("runnerlabel", "Runner (read-only)"));
-            rows.push(View::text("runner", self.s.scripts.runner.as_str()));
-        }
-        if self.page == 5 {
-            rows.push(View::text(
-                "themesdirectory",
-                self.s.desktop.themes.as_str(),
-            ));
-            rows.push(View::text("themesstatus", self.themes_listing_status));
-            for (i, path) in self.themes.iter().enumerate() {
-                rows.push(View::row(
-                    alloc::format!("theme{}", i),
-                    alloc::vec![
-                        action(
-                            alloc::format!("overlay{}", i),
-                            path.rsplit('/').next().unwrap_or(path),
-                            Action::ImportTheme(i)
-                        ),
-                        action(
-                            alloc::format!("import{}", i),
-                            "Full desktop",
-                            Action::ImportDesktop(i)
-                        )
-                    ],
-                ));
-            }
-        }
-        if self.page == 12 {
-            rows.push(View::text(
-                "profilehint",
-                "Complete profiles replace panels, widgets, registry, rules and settings.",
-            ));
-            rows.push(View::input(
-                "profilepath",
-                "Absolute profile path",
-                self.profile_path.clone(),
-                Message::Profile,
-                InputOptions::default(),
-            ));
-            rows.push(action(
-                "importprofile",
-                "Import complete desktop",
-                Action::ImportProfile,
-            ));
-            for (i, path) in self.profiles.iter().enumerate() {
-                rows.push(action(
-                    alloc::format!("profile{}", i),
-                    path.rsplit('/').next().unwrap_or(path),
-                    Action::SelectProfile(i),
-                ));
-            }
-        }
-        if let Some(section) = self.editor_section() {
-            let mut buttons = alloc::vec![
-                action("apply", "Apply", Action::SaveDocument),
-                action("revert", "Revert", Action::RevertDocument),
-                action("insert", "+ line", Action::InsertLine),
-                action("delete", "- line", Action::DeleteLine)
-            ];
-            if !matches!(section, Section::Typography | Section::Scripts) {
-                buttons.push(action("table", "+ table", Action::NewTable));
-            }
-            rows.push(View::row("documentactions", buttons));
-            if let Some(editor) = &self.editor {
-                let indices = editor.rows(section);
-                let pages = indices.len().saturating_sub(1) / 12 + 1;
-                rows.push(View::row(
-                    "pagination",
-                    alloc::vec![
-                        action("pageprev", "<", Action::EditorPage(-1)),
-                        View::text(
-                            "pagenumber",
-                            alloc::format!(
-                                "Page {}/{} - {}",
-                                self.editor_page.min(pages - 1) + 1,
-                                pages,
-                                if editor.dirty {
-                                    "unsaved draft"
-                                } else {
-                                    "saved document"
-                                }
-                            )
-                        ),
-                        action("pagenext", ">", Action::EditorPage(1))
-                    ],
-                ));
-                for &index in indices
-                    .iter()
-                    .skip(self.editor_page.min(pages - 1) * 12)
-                    .take(12)
-                {
-                    rows.push(
-                        View::input(
-                            alloc::format!("line{}", index),
-                            alloc::format!("Line {}", index + 1),
-                            editor.lines[index].clone(),
-                            LineMessage::Edit,
-                            InputOptions {
-                                max_chars: document_editor::MAX_BYTES,
-                                ..Default::default()
-                            },
-                        )
-                        .on_capture(select_line)
-                        .map_messages(move |message| match message {
-                            LineMessage::Edit(text) => Message::Line(index, text),
-                            LineMessage::Select => Message::SelectLine(index),
-                        }),
-                    );
-                }
-                if indices.is_empty() {
-                    rows.push(View::text(
-                        "empty",
-                        "No tables configured. Add a table, then add its fields as lines.",
-                    ));
-                }
-            }
-        }
-        let content = View::scroll(
-            alloc::format!("content{}", self.page),
-            "Settings content",
-            alloc::vec![View::column("form", rows)],
-        )
-        .scroll_axes(dunit::ui::ScrollAxes::Both)
-        .layout(Attrs {
-            width: Sizing::Grow(1.),
-            height: Sizing::Grow(1.),
-            ..Default::default()
-        });
-        View::column(
-            "settings",
-            alloc::vec![
-                View::row(
-                    "body",
-                    alloc::vec![
-                        View::scroll(
-                            "navigation",
-                            "Settings pages",
-                            alloc::vec![View::column("pages", nav)]
-                        )
-                        .layout(Attrs {
-                            width: Sizing::Px(154.),
-                            height: Sizing::Grow(1.),
-                            ..Default::default()
-                        }),
-                        content
-                    ]
-                ),
-                View::text(
-                    "status",
-                    if self.document_error.is_empty() {
-                        self.status
-                    } else {
-                        &self.document_error
-                    }
-                )
-                .class(if self.error { "error" } else { "status" })
-            ],
-        )
+        settings_view::view(self)
     }
+
 }
 #[inline(never)]
 fn res_picker_self_test_enabled() -> bool {
@@ -1201,20 +967,28 @@ fn init_app_boxed() -> dunit::Result<alloc::boxed::Box<App>> {
     Ok(app)
 }
 
+// Keep the substantial Settings model on the heap through all generic SDK
+// construction/event frames. Moving App itself through every native return
+// slot needlessly multiplies its memory on the fixed 64 KiB user stack.
+struct HeapApp(alloc::boxed::Box<App>);
+impl core::ops::Deref for HeapApp {
+    type Target=App;
+    fn deref(&self)->&App { &self.0 }
+}
+impl Component for HeapApp {
+    type Message=Message;
+    fn update(&mut self,message:Message){self.0.update(message);}
+    fn view(&self)->View<Message>{self.0.view()}
+}
 #[inline(never)]
-fn open_component_window(app: alloc::boxed::Box<App>) -> dunit::Result<ComponentWindow<App>> {
-    ComponentWindow::open_themed_with_style(
-        W,
-        H,
-        *app,
-        "Column#settings { height: fill; gap: 0; } Row#body { height: fill; gap: 0; } Column#pages { padding: 8; gap: 4; } Button.navigation { height: 30; font-size: 12; padding: 4; } Column#form { padding: 16; gap: 12; min-width: 420; } Text#heading { font-size: 23; } Text#hint { font-size: 12; } Column.field { gap: 6; } Row { gap: 8; } Button { min-width: 26; } Text#status { height: 52; padding: 8; font-size: 11; } Button.selected { height: 30; font-size: 12; padding: 4; background: $accent; } Text.error { color: #F38BA8; } Input { height: 30; font-size: 13; }",
-    )
-    .map_err(|e| dunit::Error(e.0))
+fn open_component_window(mut app: alloc::boxed::Box<App>) -> dunit::Result<ComponentWindow<HeapApp>> {
+    let style=settings_view::prepare_style(&mut app);
+    ComponentWindow::open_themed_with_style(W,H,HeapApp(app),&style).map_err(|e|dunit::Error(e.0))
 }
 
 // Release large configuration/constructor temporaries before the event loop.
 #[inline(never)]
-fn open_window() -> dunit::Result<ComponentWindow<App>> {
+fn open_window() -> dunit::Result<ComponentWindow<HeapApp>> {
     let app = init_app_boxed()?;
     let mut ui = open_component_window(app)?;
     ui.transfers()?
@@ -1227,6 +1001,7 @@ fn open_window() -> dunit::Result<ComponentWindow<App>> {
     dunit::println!("gui_settings: surface presented OK")?;
     Ok(ui)
 }
+#[cfg(not(test))]
 #[dunit::main]
 fn main() -> dunit::Result<()> {
     let mut ui = open_window()?;

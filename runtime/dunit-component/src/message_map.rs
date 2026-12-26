@@ -42,6 +42,7 @@ impl<M: 'static> View<M> {
             kind: self.kind,
             attrs: self.attrs,
             text: self.text,
+            image: self.image,
             classes: self.classes,
             interaction: self.interaction,
             radio_group: self.radio_group,

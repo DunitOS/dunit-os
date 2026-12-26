@@ -2,7 +2,7 @@ name: Build Dunit OS
 
 on:
   push:
-    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2]
+    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration]
   workflow_dispatch:
 
 permissions:
@@ -93,6 +93,8 @@ jobs:
           cargo test --manifest-path runtime/dunit-macros/Cargo.toml
           cargo test --manifest-path runtime/dunit-render/Cargo.toml
           cargo test --manifest-path runtime/dunit-component/Cargo.toml
+          cargo test --manifest-path userspace/system_apps/gui_files/Cargo.toml --locked
+          cargo test --manifest-path userspace/system_apps/gui_settings/Cargo.toml --locked
           cargo test --manifest-path runtime/dunit/Cargo.toml --features gui
 
       - name: Storage correctness

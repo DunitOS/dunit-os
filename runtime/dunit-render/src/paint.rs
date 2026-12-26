@@ -10,6 +10,8 @@ use dunit_ui::Rect;
 use crate::{surface::Surface, PaintResult, PreparedInput, ScrollArea, TextInput};
 
 /// Resolve visible collection rows at their place in document paint order.
+pub type ImageOf<'a> = &'a dyn Fn(NodeId) -> Option<&'a crate::RasterImage>;
+
 pub type ListOf<'a> = &'a dyn Fn(NodeId) -> Option<&'a crate::ListPaint>;
 
 /// Resolve retained input snapshots in document order.
@@ -54,6 +56,7 @@ pub fn paint(
         font,
         surface,
         false,
+        &|_| None,
         &|_| None,
         &|_| None,
         &|_| None,
@@ -219,6 +222,26 @@ pub fn paint_clipped_with_prepared_inputs(
     list_of: ListOf<'_>,
     prepared_of: PreparedInputOf<'_>,
 ) -> PaintResult {
+    paint_clipped_with_images(tree, layout, style_of, font, surface, clip, input_of,
+        scroll_of, slider_of, progress_of, list_of, prepared_of, &|_| None)
+}
+
+/// Retained images use the same paint order, clipping, and damage as widgets.
+pub fn paint_clipped_with_images(
+    tree: &Tree,
+    layout: &Layout,
+    style_of: StyleOf,
+    font: &Font,
+    surface: &mut Surface,
+    clip: Rect,
+    input_of: InputOf<'_>,
+    scroll_of: ScrollOf<'_>,
+    slider_of: SliderOf<'_>,
+    progress_of: ProgressOf<'_>,
+    list_of: ListOf<'_>,
+    prepared_of: PreparedInputOf<'_>,
+    image_of: ImageOf<'_>,
+) -> PaintResult {
     let mut result = Ok(());
     if !tree.is_empty() {
         surface.with_clip(clip, |s| {
@@ -236,6 +259,7 @@ pub fn paint_clipped_with_prepared_inputs(
                 progress_of,
                 list_of,
                 prepared_of,
+                image_of,
             );
         });
     }
@@ -256,6 +280,7 @@ fn paint_node(
     progress_of: ProgressOf<'_>,
     list_of: ListOf<'_>,
     prepared_of: PreparedInputOf<'_>,
+    image_of: ImageOf<'_>,
 ) -> PaintResult {
     let rect = layout.rect(id);
     let style = style_of(id);
@@ -285,6 +310,7 @@ fn paint_node(
                     progress_of,
                     list_of,
                     prepared_of,
+                    image_of,
                 )
             })
         } else {
@@ -304,6 +330,7 @@ fn paint_node(
                 progress_of,
                 list_of,
                 prepared_of,
+                image_of,
             )
         }
     };
@@ -334,6 +361,67 @@ fn paint_contents(
     progress_of: ProgressOf<'_>,
     list_of: ListOf<'_>,
     prepared_of: PreparedInputOf<'_>,
+    image_of: ImageOf<'_>,
+) -> PaintResult {
+    // Keep heavyweight widget/effect/text scratch allocations out of every
+    // recursive ancestor frame. Native clients have a fixed-size stack:
+    // own-node paint must finish before the child traversal enters another
+    // node or scroll/rounded clip scope.
+    paint_own(tree, layout, id, style, font, surface, group, input_of,
+        slider_of, progress_of, list_of, prepared_of, image_of)?;
+    let tag = tree.node(id).kind.tag();
+    let scroll = matches!(tag, "Scroll" | "Textarea" | "List" | "Tree" | "Table")
+        .then(|| scroll_of(id))
+        .flatten();
+    let children = |surface: &mut Surface| -> PaintResult {
+        for &c in &tree.node(id).children {
+            paint_node(
+                tree,
+                layout,
+                c,
+                style_of,
+                font,
+                surface,
+                contained,
+                input_of,
+                scroll_of,
+                slider_of,
+                progress_of,
+                list_of,
+                prepared_of,
+                image_of,
+            )?;
+        }
+        Ok(())
+    };
+    if let Some(scroll) = scroll {
+        let mut result = Ok(());
+        surface.with_clip(scroll.viewport, |surface| result = children(surface));
+        result?;
+        crate::scroll::paint(scroll, style, surface);
+    } else {
+        children(surface)?;
+    }
+    Ok(())
+}
+
+/// Nonrecursive own-node phase. The noinline boundary is intentional:
+/// retain normal leaf rendering scratch once, not once per ancestor.
+#[inline(never)]
+fn paint_own(
+    tree: &Tree,
+    layout: &Layout,
+    id: NodeId,
+    style: &Style,
+    font: &Font,
+    surface: &mut Surface,
+    group: bool,
+    input_of: InputOf<'_>,
+    slider_of: SliderOf<'_>,
+    progress_of: ProgressOf<'_>,
+    list_of: ListOf<'_>,
+    prepared_of: PreparedInputOf<'_>,
+    image_of: ImageOf<'_>,
 ) -> PaintResult {
     let rect = layout.rect(id);
     surface.backdrop_blur(
@@ -378,7 +466,16 @@ fn paint_contents(
     }
 
     let tag = tree.node(id).kind.tag();
-    if let Some(list) = list_of(id) {
+    if tag == "Image" {
+        if let Some(image) = image_of(id) {
+            let x = rect.x + (rect.w - image.width() as f32) * 0.5;
+            let y = rect.y + (rect.h - image.height() as f32) * 0.5;
+            surface.with_clip(rect, |s| s.blit_image(
+                (if x < 0. { x - 0.5 } else { x + 0.5 }) as i32, (if y < 0. { y - 0.5 } else { y + 0.5 }) as i32, image.rgba(),
+                image.width() as usize, image.height() as usize,
+            ));
+        }
+    } else if let Some(list) = list_of(id) {
         list.paint(style, font, surface);
     } else if let Some(progress) = matches!(tag, "Progress" | "Busy")
         .then(|| progress_of(id))
@@ -438,37 +535,6 @@ fn paint_contents(
         );
     }
 
-    let scroll = matches!(tag, "Scroll" | "Textarea" | "List" | "Tree" | "Table")
-        .then(|| scroll_of(id))
-        .flatten();
-    let children = |surface: &mut Surface| -> PaintResult {
-        for &c in &tree.node(id).children {
-            paint_node(
-                tree,
-                layout,
-                c,
-                style_of,
-                font,
-                surface,
-                contained,
-                input_of,
-                scroll_of,
-                slider_of,
-                progress_of,
-                list_of,
-                prepared_of,
-            )?;
-        }
-        Ok(())
-    };
-    if let Some(scroll) = scroll {
-        let mut result = Ok(());
-        surface.with_clip(scroll.viewport, |surface| result = children(surface));
-        result?;
-        crate::scroll::paint(scroll, style, surface);
-    } else {
-        children(surface)?;
-    }
     Ok(())
 }
 
