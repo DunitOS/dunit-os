@@ -85,6 +85,7 @@ def main():
         "[Green Tea] ARM EL0 common runnable queue: 5 external fixtures; FIFO, stale generation rejected, retired; no scheduler",
         f"[ARM-APP-CAPTURE] stdout bytes={len(expected)} hex={expected.hex()}",
         "[ARM-APP-CAPTURE] stderr bytes=0 hex=",
+        "[ARM-APP-FD] common descriptor table: 3 authentic slot bindings retired; stale identities rejected; no Process",
         f"[Green Tea] ARM private read-only Fsck: volume_bytes={len(image)} verdict={code} generation={generation} nodes={nodes_ok}/{nodes_total} corrupt={nodes_corrupt} bitmap_errors={bitmap_errors}; actual report delivered; no mounted disk or writes",
         "[Green Tea] ARM private VFS static application: image=/app/fsck_dunit",
         f"unsupported=0 Exit({code}); actual root and streams reclaimed; returns="

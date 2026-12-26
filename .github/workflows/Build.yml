@@ -2,7 +2,7 @@ name: Build Dunit OS
 
 on:
   push:
-    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services, review/runtime-platform, review/g3-recovery]
+    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services, review/runtime-platform, review/g3-recovery, review/runtime-owners]
   workflow_dispatch:
 
 permissions:
@@ -141,8 +141,11 @@ jobs:
           python3 tools/test_parking.py
           python3 tools/test_scheduler_queue.py
           python3 tools/test_arm_lazy_fault.py
+          python3 tools/test_arm_smp_dt.py
           rustc --edition=2021 --test tools/test_arm_switch_host.rs -o /tmp/dunit-arm-switch-host
           /tmp/dunit-arm-switch-host
+          rustc --edition=2021 --test tools/test_task_identity_host.rs -o /tmp/dunit-task-identity-host
+          /tmp/dunit-task-identity-host
           python3 tools/test_xhci_host.py
           python3 tools/test_i2c_hid_host.py
           python3 tools/test_net.py
@@ -173,6 +176,7 @@ jobs:
           python3 tools/test_gpu_same_backing_host.py
           rustc --edition=2021 --test tools/test_scanout_diagnostics_host.rs -o /tmp/dunit-scanout-diagnostics-host
           /tmp/dunit-scanout-diagnostics-host
+          cargo test --manifest-path userspace/dwm_settings/Cargo.toml --locked --lib
           cargo test --manifest-path userspace/dwm_settings/Cargo.toml --locked --test diagnostics
           python3 tools/test_image_profiles.py
           python3 tools/test_boot_image_validation.py

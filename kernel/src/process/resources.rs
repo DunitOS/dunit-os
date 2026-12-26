@@ -58,7 +58,7 @@ impl Process {
 
 #[derive(Default)]
 pub(super) struct FdResources {
-    entries: BTreeMap<ProcessFd, FdEntry>,
+    entries: DescriptorSlots<FdEntry>,
     refs: crate::fs::owner_refs::OwnerRefs,
 }
 
@@ -97,9 +97,8 @@ impl FdResources {
     fn inherited(entries: &[(u32, FdEntry)]) -> Result<Self, ProcessError> {
         let mut result = Self::default();
         for (fd, entry) in entries {
-            if *fd >= MAX_PROCESS_FD || result.entries.contains_key(fd)
-                || entry.target.owner_bound()
-            {
+            let slot = DescriptorSlot::new(*fd).ok_or(ProcessError::InvalidFd)?;
+            if result.entries.contains_key(fd) || entry.target.owner_bound() {
                 return Err(ProcessError::InvalidFd);
             }
             if let FdTarget::Vfs(vfs_fd) = entry.target {
@@ -108,9 +107,7 @@ impl FdResources {
             if let FdTarget::Pipe { id, write } = entry.target {
                 crate::pipe::retain(id, write);
             }
-            let mut entry = entry.clone();
-            entry.identity = NEXT_FD_IDENTITY.fetch_add(1, Ordering::Relaxed);
-            result.entries.insert(*fd, entry);
+            assert!(result.entries.install(slot, entry.clone()).is_none());
         }
         Ok(result)
     }

@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{
     arch::vectors::{self, ExceptionFrame, TrapKind},
+    descriptor_slots::{DescriptorBinding, DescriptorSlots},
     elf_decoder::{Architecture, ElfDecoder},
     fs::{memfs::MemFs, owner_refs::OwnerRefs, vfs::{self, FileHandle, FileSystem, OpenFile, OpenFlags, VfsError}},
     initial_stack::{self, StackAbi, StackImage, StackRandom},
@@ -53,24 +54,45 @@ fn selected_paths(bytes: &[u8]) -> Option<(&str, &str)> {
     Some((image, input))
 }
 
-/// A real task-local redirected stream scope, not ambient access to global
-/// IDs. Slot 0 owns exactly one mounted read-only VFS description via the
-/// common ledger, slots 1 and 2 own actual unmounted file write handles.
-/// The kernel retains separate READ handles solely for capture readback.
+/// Actual target authorities remain task-local. Numeric slot bindings and
+/// their generations use the same common table as x86 Process.
+enum ScopedTarget {
+    Input(Arc<OpenFile>),
+    Output(FileHandle),
+}
+struct ScopedFd {
+    identity: u64,
+    target: ScopedTarget,
+}
+impl DescriptorBinding for ScopedFd {
+    fn binding(&self) -> u64 { self.identity }
+    fn set_binding(&mut self, identity: u64) { self.identity = identity; }
+}
+
+#[derive(Default)]
+struct StreamRetirement {
+    input_pins: usize,
+    writers: usize,
+    readers: usize,
+    refs: usize,
+    all_closed: bool,
+}
+
+/// The table owns the actual input pin and two unmounted write handles.
+/// The OwnerRefs ledger still owns one global VFS reference, not per-slot
+/// grants. Separate private READ handles are only for capture readback.
 struct Streams {
+    slots: DescriptorSlots<ScopedFd>,
     refs: OwnerRefs,
-    input: Option<Arc<OpenFile>>,
     capture: MemFs,
-    writers: [Option<FileHandle>; 2],
     readers: [Option<FileHandle>; 2],
 }
 impl Streams {
     fn open(input_path: &str) -> Option<Self> {
         let mut streams = Self {
+            slots: DescriptorSlots::new(),
             refs: OwnerRefs::default(),
-            input: None,
             capture: MemFs::new(),
-            writers: [None; 2],
             readers: [None; 2],
         };
         let fd = vfs::open_path("/", input_path, OpenFlags::READ).ok()?;
@@ -81,20 +103,41 @@ impl Streams {
         if input.stat().ok()?.file_type != vfs::FileType::File {
             return None;
         }
-        streams.input = Some(input);
+        let slot = streams.slots.first_free(0).ok()?;
+        if slot.number() != 0 { return None; }
+        assert!(streams.slots.install(slot, ScopedFd {
+            identity: 0, target: ScopedTarget::Input(input),
+        }).is_none());
         // These paths only exist inside the owned unmounted capture backend.
         for (i, path) in ["/stdout", "/stderr"].into_iter().enumerate() {
             let flags = OpenFlags::from_bits(OpenFlags::WRITE.bits() | OpenFlags::CREATE.bits() | OpenFlags::EXCL.bits());
-            streams.writers[i] = Some(streams.capture.open(path, flags).ok()?);
+            let slot = streams.slots.first_free(0).ok()?;
+            if slot.number() != i as u32 + 1 { return None; }
+            let writer = streams.capture.open(path, flags).ok()?;
+            assert!(streams.slots.install(slot, ScopedFd {
+                identity: 0, target: ScopedTarget::Output(writer),
+            }).is_none());
             streams.readers[i] = Some(streams.capture.open(path, OpenFlags::READ).ok()?);
         }
         Some(streams)
     }
 
+    fn input(&self, raw: u64) -> Option<&Arc<OpenFile>> {
+        match &self.slots.get(&u32::try_from(raw).ok()?)?.target {
+            ScopedTarget::Input(file) => Some(file),
+            ScopedTarget::Output(_) => None,
+        }
+    }
+
+    fn writer(&self, raw: u64) -> Option<FileHandle> {
+        match &self.slots.get(&u32::try_from(raw).ok()?)?.target {
+            ScopedTarget::Output(writer) => Some(*writer),
+            ScopedTarget::Input(_) => None,
+        }
+    }
+
     fn write(&mut self, slot: u64, bytes: &[u8]) -> Result<usize, VfsError> {
-        let index = usize::try_from(slot.checked_sub(1).ok_or(VfsError::InvalidDescriptor)?)
-            .map_err(|_| VfsError::InvalidDescriptor)?;
-        let writer = self.writers.get(index).copied().flatten().ok_or(VfsError::InvalidDescriptor)?;
+        let writer = self.writer(slot).ok_or(VfsError::InvalidDescriptor)?;
         let size = self.capture.stat_handle(writer)?.size;
         if size.checked_add(bytes.len()).is_none_or(|end| end > MAX_CAPTURE) {
             return Err(VfsError::FileTooBig);
@@ -103,7 +146,7 @@ impl Streams {
     }
 
     fn output(&mut self, index: usize) -> Option<Vec<u8>> {
-        let writer = *self.writers.get(index)?.as_ref()?;
+        let writer = self.writer(u64::try_from(index).ok()?.checked_add(1)?)?;
         let reader = *self.readers.get(index)?.as_ref()?;
         let size = self.capture.stat_handle(writer).ok()?.size;
         if size > MAX_CAPTURE || self.capture.seek(writer, 0, 1).ok()? != size as u64 {
@@ -120,27 +163,61 @@ impl Streams {
         Some(out)
     }
 
+    // One cleanup path for full and partially constructed owners. Move the
+    // owned table out before releasing backend resources; no table mutation
+    // or external callback runs across a borrowed target.
+    fn retire_all(&mut self) -> StreamRetirement {
+        let mut retired = StreamRetirement { all_closed: true, ..Default::default() };
+        for (_, entry) in core::mem::take(&mut self.slots) {
+            match entry.target {
+                ScopedTarget::Input(file) => {
+                    drop(file);
+                    retired.input_pins += 1;
+                }
+                ScopedTarget::Output(handle) => {
+                    retired.all_closed &= self.capture.close(handle).is_ok();
+                    retired.writers += 1;
+                }
+            }
+        }
+        // Every actual input pin is gone before closing the ledger ref.
+        retired.refs = self.refs.release_all();
+        for handle in self.readers.iter_mut() {
+            if let Some(handle) = handle.take() {
+                retired.all_closed &= self.capture.close(handle).is_ok();
+                retired.readers += 1;
+            }
+        }
+        retired.all_closed &= self.capture.stats().open_handles == 0;
+        retired
+    }
+
     fn close(&mut self) -> Option<()> {
-        // Drop the actual pin before retiring its one global description ref.
-        self.input.take();
-        if self.refs.release_all() != 1 {
+        // Prove the exact actual three bound descriptions, then their
+        // invalidation. Numeric slot reuse cannot make a captured generation
+        // valid; this runtime uses the same lookup primitive as x86 waits.
+        let observed = [
+            self.slots.get(&0)?.binding(),
+            self.slots.get(&1)?.binding(),
+            self.slots.get(&2)?.binding(),
+        ];
+        if self.slots.len() != 3 || observed.contains(&0)
+            || observed[0] == observed[1] || observed[0] == observed[2] || observed[1] == observed[2]
+            || observed.iter().enumerate().any(|(slot, &id)| self.slots.get_matching(slot as u32, id).is_none())
+            || self.input(0).is_none() || self.writer(1).is_none() || self.writer(2).is_none()
+        {
             return None;
         }
-        for handle in self.writers.iter_mut().chain(self.readers.iter_mut()) {
-            self.capture.close(handle.take()?).ok()?;
-        }
-        (self.capture.stats().open_handles == 0).then_some(())
+        let retired = self.retire_all();
+        (retired.all_closed && retired.input_pins == 1 && retired.writers == 2
+            && retired.readers == 2 && retired.refs == 1 && self.slots.len() == 0
+            && observed.iter().enumerate().all(|(slot, &id)| self.slots.get_matching(slot as u32, id).is_none()))
+            .then_some(())
     }
 }
 impl Drop for Streams {
     fn drop(&mut self) {
-        self.input.take();
-        self.refs.release_all();
-        for handle in self.writers.iter_mut().chain(self.readers.iter_mut()) {
-            if let Some(handle) = handle.take() {
-                let _ = self.capture.close(handle);
-            }
-        }
+        self.retire_all();
     }
 }
 
@@ -169,17 +246,15 @@ fn checked_range(address: u64, length: usize) -> Result<(), i64> {
     UserBounds::new(USER_START).span(a, length).map(|_| ()).ok_or(EFAULT)
 }
 fn stream_read(space: &mut UserAddressSpace<'_>, streams: &Streams, args: [u64;6]) -> i64 {
-    if args[0] != 0 { return EBADF; }
+    let Some(input) = streams.input(args[0]) else { return EBADF; };
     let request = match ReadRequest::validate(args[1], args[2] as usize, checked_range) {
         Ok(request) => request,
         Err(error) => return error,
     };
-    native_read::read_open_file(request, || {
-        streams.input.as_ref().cloned().ok_or(VfsError::InvalidDescriptor)
-    }, |address, bytes| space.copy_to_user(address as usize, bytes).ok_or(EFAULT))
+    native_read::read_open_file(request, || Ok(input.clone()), |address, bytes| space.copy_to_user(address as usize, bytes).ok_or(EFAULT))
 }
 fn stream_write(space: &UserAddressSpace<'_>, streams: &mut Streams, args: [u64;6]) -> i64 {
-    if args[0] != 1 && args[0] != 2 { return EBADF; }
+    if streams.writer(args[0]).is_none() { return EBADF; }
     match WriteRequest::from_user(args[1], args[2] as usize, |address, count| {
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(count).map_err(|_| ENOMEM)?;
@@ -319,6 +394,8 @@ fn run_selected(
     let err = streams.output(1)?;
     streams.close()?;
     drop(streams);
+    writeln!(uart,"[ARM-APP-FD] common descriptor table: 3 authentic slot bindings retired; stale identities rejected; no Process").ok()?;
+
     if vfs::get_vfs()?.open_file_count() != open_before
         || vfs::root_memfs_stats().open_handles != handles_before
     { return None; }

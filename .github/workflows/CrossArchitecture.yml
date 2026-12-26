@@ -2,12 +2,17 @@ name: Native cross-architecture bootstrap smoke
 
 on:
   push:
-    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services, review/runtime-platform, review/g3-recovery]
+    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services, review/runtime-platform, review/g3-recovery, review/runtime-owners]
   pull_request:
   workflow_dispatch:
     inputs:
       arm_el0_evidence:
         description: Run the private ARM EL0 mechanism evidence (not a release)
+        type: boolean
+        required: false
+        default: false
+      arm_secondary_evidence:
+        description: Run private ARM PSCI secondary bringup evidence (not SMP release)
         type: boolean
         required: false
         default: false
@@ -125,5 +130,36 @@ jobs:
             build/arm64-el0-evidence.log
             build/arm64-el0-evidence/arm64-el0-private-evidence.zip
             build/arm64-el0-evidence/evidence/**
+          if-no-files-found: warn
+          retention-days: 7
+
+  private-arm-secondary-evidence:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.arm_secondary_evidence }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install host build and ARM firmware dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc binutils lld mtools qemu-system-arm qemu-efi-aarch64
+      - name: Rust nightly with source
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src, llvm-tools-preview
+      - name: Verify native PSCI topology, AP local timers and CPU_OFF
+        run: |
+          set -o pipefail
+          mkdir -p build
+          python3 tools/arm64_secondary_evidence.py 2>&1 | tee build/arm64-secondary-evidence.log
+      - name: Preserve private secondary mechanism evidence (not a release)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm64-private-secondary-mechanism-evidence
+          path: |
+            build/arm64-secondary-evidence.log
+            build/arm64-secondary-evidence/arm64-secondary-evidence.zip
+            build/arm64-secondary-evidence/evidence/**
           if-no-files-found: warn
           retention-days: 7

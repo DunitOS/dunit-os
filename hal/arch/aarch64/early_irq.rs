@@ -13,6 +13,8 @@ use core::{
     sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
 };
 pub(super) use irq_dt::{discover, Config};
+#[cfg(feature = "arm-secondary-probe")]
+pub(super) use irq_dt::SecondaryGic;
 use irq_dt::{Kind, DIST, DIST_ID, LOCAL, SGI};
 const CTLR: usize = 0;
 const TYPER: usize = 4;
@@ -650,16 +652,99 @@ impl Drop for DeadlineProbeGuard {
     }
 }
 
-fn program_wait_queue() -> Option<u64> {
+/// Exclusive finite private session with multiple deadline registrations.
+/// Both execution quanta and blocked tasks share the same actual hardware
+/// comparator and registry; there is never a competing Watchdog owner.
+#[cfg(feature = "arm-el0-probe")]
+pub(super) struct WaitTimer {
+    initial_count: u32,
+    active: bool,
+}
+#[cfg(feature = "arm-el0-probe")]
+impl WaitTimer {
+    pub(super) fn begin() -> Option<Self> {
+        if local_irq::enabled()
+            || ERROR.load(Ordering::Acquire) != NONE
+            || !matches!(CONTROLLER.load(Ordering::Acquire), 2 | 3)
+        {
+            return None;
+        }
+        arm_wait::begin()?;
+        quiesce_timer();
+        Some(Self {
+            initial_count: COUNT.load(Ordering::Acquire),
+            active: true,
+        })
+    }
+
+    /// Program the earliest live registration (or stop if empty). A
+    /// deadline which crossed while IRQs were masked gets a next-tick
+    /// compare, not a synthetic completion.
+    pub(super) fn program(&self) -> Option<bool> {
+        program_wait_queue().map(|next| next.is_some())
+    }
+
+    pub(super) fn consume_irq(&self, frame: &mut ExceptionFrame) -> Option<()> {
+        if local_irq::enabled() {
+            return None;
+        }
+        let before = COUNT.load(Ordering::Acquire);
+        green_tea_arm_irq_dispatch(frame);
+        (COUNT.load(Ordering::Acquire) == before.checked_add(1)?
+            && ERROR.load(Ordering::Acquire) == NONE)
+            .then_some(())
+    }
+
+    /// No runnable private task. Wait in the boot root, using the existing
+    /// bounded interrupt qualification path, and prove a real IRQ arrived.
+    /// This is not a production scheduler idle loop.
+    pub(super) fn wait_irq(&self) -> Option<()> {
+        if !self.program()? || local_irq::enabled() {
+            return None;
+        }
+        let before = COUNT.load(Ordering::Acquire);
+        let timeout = timebase::checked_compare(counter(), frequency())?;
+        (unsafe { vectors::wait_probe(&COUNT, before, timeout) }
+            && !local_irq::enabled()
+            && COUNT.load(Ordering::Acquire) == before.checked_add(1)?
+            && ERROR.load(Ordering::Acquire) == NONE)
+            .then_some(())
+    }
+
+    pub(super) fn finish(mut self) -> Option<u32> {
+        quiesce_timer();
+        let drained = arm_wait::retire()?;
+        self.active = false;
+        drained.then(|| {
+            COUNT
+                .load(Ordering::Acquire)
+                .checked_sub(self.initial_count)
+        })?
+    }
+}
+#[cfg(feature = "arm-el0-probe")]
+impl Drop for WaitTimer {
+    fn drop(&mut self) {
+        if self.active {
+            quiesce_timer();
+            let _ = arm_wait::retire();
+        }
+    }
+}
+
+fn program_wait_queue() -> Option<Option<u64>> {
     // IRQ masked, boot translation root, no other timer owner.
     quiesce_timer();
-    let arm_clock::TimerAction::Rearm(compare) = arm_wait::rearm()? else {
-        return None;
-    };
-    unsafe {
-        arm_timer(compare);
+    match arm_wait::rearm()? {
+        arm_clock::TimerAction::Stop => Some(None),
+        arm_clock::TimerAction::Rearm(compare) => {
+            unsafe {
+                arm_timer(compare);
+            }
+            (crate::arch::timer::compare() == compare).then_some(Some(compare))
+        }
+        arm_clock::TimerAction::Invalid => None,
     }
-    (crate::arch::timer::compare() == compare).then_some(compare)
 }
 
 fn register_wait(token: u64, deadline_ns: u64) -> Option<u64> {
@@ -723,11 +808,11 @@ pub(super) fn prove_deadline_queue(uart: &mut impl Write) -> Option<()> {
     // move the genuine hardware compare earlier. Cancellation then moves
     // it back to the earliest *live* deadline.
     let g_last = register_wait(3, last)?;
-    let original_compare = program_wait_queue()?;
+    let original_compare = program_wait_queue()??;
     let g_first = register_wait(1, first)?;
     let g_equal = register_wait(2, first)?;
     let g_cancel = register_wait(1, earlier)?; // same token, distinct generation
-    let cancelled_compare = program_wait_queue()?;
+    let cancelled_compare = program_wait_queue()??;
     if cancelled_compare >= original_compare {
         return None;
     }
@@ -753,7 +838,7 @@ pub(super) fn prove_deadline_queue(uart: &mut impl Write) -> Option<()> {
     {
         return None;
     }
-    let first_compare = program_wait_queue()?;
+    let first_compare = program_wait_queue()??;
     if first_compare <= cancelled_compare || first_compare >= original_compare {
         return None;
     }

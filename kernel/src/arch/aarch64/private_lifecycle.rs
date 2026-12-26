@@ -5,6 +5,7 @@
 use crate::{
     arch::local_irq,
     execution_admission::Ticket,
+    task_identity::{BoundedRegistry, IdentitySequence, TaskIdentity},
     task_lifecycle::{ExecutionFence, TaskState},
 };
 use core::{
@@ -56,6 +57,7 @@ pub(crate) struct PrivateExecution {
     _cpu_bound: PhantomData<*mut ()>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LifecycleReport {
     pub(crate) returns: u32,
     pub(crate) resumes: u32,
@@ -94,20 +96,30 @@ impl PrivateExecution {
         assert_eq!(crate::bootstrap::heap_runtime::cpu_index(), self.cpu);
     }
 
+    /// Suspend only after real hardware return, retaining the ticket until
+    /// the trusted dispatcher has either made Ready or registered a wait.
+    fn suspend_returned(&mut self, blocked: bool) -> Option<()> {
+        self.assert_cpu();
+        let ticket = self.returned?;
+        let state = self.state.suspend(blocked)?;
+        let resumes = self.resumes.checked_add(1)?;
+        assert!(self.fence.entered() && self.fence.active_cpu().is_none());
+        assert!(self.fence.reserve(self.cpu).is_none());
+        if !self.fence.release(ticket) {
+            return None;
+        }
+        self.returned = None;
+        self.state = state;
+        self.resumes = resumes;
+        Some(())
+    }
+
     /// Called only when the trusted trap handler authorized continuation.
     /// No new hardware reservation can be admitted while Returned is held.
     pub(super) fn resume_ready(&mut self) -> Option<()> {
         self.assert_cpu();
-        if let Some(ticket) = self.returned {
-            let ready = self.state.suspend(false)?;
-            assert!(self.fence.entered() && self.fence.active_cpu().is_none());
-            assert!(self.fence.reserve(self.cpu).is_none());
-            if !self.fence.release(ticket) {
-                return None;
-            }
-            self.returned = None;
-            self.state = ready;
-            self.resumes = self.resumes.checked_add(1)?;
+        if self.returned.is_some() {
+            self.suspend_returned(false)?;
         }
         (self.state == TaskState::Ready && !self.fence.busy()).then_some(())
     }
@@ -203,116 +215,285 @@ impl Drop for TrialScope<'_> {
     }
 }
 
-/// Two real isolated user contexts may share this one BSP owner. Each task
-/// has its own lifecycle/fence. The session serializes selected hardware
-/// admission; the caller must publish Ready or fully retire the selected
-/// Returned task before selecting another. No task/Process scheduler policy.
-pub(crate) struct SwitchSession {
-    tasks: [PrivateExecution; 2],
-    selected: Option<usize>,
-    // Drop task cleanup fences before releasing the CPU gate.
-    _gate: CpuGate,
+/// A private bootstrap registry has the same non-recycling identity
+/// primitive as x86 task allocation. These are kernel-private identities,
+/// not publicly discoverable PIDs, or a capability to reap another owner.
+static IDENTITIES: IdentitySequence = IdentitySequence::new();
+const LIMIT: usize = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TaskExit {
+    pub(crate) id: TaskIdentity,
+    pub(crate) code: i32,
+    pub(crate) lifecycle: LifecycleReport,
 }
-impl SwitchSession {
+
+struct TaskRecord<R> {
+    // Drop actual backing before the execution cleanup fence on abort.
+    resources: Option<R>,
+    execution: PrivateExecution,
+    wait: Option<u64>,
+    exit_pending: Option<i32>,
+    exit: Option<TaskExit>,
+}
+
+/// Exclusive BSP owner. Registry membership owns actual detached user
+/// resources, not just a fixture slot index. A selection identifies the
+/// exact admission and its resource-bearing record; task IDs survive
+/// queue/wait generations but never survive a consumed terminal result.
+pub(crate) struct SwitchSession<R> {
+    tasks: BoundedRegistry<TaskRecord<R>, LIMIT>,
+    selected: Option<TaskIdentity>,
+    // Drop task resources/cleanup fences before releasing the CPU gate.
+    gate: CpuGate,
+}
+impl<R> SwitchSession<R> {
     pub(crate) fn acquire() -> Option<Self> {
-        let gate = CpuGate::acquire()?;
         Some(Self {
-            tasks: [
-                PrivateExecution::new(gate.cpu, None),
-                PrivateExecution::new(gate.cpu, None),
-            ],
+            tasks: BoundedRegistry::new(&IDENTITIES),
             selected: None,
-            _gate: gate,
+            gate: CpuGate::acquire()?,
         })
     }
 
-    /// As for a single fixture, declare the scope *after* actual address
-    /// spaces and resources, so cancellation closes admission before drop.
-    pub(crate) fn scope(&mut self) -> SwitchScope<'_> {
-        assert!(self.selected.is_none());
-        assert!(self
-            .tasks
-            .iter()
-            .all(|t| t.state == TaskState::Ready && !t.fence.busy()));
+    pub(crate) fn scope(&mut self) -> SwitchScope<'_, R> {
+        assert!(self.selected.is_none() && self.tasks.is_empty());
         SwitchScope(self)
     }
 }
 
-pub(crate) struct SwitchScope<'a>(&'a mut SwitchSession);
-impl SwitchScope<'_> {
-    pub(crate) fn ready(&self, slot: usize) -> bool {
+pub(crate) struct SwitchScope<'a, R>(&'a mut SwitchSession<R>);
+impl<R> SwitchScope<'_, R> {
+    /// Move validated actual resources into a new kernel-owned record. A
+    /// failed bounded insertion cannot publish a runnable owner. Caller
+    /// explicitly publishes readiness after its admission checks.
+    pub(crate) fn prepare(&mut self, resources: R) -> Option<TaskIdentity> {
+        if self.0.selected.is_some() {
+            return None;
+        }
+        let id = self
+            .0
+            .tasks
+            .insert(TaskRecord {
+                resources: Some(resources),
+                execution: PrivateExecution::new(self.0.gate.cpu, None),
+                wait: None,
+                exit_pending: None,
+                exit: None,
+            })
+            .ok()?;
+        self.0.tasks.get_mut(id)?.execution.state = TaskState::Prepared;
+        Some(id)
+    }
+
+    pub(crate) fn publish_prepared(&mut self, id: TaskIdentity) -> Option<()> {
+        if self.0.selected.is_some() {
+            return None;
+        }
+        let r = self.0.tasks.get_mut(id)?;
+        if r.execution.state != TaskState::Prepared
+            || r.resources.is_none()
+            || r.execution.fence.busy()
+        {
+            return None;
+        }
+        r.execution.state = r.execution.state.make_ready()?;
+        Some(())
+    }
+
+    pub(crate) fn ready(&self, id: TaskIdentity) -> bool {
         self.0.selected.is_none()
-            && self
+            && self.0.tasks.get(id).is_some_and(|r| {
+                r.execution.state == TaskState::Ready
+                    && !r.execution.fence.busy()
+                    && r.resources.is_some()
+                    && r.wait.is_none()
+                    && r.exit.is_none()
+            })
+    }
+
+    /// Safe read-only inspection of a ready/prepared or blocked record in
+    /// the boot root. No selected hardware owner (even Returned) can be
+    /// bypassed by a second mutable resource binding.
+    pub(crate) fn resources(&self, id: TaskIdentity) -> Option<&R> {
+        if self.0.selected.is_some() {
+            return None;
+        }
+        self.0.tasks.get(id)?.resources.as_ref()
+    }
+
+    /// Architecture entry gets the exact resource owner together with its
+    /// private fence. No caller-supplied raw root or foreign frame.
+    pub(super) fn entry_owner(
+        &mut self,
+        id: TaskIdentity,
+    ) -> Option<(&mut PrivateExecution, &mut R)> {
+        if !self.ready(id)
+            || self
                 .0
                 .tasks
-                .get(slot)
-                .is_some_and(|t| t.state == TaskState::Ready && !t.fence.busy())
+                .iter()
+                .any(|(_, r)| r.execution.fence.entered())
+        {
+            return None;
+        }
+        self.0.selected = Some(id);
+        let r = self.0.tasks.get_mut(id)?;
+        Some((&mut r.execution, r.resources.as_mut()?))
     }
 
-    pub(super) fn entry_owner(&mut self, slot: usize) -> Option<&mut PrivateExecution> {
-        if !self.ready(slot) || self.0.tasks.iter().any(|t| t.fence.entered()) {
+    /// Trusted handling of the actual selected Returned trap only.
+    pub(crate) fn returned_resources_mut(&mut self, id: TaskIdentity) -> Option<&mut R> {
+        if self.0.selected != Some(id) {
             return None;
         }
-        self.0.selected = Some(slot);
-        self.0.tasks.get_mut(slot)
+        let r = self.0.tasks.get_mut(id)?;
+        if r.execution.state != TaskState::Running || r.execution.returned.is_none() {
+            return None;
+        }
+        r.resources.as_mut()
     }
 
-    /// Trusted dispatcher selected a real Yield or preemption. Release only
-    /// that task's Returned ticket, which makes the next queue publication
-    /// and hardware selection possible. No other task can be selected first.
-    pub(crate) fn publish_ready(&mut self, slot: usize) -> Option<()> {
-        if self.0.selected != Some(slot) {
+    pub(crate) fn publish_ready(&mut self, id: TaskIdentity) -> Option<()> {
+        if self.0.selected != Some(id) {
             return None;
         }
-        let t = self.0.tasks.get_mut(slot)?;
-        if t.returned.is_none() || t.state != TaskState::Running {
+        let r = self.0.tasks.get_mut(id)?;
+        if r.execution.returned.is_none() || r.execution.state != TaskState::Running {
             return None;
         }
-        t.resume_ready()?;
+        r.execution.resume_ready()?;
         self.0.selected = None;
         Some(())
     }
 
-    /// Trusted terminal trap. Retain the Returned pin through that task's
-    /// actual backing destruction; do not admit the next task beforehand.
-    pub(crate) fn close_selected(&mut self, slot: usize) -> Option<()> {
-        if self.0.selected != Some(slot) {
+    /// Registered wait identity is independent of task identity and
+    /// runnable observations. A stale completion cannot enter a fresh task.
+    pub(crate) fn publish_blocked(&mut self, id: TaskIdentity, generation: u64) -> Option<()> {
+        if self.0.selected != Some(id)
+            || self.0.tasks.iter().any(|(_, r)| r.wait == Some(generation))
+        {
             return None;
         }
-        let t = self.0.tasks.get_mut(slot)?;
-        if t.returned.is_none() || t.state != TaskState::Running {
-            return None;
-        }
-        t.close();
+        let r = self.0.tasks.get_mut(id)?;
+        r.execution.suspend_returned(true)?;
+        r.wait = Some(generation);
+        self.0.selected = None;
         Some(())
     }
 
-    pub(crate) fn finish_retirement(&mut self, slot: usize) -> Option<LifecycleReport> {
-        if self.0.selected != Some(slot) {
+    pub(crate) fn blocked(&self, id: TaskIdentity, generation: u64) -> bool {
+        self.0.tasks.get(id).is_some_and(|r| {
+            r.wait == Some(generation)
+                && r.execution.state == TaskState::Blocked
+                && !r.execution.fence.busy()
+        })
+    }
+
+    /// Only the exact consumed wait owner may update a blocked context;
+    /// successful return is written before making it selectable.
+    pub(crate) fn blocked_resources_mut(
+        &mut self,
+        id: TaskIdentity,
+        generation: u64,
+    ) -> Option<&mut R> {
+        if self.0.selected.is_some() || !self.blocked(id, generation) {
             return None;
         }
-        let report = self.0.tasks.get_mut(slot)?.finish_cleanup()?;
+        self.0.tasks.get_mut(id)?.resources.as_mut()
+    }
+
+    pub(crate) fn wake(&mut self, id: TaskIdentity, generation: u64) -> Option<()> {
+        if self.0.selected.is_some() || !self.blocked(id, generation) {
+            return None;
+        }
+        let r = self.0.tasks.get_mut(id)?;
+        r.execution.assert_cpu();
+        if r.execution.returned.is_some() || r.resources.is_none() {
+            return None;
+        }
+        r.execution.state = r.execution.state.wake()?;
+        r.wait = None;
+        Some(())
+    }
+
+    /// Terminal trap is still fenced. The exit code stays private until
+    /// the actual registered backing is destroyed and finalization retires.
+    pub(crate) fn close_selected(&mut self, id: TaskIdentity, code: i32) -> Option<()> {
+        if self.0.selected != Some(id) {
+            return None;
+        }
+        let r = self.0.tasks.get_mut(id)?;
+        if r.execution.returned.is_none() || r.execution.state != TaskState::Running {
+            return None;
+        }
+        r.execution.close();
+        r.exit_pending = Some(code);
+        Some(())
+    }
+
+    /// Registry, not a caller's assertion, performs resource retirement.
+    /// Drop backing before releasing the cleanup fence and publishing exit.
+    pub(crate) fn finish_retirement(&mut self, id: TaskIdentity) -> Option<TaskExit> {
+        if self.0.selected != Some(id) {
+            return None;
+        }
+        let r = self.0.tasks.get_mut(id)?;
+        if !r.execution.fence.finalizing() || r.execution.state != TaskState::Dead {
+            return None;
+        }
+        let code = r.exit_pending.take()?;
+        drop(r.resources.take()?);
+        let lifecycle = r.execution.finish_cleanup()?;
+        let report = TaskExit {
+            id,
+            code,
+            lifecycle,
+        };
+        r.exit = Some(report);
         self.0.selected = None;
         Some(report)
     }
 
+    /// Only the private session scope has result authority; it is not a
+    /// user-facing GetPid/Wait ABI. No result while admission is closed but
+    /// backing remains owned. Snapshot is non-consuming.
+    pub(crate) fn exit_snapshot(&self, id: TaskIdentity) -> Option<TaskExit> {
+        let r = self.0.tasks.get(id)?;
+        if r.execution.state != TaskState::Reaped
+            || r.execution.fence.busy()
+            || r.resources.is_some()
+        {
+            return None;
+        }
+        r.exit
+    }
+
+    /// Consume the exact terminal record once. The empty slot may be
+    /// reused, but the stale ID remains invalid even in a later session.
+    pub(crate) fn consume_exit(&mut self, id: TaskIdentity) -> Option<TaskExit> {
+        if self.0.selected.is_some() {
+            return None;
+        }
+        let exit = self.exit_snapshot(id)?;
+        drop(self.0.tasks.remove(id)?);
+        Some(exit)
+    }
+
     pub(crate) fn retired(&self) -> bool {
-        self.0.selected.is_none()
-            && self
-                .0
-                .tasks
-                .iter()
-                .all(|t| t.state == TaskState::Reaped && !t.fence.busy())
+        self.0.selected.is_none() && self.0.tasks.is_empty()
     }
 }
-impl Drop for SwitchScope<'_> {
+
+impl<R> Drop for SwitchScope<'_, R> {
     fn drop(&mut self) {
-        for t in &mut self.0.tasks {
-            if !matches!(t.state, TaskState::Dead | TaskState::Reaped) {
-                t.close();
+        for (_, r) in self.0.tasks.iter_mut() {
+            if !matches!(r.execution.state, TaskState::Dead | TaskState::Reaped) {
+                r.execution.close();
             }
         }
-        // On failure the actual backing destructor runs next, then the
-        // session's per-task Drop completes pending terminal fences.
+        // On failure the actual backing destructor runs before its
+        // per-task fence, then the session releases the CPU gate. The
+        // caller's clockevent owner must be retired before session drop.
     }
 }

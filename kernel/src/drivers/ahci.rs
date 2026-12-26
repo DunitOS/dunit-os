@@ -15,7 +15,13 @@ const AHCI_CLASS: u8 = 0x01;
 const AHCI_SUBCLASS: u8 = 0x06;
 const AHCI_PROG_IF: u8 = 0x01;
 const AHCI_ABAR_INDEX: u8 = 5;
-const AHCI_MMIO_SIZE: usize = 0x2000;
+// AHCI requires its generic host-control header at the assigned ABAR. Only
+// this fixed header may be accessed before reset and the quiesced BAR probe.
+const HBA_HEADER_BYTES: usize = 0x100;
+const PCI_IO: u16 = 1;
+const PCI_MEMORY: u16 = 1 << 1;
+const PCI_BUS_MASTER: u16 = 1 << 2;
+const PCI_INTX_DISABLE: u16 = 1 << 10;
 const MAX_CONTROLLERS: usize = 4;
 const MAX_DISKS: usize = 4;
 const PAGE_SIZE: usize = 4096;
@@ -35,11 +41,13 @@ const HBA_PORTS: usize = 0x100;
 const HBA_PORT_STRIDE: usize = 0x80;
 
 const GHC_HR: u32 = 1 << 0;
+const GHC_IE: u32 = 1 << 1;
 const GHC_AE: u32 = 1 << 31;
 const CAP_S64A: u32 = 1 << 31;
 const CAP2_BOH: u32 = 1 << 0;
 const BOHC_BOS: u32 = 1 << 0;
 const BOHC_OOS: u32 = 1 << 1;
+const BOHC_OOC: u32 = 1 << 3;
 const BOHC_BB: u32 = 1 << 4;
 
 const PX_CLB: usize = 0x00;
@@ -110,6 +118,9 @@ pub enum AhciError {
     CapacityExceedsLba48,
     PortNotIdle,
     TransferLength,
+    PciOwnership,
+    InvalidController,
+    DmaPointer,
 }
 
 impl AhciError {
@@ -133,6 +144,9 @@ impl AhciError {
             Self::CapacityExceedsLba48 => "disk capacity exceeds the LBA48 address range",
             Self::PortNotIdle => "unexpected active slot or stopped command engine",
             Self::TransferLength => "DMA transfer byte count mismatch",
+            Self::PciOwnership => "PCI command or interrupt ownership unconfirmed",
+            Self::InvalidController => "invalid AHCI controller extent or register state",
+            Self::DmaPointer => "DMA register pointer readback unconfirmed",
         }
     }
 
@@ -160,6 +174,9 @@ impl AhciError {
             16 => Some(Self::CapacityExceedsLba48),
             17 => Some(Self::PortNotIdle),
             18 => Some(Self::TransferLength),
+            19 => Some(Self::PciOwnership),
+            20 => Some(Self::InvalidController),
+            21 => Some(Self::DmaPointer),
             _ => None,
         }
     }
@@ -242,33 +259,134 @@ pub fn status() -> AhciStatus {
     }
 }
 
-fn bring_up_controller(dev: PciDevice) -> Result<(), AhciError> {
-    pci::enable_mmio_bus_master(dev);
-    let abar_phys = match pci::read_bar_decoded(dev, AHCI_ABAR_INDEX) {
-        PciBar::Memory32(address) if address != 0 => address as u64,
-        PciBar::Memory64(address) if address != 0 => address,
+struct RegisterMap {
+    base: usize,
+    length: usize,
+}
+
+impl RegisterMap {
+    fn new(physical: usize, length: usize) -> Result<Self, AhciError> {
+        let base = vmm::map_mmio_region(physical, length).ok_or(AhciError::MmioMap)?;
+        Ok(Self { base, length })
+    }
+}
+impl Drop for RegisterMap {
+    fn drop(&mut self) {
+        let _ = vmm::unmap_mmio_region(self.base, self.length);
+    }
+}
+
+struct ControllerClaim {
+    device: PciDevice,
+    on_drop: u16,
+    registers: RegisterMap,
+}
+impl Drop for ControllerClaim {
+    fn drop(&mut self) {
+        // Prior to BOHC ownership this restores the original command. After
+        // ownership it never reinstates firmware DMA or a questionable decode.
+        if !pci::set_command_checked(self.device, self.on_drop) {
+            serial_write("[AHCI] PCI command cleanup unconfirmed\r\n");
+        }
+    }
+}
+
+fn register_extent(cap: u32, implemented: u32) -> Result<usize, AhciError> {
+    let ports = (cap & 31) + 1;
+    if cap == u32::MAX || implemented == u32::MAX && ports != 32
+        || (ports < 32 && implemented >> ports != 0)
+    {
+        return Err(AhciError::InvalidController);
+    }
+    let last = 32 - implemented.leading_zeros();
+    Ok(HBA_PORTS + last as usize * HBA_PORT_STRIDE)
+}
+
+fn claim_controller(dev: PciDevice) -> Result<(ControllerClaim, u64, u32, u32), AhciError> {
+    if !pci::message_interrupts_disabled(dev) { return Err(AhciError::PciOwnership); }
+    let assigned = pci::read_assigned_memory_bar(dev, AHCI_ABAR_INDEX).ok_or(AhciError::NoAbar)?;
+    // AHCI ABAR is the final 32-bit, non-prefetchable memory BAR, naturally
+    // aligned at least to 1 KiB. No sizing writes have been issued yet.
+    let physical = match assigned {
+        PciBar::Memory32(address) if address & 0x3ff == 0 => address as usize,
         _ => return Err(AhciError::NoAbar),
     };
-    let abar =
-        vmm::map_mmio_region(abar_phys as usize, AHCI_MMIO_SIZE).ok_or(AhciError::MmioMap)?;
-
-    if let Err(error) = bios_handoff(abar) {
-        let _ = vmm::unmap_mmio_region(abar, AHCI_MMIO_SIZE);
-        return Err(error);
+    let original = pci::command(dev);
+    if original == u16::MAX || original & (PCI_MEMORY | PCI_BUS_MASTER) == PCI_BUS_MASTER {
+        return Err(AhciError::PciOwnership);
     }
-    write32(abar, HBA_GHC, read32(abar, HBA_GHC) | GHC_AE | GHC_HR);
-    if let Err(error) = wait_until(
-        || (read32(abar, HBA_GHC) & GHC_HR) == 0,
-        AhciError::ResetTimeout,
-    ) {
-        let _ = vmm::unmap_mmio_region(abar, AHCI_MMIO_SIZE);
-        return Err(error);
+    let mut claim = ControllerClaim { device: dev, on_drop: original,
+        registers: RegisterMap::new(physical, HBA_HEADER_BYTES)? };
+    if !pci::set_command_checked(dev, original | PCI_MEMORY) {
+        return Err(AhciError::PciOwnership);
     }
-    write32(abar, HBA_GHC, read32(abar, HBA_GHC) | GHC_AE);
+    let header = claim.registers.base;
+    if matches!(read32(header, HBA_VS), 0 | u32::MAX) || read32(header, HBA_CAP) == u32::MAX {
+        return Err(AhciError::InvalidController);
+    }
+    // Leave inherited DMA and interrupt state alone during firmware handoff.
+    bios_handoff(header)?;
+    claim.on_drop = (original | PCI_INTX_DISABLE) & !(PCI_IO | PCI_MEMORY | PCI_BUS_MASTER);
+    let quiesced = (original | PCI_MEMORY | PCI_INTX_DISABLE) & !PCI_BUS_MASTER;
+    if !pci::set_command_checked(dev, original | PCI_MEMORY | PCI_INTX_DISABLE) {
+        return Err(AhciError::PciOwnership);
+    }
+    // HBA reset completion is the mandatory ownership transition: abort the
+    // firmware command engines BEFORE disabling mastering and sizing ABAR.
+    reset_controller(header)?;
+    if !pci::set_command_checked(dev, quiesced) {
+        return Err(AhciError::PciOwnership);
+    }
+    let cap = read32(header, HBA_CAP);
+    let implemented = read32(header, HBA_PI);
+    let length = register_extent(cap, implemented)?;
+    let info = pci::probe_quiesced_memory_bar(dev, AHCI_ABAR_INDEX, assigned).ok_or(AhciError::InvalidController)?;
+    if info.size < length as u64 { return Err(AhciError::InvalidController); }
+    // Never access a port register outside the actually verified aperture.
+    let full = RegisterMap::new(physical, length)?;
+    if read32(full.base, HBA_CAP) != cap || read32(full.base, HBA_PI) != implemented {
+        return Err(AhciError::InvalidController);
+    }
+    claim.registers = full;
+    // Mastering stays OFF until every implemented port is stopped and no
+    // inherited command/FIS pointer remains, even on a port with no disk.
+    for number in 0..32 {
+        if implemented & (1 << number) == 0 { continue; }
+        let port = claim.registers.base + HBA_PORTS + number * HBA_PORT_STRIDE;
+        stop_port(port)?;
+        if read32(port, PX_CI) != 0 || read32(port, PX_SACT) != 0 {
+            return Err(AhciError::PortNotIdle);
+        }
+        write32(port, PX_IE, 0);
+        if read32(port, PX_IE) != 0 || !clear_port_dma_addresses(port) {
+            return Err(AhciError::DmaPointer);
+        }
+    }
+    serial_write("[AHCI] verified ABAR bytes=");
+    write_dec(info.size);
+    serial_write(" inherited master=");
+    serial_write(if original & PCI_BUS_MASTER != 0 { "on" } else { "off" });
+    serial_write("; reset, master-off and port pointers clear\r\n");
+    Ok((claim, physical as u64, cap, implemented))
+}
 
-    let cap = read32(abar, HBA_CAP);
+fn reset_controller(abar: usize) -> Result<(), AhciError> {
+    let ghc = read32(abar, HBA_GHC);
+    if ghc == u32::MAX { return Err(AhciError::InvalidController); }
+    write32(abar, HBA_GHC, (ghc & !GHC_IE) | GHC_AE | GHC_HR);
+    wait_until(|| read32(abar, HBA_GHC) & GHC_HR == 0, AhciError::ResetTimeout)?;
+    write32(abar, HBA_GHC, (read32(abar, HBA_GHC) & !GHC_IE) | GHC_AE);
+    if read32(abar, HBA_GHC) & (GHC_HR | GHC_IE | GHC_AE) != GHC_AE {
+        return Err(AhciError::ResetTimeout);
+    }
+    Ok(())
+}
+
+fn bring_up_controller(dev: PciDevice) -> Result<(), AhciError> {
+    let (claim, abar_phys, cap, implemented) = claim_controller(dev)?;
+    let abar = claim.registers.base;
+    let initial_disks = AHCI_DISK_COUNT.load(Ordering::Relaxed);
     let supports_64bit = (cap & CAP_S64A) != 0;
-    let implemented = read32(abar, HBA_PI);
     serial_write("[AHCI] ABAR=");
     write_hex(abar_phys, 16);
     serial_write(" version=");
@@ -289,7 +407,7 @@ fn bring_up_controller(dev: PciDevice) -> Result<(), AhciError> {
         if !sata_disk_present(port, port_number) {
             continue;
         }
-        match setup_disk(port, port_number, supports_64bit) {
+        match setup_disk(dev, port, port_number, supports_64bit) {
             Ok(disk) => {
                 // Keep the occupied slot count and DISKS in sync immediately.
                 // Controller discovery is serialized, so publishing the disk
@@ -320,18 +438,30 @@ fn bring_up_controller(dev: PciDevice) -> Result<(), AhciError> {
             }
         }
     }
+    if AHCI_DISK_COUNT.load(Ordering::Relaxed) != initial_disks {
+        // Published disks own the shared mapping for the controller lifetime.
+        core::mem::forget(claim);
+    } // With no disk, disable bus mastering/decodes before unmapping.
     Ok(())
 }
 
 fn bios_handoff(abar: usize) -> Result<(), AhciError> {
-    if (read32(abar, HBA_CAP2) & CAP2_BOH) == 0 {
+    let cap = read32(abar, HBA_CAP2);
+    if cap == u32::MAX { return Err(AhciError::InvalidController); }
+    if cap & CAP2_BOH == 0 {
+        serial_write("[AHCI] BIOS handoff not required\r\n");
         return Ok(());
     }
-    write32(abar, HBA_BOHC, read32(abar, HBA_BOHC) | BOHC_OOS);
-    wait_until(
-        || (read32(abar, HBA_BOHC) & (BOHC_BOS | BOHC_BB)) == 0,
-        AhciError::BiosHandoffTimeout,
-    )
+    let ownership = read32(abar, HBA_BOHC);
+    if ownership == u32::MAX { return Err(AhciError::BiosHandoffTimeout); }
+    // OOC is W1C. Do not acknowledge firmware/SMI state while setting OOS.
+    write32(abar, HBA_BOHC, (ownership & !BOHC_OOC) | BOHC_OOS);
+    wait_until(|| {
+        let state = read32(abar, HBA_BOHC);
+        state != u32::MAX && state & (BOHC_BOS | BOHC_BB | BOHC_OOS) == BOHC_OOS
+    }, AhciError::BiosHandoffTimeout)?;
+    serial_write("[AHCI] BIOS ownership released\r\n");
+    Ok(())
 }
 
 fn sata_disk_present(port: usize, _port_number: u8) -> bool {
@@ -342,7 +472,7 @@ fn sata_disk_present(port: usize, _port_number: u8) -> bool {
     det == 3 && ipm == 1
 }
 
-fn setup_disk(port: usize, port_number: u8, supports_64bit: bool) -> Result<AhciDisk, AhciError> {
+fn setup_disk(dev: PciDevice, port: usize, port_number: u8, supports_64bit: bool) -> Result<AhciDisk, AhciError> {
     stop_port(port)?;
     // PxCI/PxSACT are set-bit registers, not reset controls.
     if read32(port, PX_CI) != 0 || read32(port, PX_SACT) != 0 {
@@ -374,12 +504,30 @@ fn setup_disk(port: usize, port_number: u8, supports_64bit: bool) -> Result<Ahci
         }
     };
 
-    write_address(port, PX_CLB, PX_CLBU, command_list.phys);
-    write_address(port, PX_FB, PX_FBU, received_fis.phys);
+    let mut disk = AhciDisk {
+        port, failed: false, capacity_sectors: 0,
+        dma: Some(AhciDma { command_list, received_fis, command_table, data }),
+    };
+    let dma = disk.dma.as_ref().unwrap();
+    write_address(port, PX_CLB, PX_CLBU, dma.command_list.phys);
+    write_address(port, PX_FB, PX_FBU, dma.received_fis.phys);
     write32(port, PX_IE, 0);
     write32(port, PX_IS, u32::MAX);
     write32(port, PX_SERR, u32::MAX);
     fence(Ordering::SeqCst);
+    if read_address(port, PX_CLB, PX_CLBU) != dma.command_list.phys
+        || read_address(port, PX_FB, PX_FBU) != dma.received_fis.phys || read32(port, PX_IE) != 0
+    {
+        retire_disk(disk);
+        return Err(AhciError::DmaPointer);
+    }
+    // The first bus-master enable follows private pointer publication. Any
+    // existing started port belongs to us, never to firmware.
+    let command = pci::command(dev);
+    if command == u16::MAX || !pci::set_command_checked(dev, command | PCI_MEMORY | PCI_INTX_DISABLE | PCI_BUS_MASTER) {
+        retire_disk(disk);
+        return Err(AhciError::PciOwnership);
+    }
 
     let command = read32(port, PX_CMD) | PXCMD_FRE | PXCMD_POD | PXCMD_SUD;
     write32(port, PX_CMD, command);
@@ -400,12 +548,6 @@ fn setup_disk(port: usize, port_number: u8, supports_64bit: bool) -> Result<Ahci
     serial_write(" sig=");
     write_hex(signature as u64, 8);
     serial_write("\r\n");
-    let mut disk = AhciDisk {
-        port,
-        failed: false,
-        capacity_sectors: 0,
-        dma: Some(AhciDma { command_list, received_fis, command_table, data }),
-    };
     if signature != SATA_SIG_ATA {
         retire_disk(disk);
         return Err(AhciError::UnsupportedDevice);
@@ -429,14 +571,8 @@ fn retire_dma(disk: &mut AhciDisk) {
         serial_write("[AHCI] port stop failed; DMA pages quarantined\r\n");
         return;
     }
-    write_address(disk.port, PX_CLB, PX_CLBU, 0);
-    write_address(disk.port, PX_FB, PX_FBU, 0);
-    fence(Ordering::SeqCst);
-    // MMIO readback is required before the physical pages can be reused.
-    // A vanished controller (all ones) or stuck address keeps all backing.
-    if !port_stopped(disk.port)
-        || [PX_CLB, PX_CLBU, PX_FB, PX_FBU].iter().any(|&offset| read32(disk.port, offset) != 0)
-    {
+    // A vanished controller or stuck address keeps all backing.
+    if !clear_port_dma_addresses(disk.port) {
         serial_write("[AHCI] port DMA pointer clear unconfirmed; DMA pages quarantined\r\n");
         return;
     }
@@ -446,6 +582,15 @@ fn retire_dma(disk: &mut AhciDisk) {
     free_dma_page(dma.command_table);
     free_dma_pages(dma.data);
     serial_write("[AHCI] port stopped; DMA retired\r\n");
+}
+
+fn clear_port_dma_addresses(port: usize) -> bool {
+    if !port_stopped(port) { return false; }
+    write_address(port, PX_CLB, PX_CLBU, 0);
+    write_address(port, PX_FB, PX_FBU, 0);
+    fence(Ordering::SeqCst);
+    port_stopped(port) && read_address(port, PX_CLB, PX_CLBU) == 0
+        && read_address(port, PX_FB, PX_FBU) == 0
 }
 
 fn port_stopped(port: usize) -> bool {
@@ -849,6 +994,10 @@ fn read32(base: usize, offset: usize) -> u32 {
 
 fn write32(base: usize, offset: usize, value: u32) {
     unsafe { crate::hal::mmio_write32((base + offset) as *mut u32, value) }
+}
+
+fn read_address(base: usize, low: usize, high: usize) -> u64 {
+    u64::from(read32(base, low)) | (u64::from(read32(base, high)) << 32)
 }
 
 fn write_address(base: usize, low: usize, high: usize, address: u64) {

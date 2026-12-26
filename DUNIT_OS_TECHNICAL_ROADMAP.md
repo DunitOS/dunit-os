@@ -89,6 +89,17 @@ session is x86_64; an ARM bootstrap is not yet a release desktop.
   decoding against actual immutable installer-formatted V2/V3 snapshots,
   checking clean/degraded/unrecoverable cases with exact CLI output and
   unchanged volume bytes. No mounted ARM disk, write path or generic Process.
+- [x] Shared bounded descriptor slot ownership and task identity registry:
+  x86 retains its existing process policy, while private ARM SDK fixtures
+  bind actual owned streams and distinct task identities to separate roots.
+  Exit retires roots and descriptor owners before result publication.
+- [x] Private ARM blocked Sleep wakeup: one rooted task continues while its
+  peer sleeps; the hardware timer wakes the blocked task at or after its
+  deadline, with generation and root checks on both GIC types.
+- [x] Opt-in sequential ARM secondary CPU bring-up: DTB topology and PSCI
+  CPU_ON/OFF, per-CPU EL1 stack/TLS identity, local timer interrupt ACK/EOI,
+  and exact reclamation. Native tests cover four CPUs on GICv2 and eight on
+  GICv3. Default boots remain BSP-only; this is not live SMP scheduling.
 - [ ] ARM native process lifecycle: normal ELF admission, task/FD ownership,
   dispatch and exit/reap, context switching, scheduling, IPC and wait sets.
   Private opt-in EL0 evidence is not a standard user session.

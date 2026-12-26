@@ -969,8 +969,7 @@ fn read_active_config()->Result<String,isize>{
 }
 pub fn active_config_path()->&'static str{match read_file_checked(USER_CONFIG_PATH){Err(libdunit::ENOENT)=>CONFIG_PATH,_=>USER_CONFIG_PATH}}
 fn write_active_config(text:&str)->Result<(),isize>{
-    let path=match read_file_checked(USER_CONFIG_PATH){Ok(_)=>USER_CONFIG_PATH,Err(libdunit::ENOENT)=>CONFIG_PATH,Err(error)=>return Err(error)};
-    libdunit::write_string(path,text)
+    config_store::save_active(text)
 }
 /// The packaged desktop remains recoverable even if a user profile is broken.
 pub fn load_system_config()->Config{
@@ -981,8 +980,7 @@ pub fn load_system_config()->Config{
 pub fn save_user_document(text:&str)->Result<(),ConfigError>{
     let config=validate_installed_document(text)?;
     if !config.valid{return Err(ConfigError{line:0,field:"application".into(),reason:"user profile requires a complete application registry"});}
-    let _=libdunit::mkdir("/persist/config");
-    libdunit::write_string(USER_CONFIG_PATH,text).map_err(|_|ConfigError{line:0,field:USER_CONFIG_PATH.into(),reason:"could not write user profile"})
+    config_store::save_user(text).map_err(|_|ConfigError{line:0,field:USER_CONFIG_PATH.into(),reason:"could not write user profile"})
 }
 
 /// The whole resolved desktop configuration: scalar `settings` (theme/layout/
@@ -1380,6 +1378,10 @@ fn read_file_checked(path: &str) -> Result<String, isize> {
         if n == 0 {
             break;
         }
+        if n as usize > chunk.len() {
+            libdunit::close(fd);
+            return Err(libdunit::EIO);
+        }
         if data.len() + n as usize > 64 * 1024 {
             libdunit::close(fd);
             return Err(libdunit::EFBIG);
@@ -1397,6 +1399,7 @@ mod scalar_document;
 pub use scalar_document::{to_toml, roundtrip_ok};
 mod app_config;
 pub use app_config::{APPS_DIR, WIDGETS_DIR, TerminalCfg, FilesCfg, CalcCfg, DemoCfg, WidgetCfg, ClockStyle};
+mod config_store;
 mod session_store;
 pub use session_store::{WinGeom, load_session, save_session, SESSION_PATH, MAX_SESSION};
 

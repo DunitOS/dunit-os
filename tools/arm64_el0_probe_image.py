@@ -20,6 +20,8 @@ def main():
     parser.add_argument("--static-app", type=Path, help="Optional trusted VFS static-app selector (private only)")
     parser.add_argument("--switch-a", type=Path, help="Optional first external native switch fixture")
     parser.add_argument("--switch-b", type=Path, help="Optional second external native switch fixture")
+    parser.add_argument("--sleep-a", type=Path, help="Optional first external native Sleep fixture")
+    parser.add_argument("--sleep-b", type=Path, help="Optional second external native Sleep fixture")
     parser.add_argument("--fsck-volume", type=Path, help="Optional explicitly scoped read-only DunitFS partition snapshot")
     args = parser.parse_args()
     for name in ("loader", "kernel", "probe", "fault", "timeout"):
@@ -68,6 +70,13 @@ def main():
         parser.error("two-root switch qualification requires both external ELFs")
     if args.switch_a is not None:
         for slot in ("switch_a", "switch_b"):
+            if not getattr(args, slot).is_file():
+                parser.error(f"{slot} must be a regular file")
+            labels.append((slot, "dunit-el0-" + slot.replace("_", "-")))
+    if (args.sleep_a is None) != (args.sleep_b is None):
+        parser.error("blocked deadline qualification requires both external ELFs")
+    if args.sleep_a is not None:
+        for slot in ("sleep_a", "sleep_b"):
             if not getattr(args, slot).is_file():
                 parser.error(f"{slot} must be a regular file")
             labels.append((slot, "dunit-el0-" + slot.replace("_", "-")))

@@ -98,6 +98,23 @@ class ArmEl0Evidence(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 verify_config(bad, FSCK_SELECTED, static_app=True, fsck_volume=True)
 
+    def test_sleep_requires_three_distinct_non_early_real_deadlines(self):
+        image = ROOT / "build/sleep.img"
+        report = {"ok": True, "booted": True, "iso": str(image), "markers_checked": True,
+                  "exit_code": 0, "missing_markers": [], "forbidden_hits": [], "commands": []}
+        exact = ("[Green Tea] DUNITRD1 archive validated; files=5", "[Green Tea] AArch64 archive ELF map/copy/permissions/destroy: images=4")
+        prefix = "[Green Tea] ARM native blocked deadlines: Sleep blocks=2/1 wakes=2/1, other entries while A/B blocked="
+        summary = prefix + "19/0, real GIC IRQs=15 quantum=13 idle=2 wake-during-peer=1, returns=7/23; guest monotonic elapsed and RAM, Exit(53/54), stale generations rejected, PMM reclaimed; no scheduler"
+        wakes = ["[Green Tea] ARM real deadline wake: slot=0 generation=3 deadline=100 observed=101",
+                 "[Green Tea] ARM real deadline wake: slot=1 generation=28 deadline=200 observed=201",
+                 "[Green Tea] ARM real deadline wake: slot=0 generation=20 deadline=300 observed=301"]
+        spec = {"required": list(exact) + [STATIC_QUEUE_EXACT, prefix], "forbidden": []}
+        serial = "\n".join(list(exact) + [STATIC_QUEUE_EXACT, summary] + wakes)
+        verify_result(report, image, serial, spec, archive_exact=exact, queue_exact=STATIC_QUEUE_EXACT)
+        for bad in (serial.replace("observed=301", "observed=299"), serial.replace("generation=20", "generation=3"), serial.replace("wake-during-peer=1", "wake-during-peer=0"), serial.replace(wakes[-1], "")):
+            with self.assertRaises(RuntimeError):
+                verify_result(report, image, bad, spec, archive_exact=exact, queue_exact=STATIC_QUEUE_EXACT)
+
     def test_exact_real_root_archive_rejects_replaced_extra_or_malformed_data(self):
         archive = pack([(ROOT_FILE, ROOT_PAYLOAD)])
         verify_root_archive(archive)

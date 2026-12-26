@@ -17,6 +17,8 @@ pub(crate) mod execution_admission;
 #[cfg(any(target_arch="x86_64",feature="arm-el0-probe",test))]
 pub(crate) mod task_lifecycle;
 #[cfg(any(target_arch="x86_64",feature="arm-el0-probe",test))]
+pub(crate) mod task_identity;
+#[cfg(any(target_arch="x86_64",feature="arm-el0-probe",test))]
 pub(crate) mod runnable_queue;
 // Native call numbers and register envelopes do not grant any service. ARM
 // compiles the boundary only for its private, opt-in EL0 qualification today.
@@ -34,6 +36,8 @@ mod native_write;
 mod native_mmap;
 #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", feature = "arm-el0-probe")))]
 mod native_fsck;
+#[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", feature = "arm-el0-probe"), test))]
+mod descriptor_slots;
 #[path = "memory/user_vm.rs"]
 pub mod user_vm;
 #[cfg(target_arch = "aarch64")]

@@ -115,8 +115,8 @@ pub(super) fn wait(
                     0
                 }
             }
-            DESCRIPTOR => match crate::process::get_fd(interest.object as u32) {
-                Some(entry) if entry.identity == *identity => {
+            DESCRIPTOR => match crate::process::get_fd_matching(interest.object as u32, *identity) {
+                Some(entry) => {
                     indirect |= matches!(entry.target, crate::process::FdTarget::WaitSet { .. });
                     native_fd::readiness_for(&entry, interest.interest as u16) as u32
                 }

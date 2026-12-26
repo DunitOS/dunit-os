@@ -83,6 +83,9 @@ pub struct FileDialog<P: DirectorySource> {
     directory: String,
     location: String,
     name: String,
+    // Only a new row selection supplies an implicit filename. A manually
+    // edited draft is independent of sorting, filtering and same-folder refresh.
+    name_from_row: bool,
     entries: Vec<FileEntry>,
     filtered: Vec<FileEntry>,
     table: TableState,
@@ -117,6 +120,7 @@ impl<P: DirectorySource> FileDialog<P> {
             directory: directory.clone(),
             location: directory.clone(),
             name,
+            name_from_row: false,
             entries: Vec::new(),
             filtered: Vec::new(),
             table: TableState::default(),
@@ -172,6 +176,13 @@ impl<P: DirectorySource> FileDialog<P> {
                 .then_with(|| a.name.cmp(&b.name))
         });
         self.table.retain(&self.model());
+        if self.name_from_row && self.selected().is_none_or(|entry| entry.name != self.name) {
+            self.clear_name();
+        }
+    }
+    fn clear_name(&mut self) {
+        self.name.clear();
+        self.name_from_row = false;
     }
     fn model(&self) -> TableModel {
         let l = &self.options.labels;
@@ -243,18 +254,23 @@ impl<P: DirectorySource> FileDialog<P> {
     }
     fn selected(&self) -> Option<&FileEntry> {
         let key = self.table.selection.current.as_deref()?;
-        self.filtered.iter().find(|e| e.name == key)
+        if !self.table.selection.selected.contains(key) {
+            return None;
+        }
+        self.filtered.iter().find(|e| e.name == key && e.kind != FileKind::Device)
     }
     fn accept(&mut self) {
         let mode = self.options.mode;
         let selected = self.selected().cloned();
         let candidate = if mode == FileDialogMode::Directory && self.name.is_empty() {
-            selected
-                .filter(|e| e.kind == FileKind::Directory)
-                .map_or_else(
-                    || self.directory.clone(),
-                    |e| child_path(&self.directory, &e.name),
-                )
+            match selected {
+                Some(e) if e.kind == FileKind::Directory => child_path(&self.directory, &e.name),
+                Some(_) => {
+                    self.error = Some(self.options.labels.not_directory.clone());
+                    return;
+                }
+                None => self.directory.clone(),
+            }
         } else {
             if !valid_name(&self.name) {
                 self.error = Some(self.options.labels.invalid_name.clone());
@@ -273,7 +289,7 @@ impl<P: DirectorySource> FileDialog<P> {
                 }
                 (_, Some(FileKind::Directory)) => {
                     if self.load(&candidate, true, None) {
-                        self.name.clear();
+                        self.clear_name();
                     }
                 }
                 (FileDialogMode::Open, Some(FileKind::File)) => {
@@ -318,6 +334,7 @@ impl<P: DirectorySource> Component for FileDialog<P> {
             FileDialogMessage::Location(s) => self.location = s,
             FileDialogMessage::Name(s) => {
                 self.name = s;
+                self.name_from_row = false;
                 self.error = None;
             }
             FileDialogMessage::Filter(key) => {
@@ -330,13 +347,27 @@ impl<P: DirectorySource> Component for FileDialog<P> {
                 self.hidden = !self.hidden;
                 self.filter_entries();
             }
-            FileDialogMessage::Table(state) => {
+            FileDialogMessage::Table(mut state) => {
+                let previous = self.selected().map(|entry| entry.name.clone());
+                state.retain(&self.model());
+                if state.selection.selected.len() > 1 { return; }
                 self.table = state;
-                if let Some(e) = self.selected() {
-                    if self.options.mode != FileDialogMode::Directory
-                        || e.kind == FileKind::Directory
-                    {
-                        self.name = e.name.clone();
+                let selected = self.selected().cloned();
+                // Header sorting/column focus also report TableState. Stable
+                // row identity means these are not filename selections.
+                if previous.as_deref() != selected.as_ref().map(|e| e.name.as_str()) {
+                    match selected {
+                        Some(e) if self.options.mode != FileDialogMode::Directory
+                            || e.kind == FileKind::Directory => {
+                            self.name = e.name;
+                            self.name_from_row = true;
+                            self.error = None;
+                        }
+                        // Selecting a non-directory is an explicit new row,
+                        // not permission to accept the previous folder.
+                        Some(_) => self.clear_name(),
+                        None if self.name_from_row => self.clear_name(),
+                        None => {},
                     }
                 }
             }
@@ -345,7 +376,7 @@ impl<P: DirectorySource> Component for FileDialog<P> {
                     let i = self.cursor - 1;
                     let path = self.history[i].clone();
                     if self.load(&path, false, Some(i)) {
-                        self.name.clear();
+                        self.clear_name();
                     }
                 }
             }
@@ -354,14 +385,14 @@ impl<P: DirectorySource> Component for FileDialog<P> {
                     let i = self.cursor + 1;
                     let path = self.history[i].clone();
                     if self.load(&path, false, Some(i)) {
-                        self.name.clear();
+                        self.clear_name();
                     }
                 }
             }
             FileDialogMessage::Up => {
                 let path = parent(&self.directory);
                 if self.load(&path, true, None) {
-                    self.name.clear();
+                    self.clear_name();
                 }
             }
             FileDialogMessage::Refresh => {
@@ -372,7 +403,7 @@ impl<P: DirectorySource> Component for FileDialog<P> {
                 if let Some(e) = self.selected().filter(|e| e.kind == FileKind::Directory) {
                     let path = child_path(&self.directory, &e.name);
                     if self.load(&path, true, None) {
-                        self.name.clear();
+                        self.clear_name();
                     }
                 }
             }

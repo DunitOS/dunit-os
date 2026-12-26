@@ -45,7 +45,10 @@ pub(super) fn check() -> Result<(), ProcessError> {
                 }
                 5 => {
                     for fd in 0..MAX_PROCESS_FD {
-                        process.fd_table.entry(fd).or_insert_with(FdEntry::stdout);
+                        if !process.fd_table.contains_key(&fd) {
+                            let slot = DescriptorSlot::new(fd).unwrap();
+                            assert!(process.fd_table.install(slot, FdEntry::stdout()).is_none());
+                        }
                     }
                     if !matches!(process.allocate_fd(entry), Err(ProcessError::FdTableFull)) {
                         return Err(ProcessError::InvalidFd);

@@ -7,7 +7,7 @@ trap 'rm -rf "$test_dir"' EXIT
 rustc --edition=2021 --crate-type rlib --crate-name dunit_pointer_abi abi/pointer-input/src/lib.rs -o "$test_dir/libdunit_pointer_abi.rlib"
 rustc --edition=2021 --crate-type rlib --crate-name dunit_file_cap_abi abi/file-cap/src/lib.rs -o "$test_dir/libdunit_file_cap_abi.rlib"
 rustc --edition=2021 --crate-type rlib --crate-name dunit_style runtime/dunit-style/src/lib.rs -o "$test_dir/libdunit_style.rlib"
-for source in tools/test_memory_host.rs tools/test_arm64_elf_plan.rs tools/test_initial_stack.rs tools/test_native_call.rs tools/test_native_mmap.rs tools/test_clock_service.rs tools/test_storage_host.rs tools/test_window_session_host.rs tools/test_file_caps_host.rs kernel/tests/input_geometry.rs kernel/tests/terminal_stdin.rs \
+for source in tools/test_memory_host.rs tools/test_arm64_elf_plan.rs tools/test_initial_stack.rs tools/test_native_call.rs tools/test_native_mmap.rs tools/test_descriptor_slots.rs tools/test_clock_service.rs tools/test_storage_host.rs tools/test_window_session_host.rs tools/test_file_caps_host.rs kernel/tests/input_geometry.rs kernel/tests/terminal_stdin.rs \
     kernel/src/drivers/keyboard_queue.rs \
     kernel/src/drivers/ps2_wheel.rs \
     kernel/src/drivers/ps2_packet.rs \

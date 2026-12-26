@@ -2,7 +2,7 @@
 use super::*;
 
 pub fn allocate_pid() -> ProcessId {
-    ProcessId(NEXT_PID.fetch_add(1, Ordering::SeqCst))
+    ProcessId(NEXT_PID.allocate().expect("task identity exhausted").raw())
 }
 
 /// Acquire the owning task independently of metadata; return only an AS owner.

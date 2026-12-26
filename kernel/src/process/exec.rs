@@ -79,7 +79,7 @@ impl ExecStart {
             cwd.try_reserve_exact(process.cwd.len()).map_err(|_| ExecError::NoMemory)?;
             cwd.push_str(&process.cwd);
             descriptors.try_reserve_exact(process.fd_table.len()).map_err(|_| ExecError::NoMemory)?;
-            for (&fd, entry) in &process.fd_table {
+            for (&fd, entry) in process.fd_table.iter() {
                 descriptors.push(Descriptor::new(fd, entry));
             }
         }

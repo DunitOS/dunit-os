@@ -22,6 +22,48 @@ enum DunitFsError {
 mod dunitfs_io;
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
+// Host HBA standard-header model, separate from the existing per-port DMA
+// model. It asserts the real PCI mask writes cannot precede handoff/reset.
+struct AhciHeader {
+    physical: usize,
+    base: usize,
+    registers: [u32; 64],
+    handoff_remaining: Option<usize>,
+    reset_remaining: Option<usize>,
+    reset_done: bool,
+    reset_writes: usize,
+    maps: usize,
+    unmaps: usize,
+}
+impl AhciHeader {
+    fn read(&mut self, offset: usize) -> u32 {
+        if offset == 0x28 && self.registers[0x28 / 4] & 2 != 0 {
+            match self.handoff_remaining {
+                Some(0) => self.registers[0x28 / 4] &= !(1 | 16),
+                Some(n) => self.handoff_remaining = Some(n - 1),
+                None => (),
+            }
+        }
+        if offset == 4 && self.registers[1] & 1 != 0 {
+            match self.reset_remaining {
+                Some(0) => { self.registers[1] &= !1; self.reset_done = true; }
+                Some(n) => self.reset_remaining = Some(n - 1),
+                None => (),
+            }
+        }
+        self.registers[offset / 4]
+    }
+    fn write(&mut self, offset: usize, value: u32) {
+        if offset == 0x28 {
+            // BOS and BB are read-only; OOC is W1C; SOOE/OOS are R/W.
+            let old = self.registers[offset / 4];
+            self.registers[offset / 4] = (old & (1 | 16 | 8)) & !(value & 8) | (value & (2 | 4));
+        } else {
+            self.registers[offset / 4] = value;
+            if offset == 4 && value & 1 != 0 { self.reset_writes += 1; }
+        }
+    }
+}
 struct AhciPort {
     base: usize,
     registers: [u32; 32],
@@ -86,6 +128,10 @@ struct Hardware {
     config: BTreeMap<u32, u32>,
     masks: BTreeMap<u32, u32>,
     ahci: Option<AhciPort>,
+    ahci_header: Option<AhciHeader>,
+    pci_mask_writes: usize,
+    pci_sticky_command: u16,
+    pci_stuck_bar_restore: bool,
     virtio_features: u32,
     virtio_guest_features: u32,
     virtio_writeback: u8,
@@ -111,6 +157,10 @@ static HARDWARE: Mutex<Hardware> = Mutex::new(Hardware {
     config: BTreeMap::new(),
     masks: BTreeMap::new(),
     ahci: None,
+    ahci_header: None,
+    pci_mask_writes: 0,
+    pci_sticky_command: 0,
+    pci_stuck_bar_restore: false,
     virtio_features: 0,
     virtio_guest_features: 0,
     virtio_writeback: 0,
@@ -212,10 +262,18 @@ mod memory {
         pub fn phys_to_virt(phys: usize) -> usize {
             crate::pool() + phys
         }
-        pub fn map_mmio_region(_: usize, _: usize) -> Option<usize> {
-            None
+        pub fn map_mmio_region(physical: usize, length: usize) -> Option<usize> {
+            let mut h = crate::HARDWARE.lock().unwrap();
+            let header = h.ahci_header.as_mut()?;
+            if header.physical != physical || length > 0x100 { return None; }
+            header.maps += 1;
+            Some(header.base)
         }
-        pub fn unmap_mmio_region(_: usize, _: usize) -> bool {
+        pub fn unmap_mmio_region(base: usize, _: usize) -> bool {
+            let mut h = crate::HARDWARE.lock().unwrap();
+            if let Some(header) = h.ahci_header.as_mut().filter(|header| header.base == base) {
+                header.unmaps += 1;
+            }
             true
         }
     }
@@ -230,6 +288,11 @@ fn serial_write(_: &str) {}
 mod hal {
     pub unsafe fn mmio_read32(register: *const u32) -> u32 {
         let mut h = crate::HARDWARE.lock().unwrap();
+        if let Some(header) = h.ahci_header.as_mut() {
+            if let Some(offset) = (register as usize).checked_sub(header.base).filter(|off| *off < 0x100) {
+                return header.read(offset);
+            }
+        }
         if let Some(port) = h.ahci.as_mut() {
             if let Some(offset) = (register as usize)
                 .checked_sub(port.base)
@@ -252,6 +315,12 @@ mod hal {
     }
     pub unsafe fn mmio_write32(register: *mut u32, value: u32) {
         let mut h = crate::HARDWARE.lock().unwrap();
+        if let Some(header) = h.ahci_header.as_mut() {
+            if let Some(offset) = (register as usize).checked_sub(header.base).filter(|off| *off < 0x100) {
+                header.write(offset, value);
+                return;
+            }
+        }
         if let Some(port) = h.ahci.as_mut() {
             if let Some(offset) = (register as usize)
                 .checked_sub(port.base)
@@ -321,8 +390,9 @@ mod hal {
         if port == 0xcfc {
             let key = h.selected;
             let current = h.config.get(&key).copied().unwrap_or(0);
+            let sticky = u32::from(h.pci_sticky_command) & current;
             h.config
-                .insert(key, (current & 0xffff0000) | u32::from(value));
+                .insert(key, (current & 0xffff0000) | u32::from(value) | sticky);
         } else if port == 16 {
             h.notifications += 1;
             if h.virtio_completion_at_ms.is_none() {
@@ -345,7 +415,17 @@ mod hal {
                     (current & !(value & 0xffff0000)) & 0xffff0000 | (value & 0xffff),
                 );
             } else {
-                h.config.insert(key, value);
+                if (0x10..=0x24).contains(&(key & 0xfc)) && value == u32::MAX {
+                    h.pci_mask_writes += 1;
+                    if let Some(header) = h.ahci_header.as_ref() {
+                        assert!(header.reset_done);
+                        assert_eq!(header.registers[0x28 / 4] & (1 | 16 | 2), 2);
+                        assert_eq!(h.config.get(&0x80000004).copied().unwrap() & 7, 0);
+                    }
+                }
+                if !(h.pci_stuck_bar_restore && value != u32::MAX && h.config.get(&key) == Some(&u32::MAX)) {
+                    h.config.insert(key, value);
+                }
             }
         } else if port == 4 {
             h.virtio_guest_features = value;
@@ -788,6 +868,52 @@ mod ahci {
         retire_dma(&mut dev);
         assert!(dev.dma.is_none());
         assert_eq!(crate::HARDWARE.lock().unwrap().freed.len(), DATA_PAGES + 3);
+    }
+    #[test]
+    fn actual_claim_waits_for_bios_and_reset_before_pci_probe() {
+        let _test = crate::TEST_LOCK.lock().unwrap();
+        for (handoff, reset_delay, expected) in [(Some(3), Some(3), Ok(())),
+            (None, Some(0), Err(AhciError::BiosHandoffTimeout)),
+            (Some(0), None, Err(AhciError::ResetTimeout))] {
+            crate::reset();
+            {
+                let mut h = crate::HARDWARE.lock().unwrap();
+                h.config.insert(0x80000004, 0xa0000007);
+                for slot in 0..5 { h.config.insert(0x80000010 + slot * 4, 0); }
+                h.config.insert(0x80000024, 0xc0000000);
+                h.masks.insert(0x80000024, 0xfffff000);
+                let mut registers = [0; 64];
+                registers[HBA_VS / 4] = 0x10301;
+                registers[HBA_CAP2 / 4] = CAP2_BOH;
+                registers[HBA_BOHC / 4] = BOHC_BOS | BOHC_BB | BOHC_OOC;
+                h.ahci_header = Some(crate::AhciHeader { physical: 0xc0000000, base: 0x20000,
+                    registers, handoff_remaining: handoff, reset_remaining: reset_delay,
+                    reset_done: false, reset_writes: 0, maps: 0, unmaps: 0 });
+            }
+            let result = claim_controller(crate::pci_device(0));
+            assert_eq!(result.as_ref().map(|_| ()).map_err(|e| *e), expected);
+            if let Ok((claim, phys, cap, implemented)) = result {
+                assert_eq!((phys, cap, implemented), (0xc0000000, 0, 0));
+                assert_eq!(pci::command(crate::pci_device(0)), 0x403);
+                drop(claim);
+            }
+            let h = crate::HARDWARE.lock().unwrap();
+            let header = h.ahci_header.as_ref().unwrap();
+            assert_eq!(header.registers[HBA_BOHC / 4] & BOHC_OOC, BOHC_OOC, "handoff preserves W1C notification");
+            assert_eq!(header.maps, header.unmaps);
+            assert_eq!(h.pci_mask_writes, usize::from(expected.is_ok()));
+            assert_eq!(header.reset_writes, usize::from(handoff.is_some()));
+            assert_eq!(h.config[&0x80000004], if handoff.is_none() { 0xa0000007 } else { 0xa0000400 });
+            assert_eq!(h.config[&0x80000024], 0xc0000000);
+        }
+    }
+    #[test]
+    fn implemented_port_extent_is_bounded_by_capability() {
+        assert_eq!(register_extent(0, 1), Ok(0x180));
+        assert_eq!(register_extent(5, 0x3f), Ok(0x400));
+        assert_eq!(register_extent(31, u32::MAX), Ok(0x1100));
+        assert_eq!(register_extent(5, 1 << 31), Err(AhciError::InvalidController));
+        assert_eq!(register_extent(u32::MAX, 0), Err(AhciError::InvalidController));
     }
     #[test]
     fn stopped_port_releases_each_page_once() {
@@ -1440,6 +1566,78 @@ fn pci_bar_probe_restores_address_and_keeps_pending_w1c_status() {
     assert_eq!(info.size, 1 << 24);
     assert_eq!(drivers::pci::read_config(0, 0, 0, 4), 0xa0000007);
     assert_eq!(drivers::pci::read_config(0, 0, 0, 0x10), 0xc0000000);
+}
+
+#[test]
+fn quiesced_memory_probe_never_sizes_an_active_or_decode_stuck_function() {
+    let _test = TEST_LOCK.lock().unwrap();
+    use drivers::pci::*;
+    for (command_bits, sticky) in [(7, 0), (3, 2)] {
+        reset();
+        {
+            let mut h = HARDWARE.lock().unwrap();
+            h.config.insert(0x80000004, 0xa0000000 | command_bits);
+            h.config.insert(0x80000010, 0xc0000000);
+            h.masks.insert(0x80000010, 0xfffff000);
+            h.pci_sticky_command = sticky;
+        }
+        let dev = pci_device(0);
+        let bar = read_assigned_memory_bar(dev, 0).unwrap();
+        assert_eq!(bar, PciBar::Memory32(0xc0000000));
+        assert!(probe_quiesced_memory_bar(dev, 0, bar).is_none());
+        let h = HARDWARE.lock().unwrap();
+        assert_eq!(h.pci_mask_writes, 0);
+        assert_eq!(h.config[&0x80000010], 0xc0000000);
+        assert_eq!(h.config[&0x80000004] & 0xffff0000, 0xa0000000);
+    }
+}
+#[test]
+fn quiesced_memory_probe_checks_64_bit_identity_size_and_restore() {
+    let _test = TEST_LOCK.lock().unwrap();
+    use drivers::pci::*;
+    reset();
+    {
+        let mut h = HARDWARE.lock().unwrap();
+        h.config.insert(0x80000004, 0xa0000002);
+        h.config.insert(0x80000010, 0x80000004);
+        h.config.insert(0x80000014, 1);
+        h.masks.insert(0x80000010, 0xffffc004);
+        h.masks.insert(0x80000014, u32::MAX);
+    }
+    let dev = pci_device(0);
+    assert!(read_assigned_memory_bar(dev, 1).is_none());
+    assert!(probe_quiesced_memory_bar(dev, 0, PciBar::Memory64(0x280000000)).is_none());
+    let bar = read_assigned_memory_bar(dev, 0).unwrap();
+    assert_eq!(bar, PciBar::Memory64(0x180000000));
+    assert_eq!(probe_quiesced_memory_bar(dev, 0, bar), Some(PciBarInfo { bar, size: 0x4000 }));
+    let h = HARDWARE.lock().unwrap();
+    assert_eq!(h.pci_mask_writes, 2);
+    assert_eq!(h.config[&0x80000004], 0xa0000002);
+    assert_eq!(h.config[&0x80000010], 0x80000004);
+    assert_eq!(h.config[&0x80000014], 1);
+}
+#[test]
+fn quiesced_memory_probe_does_not_restore_decode_after_bad_mask_or_address() {
+    let _test = TEST_LOCK.lock().unwrap();
+    use drivers::pci::*;
+    for (mask, base, stuck) in [(0xfffcf000, 0xc0000000, false),
+        (0xffffc000, 0xc0001000, false), (0xfffff000, 0xc0000000, true)] {
+        reset();
+        {
+            let mut h = HARDWARE.lock().unwrap();
+            h.config.insert(0x80000004, 0xa0000002);
+            h.config.insert(0x80000010, base);
+            h.masks.insert(0x80000010, mask);
+            h.pci_stuck_bar_restore = stuck;
+        }
+        let dev = pci_device(0);
+        let bar = read_assigned_memory_bar(dev, 0).unwrap();
+        assert!(probe_quiesced_memory_bar(dev, 0, bar).is_none());
+        let h = HARDWARE.lock().unwrap();
+        assert_eq!(h.pci_mask_writes, 1);
+        assert_eq!(h.config[&0x80000004], 0xa0000000);
+        assert_eq!(h.config[&0x80000010], if stuck { u32::MAX } else { base });
+    }
 }
 
 mod initrd {

@@ -500,18 +500,24 @@ pub(crate) unsafe fn run_el0_owned(
     run_el0_inner(scope.owner(), frame, user_root, boot_root)
 }
 
-/// Enter one selected native context in the finite private two-task session.
-/// The session itself enforces that the former Returned owner has been
-/// released/requeued or really retired before another root is presented.
+/// Resources of one actual registered task. The HAL takes the frame and
+/// TTBR0 from that exact selected owner, never from a free-standing raw
+/// caller parameter. Implementations own their backing for the session.
 #[cfg(feature = "arm-el0-probe")]
-pub(crate) unsafe fn run_el0_switch(
-    scope: &mut SwitchScope<'_>,
-    slot: usize,
-    frame: &mut ExceptionFrame,
-    user_root: usize,
-    boot_root: usize,
-) -> Option<TrapKind> {
-    run_el0_inner(scope.entry_owner(slot)?, frame, user_root, boot_root)
+pub(crate) trait SwitchResources {
+    fn root_and_frame(&mut self)->Option<(usize,&mut ExceptionFrame)>;
+}
+
+/// Enter one selected native context in the finite private task registry.
+#[cfg(feature = "arm-el0-probe")]
+pub(crate) unsafe fn run_el0_switch<R:SwitchResources>(
+    scope:&mut SwitchScope<'_,R>,
+    id:crate::task_identity::TaskIdentity,
+    boot_root:usize,
+)->Option<TrapKind>{
+    let (owner,resource)=scope.entry_owner(id)?;
+    let (root,frame)=resource.root_and_frame()?;
+    run_el0_inner(owner,frame,root,boot_root)
 }
 
 #[cfg(feature = "arm-el0-probe")]

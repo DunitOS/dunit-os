@@ -248,8 +248,8 @@ fn source_for_descriptor(fd: u32) -> Result<(SourceKey, u64), i64> {
 
 fn probe_candidate(owner: ProcessId, cand: &PoppedCandidate) -> (u32, u64, bool) {
     match cand.kind {
-        DESCRIPTOR => match process::get_fd(cand.object as u32) {
-            Some(entry) if entry.identity == cand.fd_identity => {
+        DESCRIPTOR => match process::get_fd_matching(cand.object as u32, cand.fd_identity) {
+            Some(entry) => {
                 let events = crate::syscall::native_fd::readiness_for(&entry, cand.interest as u16)
                     as u32;
                 (events, 0, false)

@@ -91,6 +91,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::cell::UnsafeCell;
 use crate::task_context::{UserControlContext, UserLocation};
+use crate::descriptor_slots::{self, DescriptorBinding, DescriptorSlot, DescriptorSlots, SlotError};
 
 use crate::handle::{
     Handle, HandleError, HandleObject, RIGHT_DISPLAY_MASTER, RIGHT_INPUT_MASTER, RIGHT_MAP,
@@ -111,11 +112,10 @@ pub struct ThreadId(pub u64);
 pub type ProcessFd = u32;
 
 pub const FIRST_PROCESS_FD: ProcessFd = 3;
-pub const MAX_PROCESS_FD: ProcessFd = 1024;
+pub const MAX_PROCESS_FD: ProcessFd = descriptor_slots::MAX_DESCRIPTOR_SLOTS;
 pub const DEFAULT_KERNEL_STACK_SIZE: usize = 0x40000;
 
-static NEXT_FD_IDENTITY: AtomicU64 = AtomicU64::new(1);
-static NEXT_PID: AtomicU64 = AtomicU64::new(1);
+static NEXT_PID: crate::task_identity::IdentitySequence = crate::task_identity::IdentitySequence::new();
 mod shared_vm;
 pub(crate) use shared_vm::{create_current as create_current_shared, Destination as SharedDestination, SharedBacking};
 #[cfg(feature = "boot-smoke-tests")]
@@ -236,7 +236,7 @@ pub struct Process {
     pub entry_argc: usize,
     pub entry_argv: usize,
     pub entry_envp: usize,
-    fd_table: BTreeMap<ProcessFd, FdEntry>,
+    fd_table: DescriptorSlots<FdEntry>,
     fd_wakeup_pending: bool,
     retired_resources: resources::RetiredResources,
     /// How many process fds reference each underlying VFS descriptor. dup/dup2
@@ -319,7 +319,7 @@ impl Process {
             entry_argc: 0,
             entry_argv: 0,
             entry_envp: 0,
-            fd_table: BTreeMap::new(),
+            fd_table: DescriptorSlots::new(),
             fd_wakeup_pending: false,
             retired_resources: resources::RetiredResources::default(),
             vfs_fd_refs: crate::fs::owner_refs::OwnerRefs::default(),
@@ -373,7 +373,7 @@ impl Process {
             entry_argc: 0,
             entry_argv: 0,
             entry_envp: 0,
-            fd_table: BTreeMap::new(),
+            fd_table: DescriptorSlots::new(),
             fd_wakeup_pending: false,
             retired_resources: resources::RetiredResources::default(),
             vfs_fd_refs: crate::fs::owner_refs::OwnerRefs::default(),
@@ -403,7 +403,7 @@ impl Process {
     fn new_user_thread(tid: ThreadId, entry: u64, stack_top: u64, arg: u64) -> Self {
         let mut thread = Self::new_without_address_space(ProcessId(tid.0), false);
         thread.kernel_stack = Some(Arc::new(KernelStack::new()));
-        thread.fd_table.clear(); // Owned by the process, shared by its threads.
+        thread.fd_table = DescriptorSlots::new(); // Only fresh stdio was seeded; the parent process owns actual shared fds.
         thread.context.set_location(UserLocation::new(entry, stack_top));
         thread.context.rdi = arg;
         thread.context.rflags = 0x202;
@@ -853,9 +853,9 @@ impl Process {
     }
 
     fn reserve_stdio(&mut self) {
-        self.fd_table.insert(0, FdEntry::stdin());
-        self.fd_table.insert(1, FdEntry::stdout());
-        self.fd_table.insert(2, FdEntry::stderr());
+        for (fd, entry) in [(0, FdEntry::stdin()), (1, FdEntry::stdout()), (2, FdEntry::stderr())] {
+            assert!(self.fd_table.install(DescriptorSlot::new(fd).unwrap(), entry).is_none());
+        }
     }
 
     // --- Таблица хэндлов (capabilities с правами) ------------------------------
@@ -1245,9 +1245,14 @@ pub struct FdEntry {
     pub terminal: Option<Arc<crate::pty::Endpoint>>,
     status: Arc<AtomicU32>,
 }
+impl DescriptorBinding for FdEntry {
+    fn binding(&self) -> u64 { self.identity }
+    fn set_binding(&mut self, identity: u64) { self.identity = identity; }
+}
+
 impl FdEntry {
     pub fn new(target: FdTarget, status: u32) -> Self {
-        Self { target, identity: NEXT_FD_IDENTITY.fetch_add(1, Ordering::Relaxed), cloexec: false, terminal: None, status: Arc::new(AtomicU32::new(status)) }
+        Self { target, identity: descriptor_slots::fresh_binding(), cloexec: false, terminal: None, status: Arc::new(AtomicU32::new(status)) }
     }
     pub fn stdin() -> Self { Self::new(FdTarget::Stdin, 1) }
     pub fn stdout() -> Self { Self::new(FdTarget::Stdout, 2) }
@@ -1265,7 +1270,7 @@ impl FdEntry {
     ) -> Self {
         Self {
             target,
-            identity: NEXT_FD_IDENTITY.fetch_add(1, Ordering::Relaxed),
+            identity: descriptor_slots::fresh_binding(),
             cloexec,
             terminal,
             status,
@@ -1306,6 +1311,12 @@ pub fn dup_fd(
 pub fn get_fd(fd: ProcessFd) -> Option<FdEntry> {
     with_current_process(|process| process.get_fd(fd).cloned()).flatten()
 }
+
+/// Owned snapshot of the exact slot binding captured by a wait operation.
+pub(crate) fn get_fd_matching(fd: ProcessFd, identity: u64) -> Option<FdEntry> {
+    with_current_process(|process| process.fd_table.get_matching(fd, identity).cloned()).flatten()
+}
+
 
 
 #[cfg(feature = "boot-smoke-tests")]

@@ -1,0 +1,118 @@
+//! Exercise the exact common slot storage and binding generation allocator.
+//! The table never owns policy or manufactures target references.
+extern crate alloc;
+#[path="../kernel/src/descriptor_slots.rs"] mod descriptor_slots;
+use descriptor_slots::{DescriptorBinding, DescriptorSlot, DescriptorSlots, SlotError, MAX_DESCRIPTOR_SLOTS};
+use std::sync::{Arc,atomic::{AtomicUsize,Ordering}};
+
+#[derive(Debug)]
+struct Target { drops: Arc<AtomicUsize> }
+impl Drop for Target {
+    fn drop(&mut self) { self.drops.fetch_add(1,Ordering::SeqCst); }
+}
+#[derive(Clone,Debug)]
+struct Entry {
+    target: Arc<Target>,
+    identity: u64,
+    cloexec: bool,
+}
+impl DescriptorBinding for Entry {
+    fn binding(&self)->u64 { self.identity }
+    fn set_binding(&mut self,id:u64) { self.identity=id; }
+}
+
+#[test]
+fn bounded_lowest_free_and_fresh_bindings() {
+    let count=Arc::new(AtomicUsize::new(0));
+    let target=Arc::new(Target{drops:count.clone()});
+    let mut table=DescriptorSlots::new();
+    let new=||Entry{target:target.clone(),identity:0,cloexec:false};
+    assert_eq!(table.first_free(MAX_DESCRIPTOR_SLOTS),Err(SlotError::Invalid));
+    assert!(DescriptorSlot::new(u32::MAX).is_none());
+    for fd in 0..MAX_DESCRIPTOR_SLOTS {
+        let slot=table.first_free(0).unwrap();
+        assert_eq!(slot.number(),fd);
+        assert!(table.install(slot,new()).is_none());
+    }
+    assert_eq!(table.first_free(0),Err(SlotError::Full));
+    assert_eq!(table.first_free(100),Err(SlotError::Full));
+    let old=table.get(&7).unwrap().identity;
+    assert!(table.get_matching(7,old).is_some());
+    drop(table.remove(&7));
+    drop(table.remove(&31));
+    assert_eq!(table.first_free(8).unwrap().number(),31);
+    assert_eq!(table.first_free(0).unwrap().number(),7);
+    assert!(table.install(DescriptorSlot::new(7).unwrap(),new()).is_none());
+    let current=table.get(&7).unwrap().identity;
+    assert_ne!(old,current);
+    assert!(table.get_matching(7,old).is_none());
+    assert!(table.get_matching(7,current).is_some());
+    assert_eq!(count.load(Ordering::SeqCst),0);
+    drop(table);
+    assert_eq!(count.load(Ordering::SeqCst),0);
+    drop(target);
+    assert_eq!(count.load(Ordering::SeqCst),1);
+}
+
+#[test]
+fn replacement_is_owned_retirement_and_dup_has_distinct_local_binding() {
+    let count=Arc::new(AtomicUsize::new(0));
+    let mut table=DescriptorSlots::new();
+    let target=Arc::new(Target{drops:count.clone()});
+    let entry=Entry{target:target.clone(),identity:0,cloexec:true};
+    assert!(table.install(DescriptorSlot::new(0).unwrap(),entry).is_none());
+    let original=table.get(&0).unwrap().identity;
+    let mut dup=table.get(&0).unwrap().clone();
+    dup.cloexec=false;
+    assert!(table.install(DescriptorSlot::new(1).unwrap(),dup).is_none());
+    let duplicate=table.get(&1).unwrap().identity;
+    assert_ne!(original,duplicate);
+    assert!(table.get(&0).unwrap().cloexec);
+    assert!(!table.get(&1).unwrap().cloexec);
+    assert!(Arc::ptr_eq(&table.get(&0).unwrap().target,&table.get(&1).unwrap().target));
+
+    let replacement=Entry{target:Arc::new(Target{drops:count.clone()}),identity:0,cloexec:false};
+    // The displaced owning entry survives installation; caller decides when
+    // to release the external grant, never the table mutation routine.
+    let retired=table.install(DescriptorSlot::new(1).unwrap(),replacement).unwrap();
+    assert_eq!(retired.identity,duplicate);
+    assert!(table.get_matching(1,duplicate).is_none());
+    assert_eq!(count.load(Ordering::SeqCst),0);
+    drop(table.remove(&0));
+    drop(target);
+    assert_eq!(count.load(Ordering::SeqCst),0);
+    drop(retired);
+    assert_eq!(count.load(Ordering::SeqCst),1);
+    let detached=core::mem::take(&mut table);
+    assert_eq!(table.len(),0);
+    assert_eq!(count.load(Ordering::SeqCst),1);
+    let owned:Vec<_>=detached.into_iter().collect();
+    assert_eq!(owned.len(),1);
+    assert_eq!(count.load(Ordering::SeqCst),1);
+    drop(owned);
+    assert_eq!(count.load(Ordering::SeqCst),2);
+}
+
+#[test]
+fn independent_owner_tables_never_share_slot_binding_identity() {
+    let count=Arc::new(AtomicUsize::new(0));
+    let target=Arc::new(Target{drops:count.clone()});
+    let threads:Vec<_>=(0..4).map(|_|{
+        let target=target.clone();
+        std::thread::spawn(move || {
+            let mut table=DescriptorSlots::new();
+            let slot=DescriptorSlot::new(0).unwrap();
+            let mut ids=Vec::new();
+            for _ in 0..1000 {
+                let retired=table.install(slot,Entry{target:target.clone(),identity:0,cloexec:false});
+                drop(retired);
+                ids.push(table.get(&0).unwrap().identity);
+            }
+            ids
+        })
+    }).collect();
+    let mut identities:Vec<_>=threads.into_iter().flat_map(|t|t.join().unwrap()).collect();
+    identities.sort_unstable();
+    identities.dedup();
+    assert_eq!(identities.len(),4000);
+}

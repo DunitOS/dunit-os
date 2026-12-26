@@ -59,9 +59,12 @@ FIXTURES = (
 )
 SWITCH_FIXTURES = (Fixture("switch_a", "arm64_switch_pair", "arm64_switch_a"),
                    Fixture("switch_b", "arm64_switch_pair", "arm64_switch_b"))
-ALL_FIXTURES = FIXTURES + SWITCH_FIXTURES
+SLEEP_FIXTURES = (Fixture("sleep_a", "arm64_sleep_pair", "arm64_sleep_a"),
+                  Fixture("sleep_b", "arm64_sleep_pair", "arm64_sleep_b"))
+DESCRIPTOR_FIXTURE = Fixture("descriptor_scope", "arm64_descriptor_scope", "arm64_descriptor_scope")
+ALL_FIXTURES = FIXTURES + SWITCH_FIXTURES + SLEEP_FIXTURES + (DESCRIPTOR_FIXTURE,)
 PRIVATE_SYMBOLS = {"green_tea_arm_enter_el0", "GREEN_TEA_ARM_ACTIVE"}
-EL0_FORBIDDEN = ("[Green Tea] ARM EL0", "[ARM-EL0-FAIL]", "[Green Tea] ARM private VFS static application:", "[ARM-APP-CAPTURE]", "[ARM-APP-FAIL]", "[Green Tea] ARM two native roots:", "[Green Tea] ARM two-root native switches:", "[ARM-SWITCH-FAIL]", "[Green Tea] ARM private read-only Fsck:")
+EL0_FORBIDDEN = ("[Green Tea] ARM EL0", "[ARM-EL0-FAIL]", "[Green Tea] ARM private VFS static application:", "[ARM-APP-CAPTURE]", "[ARM-APP-FAIL]", "[Green Tea] ARM two native roots:", "[Green Tea] ARM two-root native switches:", "[ARM-SWITCH-FAIL]", "[Green Tea] ARM private read-only Fsck:", "[ARM-APP-FD]", "[Green Tea] ARM native blocked deadlines:", "[Green Tea] ARM sleep native roots:", "[ARM-SLEEP-FAIL]", "[Green Tea] ARM task registry prepared:", "[Green Tea] ARM task registry retired:", "[Green Tea] ARM native task registry:", "[Green Tea] ARM sleep task registry:", "[Green Tea] ARM sleep task registry retired:")
 PRIVATE_QUEUE_PREFIX = "[Green Tea] ARM EL0 common runnable queue:"
 # Eight external fixture ELFs and one intentional repeat of the SVC fixture.
 # Generic queue markers cannot qualify an omitted or duplicated job.
@@ -270,6 +273,44 @@ def verify_result(report: dict, image: Path, serial: str, spec: dict, *, archive
             raise RuntimeError("two-root witness did not verify live context and IRQ progress in each root")
     elif switch_lines:
         raise RuntimeError("unexpected two-root private execution")
+    deadline_lines = [line for line in lines if line.startswith("[Green Tea] ARM native blocked deadlines:")]
+    if any(marker.startswith("[Green Tea] ARM native blocked deadlines:") for marker in spec["required"]):
+        summary = re.fullmatch(r"\[Green Tea\] ARM native blocked deadlines: Sleep blocks=2/1 wakes=2/1, other entries while A/B blocked=(\d+)/(\d+), real GIC IRQs=(\d+) quantum=(\d+) idle=(\d+) wake-during-peer=(\d+), returns=(\d+)/(\d+); guest monotonic elapsed and RAM, Exit\(53/54\), stale generations rejected, PMM reclaimed; no scheduler", deadline_lines[0]) if len(deadline_lines) == 1 else None
+        if summary is None:
+            raise RuntimeError("actual blocked deadline summary missing or ambiguous")
+        a,b,irqs,quantum,idle,peer,ra,rb = map(int,summary.groups())
+        wakes = [re.fullmatch(r"\[Green Tea\] ARM real deadline wake: slot=(\d+) generation=(\d+) deadline=(\d+) observed=(\d+)", line) for line in lines if line.startswith("[Green Tea] ARM real deadline wake:")]
+        if len(wakes) != 3 or any(w is None for w in wakes):
+            raise RuntimeError("exact three hardware wakes not observed")
+        values = [tuple(map(int,w.groups())) for w in wakes]
+        if (min(a,quantum,idle,peer,ra,rb) == 0 or not quantum+idle <= irqs <= quantum+idle+peer or sorted(x[0] for x in values) != [0,0,1]
+                or len({x[1] for x in values}) != 3 or any(x[3] < x[2] for x in values)):
+            raise RuntimeError("blocked task wake generation/deadline/IRQ proof incomplete")
+    elif deadline_lines:
+        raise RuntimeError("unexpected private blocked-deadline execution")
+    registry_lines = [line for line in lines if line.startswith("[Green Tea] ARM task registry prepared:") or line.startswith("[Green Tea] ARM sleep task registry: id=")]
+    if any(marker.startswith("[Green Tea] ARM task registry prepared:") for marker in spec["required"]):
+        if len(registry_lines) != 2:
+            raise RuntimeError("missing real task registry ownership witnesses")
+        identities = []
+        for line in registry_lines:
+            match = re.fullmatch(r"\[Green Tea\] ARM (?:task registry prepared|sleep task registry): id=(\d+)/(\d+) roots=(0x[0-9a-f]+)/(0x[0-9a-f]+)",line)
+            if not match or int(match[3],16) == int(match[4],16):
+                raise RuntimeError("missing distinct actual roots for registered task pair")
+            identities += [int(match[1]),int(match[2])]
+        if len(set(identities)) != 4 or min(identities) == 0:
+            raise RuntimeError("task identity reused")
+        results = []
+        for line in lines:
+            if line.startswith("[Green Tea] ARM task registry retired:") or line.startswith("[Green Tea] ARM sleep task registry retired:"):
+                match = re.fullmatch(r"\[Green Tea\] ARM (?:sleep )?task registry retired: id=(\d+) actual Exit\((\d+)\), result consumed after backing cleanup",line)
+                if not match:
+                    raise RuntimeError("task result published without resource cleanup")
+                results.append((int(match[1]),int(match[2])))
+        if len(results) != 4 or set(results) != set(zip(identities,(51,52,53,54))):
+            raise RuntimeError("task result ownership or retirement mismatch")
+    elif registry_lines:
+        raise RuntimeError("unexpected private task registry execution")
 
 
 def boot_case(root: Path, out: Path, evidence: Path, image: Path,
@@ -307,7 +348,7 @@ def boot_case(root: Path, out: Path, evidence: Path, image: Path,
             "result_sha256": digest(case / "result.json"), "serial_sha256": digest(case / "qemu-serial.full.log")}
 
 
-STATIC_SELECTED = tuple(f for f in FIXTURES if f.slot in ("probe", "fault", "timeout", "stack", "vm_fault")) + SWITCH_FIXTURES
+STATIC_SELECTED = tuple(f for f in FIXTURES if f.slot in ("probe", "fault", "timeout", "stack", "vm_fault")) + SWITCH_FIXTURES + SLEEP_FIXTURES
 FSCK_SELECTED = tuple(f for f in FIXTURES if f.slot in ("probe", "fault", "timeout", "stack"))
 STATIC_QUEUE_EXACT = PRIVATE_QUEUE_PREFIX + " 5 external fixtures; FIFO, stale generation rejected, retired; no scheduler"
 STATIC_INPUT_PATH = "/assets/private-static-input.txt"
@@ -331,11 +372,13 @@ def static_marker_spec(root, job, enabled, gic, archive_exact, payload_bytes, ap
         capture = f"[ARM-APP-CAPTURE] stdout bytes={len(stdout)} hex={stdout.hex()}"
         if STATIC_QUEUE_EXACT not in private["required"] or capture not in private["required"]:
             raise RuntimeError("static app marker set does not include exact queue and captured output")
-        required += private["required"]
+        required += private["required"] + ["[ARM-APP-FD] common descriptor table: 3 authentic slot bindings retired; stale identities rejected; no Process"]
         if switches:
             required += ["[Green Tea] ARM two native roots:", "[Green Tea] ARM two-root native switches: yields=2/2 timer IRQs=", "GPR/SIMD/TLS/RAM Exit(51/52), PMM reclaimed; no scheduler", "register-witness="]
-            forbidden += ["[ARM-SWITCH-FAIL]"]
-            ready = "[Green Tea] ARM two-root native switches:"
+            required += ["[Green Tea] ARM native blocked deadlines: Sleep blocks=2/1 wakes=2/1, other entries while A/B blocked=", "[Green Tea] ARM native peer runs:", "[Green Tea] ARM real deadline wake: slot=0 generation=", "[Green Tea] ARM real deadline wake: slot=1 generation="]
+            forbidden += ["[ARM-SWITCH-FAIL]", "[ARM-SLEEP-FAIL]"]
+            required += ["[Green Tea] ARM task registry prepared:", "[Green Tea] ARM task registry retired:", "[Green Tea] ARM native task registry:", "[Green Tea] ARM sleep task registry: id=", "[Green Tea] ARM sleep task registry retired:", "[Green Tea] ARM sleep task registry: typed identity wait tokens, Blocked/Ready and one-shot exit; actual resources reclaimed; no public PID"]
+            ready = "[Green Tea] ARM native blocked deadlines:"
         else:
             ready = private["run"]["ready_marker"]
     else:
@@ -406,6 +449,25 @@ def build_fsck_job(root, out, evidence, version, variant):
     return name, job, archive, selector, volume, exact, sum(map(len, expected.values())), count, record
 
 
+def build_descriptor_job(root, out, evidence, elf):
+    job = out / "descriptor-job"
+    run_logged([sys.executable, str(root / "tools/fixtures/arm64_descriptor_scope/make_job.py"),
+                "--elf", str(elf), "--out-dir", str(job)], root, evidence / "build-descriptor-job.log")
+    (job / "expected-stdout.txt").write_bytes(b"fd123")
+    (job / "expected-stderr.txt").write_bytes(b"separate stderr")
+    archive, selector = (job / n for n in ("root-archive.bin", "selector.txt"))
+    expected = {"/app/descriptor_scope": elf.read_bytes(), "/assets/descriptor-input.bin": b"fd123"}
+    if (read_archive(archive.read_bytes()) != expected or
+            selector.read_bytes() != b"DUNIT-PRIVATE-STATIC-APP-1\n/app/descriptor_scope\n/assets/descriptor-input.bin\n"):
+        raise RuntimeError("actual descriptor archive or selector differs from its checked inputs")
+    check(expected["/app/descriptor_scope"], architecture="aarch64")
+    for filename in ("expected-stdout.txt", "expected-stderr.txt", "selector.txt", "markers.json"):
+        shutil.copyfile(job / filename, evidence / ("descriptor-" + filename))
+    exact = ("[Green Tea] DUNITRD1 archive validated; files=2", "[Green Tea] AArch64 archive ELF map/copy/permissions/destroy: images=1")
+    return job, archive, selector, exact, sum(map(len, expected.values())), {
+        "archive_sha256": digest(archive), "selector_sha256": digest(selector), "elf_sha256": digest(elf), "files": 2}
+
+
 def source_state(root: Path) -> dict:
     # A standalone source snapshot need not carry .git; never mislabel such a
     # local run as a clean commit. CI checkout records its exact commit/dirty bit.
@@ -426,7 +488,7 @@ def source_state(root: Path) -> dict:
         files.update(p for p in (root / "userspace/system_apps" / program).rglob("*") if p.is_file() and not p.is_symlink() and "target" not in p.relative_to(root).parts)
     files.update(root / name for name in ("kernel/Cargo.toml", "kernel/Cargo.lock", "kernel/linker.ld",
                  "kernel/.cargo/config.toml", "userspace/libdunit/Cargo.toml", "tools/arm64_el0_evidence.py",
-                 "tools/fixtures/arm64_static_app/make_job.py", "tools/fixtures/arm64_fsck_app/make_job.py", "tools/install_disk.py", "tools/arm64_switch_markers.json", "images/minimal/profile.json", "userspace/minimal-aarch64.mk",
+                 "tools/fixtures/arm64_static_app/make_job.py", "tools/fixtures/arm64_fsck_app/make_job.py", "tools/fixtures/arm64_descriptor_scope/make_job.py", "tools/arm64_sleep_markers.json", "tools/arm64_task_registry_markers.json", "tools/install_disk.py", "tools/arm64_switch_markers.json", "images/minimal/profile.json", "userspace/minimal-aarch64.mk",
                  "tools/arm64_el0_probe_image.py", "tools/arm64_boot_markers.json", "tools/arm64_clock_service_markers.json",
                  "tools/arm64_read_service_markers.json", "tools/arm64_write_service_markers.json", "tools/arm64_file_meta_markers.json", "tools/arm64_el0_vm_fault_markers.json",
                  "tools/check_image_profile.py", "tools/pack_initrd.py",
@@ -464,6 +526,8 @@ def run(root: Path, out: Path) -> None:
             args = ["--check"] if tool == "gen_abi.py" else []
             run_logged([sys.executable, str(root / "tools" / tool), *args], root,
                        evidence / f"host-{tool}.log")
+        run_logged(["rustc", "--edition=2021", "--test", str(root / "tools/test_task_identity_host.rs"), "-o", str(out / "task-identity-host")], root, evidence / "host-task-identity-build.log")
+        run_logged([str(out / "task-identity-host")], root, evidence / "host-task-identity.log")
         run_logged(["rustc", "--edition=2021", "--test", str(root / "tools/test_arm_switch_host.rs"), "-o", str(out / "arm-switch-host")], root, evidence / "host-arm-switch-build.log")
         run_logged([str(out / "arm-switch-host")], root, evidence / "host-arm-switch.log")
         prepare_limine(root)
@@ -536,6 +600,23 @@ def run(root: Path, out: Path) -> None:
                 raise RuntimeError("read-only DunitFS snapshot changed")
             record["unchanged_after_guest"] = True
             metadata["fsck_jobs"][name] = record
+            save()
+        # Exact descriptor app uses a different two-entry owned root. Its
+        # expected independent stdout/stderr are nonempty and scope-specific.
+        job, desc_archive, desc_selector, desc_exact, desc_payload, metadata["descriptor_job"] = build_descriptor_job(root, out, evidence, fixtures["descriptor_scope"])
+        desc_images, metadata["descriptor_job"]["images"] = {}, {}
+        for name in kernels:
+            desc_images[name], metadata["descriptor_job"]["images"][name] = build_media(root, out, evidence, kernels[name], fixtures, desc_archive, "descriptor-"+name, selected=FSCK_SELECTED, selector=desc_selector)
+        d0 = metadata["descriptor_job"]["images"]["default"]["readback"]
+        d1 = metadata["descriptor_job"]["images"]["private"]["readback"]
+        if {k:v for k,v in d0.items() if k != "/boot/kernel.elf"} != {k:v for k,v in d1.items() if k != "/boot/kernel.elf"}:
+            raise RuntimeError("descriptor default/private bytes differ")
+        for enabled, gic in ((False,2), (True,2), (True,3)):
+            name = "private" if enabled else "default"
+            spec = static_marker_spec(root, job, enabled, gic, desc_exact, desc_payload, 1, switches=False)
+            if enabled and "[ARM-APP-CAPTURE] stderr bytes=15 hex=736570617261746520737464657272" not in spec["required"]:
+                raise RuntimeError("descriptor test did not require exact separate stderr")
+            metadata["cases"][f"descriptor-{name}-gicv{gic}"] = boot_case(root, out, evidence, desc_images[name], enabled, gic, prefix="descriptor-", spec=spec, archive_exact=desc_exact, queue_exact=STATIC_QUEUE_EXACT)
             save()
         metadata["status"] = "passed"
     finally:

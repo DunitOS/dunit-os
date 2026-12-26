@@ -22,6 +22,11 @@ mod switch_smoke;
 mod minimal_app_smoke;
 #[path = "early_irq.rs"]
 mod early_irq;
+#[path = "smp_dt.rs"]
+mod smp_dt;
+#[cfg(feature = "arm-secondary-probe")]
+#[path = "secondary.rs"]
+mod secondary;
 #[path = "memfs_smoke.rs"]
 mod memfs_smoke;
 #[path = "vfs_smoke.rs"]
@@ -134,7 +139,9 @@ fn bring_up() -> Option<()> {
             return None;
         }
     }
-    let (uart_phys, irq_config, pci_config, dtb_lo, dtb_hi) = {
+    let boot_mpidr: u64;
+    unsafe { asm!("mrs {}, MPIDR_EL1", out(reg) boot_mpidr, options(nomem,nostack)); }
+    let (uart_phys, irq_config, pci_config, topology, dtb_lo, dtb_hi) = {
         let p = DTB.get_response()?.dtb_ptr() as usize;
         let phys = p.checked_sub(hhdm)? as u64;
         let region = entries.iter().find(|e| {
@@ -166,6 +173,7 @@ fn bring_up() -> Option<()> {
             early_uart::discover(bytes)?,
             early_irq::discover(bytes)?,
             pci,
+            smp_dt::discover(bytes,boot_mpidr),
             phys & !(PAGE_SIZE as u64 - 1),
             phys.checked_add(size as u64)?
                 .checked_next_multiple_of(PAGE_SIZE as u64)?,
@@ -269,6 +277,10 @@ fn bring_up() -> Option<()> {
     if freq == 0 {
         return None;
     }
+    match topology {
+        Ok(cpus) => writeln!(uart,"[Green Tea] ARM CPU topology: enabled={} boot={:#x} affinities={:#x?} PSCI={:?}; BSP-only runtime",cpus.count(),cpus.boot,cpus.ids(),cpus.conduit).ok()?,
+        Err(error) => writeln!(uart,"[Green Tea] ARM CPU topology not admitted: {:?}; BSP-only runtime",error).ok()?,
+    }
     mmu_smoke::run(&mut mmu, pool, hhdm, entries.len(), bounds, &mut uart)?;
     heap_runtime::initialize()?;
     heap_smoke::run(pool, &mut uart)?;
@@ -345,6 +357,14 @@ fn bring_up() -> Option<()> {
     )?;
     writeln!(uart, "[Green Tea] early memory online; no EL0 session").ok()?;
     early_irq::prove(irq_config, &mut uart)?;
+    #[cfg(feature = "arm-secondary-probe")]
+    {
+        let cpus = topology.ok()?;
+        if secondary::prove(cpus,irq_config.secondary_info(), entries,dtb_lo,dtb_hi,uart_phys,&mut mmu,pool,hhdm,&mut uart).is_none() {
+            writeln!(uart,"[ARM-SECONDARY-FAIL] PSCI secondary qualification").ok()?;
+            return None;
+        }
+    }
     early_irq::prove_clock(&mut uart)?;
     early_irq::prove_deadline_queue(&mut uart)?;
     #[cfg(feature="arm-el0-probe")]
@@ -380,6 +400,10 @@ fn bring_up() -> Option<()> {
         }
         if switch_smoke::run(entries,pool,&mmu,hhdm,&mut uart).is_none(){
             writeln!(uart,"[ARM-EL0-FAIL] private two-root switch qualification").ok()?;
+            return None;
+        }
+        if switch_smoke::run_sleep(entries,pool,&mmu,hhdm,&mut uart).is_none(){
+            writeln!(uart,"[ARM-EL0-FAIL] private blocked deadline qualification").ok()?;
             return None;
         }
     }

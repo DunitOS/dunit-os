@@ -121,7 +121,7 @@ const USER_SPACE_START: u64 = 0x0000_0000_0000_0000;
 // the exclusive bound `process::USER_ADDRESS_END` (0x0000_8000_0000_0000): a
 // byte at `base` is rejected iff `base > USER_SPACE_END` iff `base >= 0x8000_...`.
 pub(crate) const USER_SPACE_END: u64 = 0x0000_7FFF_FFFF_FFFF;
-const MAX_FD: u32 = 1024;
+const MAX_FD: u32 = crate::descriptor_slots::MAX_DESCRIPTOR_SLOTS;
 use crate::native_read::{self, ReadRequest, MAX_USER_COPY, vfs_error_to_errno};
 use crate::native_file_meta::{self, StatRequest, user_file_type};
 const MAX_USER_PATH: usize = 256;

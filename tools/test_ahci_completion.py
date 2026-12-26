@@ -60,6 +60,8 @@ def run_case(iso, workdir, fail=False):
                    "--cmd-timeout", "40", "--post-boot-delay", "1.5", "--settle", "1.5",
                    "--require-marker", "[TERM-007] Starting main loop",
                    "--require-marker", f"sectors={BLOCKS}",
+                   "--require-marker", "[AHCI] verified ABAR bytes=",
+                   "--require-marker", "reset, master-off and port pointers clear",
                    "--forbid-marker", "[PANIC]", "--forbid-marker", "[USER-FAULT]", "--json"]
         # OVMF clean lane and SeaBIOS fault lane cover both firmware paths.
         if not fail:

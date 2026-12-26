@@ -25,6 +25,7 @@ const QUEUE_DEPTH: u16 = 16;
 const COMMAND_TIMEOUT_MS: u64 = 5000;
 const STALLED_CLOCK_POLL_LIMIT: usize = 10_000_000;
 
+const PCI_IO: u16 = 1;
 const PCI_MEMORY: u16 = 1 << 1;
 const PCI_BUS_MASTER: u16 = 1 << 2;
 const PCI_INTX_DISABLE: u16 = 1 << 10;
@@ -37,6 +38,9 @@ const AQA: usize = 0x24;
 const ASQ: usize = 0x28;
 const ACQ: usize = 0x30;
 const CRTO: usize = 0x68;
+// Only fixed, specification-mandated registers are used to stop the
+// inherited controller before observing its complete resource aperture.
+const REGISTER_HEADER_BYTES: usize = 0x100;
 const DOORBELLS: usize = 0x1000;
 const MAX_REGISTERS: usize = DOORBELLS + 3 * (4 << 15) + 4;
 const CAP_CSS_NVM: u64 = 1 << 37;
@@ -191,59 +195,86 @@ struct Registers {
 
 impl Registers {
     fn claim(device: PciDevice) -> Result<Self, Error> {
-        // INTMS has no defined effect with MSI-X enabled. Firmware-owned
-        // message interrupts must be quiescent before using the polled path.
+        // The firmware-owned message interrupt modes must be quiescent before
+        // this polled path can touch INTMS/CC. Never route arbitrary MSI writes.
         if !pci::message_interrupts_disabled(device) {
             return Err(Error::Unsupported);
         }
-        let info = pci::read_bar_info(device, 0);
-        let physical = match info.bar {
+        let assigned = pci::read_assigned_memory_bar(device, 0).ok_or(Error::Unsupported)?;
+        let physical = match assigned {
             PciBar::Memory32(addr) => addr as usize,
             PciBar::Memory64(addr) => usize::try_from(addr).map_err(|_| Error::Unsupported)?,
             _ => return Err(Error::Unsupported),
         };
-        let length = info.size.min(MAX_REGISTERS as u64) as usize;
-        if physical == 0
-            || physical & (PAGE_SIZE - 1) != 0
-            || length < DOORBELLS + 16
-            || physical.checked_add(length).is_none_or(|end| end > 1 << 52)
+        if physical & (PAGE_SIZE - 1) != 0
+            || physical.checked_add(REGISTER_HEADER_BYTES).is_none_or(|end| end > 1 << 52)
         {
             return Err(Error::Unsupported);
         }
         let command = pci::command(device);
-        if command == u16::MAX {
+        if command == u16::MAX || command & (PCI_MEMORY | PCI_BUS_MASTER) == PCI_BUS_MASTER {
             return Err(Error::NotReady);
         }
-        let base = vmm::map_mmio_region(physical, length).ok_or(Error::Unsupported)?;
+        let base = vmm::map_mmio_region(physical, REGISTER_HEADER_BYTES).ok_or(Error::Unsupported)?;
         let mut registers = Self {
             device,
             base,
-            length,
+            length: REGISTER_HEADER_BYTES,
             restore_command: command,
             stride: 0,
             depth: 0,
             reset_ms: 0,
         };
-        pci::set_command(device, command | PCI_MEMORY | PCI_INTX_DISABLE);
+        if !pci::set_command_checked(device, command | PCI_MEMORY | PCI_INTX_DISABLE) {
+            return Err(Error::NotReady);
+        }
         let cap = registers.capabilities();
         if cap == u64::MAX || cap & CAP_CSS_NVM == 0 || (cap >> 48) & 0xf != 0 {
             return Err(Error::Unsupported);
         }
         registers.depth = ((cap & 0xffff) + 1).min(u64::from(QUEUE_DEPTH)) as u16;
         registers.stride = 4 << ((cap >> 32) & 0xf);
-        if registers.depth < 2 || DOORBELLS + 3 * registers.stride + 4 > length {
-            return Err(Error::Unsupported);
-        }
+        if registers.depth < 2 { return Err(Error::Unsupported); }
         registers.reset_ms = registers.ready_timeout(cap)?;
 
-        // Once taking ownership of CC, never restart firmware bus mastering.
-        registers.restore_command = (command | PCI_INTX_DISABLE) & !PCI_BUS_MASTER;
+        // Once taking ownership of CC, always keep inherited mastering and
+        // potentially invalid address decodes off on failure/drop.
+        registers.restore_command = (command | PCI_INTX_DISABLE) & !(PCI_IO | PCI_MEMORY | PCI_BUS_MASTER);
         registers.write(INTMS, u32::MAX);
         let stopped = registers.stop();
         let bus_disabled = registers.disable_bus_master();
         if !stopped || !bus_disabled {
             return Err(Error::ResetTimeout);
         }
+        // Only now, after verified CC.EN=0/CSTS.RDY=0 and PCI BME=0, probe.
+        let info = pci::probe_quiesced_memory_bar(device, 0, assigned).ok_or(Error::Unsupported)?;
+        let length = DOORBELLS + 3 * registers.stride + 4;
+        if length > MAX_REGISTERS || info.size < length as u64
+            || physical.checked_add(length).is_none_or(|end| end > 1 << 52)
+        {
+            return Err(Error::Unsupported);
+        }
+        let full = vmm::map_mmio_region(physical, length).ok_or(Error::Unsupported)?;
+        if !vmm::unmap_mmio_region(registers.base, registers.length) {
+            let _ = vmm::unmap_mmio_region(full, length);
+            return Err(Error::Unsupported);
+        }
+        registers.base = full;
+        registers.length = length;
+        let new_cap = registers.capabilities();
+        // CAP.TO may be changed by stopping the controller, but queue/stride
+        // and NVM/page-size capabilities used for address arithmetic may not.
+        if new_cap & !(0xff << 24) != cap & !(0xff << 24) || new_cap == u64::MAX {
+            return Err(Error::Unsupported);
+        }
+        registers.reset_ms = registers.ready_timeout(new_cap)?;
+        if !registers.clear_queue_addresses() {
+            return Err(Error::NotReady);
+        }
+        crate::serial::write_record(|w| {
+            let _ = write!(w, "[NVME] verified BAR bytes={} inherited master={}; stopped, master-off and admin pointers clear\r\n",
+                info.size, if command & PCI_BUS_MASTER != 0 { "on" } else { "off" });
+        });
         Ok(registers)
     }
 
@@ -305,26 +336,40 @@ impl Registers {
 
     fn stop(&self) -> bool {
         let cc = self.read(CC);
-        if cc == u32::MAX {
-            return false;
-        }
+        if cc == u32::MAX { return false; }
         self.write(CC, cc & !(CC_ENABLE | CC_SHUTDOWN_MASK));
-        self.wait_ready(false).is_ok()
+        self.wait_ready(false).is_ok() && self.read(CC) & CC_ENABLE == 0
     }
 
     fn disable_bus_master(&self) -> bool {
         let command = pci::command(self.device);
-        if command == u16::MAX {
+        command != u16::MAX && pci::set_command_checked(self.device, command & !PCI_BUS_MASTER)
+    }
+
+    fn controller_stopped(&self) -> bool {
+        self.read(CC) & CC_ENABLE == 0 && self.read(CSTS) & CSTS_READY == 0
+    }
+
+    fn clear_queue_addresses(&self) -> bool {
+        // ASQ/ACQ are writable only with CC.EN=0. Require both the observed
+        // controller stop and PCI command readback before reclaiming memory.
+        let command = pci::command(self.device);
+        if command == u16::MAX || command & PCI_BUS_MASTER != 0 || !self.controller_stopped() {
             return false;
         }
-        pci::set_command(self.device, command & !PCI_BUS_MASTER);
-        pci::command(self.device) & PCI_BUS_MASTER == 0
+        self.write(AQA, 0);
+        self.write_address(ASQ, 0);
+        self.write_address(ACQ, 0);
+        fence(Ordering::SeqCst);
+        self.controller_stopped() && [AQA, ASQ, ASQ + 4, ACQ, ACQ + 4].iter().all(|&offset| self.read(offset) == 0)
     }
 }
 
 impl Drop for Registers {
     fn drop(&mut self) {
-        pci::set_command(self.device, self.restore_command);
+        if !pci::set_command_checked(self.device, self.restore_command) {
+            crate::serial_write("[NVME] PCI command cleanup unconfirmed\r\n");
+        }
         let _ = vmm::unmap_mmio_region(self.base, self.length);
     }
 }
@@ -542,18 +587,25 @@ impl Controller {
     fn start(&mut self) -> Result<(), Error> {
         let regs = &mut self.registers;
         let depth = u32::from(regs.depth - 1);
+        // Mark backing reachable before the first queue pointer write, even if
+        // a later capability, PCI command or enable readback fails.
+        self.dma.published = true;
         regs.write(AQA, depth | (depth << 16));
         regs.write_address(ASQ, self.admin.sq.phys);
         regs.write_address(ACQ, self.admin.cq.phys);
+        let read_address = |offset| u64::from(regs.read(offset)) | (u64::from(regs.read(offset + 4)) << 32);
+        if regs.read(AQA) != depth | (depth << 16) || read_address(ASQ) != self.admin.sq.phys
+            || read_address(ACQ) != self.admin.cq.phys
+        {
+            return Err(Error::NotReady);
+        }
         regs.write(CC, CC_NVM_QUEUE_SIZES);
         // The controller may update CAP.TO after CC is configured.
         regs.reset_ms = regs.ready_timeout(regs.capabilities())?;
         fence(Ordering::SeqCst);
-        self.dma.published = true;
-        pci::enable_mmio_bus_master(regs.device);
         let command = pci::command(regs.device);
         if command == u16::MAX
-            || command & (PCI_MEMORY | PCI_BUS_MASTER) != PCI_MEMORY | PCI_BUS_MASTER
+            || !pci::set_command_checked(regs.device, command | PCI_MEMORY | PCI_BUS_MASTER | PCI_INTX_DISABLE)
         {
             return Err(Error::NotReady);
         }
@@ -669,10 +721,11 @@ impl Drop for Controller {
         if self.dma.published {
             let stopped = self.registers.stop();
             let bus_disabled = self.registers.disable_bus_master();
-            if stopped && bus_disabled {
+            if stopped && bus_disabled && self.registers.clear_queue_addresses() {
                 self.dma.published = false;
+                crate::serial_write("[NVME] controller stopped; DMA retired\r\n");
             } else {
-                crate::serial_write("[NVME] DMA retained after failed controller stop\r\n");
+                crate::serial_write("[NVME] DMA retained after unconfirmed stop or queue clear\r\n");
             }
         }
     }

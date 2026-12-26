@@ -100,11 +100,10 @@ impl Process {
         match newfd {
             Some(nf) if nf == oldfd => Ok((nf, FdCleanup::None)),
             Some(nf) => {
-                if nf >= MAX_PROCESS_FD { return Err(ProcessError::InvalidFd); }
+                let slot = DescriptorSlot::new(nf).ok_or(ProcessError::InvalidFd)?;
                 entry.cloexec = false;
                 self.retain_target(entry.target);
-                entry.identity = NEXT_FD_IDENTITY.fetch_add(1, Ordering::Relaxed);
-                let cleanup = match self.fd_table.insert(nf, entry) {
+                let cleanup = match self.fd_table.install(slot, entry) {
                     Some(old) => {
                         let cleanup = self.release_target(old.target);
                         self.retire_fd(old);
@@ -128,20 +127,20 @@ impl Process {
     pub fn allocate_fd(&mut self, entry: FdEntry) -> Result<ProcessFd, ProcessError> {
         self.allocate_fd_from(entry, 0)
     }
-    pub fn allocate_fd_from(&mut self, mut entry: FdEntry, minimum: u32) -> Result<ProcessFd, ProcessError> {
-        if minimum >= MAX_PROCESS_FD {
-            self.retire_fd(entry);
-            return Err(ProcessError::InvalidFd);
-        }
-        for fd in minimum..MAX_PROCESS_FD {
-            if !self.fd_table.contains_key(&fd) {
-                entry.identity = NEXT_FD_IDENTITY.fetch_add(1, Ordering::Relaxed);
-                self.fd_table.insert(fd, entry);
-                return Ok(fd);
+    pub fn allocate_fd_from(&mut self, entry: FdEntry, minimum: u32) -> Result<ProcessFd, ProcessError> {
+        let slot = match self.fd_table.first_free(minimum) {
+            Ok(slot) => slot,
+            Err(error) => {
+                self.retire_fd(entry);
+                return Err(match error {
+                    SlotError::Invalid => ProcessError::InvalidFd,
+                    SlotError::Full => ProcessError::FdTableFull,
+                });
             }
-        }
-        self.retire_fd(entry);
-        Err(ProcessError::FdTableFull)
+        };
+        // Exclusive Process access proves this selected slot is still empty.
+        assert!(self.fd_table.install(slot, entry).is_none());
+        Ok(slot.number())
     }
     pub fn duplicate_from(&mut self, oldfd: u32, minimum: u32, cloexec: bool) -> Result<u32, ProcessError> {
         let mut entry = self.fd_table.get(&oldfd).ok_or(ProcessError::InvalidFd)?.clone();
@@ -179,14 +178,13 @@ impl Process {
         self.fd_table.get_mut(&fd).ok_or(ProcessError::InvalidFd)?.cloexec = value;
         Ok(())
     }
-    pub fn install_fd(&mut self, fd: u32, mut entry: FdEntry) -> Result<FdCleanup, ProcessError> {
-        if fd >= MAX_PROCESS_FD {
+    pub fn install_fd(&mut self, fd: u32, entry: FdEntry) -> Result<FdCleanup, ProcessError> {
+        let Some(slot) = DescriptorSlot::new(fd) else {
             self.retire_fd(entry);
             return Err(ProcessError::InvalidFd);
-        }
+        };
         self.retain_target(entry.target);
-        entry.identity = NEXT_FD_IDENTITY.fetch_add(1, Ordering::Relaxed);
-        let cleanup = match self.fd_table.insert(fd, entry) {
+        let cleanup = match self.fd_table.install(slot, entry) {
             Some(old) => {
                 let cleanup = self.release_target(old.target);
                 self.retire_fd(old);

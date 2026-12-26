@@ -208,6 +208,106 @@ fn decode_bar(config: &mut ConfigPorts, dev: PciDevice, index: u8) -> PciBar {
     }
 }
 
+/// Decode a firmware-assigned, non-prefetchable endpoint register BAR without
+/// modifying configuration. Reject a high half, unsupported type or absent BAR.
+/// The result has no size guarantee: callers may use only the mandatory fixed
+/// register header of their known controller class to quiesce inherited DMA.
+pub fn read_assigned_memory_bar(dev: PciDevice, index: u8) -> Option<PciBar> {
+    assigned_memory_bar(&mut CONFIG.lock(), dev, index).map(|(bar, _, _)| bar)
+}
+
+fn assigned_memory_bar(config: &mut ConfigPorts, dev: PciDevice, index: u8) -> Option<(PciBar, u32, Option<u32>)> {
+    if index >= 6 || dev.header_type & 0x7f != 0 {
+        return None;
+    }
+    let mut slot = 0;
+    while slot < index {
+        let raw = config.read(dev.bus, dev.device, dev.function, 0x10 + slot * 4);
+        if raw == u32::MAX { return None; }
+        slot += if raw & 7 == 4 { 2 } else { 1 };
+    }
+    if slot != index { return None; }
+    let low = config.read(dev.bus, dev.device, dev.function, 0x10 + index * 4);
+    if low == u32::MAX || low & 9 != 0 { return None; }
+    let (bar, high) = match low & 6 {
+        0 => (PciBar::Memory32(low & !15), None),
+        4 if index < 5 => {
+            let high = config.read(dev.bus, dev.device, dev.function, 0x14 + index * 4);
+            let address = (u64::from(high) << 32) | u64::from(low & !15);
+            (PciBar::Memory64(address), Some(high))
+        }
+        _ => return None,
+    };
+    match bar {
+        PciBar::Memory32(0) | PciBar::Memory64(0) => None,
+        _ => Some((bar, low, high)),
+    }
+}
+
+/// Size an already assigned register BAR ONLY after the owning driver has
+/// stopped its controller and independently disabled PCI bus mastering.
+/// Keep the entire probe under the config lock, verify decode/master-off
+/// before the first mask write, and verify exact address restoration before
+/// any decode is enabled. Never restore an inherited bus-master bit.
+pub fn probe_quiesced_memory_bar(dev: PciDevice, index: u8, expected: PciBar) -> Option<PciBarInfo> {
+    let mut config = CONFIG.lock();
+    let (bar, low, high) = assigned_memory_bar(&mut config, dev, index)?;
+    if bar != expected { return None; }
+    let command = config.read(dev.bus, dev.device, dev.function, 0x04) as u16;
+    if command == u16::MAX || command & COMMAND_BUS_MASTER != 0 {
+        return None;
+    }
+    let off = command & !(COMMAND_IO_SPACE | COMMAND_MEMORY_SPACE | COMMAND_BUS_MASTER);
+    config.command(dev, off);
+    if config.read(dev.bus, dev.device, dev.function, 0x04) as u16 != off {
+        // Decode disable unconfirmed: never touch any BAR mask.
+        return None;
+    }
+    let offset = 0x10 + index * 4;
+    config.write(dev.bus, dev.device, dev.function, offset, u32::MAX);
+    if high.is_some() {
+        config.write(dev.bus, dev.device, dev.function, offset + 4, u32::MAX);
+    }
+    let mask_low = config.read(dev.bus, dev.device, dev.function, offset);
+    let mask_high = high.map(|_| config.read(dev.bus, dev.device, dev.function, offset + 4));
+    if let Some(high) = high {
+        config.write(dev.bus, dev.device, dev.function, offset + 4, high);
+    }
+    config.write(dev.bus, dev.device, dev.function, offset, low);
+    if config.read(dev.bus, dev.device, dev.function, offset) != low
+        || high.is_some_and(|high| config.read(dev.bus, dev.device, dev.function, offset + 4) != high)
+    {
+        // Do not decode a possibly relocated resource. Caller stays offline.
+        return None;
+    }
+    let (address, size) = match (bar, mask_high) {
+        (PciBar::Memory32(address), None) => (u64::from(address), u64::from((!(mask_low & !15)).wrapping_add(1))),
+        (PciBar::Memory64(address), Some(mask_high)) => (address, (!(u64::from(mask_high) << 32 | u64::from(mask_low & !15))).wrapping_add(1)),
+        _ => return None,
+    };
+    if mask_low & 15 != low & 15 || size < 16 || !size.is_power_of_two()
+        || address & (size - 1) != 0 || address.checked_add(size).is_none()
+    {
+        // The original address is intact, but the resource is not trustworthy.
+        return None;
+    }
+    config.command(dev, command);
+    if config.read(dev.bus, dev.device, dev.function, 0x04) as u16 != command {
+        config.command(dev, off);
+        return None;
+    }
+    Some(PciBarInfo { bar, size })
+}
+
+/// Change PCI command bits without acknowledging W1C status, with readback.
+/// Never treat an absent config-space response as success.
+pub fn set_command_checked(dev: PciDevice, value: u16) -> bool {
+    let mut config = CONFIG.lock();
+    if config.read(dev.bus, dev.device, dev.function, 0x04) as u16 == u16::MAX { return false; }
+    config.command(dev, value);
+    config.read(dev.bus, dev.device, dev.function, 0x04) as u16 == value
+}
+
 pub fn read_bar_info(dev: PciDevice, index: u8) -> PciBarInfo {
     let mut config = CONFIG.lock();
     let bar = decode_bar(&mut config, dev, index);

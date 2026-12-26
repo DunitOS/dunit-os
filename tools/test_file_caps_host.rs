@@ -74,6 +74,8 @@ mod dunitfs;
 mod dunitfs_readonly;
 #[path = "../kernel/src/native_fsck.rs"]
 mod native_fsck;
+#[path = "../kernel/src/descriptor_slots.rs"]
+mod descriptor_slots;
 mod dunitfs_metadata_host;
 mod memfs_growth_host;
 mod dunitfs_resize_host;

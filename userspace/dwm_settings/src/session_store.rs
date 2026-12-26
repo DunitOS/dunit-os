@@ -36,17 +36,23 @@ impl WinGeom {
 /// missing/empty/garbage file yields an empty list (fresh session). Bounded by
 /// `MAX_SESSION` so a malformed store cannot make the compositor allocate wildly.
 pub fn load_session() -> Vec<WinGeom> {
+    read_file(SESSION_PATH).map_or_else(Vec::new, |text| decode(&text))
+}
+
+fn decode(text: &str) -> Vec<WinGeom> {
     let mut out: Vec<WinGeom> = Vec::new();
-    let Some(text) = read_file(SESSION_PATH) else {
-        return out;
-    };
-    let mut cur_id = String::new();
+    let mut cur_id = "";
     let mut cur = WinGeom::new("", 0, 0, 0, 0, false);
     let mut have = false;
     let flush = |out: &mut Vec<WinGeom>, id: &str, g: &WinGeom| {
-        if !id.is_empty() && g.w > 0 && g.h > 0 && out.len() < MAX_SESSION {
-            let mut e = *g;
-            e.id.set(id);
+        if id.is_empty() || id.len() > ConfigStr::CAP || g.w <= 0 || g.h <= 0 {
+            return;
+        }
+        let mut e = *g;
+        e.id.set(id);
+        if let Some(previous) = out.iter_mut().find(|entry| entry.id == e.id) {
+            *previous = e;
+        } else if out.len() < MAX_SESSION {
             out.push(e);
         }
     };
@@ -57,15 +63,15 @@ pub fn load_session() -> Vec<WinGeom> {
         }
         if let Some(name) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
             if have {
-                flush(&mut out, &cur_id, &cur);
+                flush(&mut out, cur_id, &cur);
             }
-            cur_id.clear();
+            cur_id = "";
             cur = WinGeom::new("", 0, 0, 0, 0, false);
             have = false;
             // Table header `window.<id>`: the id after the first '.' is the join key.
             let hdr = name.trim();
             if let Some(rest) = hdr.strip_prefix("window.") {
-                cur_id.push_str(rest.trim());
+                cur_id = rest.trim();
                 have = true;
             }
             continue;
@@ -78,23 +84,23 @@ pub fn load_session() -> Vec<WinGeom> {
         let rhs = line[eq + 1..].trim();
         match key {
             "x" => {
-                if let Some(n) = parse_uint(rhs) {
-                    cur.x = n as i32;
+                if let Ok(n) = rhs.parse::<i32>() {
+                    cur.x = n;
                 }
             }
             "y" => {
-                if let Some(n) = parse_uint(rhs) {
-                    cur.y = n as i32;
+                if let Ok(n) = rhs.parse::<i32>() {
+                    cur.y = n;
                 }
             }
             "w" => {
-                if let Some(n) = parse_uint(rhs) {
-                    cur.w = n as i32;
+                if let Ok(n) = rhs.parse::<i32>() {
+                    cur.w = n;
                 }
             }
             "h" => {
-                if let Some(n) = parse_uint(rhs) {
-                    cur.h = n as i32;
+                if let Ok(n) = rhs.parse::<i32>() {
+                    cur.h = n;
                 }
             }
             "maximized" => {
@@ -106,7 +112,7 @@ pub fn load_session() -> Vec<WinGeom> {
         }
     }
     if have {
-        flush(&mut out, &cur_id, &cur);
+        flush(&mut out, cur_id, &cur);
     }
     out
 }
@@ -115,6 +121,10 @@ pub fn load_session() -> Vec<WinGeom> {
 /// table each; the newest entry per id wins (the caller upserts its mirror before
 /// calling). Returns whether the write succeeded; never panics.
 pub fn save_session(entries: &[WinGeom]) -> bool {
+    libdunit::write_string(SESSION_PATH, &encode(entries)).is_ok()
+}
+
+fn encode(entries: &[WinGeom]) -> String {
     let mut text = String::new();
     text.push_str("# Dunit DWM session (window geometry; live in RAM this session).\n");
     for e in entries.iter().take(MAX_SESSION) {
@@ -125,11 +135,47 @@ pub fn save_session(entries: &[WinGeom]) -> bool {
         text.push_str("\n[window.");
         text.push_str(id);
         text.push_str("]\n");
-        push_int(&mut text, "x", e.x as i64);
-        push_int(&mut text, "y", e.y as i64);
+        // Window positions are signed; the shared scalar serializer clamps
+        // negative settings to zero and must not be used for coordinates.
+        text.push_str(&alloc::format!("x = {}\ny = {}\n", e.x, e.y));
         push_int(&mut text, "w", e.w as i64);
         push_int(&mut text, "h", e.h as i64);
         push_bool(&mut text, "maximized", e.maximized);
     }
-    libdunit::write_string(SESSION_PATH, &text).is_ok()
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signed_geometry_round_trips_at_both_i32_bounds() {
+        let entries = [WinGeom::new("left", -123, -7, 640, 480, false),
+            WinGeom::new("edge", i32::MIN, i32::MAX, 1, 1, true)];
+        let text = encode(&entries);
+        assert!(text.contains("x = -123\ny = -7\n"));
+        assert!(text.contains("x = -2147483648\ny = 2147483647\n"));
+        let decoded = decode(&text);
+        assert_eq!(decoded.len(), entries.len());
+        for (got, want) in decoded.iter().zip(entries) {
+            assert_eq!(got.id.as_str(), want.id.as_str());
+            assert_eq!((got.x, got.y, got.w, got.h, got.maximized), (want.x, want.y, want.w, want.h, want.maximized));
+        }
+    }
+    #[test]
+    fn malformed_extent_never_wraps_and_latest_valid_entry_wins() {
+        let text = "[window.one]\nx=9\ny=3\nw=640\nh=480\n[window.bad]\nw=4294967297\nh=99\n[window.one]\nx=2147483648\ny=-6\nw=320\nh=200\nmaximized=true\n";
+        let got = decode(text);
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].x, got[0].y, got[0].w, got[0].h, got[0].maximized), (0, -6, 320, 200, true));
+        let mut bounded = String::new();
+        for i in 0..MAX_SESSION+1 {
+            bounded.push_str(&alloc::format!("[window.app{i}]\nw=2\nh=3\n"));
+        }
+        bounded.push_str("[window.app0]\nx=-1\nw=9\nh=10\n");
+        let got = decode(&bounded);
+        assert_eq!(got.len(), MAX_SESSION);
+        assert_eq!((got[0].x, got[0].w, got[0].h), (-1, 9, 10));
+    }
 }

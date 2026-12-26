@@ -21,9 +21,28 @@ pub(crate) struct Config {
     pub(super) timer_intid: u32,
     dist: usize,
     local: usize,
+    #[cfg(feature = "arm-secondary-probe")]
+    local_size: usize,
+    #[cfg(feature = "arm-secondary-probe")]
+    redistributor_stride: usize,
+}
+
+#[cfg(feature = "arm-secondary-probe")]
+#[derive(Clone, Copy)]
+pub(crate) struct SecondaryGic {
+    pub(crate) kind: u32,
+    pub(crate) timer_intid: u32,
+    pub(crate) dist: usize,
+    pub(crate) local: usize,
+    pub(crate) local_size: usize,
+    pub(crate) redistributor_stride: usize,
 }
 
 impl Config {
+    #[cfg(feature = "arm-secondary-probe")]
+    pub(crate) fn secondary_info(self) -> SecondaryGic {
+        SecondaryGic { kind: if self.kind==Kind::V2 {2} else {3}, timer_intid:self.timer_intid, dist:self.dist, local:self.local, local_size:self.local_size, redistributor_stride:self.redistributor_stride }
+    }
     /// Exact pages, not an assumed identity mapping or the whole redistributor
     /// region. On GICv3 the first redistributor must later match MPIDR_EL1.
     pub(crate) fn pages(self) -> impl Iterator<Item = (usize, usize)> {
@@ -144,10 +163,23 @@ pub(crate) fn discover(blob: &[u8]) -> Option<Config> {
     if ty != 1 || ppi >= 16 || flags & 0xf != 4 || flags & !0xff0f != 0 {
         return None;
     }
+    #[cfg(feature = "arm-secondary-probe")]
+    let redistributor_stride = if kind == Kind::V3 {
+        match controller.property("redistributor-stride") {
+            Some(p) => usize::try_from(u64::from_be_bytes(p.value.try_into().ok()?)).ok()?,
+            None => 0x20000,
+        }
+    } else { 0 };
+    #[cfg(feature = "arm-secondary-probe")]
+    if kind==Kind::V3 && (redistributor_stride < 0x20000 || redistributor_stride % 0x10000 != 0) { return None; }
     Some(Config {
         kind,
         timer_intid: 16 + ppi,
         dist,
         local,
+        #[cfg(feature = "arm-secondary-probe")]
+        local_size: second.size?,
+        #[cfg(feature = "arm-secondary-probe")]
+        redistributor_stride,
     })
 }

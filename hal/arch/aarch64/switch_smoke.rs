@@ -113,6 +113,12 @@ impl<'a> Job<'a> {
     }
 }
 
+impl vectors::SwitchResources for Job<'_> {
+    fn root_and_frame(&mut self) -> Option<(usize, &mut ExceptionFrame)> {
+        Some((self.space.as_ref()?.root(), self.frame.as_mut()?))
+    }
+}
+
 /// Optional pair, both required if either label is present. The bootloader
 /// provides actual ELF bytes; the default feature-off kernel never enters
 /// this module.
@@ -134,15 +140,11 @@ pub(super) fn run(
         (Some(a), Some(b)) if a != b => [a, b],
         _ => return None,
     };
-
-    // Session first, resources second, scope last: on an early failure the
-    // scope closes every entry before backing drops, then the session
-    // completes the fences and releases the sole CPU gate.
     let mut session = vectors::SwitchSession::acquire()?;
     let mut queue = RunnableQueue::new();
     queue.try_reserve_limit(SLOTS)?;
     let before = pool.available_memory();
-    let mut jobs = [
+    let jobs = [
         Job::new(pair[0], pool, hhdm, 51)?,
         Job::new(pair[1], pool, hhdm, 52)?,
     ];
@@ -157,79 +159,91 @@ pub(super) fn run(
     {
         return None;
     }
-    writeln!(uart, "[Green Tea] ARM two native roots: TTBR0={:#x}/{:#x} same data+stack VA, distinct writable PA", root_a, root_b).ok()?;
+    writeln!(uart,"[Green Tea] ARM two native roots: TTBR0={:#x}/{:#x} same data+stack VA, distinct writable PA",root_a,root_b).ok()?;
+    // The registry consumes actual resources before they become runnable.
     let mut execution = session.scope();
-    for slot in 0..SLOTS {
-        if !execution.ready(slot) {
+    let [a, b] = jobs;
+    let ids = [execution.prepare(a)?, execution.prepare(b)?];
+    if ids[0] == ids[1] {
+        return None;
+    }
+    writeln!(
+        uart,
+        "[Green Tea] ARM task registry prepared: id={}/{} roots={:#x}/{:#x}",
+        ids[0].raw(),
+        ids[1].raw(),
+        root_a,
+        root_b
+    )
+    .ok()?;
+    for id in ids {
+        if execution.ready(id) || execution.exit_snapshot(id).is_some() {
             return None;
         }
-        queue.try_enqueue_bounded(slot, ReadyPreference::default(), SLOTS)?;
+        execution.publish_prepared(id)?;
+        queue.try_enqueue_bounded(id, ReadyPreference::default(), SLOTS)?;
     }
 
     let mut remaining = SLOTS;
-    let mut last_slot = None;
+    let mut last_id = None;
     let mut handoffs = 0u32;
-    let mut reports = [(0u32, 0u32); SLOTS];
+    // Preserve native witness counters after the registry destroys each
+    // real root/CPU frame; never retain an artificial live Job after exit.
+    let mut reports = [(0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u64); SLOTS];
     for _ in 0..MAX_SLICES {
         if remaining == 0 {
             break;
         }
         let selected = queue.next_candidate(0, None)?;
-        let slot = selected.id;
-        if slot >= SLOTS
-            || !execution.ready(slot)
+        let id = selected.id;
+        let slot = ids.iter().position(|key| *key == id)?;
+        if !execution.ready(id)
             || !queue.contains(selected)
             || !queue.remove_candidate(selected)
             || queue.contains(selected)
         {
             return None;
         }
-        if let Some(previous) = last_slot {
-            if remaining == SLOTS && previous == slot {
-                // Both are ready: the actual equal-preference queue must
-                // alternate rather than reenter the same owner.
+        if let Some(previous) = last_id {
+            if remaining == SLOTS && previous == id {
                 return None;
             }
-            if previous != slot {
+            if previous != id {
                 handoffs = handoffs.checked_add(1)?;
             }
         }
-        last_slot = Some(slot);
-        let job = &mut jobs[slot];
+        last_id = Some(id);
+        {
+            let job = execution.resources(id)?;
+            let space = job.space.as_ref()?;
+            let frame = job.frame.as_ref()?;
+            if read_marker(space, job.data_addr)? != job.last_marker
+                || space.page(frame.elr as usize)?.1 != UserAccess::ReadExecute
+                || space.page((frame.sp_el0 as usize).checked_sub(1)?)?.1 != UserAccess::ReadWrite
+            {
+                return None;
+            }
+        }
+        let timer = Watchdog::arm_slice(SLICE_MS)?;
+        let trap = unsafe { vectors::run_el0_switch(&mut execution, id, kernel.root())? };
+        if ids.iter().any(|&other| execution.ready(other)) {
+            return None;
+        }
+        let job = execution.returned_resources_mut(id)?;
         let space = job.space.as_ref()?;
         let frame = job.frame.as_mut()?;
-        if read_marker(space, job.data_addr)? != job.last_marker
-            || space.page(frame.elr as usize)?.1 != UserAccess::ReadExecute
-            || space.page((frame.sp_el0 as usize).checked_sub(1)?)?.1 != UserAccess::ReadWrite
-        {
-            return None;
-        }
-        let root = space.root();
-        let timer = Watchdog::arm_slice(SLICE_MS)?;
-        let trap =
-            unsafe { vectors::run_el0_switch(&mut execution, slot, frame, root, kernel.root())? };
-        // At this point the actual kernel TTBR0 has been restored but the
-        // selected Returned ticket has not been released. No other owner
-        // can enter until the trusted transition below.
-        if (0..SLOTS).any(|other| execution.ready(other)) {
-            return None;
-        }
         job.returns = job.returns.checked_add(1)?;
-        let mut exited = false;
+        let mut exited = None;
         match trap {
             TrapKind::Irq => {
                 timer.consume_irq(frame)?;
                 job.irqs = job.irqs.checked_add(1)?;
                 if job.yields == 1 {
                     job.after_yield_irqs = job.after_yield_irqs.checked_add(1)?;
-                    // Captured before alternating roots: the user-side TLS
-                    // and vector/GPR loop sentinels must actually be live,
-                    // not merely checked after an unrelated timer expiry.
                     if frame.switch_register_witness(job.first_yield_marker?) {
                         job.witness_irqs = job.witness_irqs.checked_add(1)?;
                     }
                 }
-                // Do not change any returned user register on preemption.
             }
             TrapKind::Sync => {
                 let call =
@@ -239,9 +253,6 @@ pub(super) fn run(
                 }
                 match call.call.decode() {
                     Some(Syscall::Yield) if job.yields < 2 => {
-                        // This existing native ABI returns success for the
-                        // trusted private continuation. No general dispatcher
-                        // is exposed. Ready will be published after handback.
                         frame.set_result_bits(0);
                         job.yields += 1;
                         if job.first_yield_marker.is_none() {
@@ -254,10 +265,10 @@ pub(super) fn run(
                     }
                     Some(Syscall::Exit) if call.call.args()[0] == job.expected_exit => {
                         if job.yields != 2 || job.after_yield_irqs == 0 || job.witness_irqs == 0 {
-                            writeln!(uart, "[ARM-SWITCH-FAIL] slot={} exit without both yields and live-register timer witness",slot).ok()?;
+                            writeln!(uart,"[ARM-SWITCH-FAIL] slot={} exit without both yields and live-register timer witness",slot).ok()?;
                             return None;
                         }
-                        exited = true;
+                        exited = Some(i32::try_from(call.call.args()[0]).ok()?);
                     }
                     _ => {
                         writeln!(
@@ -283,44 +294,67 @@ pub(super) fn run(
             }
         }
         job.last_marker = read_marker(space, job.data_addr)?;
-
-        if exited {
-            if job.last_marker != !job.first_yield_marker? {
+        if let Some(code) = exited {
+            let first = job.first_yield_marker?;
+            if job.last_marker != !first {
                 return None;
             }
-            execution.close_selected(slot)?;
-            // Close admission before native context/backing teardown.
+            let stats = (
+                job.yields,
+                job.irqs,
+                job.after_yield_irqs,
+                job.witness_irqs,
+                job.returns,
+                job.yields.checked_add(job.irqs)?.checked_add(1)?,
+                first,
+            );
+            execution.close_selected(id, code)?;
+            // Dead is not yet a report: frame/root still pinned until the
+            // registry's actual resource retirement, not a caller assertion.
+            if execution.exit_snapshot(id).is_some() || execution.consume_exit(id).is_some() {
+                return None;
+            }
             drop(timer);
-            drop(job.frame.take());
-            drop(job.space.take());
-            let report = execution.finish_retirement(slot)?;
-            if report.returns != job.returns
-                || report.resumes.checked_add(1)? != report.returns
-                || job.yields.checked_add(job.irqs)?.checked_add(1)? != report.returns
+            let report = execution.finish_retirement(id)?;
+            if report.id != id
+                || report.code != code
+                || report.lifecycle.returns != stats.4
+                || report.lifecycle.resumes.checked_add(1)? != report.lifecycle.returns
+                || stats.5 != report.lifecycle.returns
+                || execution.exit_snapshot(id) != Some(report)
+                || execution.exit_snapshot(id) != Some(report)
+                || execution.consume_exit(id) != Some(report)
+                || execution.consume_exit(id).is_some()
+                || execution.resources(id).is_some()
+                || execution.ready(id)
             {
                 return None;
             }
-            reports[slot] = (report.returns, report.resumes);
+            writeln!(uart,"[Green Tea] ARM task registry retired: id={} actual Exit({}), result consumed after backing cleanup",id.raw(),code).ok()?;
+            reports[slot] = stats;
             remaining -= 1;
         } else {
-            // Stop/clear this slice before any other root may be activated.
             drop(timer);
-            execution.publish_ready(slot)?;
-            queue.try_enqueue_bounded(slot, ReadyPreference::default(), SLOTS)?;
+            execution.publish_ready(id)?;
+            queue.try_enqueue_bounded(id, ReadyPreference::default(), SLOTS)?;
         }
     }
     if remaining != 0
         || !execution.retired()
         || queue.len() != 0
-        || jobs[0].first_yield_marker? == jobs[1].first_yield_marker?
+        || reports[0].6 == reports[1].6
         || handoffs < 3
         || pool.available_memory() != before
     {
         return None;
     }
+    writeln!(uart,"[Green Tea] ARM native task registry: 2 kernel identities, actual roots/frames owned; Prepared/Ready/Running/Dead/Reaped, one-shot exit, stale identities rejected").ok()?;
     writeln!(uart,
         "[Green Tea] ARM two-root native switches: yields={}/{} timer IRQs={}/{} post-yield={}/{} register-witness={}/{} handoffs={} returns={}/{}; GPR/SIMD/TLS/RAM Exit(51/52), PMM reclaimed; no scheduler",
-        jobs[0].yields,jobs[1].yields,jobs[0].irqs,jobs[1].irqs,
-        jobs[0].after_yield_irqs,jobs[1].after_yield_irqs,jobs[0].witness_irqs,jobs[1].witness_irqs,handoffs,reports[0].0,reports[1].0,
+        reports[0].0,reports[1].0,reports[0].1,reports[1].1,reports[0].2,reports[1].2,reports[0].3,reports[1].3,handoffs,reports[0].4,reports[1].4,
     ).ok()
 }
+
+#[path = "sleep_smoke.rs"]
+mod sleep_smoke;
+pub(super) use sleep_smoke::run as run_sleep;

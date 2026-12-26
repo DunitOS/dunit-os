@@ -618,3 +618,64 @@ fn shared_snapshot_checker_matches_real_v2_and_existing_fsck_wire() {
     assert_eq!(crate::dunitfs_readonly::check_partition_snapshot(&before[..512]).unwrap().verdict.code(),2);
     remove(path);
 }
+
+#[test]
+fn shared_descriptor_slots_and_real_vfs_owner_refs_survive_dup_replace_and_retire() {
+    use crate::descriptor_slots::{DescriptorBinding, DescriptorSlot, DescriptorSlots};
+    use crate::owner_refs::OwnerRefs;
+    struct Entry {
+        fd: vfs::FileDescriptor,
+        pin: Arc<OpenFile>,
+        identity: u64,
+    }
+    impl DescriptorBinding for Entry {
+        fn binding(&self)->u64 { self.identity }
+        fn set_binding(&mut self,id:u64) { self.identity=id; }
+    }
+    let _kernel = crate::KERNEL.lock().unwrap();
+    mount_disk();
+    let (a, first) = open("/persist/slot-a");
+    first.write(b"abcdef").unwrap();
+    first.seek(0,0).unwrap();
+    let (b, second) = open("/persist/slot-b");
+    second.write(b"uvwxyz").unwrap();
+    second.seek(0,0).unwrap();
+    let mut slots=DescriptorSlots::new();
+    let mut refs=OwnerRefs::default();
+    assert!(refs.attach_local(a));
+    assert!(slots.install(DescriptorSlot::new(0).unwrap(),Entry{fd:a,pin:first.clone(),identity:0}).is_none());
+    let original=slots.get(&0).unwrap().identity;
+    assert!(!refs.attach_local(a));
+    assert!(slots.install(slots.first_free(0).unwrap(),Entry{fd:a,pin:first.clone(),identity:0}).is_none());
+    let duplicate=slots.get(&1).unwrap().identity;
+    assert_ne!(original,duplicate);
+    let mut bytes=[0;2];
+    assert_eq!(slots.get_matching(0,original).unwrap().pin.read(&mut bytes),Ok(2));
+    assert_eq!(&bytes,b"ab");
+    assert_eq!(slots.get_matching(1,duplicate).unwrap().pin.read(&mut bytes),Ok(2));
+    assert_eq!(&bytes,b"cd");
+    let retired=slots.remove(&0).unwrap();
+    assert_eq!(refs.detach_local(retired.fd),Some(false));
+    drop(retired);
+    assert!(slots.get_matching(0,original).is_none());
+    assert!(vfs::pin_file(a).is_ok());
+    // Genuine replacement, same numeric slot, new actual open description.
+    assert!(refs.attach_local(b));
+    let retired=slots.install(DescriptorSlot::new(1).unwrap(),Entry{fd:b,pin:second.clone(),identity:0}).unwrap();
+    assert_eq!(retired.fd,a);
+    assert_eq!(refs.detach_local(retired.fd),Some(true));
+    vfs::close_fd(a).unwrap();
+    assert!(vfs::pin_file(a).is_err());
+    // Still-valid pin returned to the owner must outlive namespace closure.
+    assert_eq!(retired.pin.read(&mut bytes),Ok(2));assert_eq!(&bytes,b"ef");
+    drop(retired);drop(first);
+    assert!(slots.get_matching(1,duplicate).is_none());
+    let new=slots.get(&1).unwrap().identity;
+    assert_eq!(slots.get_matching(1,new).unwrap().pin.read(&mut bytes),Ok(2));
+    assert_eq!(&bytes,b"uv");
+    drop(core::mem::take(&mut slots));drop(second);
+    assert_eq!(refs.release_all(),1);
+    assert!(slots.get_matching(1,new).is_none());
+    assert_eq!(vfs::get_vfs().unwrap().open_file_count(),0);
+    remove("/persist/slot-a");remove("/persist/slot-b");
+}

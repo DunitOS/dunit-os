@@ -119,6 +119,9 @@ mod process {
         let target=if WAIT_SET_FD.load(Ordering::SeqCst) {FdTarget::WaitSet{id:1}} else {FdTarget::Pipe};
         Some(Fd{identity:FD_ID.load(Ordering::SeqCst),target})
     }
+    pub fn get_fd_matching(fd:u32,identity:u64)->Option<Fd> {
+        get_fd(fd).filter(|entry|entry.identity==identity)
+    }
     pub struct Status {pub kind:u32,pub code:i32}
     pub fn child_exit_snapshot(_:ProcessId)->Result<Option<Status>,i64> {Ok(None)}
     pub fn wait_checkpoint()->u64 {assert_eq!(irq(),0);EPOCH.load(Ordering::SeqCst)}

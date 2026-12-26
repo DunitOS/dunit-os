@@ -406,3 +406,80 @@ fn failed_folder_accept_and_history_navigation_preserve_filename_draft() {
     assert_eq!(d.filename(), "draft.rs");
     assert_eq!(d.error(), Some("cannot read /docs"));
 }
+
+fn choose_row(name: &str) -> M {
+    let mut state = TableState::default();
+    state.selection.current = Some(name.into());
+    state.selection.selected.insert(name.into());
+    M::Table(state)
+}
+
+#[test]
+fn picker_target_sort_does_not_replace_manual_save_draft() {
+    let mut app = Application::new(dialog(Mode::Save)).unwrap();
+    app.update(choose_row("a.rs")).unwrap();
+    assert_eq!(app.component().filename(), "a.rs");
+    app.update(M::Name("draft.rs".into())).unwrap();
+    // Real SDK header dispatch emits TableState with unchanged stable row
+    // selection, not a new selection gesture.
+    assert!(app.table_header("picker/files", 2).unwrap());
+    assert_eq!(app.component().filename(), "draft.rs");
+    assert_eq!(app.component().table_state().selection.current.as_deref(), Some("a.rs"));
+    app.update(M::Accept).unwrap();
+    assert_eq!(app.component().outcome(), Some(&Outcome::Accepted("/draft.rs".into())));
+}
+
+#[test]
+fn picker_target_navigation_cannot_carry_selected_basename_to_another_folder() {
+    let s = source();
+    s.0.borrow_mut().get_mut("/docs").unwrap().push(entry("a.rs", Kind::File));
+    let mut d = FileDialog::new(s, options(Mode::Open)).unwrap();
+    d.update(choose_row("a.rs"));
+    d.update(M::Location("/docs".into()));
+    d.update(M::Refresh);
+    assert_eq!(d.directory(), "/docs");
+    assert!(d.table_state().selection.current.is_none());
+    assert_eq!(d.filename(), "");
+    d.update(M::Accept);
+    assert!(d.outcome().is_none());
+    assert_eq!(d.error(), Some("Invalid name"));
+    // Typing the same basename is explicit intent in the new directory.
+    d.update(M::Name("a.rs".into()));
+    d.update(M::Accept);
+    assert_eq!(d.outcome(), Some(&Outcome::Accepted("/docs/a.rs".into())));
+}
+
+#[test]
+fn picker_target_hidden_or_filtered_row_cannot_remain_implicit_filename() {
+    let mut d = dialog(Mode::Open);
+    d.update(M::Filter("all".into()));
+    d.update(choose_row("b.txt"));
+    d.update(M::Filter("rs".into()));
+    assert!(d.table_state().selection.current.is_none());
+    assert_eq!(d.filename(), "");
+    d.update(M::Hidden);
+    d.update(choose_row(".hidden.rs"));
+    d.update(M::Hidden);
+    assert_eq!(d.filename(), "");
+    d.update(M::Name("b.txt".into()));
+    // The filter remains a browsing hint, not a ban on a typed existing file.
+    d.update(M::Refresh);
+    assert_eq!(d.filename(), "b.txt");
+    d.update(M::Accept);
+    assert_eq!(d.outcome(), Some(&Outcome::Accepted("/b.txt".into())));
+}
+
+#[test]
+fn picker_target_directory_mode_cannot_accept_previous_folder_after_file_click() {
+    let mut d = dialog(Mode::Directory);
+    d.update(choose_row("docs"));
+    assert_eq!(d.filename(), "docs");
+    d.update(choose_row("a.rs"));
+    assert_eq!(d.filename(), "");
+    d.update(M::Accept);
+    assert_eq!(d.outcome(), None);
+    assert_eq!(d.error(), Some("Not a directory"));
+    d.update(choose_row("docs"));
+    d.update(M::Accept);
+    assert_eq!(d.outcome(), Some(&Outcome::Accepted("/docs".into())));
+}

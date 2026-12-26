@@ -55,6 +55,7 @@ def main():
         "[Green Tea] ARM EL0 common runnable queue: 5 external fixtures; FIFO, stale generation rejected, retired; no scheduler",
         f"[ARM-APP-CAPTURE] stdout bytes={len(expected)} hex={expected.hex()}",
         "[ARM-APP-CAPTURE] stderr bytes=0 hex=",
+        "[ARM-APP-FD] common descriptor table: 3 authentic slot bindings retired; stale identities rejected; no Process",
         "[Green Tea] ARM private VFS static application: image=/app/calc",
         "argc=1 mapped_heap=",
         "unsupported=0 Exit(0); actual root and streams reclaimed; returns="
