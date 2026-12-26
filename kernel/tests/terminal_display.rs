@@ -550,6 +550,7 @@ mod present_syscall {
     pub const EIO: i64 = -5;
     pub const EACCES: i64 = -13;
     pub const EFAULT: i64 = -14;
+    pub const ENOMEM: i64 = -12;
     #[allow(dead_code)]
     pub struct TerminalCursorInfo {
         pub x: u32,
@@ -637,8 +638,11 @@ mod present_syscall {
 use present_syscall::{
     apply_fd_cleanup, copy_buffer_from_user, copy_buffer_to_user, handle_error_to_errno,
     is_valid_user_pointer, process_error_to_errno, user_memory, validate_user_mapping,
-    TerminalCursorInfo, EACCES, EFAULT, EINVAL, EIO, EOPNOTSUPP,
+    TerminalCursorInfo, EACCES, EFAULT, EINVAL, EIO, ENOMEM, EOPNOTSUPP,
 };
+#[allow(dead_code)]
+#[path = "../src/syscall/gpu_request.rs"]
+mod gpu_request;
 #[allow(dead_code)]
 #[path = "../src/syscall/display.rs"]
 mod present_adapter;
