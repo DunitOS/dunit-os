@@ -66,6 +66,9 @@ mod hal {
         device.registers[index]
     }
 }
+#[allow(dead_code)]
+#[path = "../src/drivers/virtio_split_ring.rs"]
+mod virtio_split_ring;
 #[path = "../src/drivers/display/mod.rs"]
 pub mod display;
 mod drivers {
