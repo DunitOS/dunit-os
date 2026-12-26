@@ -5,8 +5,8 @@
     "cmd": []
   },
   "required": [
-    { "marker": "[BOOT] initrd payload OK", "claim": "the installed ESP still supplies the initrd", "source": "hal/src/boot_main.c" },
-    { "marker": "[BOOT] installer payload unavailable", "claim": "this is the installed profile, not the live installer", "source": "hal/src/boot_main.c" },
+    { "marker": "[BOOT] initrd payload OK", "claim": "the installed ESP still supplies the initrd", "source": "kernel/src/arch/x86_64/boot.rs" },
+    { "marker": "[BOOT] installer payload unavailable", "claim": "this is the installed profile, not the live installer", "source": "kernel/src/arch/x86_64/boot.rs" },
     { "marker": "[BOOT-GPT] candidate device=", "claim": "both GPT identities resolve on one disk to an ESP with one System partition", "source": "kernel/src/storage/boot_disk.rs" },
     { "marker": "[DUNITFS] auto-mounted", "claim": "the existing /persist discovery still mounts the installed DunitFS", "source": "kernel/src/fs/dunitfs.rs" },
     { "marker": "[TERM-007] Starting main loop", "claim": "the installed disk booted to the terminal", "source": "kernel/src/lib.rs" }

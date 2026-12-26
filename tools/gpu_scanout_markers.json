@@ -42,7 +42,7 @@
     {
       "marker": "[SYSCALL-IRQ] fb_present entry_ns=",
       "claim": "HPET measured the masked HAL entry and final return for a completed frame present",
-      "source": "hal/src/syscall.asm"
+      "source": "kernel/src/arch/x86_64/syscall_entry.rs"
     },
     {
       "marker": "[GPU-SCANOUT] shared_flip OK",

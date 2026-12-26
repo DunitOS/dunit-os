@@ -5,6 +5,7 @@ Only physical-address translation and the PageFlags wrapper are host shims;
 the table definitions, entry operations and kernel-half copy come from VMM.
 Hardware walks, CR3 and TLB invalidation require the native AP tests.
 """
+import json
 import os
 from pathlib import Path
 import re
@@ -51,7 +52,8 @@ def host_source():
         if fixture.count(marker) != 1:
             raise ValueError(f"Fixture marker missing or ambiguous: {marker}")
         fixture = fixture.replace(marker, actual)
-    return fixture
+    helper = ROOT / "kernel/src/memory/user_vm.rs"
+    return f'#[path={json.dumps(str(helper))}] pub mod user_vm;\n' + fixture
 
 
 if __name__ == "__main__":

@@ -1,7 +1,3 @@
-#![no_std]
-#![feature(allocator_ext)]
-#![cfg_attr(test, feature(custom_test_frameworks))]
-
 extern crate alloc;
 
 #[cfg(test)]
@@ -9,6 +5,8 @@ extern crate std;
 
 mod acpi;
 pub mod allocator;
+mod boot_screen;
+mod display_geometry;
 pub mod command;
 pub mod console_font;
 pub mod clock;
@@ -53,26 +51,12 @@ fn panic(info: &PanicInfo) -> ! {
 
     loop {
         unsafe {
-            core::arch::asm!("hlt", options(nomem, nostack));
+            arch::local_irq::halt();
         }
     }
 }
 
-#[repr(C)]
-pub struct LimineFramebuffer {
-    address: *mut u8,
-    width: u64,
-    height: u64,
-    pitch: u64,
-    bpp: u16,
-    memory_model: u8,
-    red_mask_size: u8,
-    red_mask_shift: u8,
-    green_mask_size: u8,
-    green_mask_shift: u8,
-    blue_mask_size: u8,
-    blue_mask_shift: u8,
-}
+pub use boot_screen::LimineFramebuffer;
 
 // Command history
 /// Состояние оболочки терминала (ввод + история + cwd + буфер листинга). Раньше
@@ -313,7 +297,7 @@ fn run_installed_session(
     console.write_str("Installed session stopped. Reboot to start again or select recovery.\n");
     loop {
         interrupts::service_deferred();
-        unsafe { core::arch::asm!("hlt"); }
+        unsafe { arch::local_irq::halt(); }
     }
 }
 
@@ -374,185 +358,49 @@ fn terminal_collect_foreground_input(
             }
         }
 
-        unsafe {
-            core::arch::asm!("pause");
-        }
+        arch::local_irq::relax();
     }
 }
 
 /// Состояние раннего экранного лога (fb-указатель + текущая Y). Раньше два
 /// `static mut`; теперь одна структура за `UnsafeCell`. Пишется/читается только
 /// кооперативным путём загрузки на одном CPU.
-struct ScreenLog {
-    fb: Option<(*mut u32, usize)>,
-    y: usize,
-}
+// The boot screen no longer retains a pointer across display backend changes.
+// This row counter is independent of the current display mapping and lease.
+static SCREEN_LOG_Y: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(10);
 
-struct ScreenLogCell(UnsafeCell<ScreenLog>);
-unsafe impl Sync for ScreenLogCell {}
-static SCREEN_LOG: ScreenLogCell = ScreenLogCell(UnsafeCell::new(ScreenLog { fb: None, y: 10 }));
-const BOOT_BACKGROUND_BMP: &[u8] = include_bytes!("../../assets/gui/boot_blur.bmp");
-const BOOT_BACKGROUND_WIDTH: usize = 1024;
-const BOOT_BACKGROUND_HEIGHT: usize = 768;
-const BOOT_BACKGROUND_OFFSET: usize = 54;
-const BOOT_BACKGROUND_STRIDE: usize = BOOT_BACKGROUND_WIDTH * 3;
-
-fn draw_boot_background(fb_addr: *mut u32, width: usize, height: usize) {
-    if BOOT_BACKGROUND_BMP.len()
-        < BOOT_BACKGROUND_OFFSET + BOOT_BACKGROUND_STRIDE * BOOT_BACKGROUND_HEIGHT
-    {
-        return;
-    }
-
-    for y in 0..height {
-        let src_y = y.saturating_mul(BOOT_BACKGROUND_HEIGHT) / height.max(1);
-        let bmp_y = BOOT_BACKGROUND_HEIGHT
-            .saturating_sub(1)
-            .saturating_sub(src_y.min(BOOT_BACKGROUND_HEIGHT - 1));
-        for x in 0..width {
-            let src_x = x.saturating_mul(BOOT_BACKGROUND_WIDTH) / width.max(1);
-            let offset = BOOT_BACKGROUND_OFFSET
-                + bmp_y * BOOT_BACKGROUND_STRIDE
-                + src_x.min(BOOT_BACKGROUND_WIDTH - 1) * 3;
-            if offset + 2 >= BOOT_BACKGROUND_BMP.len() {
-                continue;
-            }
-
-            let b = BOOT_BACKGROUND_BMP[offset] as u32;
-            let g = BOOT_BACKGROUND_BMP[offset + 1] as u32;
-            let r = BOOT_BACKGROUND_BMP[offset + 2] as u32;
-            let shade = 58;
-            unsafe {
-                *fb_addr.add(y * width + x) =
-                    ((r * shade / 100) << 16) | ((g * shade / 100) << 8) | (b * shade / 100);
-            }
-        }
-    }
-}
-
-/// Shared 5x8 boot-console glyph table used by the early screen-log drawers.
-/// One source of truth for `draw_text_direct` and `draw_colored_text`.
-fn glyph_5x8(ch: u8) -> &'static [u8; 5] {
-    match ch {
-        b'A' => &[0x7C, 0x12, 0x11, 0x12, 0x7C],
-        b'B' => &[0x7F, 0x49, 0x49, 0x49, 0x36],
-        b'C' => &[0x3E, 0x41, 0x41, 0x41, 0x22],
-        b'D' => &[0x7F, 0x41, 0x41, 0x22, 0x1C],
-        b'E' => &[0x7F, 0x49, 0x49, 0x49, 0x41],
-        b'F' => &[0x7F, 0x09, 0x09, 0x09, 0x01],
-        b'G' => &[0x3E, 0x41, 0x49, 0x49, 0x7A],
-        b'H' => &[0x7F, 0x08, 0x08, 0x08, 0x7F],
-        b'I' => &[0x00, 0x41, 0x7F, 0x41, 0x00],
-        b'K' => &[0x7F, 0x08, 0x14, 0x22, 0x41],
-        b'L' => &[0x7F, 0x40, 0x40, 0x40, 0x40],
-        b'M' => &[0x7F, 0x02, 0x0C, 0x02, 0x7F],
-        b'N' => &[0x7F, 0x04, 0x08, 0x10, 0x7F],
-        b'O' => &[0x3E, 0x41, 0x41, 0x41, 0x3E],
-        b'P' => &[0x7F, 0x09, 0x09, 0x09, 0x06],
-        b'R' => &[0x7F, 0x09, 0x19, 0x29, 0x46],
-        b'S' => &[0x46, 0x49, 0x49, 0x49, 0x31],
-        b'T' => &[0x01, 0x01, 0x7F, 0x01, 0x01],
-        b'V' => &[0x1F, 0x20, 0x40, 0x20, 0x1F],
-        b'W' => &[0x3F, 0x40, 0x38, 0x40, 0x3F],
-        b'a' => &[0x20, 0x54, 0x54, 0x54, 0x78],
-        b'b' => &[0x7F, 0x48, 0x44, 0x44, 0x38],
-        b'c' => &[0x38, 0x44, 0x44, 0x44, 0x20],
-        b'd' => &[0x38, 0x44, 0x44, 0x48, 0x7F],
-        b'e' => &[0x38, 0x54, 0x54, 0x54, 0x18],
-        b'f' => &[0x08, 0x7E, 0x09, 0x01, 0x02],
-        b'g' => &[0x0C, 0x52, 0x52, 0x52, 0x3E],
-        b'h' => &[0x7F, 0x08, 0x04, 0x04, 0x78],
-        b'i' => &[0x00, 0x44, 0x7D, 0x40, 0x00],
-        b'k' => &[0x7F, 0x10, 0x28, 0x44, 0x00],
-        b'l' => &[0x00, 0x41, 0x7F, 0x40, 0x00],
-        b'm' => &[0x7C, 0x04, 0x18, 0x04, 0x78],
-        b'n' => &[0x7C, 0x08, 0x04, 0x04, 0x78],
-        b'o' => &[0x38, 0x44, 0x44, 0x44, 0x38],
-        b'p' => &[0x7C, 0x14, 0x14, 0x14, 0x08],
-        b'r' => &[0x7C, 0x08, 0x04, 0x04, 0x08],
-        b's' => &[0x48, 0x54, 0x54, 0x54, 0x20],
-        b't' => &[0x04, 0x3F, 0x44, 0x40, 0x20],
-        b'u' => &[0x3C, 0x40, 0x40, 0x20, 0x7C],
-        b'v' => &[0x1C, 0x20, 0x40, 0x20, 0x1C],
-        b'w' => &[0x3C, 0x40, 0x30, 0x40, 0x3C],
-        b'y' => &[0x0C, 0x50, 0x50, 0x50, 0x3C],
-        b'z' => &[0x44, 0x64, 0x54, 0x4C, 0x44],
-        b'0' => &[0x3E, 0x51, 0x49, 0x45, 0x3E],
-        b'1' => &[0x00, 0x42, 0x7F, 0x40, 0x00],
-        b'2' => &[0x42, 0x61, 0x51, 0x49, 0x46],
-        b'3' => &[0x21, 0x41, 0x45, 0x4B, 0x31],
-        b'4' => &[0x18, 0x14, 0x12, 0x7F, 0x10],
-        b'5' => &[0x27, 0x45, 0x45, 0x45, 0x39],
-        b'6' => &[0x3C, 0x4A, 0x49, 0x49, 0x30],
-        b'7' => &[0x01, 0x71, 0x09, 0x05, 0x03],
-        b'8' => &[0x36, 0x49, 0x49, 0x49, 0x36],
-        b'9' => &[0x06, 0x49, 0x49, 0x29, 0x1E],
-        b' ' => &[0x00, 0x00, 0x00, 0x00, 0x00],
-        b'-' => &[0x08, 0x08, 0x08, 0x08, 0x08],
-        b'.' => &[0x00, 0x60, 0x60, 0x00, 0x00],
-        b'[' => &[0x00, 0x7F, 0x41, 0x41, 0x00],
-        b']' => &[0x00, 0x41, 0x41, 0x7F, 0x00],
-        b':' => &[0x00, 0x36, 0x36, 0x00, 0x00],
-        b'_' => &[0x40, 0x40, 0x40, 0x40, 0x40],
-        b'/' => &[0x20, 0x10, 0x08, 0x04, 0x02],
-        b'(' => &[0x00, 0x1C, 0x22, 0x41, 0x00],
-        b')' => &[0x00, 0x41, 0x22, 0x1C, 0x00],
-        b'x' => &[0x44, 0x28, 0x10, 0x28, 0x44],
-        _ => &[0x00, 0x00, 0x00, 0x00, 0x00],
-    }
-}
-
-/// Blit a single 5x8 glyph at pixel (x, y) in the given color. Shared blitter
-/// for the boot-console text drawers.
-fn blit_glyph_5x8(fb: *mut u32, width: usize, x: usize, y: usize, ch: u8, color: u32) {
-    let glyph = glyph_5x8(ch);
-    unsafe {
-        for dx in 0..5 {
-            let col = glyph[dx];
-            for dy in 0..8 {
-                if (col >> dy) & 1 == 1 {
-                    let px = x + dx;
-                    let py = y + dy;
-                    if px < width {
-                        *fb.add(py * width + px) = color;
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn draw_text_direct(fb_addr: *mut u32, width: usize, x: usize, y: usize, text: &str, color: u32) {
-    let mut current_x = x;
-    for ch in text.bytes() {
-        blit_glyph_5x8(fb_addr, width, current_x, y, ch, color);
-        current_x += 6;
-    }
-}
-
-fn screen_log_early(fb_addr: *mut u32, width: usize, y: usize, text: &str) {
+fn screen_log_early(fb: display_geometry::Geometry, y: usize, text: &str) {
     serial_write(text);
     serial_write("\r\n");
-    draw_text_direct(fb_addr, width, 10, y, text, 0x00ff00);
+    // Boot mapping was validated and published before any drawing.
+    unsafe { boot_screen::draw_text_direct(fb, 10, y, text, 0x00ff00); }
 }
 
 fn screen_log_internal(text: &str, is_error: bool) {
+    use core::sync::atomic::Ordering;
     serial_write(text);
     serial_write("\r\n");
 
-    unsafe {
-        let log = &mut *SCREEN_LOG.0.get();
-        if let Some((fb_addr, width)) = log.fb {
-            if log.y < 700 {
-                if is_error {
-                    draw_error_text(fb_addr, width, 10, log.y, text);
-                } else {
-                    draw_colored_text(fb_addr, width, 10, log.y, text);
-                }
-                log.y += 10;
-            }
+    // Display detection may replace the boot mapping (e.g. with VirtIO DMA).
+    // Draw only into the currently owned mapping, with its current pitch.
+    let mut damage = None;
+    drivers::display::with_console_framebuffer(|framebuffer| {
+        let Some(fb) = display_geometry::Geometry::new(framebuffer.address,
+            u64::from(framebuffer.width), u64::from(framebuffer.height), u64::from(framebuffer.pitch))
+        else { return; };
+        let y = SCREEN_LOG_Y.load(Ordering::Relaxed);
+        if y >= (fb.height() as usize).min(700) { return; }
+        unsafe {
+            if is_error { boot_screen::draw_error_text(fb, 10, y, text); }
+            else { boot_screen::draw_colored_text(fb, 10, y, text); }
         }
-    }
+        SCREEN_LOG_Y.store(y.saturating_add(10), Ordering::Relaxed);
+        if fb.width() > 10 {
+            damage = Some((10, y as u32, fb.width() - 10, (fb.height() - y as u32).min(8)));
+        }
+    });
+    if let Some(rect) = damage { drivers::display::present_console(Some(rect)); }
 }
 
 #[no_mangle]
@@ -654,47 +502,26 @@ pub extern "C" fn kernel_main(
     }
     initrd::set_module(initrd_payload, initrd_payload_size as usize);
 
-    unsafe {
-        cpu::init_fpu();
-    }
-
+    // BSP machine-entry code initialized the FPU before entering Rust.
     memory::vmm::set_hhdm_offset(hhdm_offset);
 
-    let fb = unsafe { fb_ptr.as_ref() };
-    let mut early_log_y = 10;
-
+    // Limine supplies the mapping lifetime, but its format, dimensions and
+    // extent must pass the same geometry contract as display publication.
+    // Failure is serial-only; a raw firmware pointer never reaches later UI.
+    let fb = unsafe { fb_ptr.as_ref() }.and_then(LimineFramebuffer::geometry).filter(|fb| {
+        let _interrupts = sync::InterruptGuard::new();
+        unsafe { drivers::display::init_boot(fb.address(), fb.width(), fb.height(), fb.pitch()) }
+    });
     if let Some(fb) = fb {
-        let fb_addr = fb.address as *mut u32;
-        let width = fb.width as usize;
-        let height = fb.height as usize;
-
-        draw_boot_background(fb_addr, width, height);
-
-        screen_log_early(fb_addr, width, early_log_y, "[KERNEL] START");
-        early_log_y += 10;
-
-        screen_log_early(fb_addr, width, early_log_y, "[KERNEL] HHDM setup");
-        early_log_y += 10;
-
-        screen_log_early(fb_addr, width, early_log_y, "[KERNEL] framebuffer ready");
-        early_log_y += 10;
-
-        {
-            let _interrupts = sync::InterruptGuard::new();
-            unsafe {
-                let log = &mut *SCREEN_LOG.0.get();
-                log.fb = Some((fb_addr, width));
-                log.y = early_log_y;
-            }
-            unsafe {
-                assert!(drivers::display::init_boot(fb.address as usize, fb.width as u32,
-                    fb.height as u32, fb.pitch as u32), "invalid boot framebuffer");
-            }
-            input::set_mouse_bounds(width, height);
-        }
-        screen_log_early(fb_addr, width, early_log_y, "[KERNEL] screen log ready");
+        unsafe { boot_screen::draw_boot_background(fb); }
+        screen_log_early(fb, 10, "[KERNEL] START");
+        screen_log_early(fb, 20, "[KERNEL] HHDM setup");
+        screen_log_early(fb, 30, "[KERNEL] framebuffer ready");
+        input::set_mouse_bounds(fb.width() as usize, fb.height() as usize);
+        screen_log_early(fb, 40, "[KERNEL] screen log ready");
+        SCREEN_LOG_Y.store(50, core::sync::atomic::Ordering::Relaxed);
     } else {
-        serial_write("[KERNEL] framebuffer FAIL\r\n");
+        serial_write("[KERNEL] framebuffer FAIL: absent or unsupported XRGB geometry; serial only\r\n");
     }
 
     let screen_log = |text: &str, is_error: bool| {
@@ -713,11 +540,11 @@ pub extern "C" fn kernel_main(
     if let Some(fb) = fb {
         let mut buf = FmtBuf::new();
         buf.push_str("[ OK ] Framebuffer: ");
-        buf.push_u64(fb.width);
+        buf.push_u64(u64::from(fb.width()));
         buf.push_str("x");
-        buf.push_u64(fb.height);
+        buf.push_u64(u64::from(fb.height()));
         buf.push_str("x");
-        buf.push_u64(fb.bpp as u64);
+        buf.push_u64(32);
         buf.push_str(" initialized");
         screen_log(buf.as_str(), false);
     }
@@ -996,10 +823,8 @@ pub extern "C" fn kernel_main(
         serial_write("[BOOT] Starting terminal mode\r\n");
         screen_log("[ .. ] Starting terminal mode", false);
 
-        let fb_for_terminal = unsafe { fb_ptr.as_ref() };
-        screen_log("[ OK ] Framebuffer reference obtained", false);
-
-        if fb_for_terminal.is_some() {
+        if drivers::display::framebuffer_snapshot().is_some() {
+            screen_log("[ OK ] Framebuffer reference obtained", false);
             screen_log("[ .. ] Calling terminal::init()", false);
             terminal::init();
             screen_log("[ OK ] terminal::init() returned", false);
@@ -1288,7 +1113,7 @@ pub extern "C" fn kernel_main(
 
         loop {
             unsafe {
-                core::arch::asm!("hlt");
+                arch::local_irq::halt();
             }
         }
     } else {
@@ -1296,17 +1121,11 @@ pub extern "C" fn kernel_main(
         serial_write("[GUI-001] Entering GUI initialization\r\n");
     }
 
-    let fb = unsafe { fb_ptr.as_ref() };
-    if let Some(fb) = fb {
+    if drivers::display::framebuffer_snapshot().is_some() {
         serial_write("[GUI-002] Framebuffer available\r\n");
         screen_log("[ OK ] Starting graphics subsystem", false);
 
         serial_write("[GUI-005] Getting framebuffer parameters\r\n");
-
-        let fb_addr = fb.address as *mut u32;
-        let width = fb.width as usize;
-        let height = fb.height as usize;
-        let pitch = fb.pitch as usize;
 
         serial_write("[GUI-006] Framebuffer address obtained\r\n");
         serial_write("[GUI-007] Starting UI rendering\r\n");
@@ -1317,7 +1136,6 @@ pub extern "C" fn kernel_main(
         screen_log("[ OK ] Starting built-in GUI shell", false);
         serial_write("[GUI] Starting built-in desktop loop\r\n");
         {
-            let _ = (fb_addr, width, height, pitch);
             // Userspace session: launch /app/init as PID 1 — the userspace service
             // manager. init is desktop *policy*: it reads /system/services/*.toml,
             // spawns the listed services (the compositor gui_server among them) and
@@ -1339,7 +1157,7 @@ pub extern "C" fn kernel_main(
             // init is PID 1 and should never return; idle if it ever does.
             loop {
                 unsafe {
-                    core::arch::asm!("hlt");
+                    arch::local_irq::halt();
                 }
             }
         }
@@ -1350,38 +1168,8 @@ pub extern "C" fn kernel_main(
 
         loop {
             unsafe {
-                core::arch::asm!("hlt");
+                arch::local_irq::halt();
             }
         }
     }
-}
-
-fn draw_colored_text(fb: *mut u32, width: usize, x: usize, y: usize, text: &str) {
-    let mut current_x = x;
-    let mut in_bracket = false;
-    let mut bracket_content = false;
-
-    for ch in text.bytes() {
-        if ch == b'[' {
-            in_bracket = true;
-            bracket_content = true;
-        } else if ch == b']' {
-            in_bracket = false;
-        } else if ch == b' ' && bracket_content {
-            bracket_content = false;
-        }
-
-        let color = if in_bracket || bracket_content || ch == b'[' || ch == b']' {
-            0x00ff00
-        } else {
-            0xffffff
-        };
-
-        blit_glyph_5x8(fb, width, current_x, y, ch, color);
-        current_x += 6;
-    }
-}
-
-fn draw_error_text(fb: *mut u32, width: usize, x: usize, y: usize, text: &str) {
-    draw_text_direct(fb, width, x, y, text, 0xff0000);
 }

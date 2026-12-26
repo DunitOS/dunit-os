@@ -1,0 +1,30 @@
+{
+  "run": {
+    "ready_marker": "[Green Tea] ARM EL0 fixture proof:"
+  },
+  "required": [
+    "[Green Tea] AArch64 Limine UEFI: EL=1",
+    "[Green Tea] AArch64 MMU: root=",
+    "[Green Tea] ARM IRQ online: 3 ACK/EOI",
+    "[Green Tea] ARM EL0 SVC #0: x8=0xffffffffffffffff six args exact; ENOSYS",
+    "[Green Tea] ARM EL0 Exit(42) captured; preserved SVC continuation",
+    "[Green Tea] ARM EL0 protected device fault contained:",
+    "[Green Tea] ARM EL0 watchdog IRQ caught; kernel root restored",
+    "[Green Tea] ARM EL0 fixture proof: SVC/resume/fault/timeout/reentry/reclaim; no scheduler",
+    "[ARM-HEAP] shared allocator Box/Vec readback PASS",
+    "[ARM-HEAP] PMM growth",
+    "[ARM-HEAP] freed block reused; no extra PMM frames; OOM rollback PASS",
+    "[Green Tea] ARM EL0 initial stack: libdunit argc/argv/envp/auxv/PHDR readback Exit(43); AAPCS64 SP aligned",
+    "[Green Tea] ARM clocksource=cntvct frequency=",
+    "[Green Tea] ARM monotonic IRQ-off deadline elapsed_ns=",
+    "[Green Tea] ARM monotonic deadline compare IRQ fired at/after absolute deadline",
+    "[Green Tea] ARM periodic 100Hz deliveries=5 elapsed_periods=",
+    "[Green Tea] ARM clock/deadline/periodic proof complete; no scheduler"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[ARM-EXCEPTION]",
+    "[ARM-IRQ-FAIL]",
+    "[ARM-EL0-FAIL]"
+  ]
+}

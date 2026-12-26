@@ -34,7 +34,7 @@
     {"marker": "exec: interrupted", "claim": "Ctrl+C clears pending input before a subsequent foreground exec", "source": "kernel/src/lib.rs; kernel/src/process/lifecycle.rs"},
     {"marker": "[DF-TEST] syscall+irq flags preserved", "claim": "DF cleared at kernel entry and preserved in userspace across timer interrupts and syscall return", "source": "userspace/system_apps/preempt_child/src/main.rs; kernel/src/hal.rs; kernel/src/command.rs"},
     { "marker": "[KERNEL] START", "claim": "boot/kernel handoff", "source": "kernel/src/lib.rs" },
-    { "marker": "GDT loaded", "claim": "GDT", "source": "hal/src/gdt.c" },
+    { "marker": "GDT loaded", "claim": "GDT", "source": "kernel/src/arch/x86_64/descriptor_runtime.rs" },
     { "marker": "IDT loaded with 256 entries", "claim": "IDT + exception handlers", "source": "kernel/src/lib.rs" },
     { "marker": "Exception handlers registered", "claim": "exception handlers", "source": "kernel/src/lib.rs" },
     { "marker": "[PMM] OK", "claim": "Physical Memory Manager", "source": "kernel/src/memory/pmm.rs" },

@@ -29,6 +29,12 @@ name = "dunit_wait_abi"
 version = "0.1.0"
 
 [[package]]
+name = "fdt"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "784a4df722dc6267a04af36895398f59d21d07dce47232adf31ec0ff2fa45e67"
+
+[[package]]
 name = "kernel"
 version = "0.1.0"
 dependencies = [
@@ -38,7 +44,18 @@ dependencies = [
  "dunit_pointer_abi",
  "dunit_socket_abi",
  "dunit_wait_abi",
+ "fdt",
+ "limine",
  "term_theme",
+]
+
+[[package]]
+name = "limine"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af6d2ee42712e7bd2c787365cd1dab06ef59a61becbf87bec7b32b970bd2594b"
+dependencies = [
+ "bitflags",
 ]
 
 [[package]]

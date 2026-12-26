@@ -198,3 +198,70 @@ fn aml_collection_puts_dsdt_first_and_rejects_an_incomplete_namespace() {
     tables.insert(0x2000, root_for(&pointers));
     assert!(collect(&tables).is_none());
 }
+
+#[test]
+fn shared_deadline_zero_tick_saturation_and_rate_rounding() {
+    use clock::timebase::{self,DeadlinePoint,Hertz};
+    assert!(Hertz::new(0).is_none());
+    let rate=Hertz::new(62_500_000).unwrap();
+    assert_eq!(rate.get(),62_500_000);
+    assert_eq!(rate.resolution_ns(),16);
+    assert_eq!(rate.ticks_to_ns(62_500_000),1_000_000_000);
+    assert_eq!(rate.ns_to_ticks_ceil(1),Some(1));
+    assert_eq!(rate.ns_to_ticks_ceil(16),Some(1));
+    assert_eq!(rate.ns_to_ticks_ceil(17),Some(2));
+    assert_eq!(Hertz::new(u64::MAX).unwrap().ns_to_ticks_ceil(u64::MAX),None);
+    assert_eq!(Hertz::new(1).unwrap().ticks_to_ns(u64::MAX),u64::MAX);
+    assert_eq!(timebase::scale_floor(u64::MAX,u64::MAX,0),None);
+    let zero=DeadlinePoint::after_ms(13,0);
+    assert_eq!(zero.at_ns(),10_000_013);
+    assert!(!zero.expired_at(13));
+    assert_eq!(zero.remaining(14),9_999_999);
+    assert!(zero.expired_at(zero.at_ns()));
+    assert_eq!(zero.remaining(u64::MAX),0);
+    assert_eq!(DeadlinePoint::after_ms(u64::MAX-5,u64::MAX).at_ns(),u64::MAX);
+}
+
+#[test]
+fn arm_counter_extends_rollover_and_rejects_stale_samples(){
+    use clock::timebase::{extend_counter56,checked_compare};
+    let mask=(1u64<<56)-1;
+    let origin=mask-2;
+    assert_eq!(extend_counter56(origin,0,mask),2);
+    assert_eq!(extend_counter56(origin,2,1),4);
+    assert_eq!(extend_counter56(origin,4,mask-1),4); // stale
+    assert_eq!(extend_counter56(origin,4,2),5);
+    assert_eq!(extend_counter56(origin,4,(1<<63)|2),5); // wider counters
+    assert_eq!(extend_counter56(0,0,1<<55),0); // ambiguous half-wrap
+    assert_eq!(extend_counter56(origin,u64::MAX,mask),u64::MAX);
+    assert_eq!(checked_compare(mask-2,2),Some(mask));
+    assert_eq!(checked_compare(mask-2,3),None);
+    assert_eq!(checked_compare(10,0),None);
+    assert_eq!(checked_compare(10,5),Some(15));
+}
+
+#[test]
+fn periodic_phase_is_absolute_and_coalesces_late_interrupts(){
+    use clock::timebase::{Hertz,PeriodicSchedule};
+    let source=Hertz::new(1000).unwrap();
+    let event=Hertz::new(100).unwrap();
+    let mut schedule=PeriodicSchedule::new(100,source,event).unwrap();
+    assert_eq!(schedule.next_deadline(),Some(110));
+    assert!(schedule.observe(109).is_none());
+    assert_eq!(schedule.next_deadline(),Some(110)); // no premature mutation
+    let late=schedule.observe(135).unwrap();
+    assert_eq!(late.periods,3);
+    assert_eq!(late.next_deadline,140);
+    let normal=schedule.observe(141).unwrap();
+    assert_eq!((normal.periods,normal.next_deadline),(1,150));
+    assert!(PeriodicSchedule::new(0,event,source).is_none());
+    assert!(PeriodicSchedule::new(u64::MAX-2,source,event).is_none());
+    let mut fractional=PeriodicSchedule::new(0,Hertz::new(3).unwrap(),Hertz::new(2).unwrap()).unwrap();
+    for index in 1u64..=10_000{
+        let expected=(index*3).div_ceil(2);
+        assert_eq!(fractional.next_deadline(),Some(expected));
+        let advanced=fractional.observe(expected).unwrap();
+        assert_eq!(advanced.periods,1);
+        assert!(advanced.next_deadline>expected);
+    }
+}

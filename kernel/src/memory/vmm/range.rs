@@ -80,7 +80,7 @@ fn next_boundary(page: usize, size: usize) -> usize {
 }
 
 fn check_range(start: usize, end: usize) -> Result<(), AddressSpaceError> {
-    if start > end || end > USER_SPACE_END || (start | end) & (PAGE_SIZE - 1) != 0 {
+    if !USER_LOOKUP.page_range(start, end) {
         return Err(AddressSpaceError::InvalidUserAddress);
     }
     Ok(())
@@ -156,7 +156,7 @@ impl AddressSpace {
         replacement: PhysicalAddress,
     ) -> Result<(), AddressSpaceError> {
         let page = virt.as_usize();
-        if page == 0 || page >= USER_SPACE_END || virt.offset() != 0 {
+        if !USER_MAP.contains_page(page) {
             return Err(AddressSpaceError::InvalidUserAddress);
         }
         let Walk::Leaf(leaf) = self.walk_leaf(page)? else {

@@ -612,6 +612,15 @@ def resolve_ovmf() -> tuple[Path, Path]:
     raise RuntimeError("OVMF firmware not found for --uefi (install edk2-ovmf or set DUNIT_OVMF_DIR)")
 
 
+def resolve_aavmf() -> tuple[Path, Path]:
+    """AArch64 UEFI code and matching variable-store template."""
+    directory = Path(os.environ.get("DUNIT_AAVMF_DIR", "/usr/share/AAVMF")).resolve()
+    code, vars_template = directory / "AAVMF_CODE.fd", directory / "AAVMF_VARS.fd"
+    if not code.is_file() or not vars_template.is_file():
+        raise RuntimeError("install qemu-efi-aarch64 or set DUNIT_AAVMF_DIR to an AAVMF pair")
+    return code, vars_template
+
+
 def uefi_drive_arguments(firmware: tuple[Path, Path], workdir: Path) -> list[str]:
     code, vars_template = firmware
     vars_copy = workdir.absolute() / "ovmf-vars.fd"
@@ -679,15 +688,28 @@ def build_qemu_command(image: Path, is_disk: bool, accel: str, mem: str,
                        qmp_sock: Path, serial_log: Path, extra: list[str],
                        display: str = "none", qmp_transport: str = "unix",
                        vga: str = "std", disk_bus: str = "ahci",
-                       write_fault: Path | None = None) -> list[str]:
+                       write_fault: Path | None = None, arch: str = "x86_64") -> list[str]:
     cmd = [
-        "qemu-system-x86_64",
+        "qemu-system-aarch64" if arch == "aarch64" else "qemu-system-x86_64",
         "-no-reboot",
         "-m", mem,
         "-display", display,
         "-serial", f"file:{serial_log}",
         "-qmp", "stdio" if qmp_transport == "stdio" else f"unix:{qmp_sock},server,nowait",
     ]
+    if arch == "aarch64":
+        # Boot the same EFI medium under ARM firmware. No PC PIC/PS2/VGA.
+        cmd += ["-machine", "virt,accel=tcg,acpi=off", "-cpu", "cortex-a72",
+                "-nic", "none", "-device", "virtio-gpu-pci"]
+        filename = str(image.resolve()).replace(",", ",,")
+        if is_disk:
+            cmd += ["-drive", f"if=none,id=boot,file={filename},format=raw,readonly=on",
+                    "-device", "virtio-blk-pci,drive=boot,bootindex=1"]
+        else:
+            cmd += ["-device", "virtio-scsi-pci", "-drive",
+                    f"if=none,id=boot,file={filename},format=raw,media=cdrom,readonly=on",
+                    "-device", "scsi-cd,drive=boot,bootindex=1"]
+        return cmd + extra
     if vga == "virtio-vga":
         cmd += ["-vga", "none", "-device", "virtio-vga,xres=1920,yres=1080"]
     elif vga == "virtio-gpu":
@@ -973,7 +995,16 @@ def run(args: argparse.Namespace) -> RunResult:
     if args.initrd_overlay is None and run_defaults.get("initrd_overlay"):
         args.initrd_overlay = REPO_ROOT / str(run_defaults["initrd_overlay"])
 
-    firmware = resolve_ovmf() if args.uefi else None
+    arch = getattr(args, "arch", "x86_64")
+    if arch == "aarch64":
+        # Early EL1 only. Never silently reinterpret x86 hardware/session tests.
+        if (not (args.disk or args.iso) or not args.uefi or args.accel == "kvm"
+                or peers or args.cmd or args.interactive or args.scratch_disk or fault_sector is not None
+                or run_defaults.get("actions") or args.ready_marker == DEFAULT_READY_MARKER):
+            raise ValueError("AArch64 early boot needs an explicit --disk/--iso, --uefi and ARM readiness marker; no session or x86 peripherals")
+        firmware = resolve_aavmf()
+    else:
+        firmware = resolve_ovmf() if args.uefi else None
     is_disk = False
     if args.build:
         if net_test:
@@ -1100,7 +1131,7 @@ def run(args: argparse.Namespace) -> RunResult:
         write_fault = write_error_config(image, workdir, fault_sector)
     qemu_cmd = build_qemu_command(image, is_disk, args.accel, args.mem, qmp_sock,
                                   serial_log, extra_args, display, qmp_transport,
-                                  getattr(args, "vga", "std"), disk_bus, write_fault)
+                                  getattr(args, "vga", "std"), disk_bus, write_fault, arch)
     print("[qemu_test] launch:", " ".join(qemu_cmd), file=sys.stderr)
 
     metadata = None
@@ -1457,6 +1488,8 @@ def main() -> int:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    parser.add_argument("--arch", choices=("x86_64", "aarch64"), default="x86_64",
+                        help="guest ISA (AArch64 is an early UEFI bring-up, not a desktop/session)")
     src = parser.add_mutually_exclusive_group()
     src.add_argument("--iso", help="path to an existing bootable ISO (cdrom boot)")
     src.add_argument("--disk", help="path to a raw bootable disk image (hdd boot)")

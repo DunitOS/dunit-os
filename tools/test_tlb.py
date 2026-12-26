@@ -9,7 +9,7 @@ from dunit_cli import ROOT
 
 if __name__=='__main__':
     source=(ROOT/'tools/test_tlb_host.rs.in').read_text()
-    for name,path in [('SYNC','kernel/src/sync.rs'),('TLB','kernel/src/memory/tlb.rs')]:
+    for name,path in [('ARCH','kernel/src/arch/mod.rs'),('SYNC','kernel/src/sync.rs'),('TLB','kernel/src/memory/tlb.rs')]:
         source=source.replace('@'+name+'@',json.dumps(str(ROOT/path)))
     with tempfile.TemporaryDirectory() as folder:
         path=Path(folder)/'tlb.rs';path.write_text(source)

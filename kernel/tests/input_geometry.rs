@@ -1,6 +1,9 @@
 //! Exercises the actual hardware-independent input module on the host.
 // Host threads use the actual SpinLock; CLI/STI need QEMU.
 #[allow(dead_code)]
+#[path = "../src/arch/mod.rs"]
+mod arch;
+#[allow(dead_code)]
 #[path = "../src/sync.rs"]
 mod actual_sync;
 mod sync {

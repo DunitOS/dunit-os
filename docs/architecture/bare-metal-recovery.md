@@ -9,7 +9,7 @@ as separate records. [BM1 live boot](../../DUNIT_OS_BARE_METAL_ROADMAP.md#bm1--l
 1. Start a new COM1 capture on a second machine before power-on. Set the
    receiver to `38400 8N1` and observe the candidate machine's local display
    and keyboard. COM1 at `0x3f8` carries Dunit's diagnostic output. Use the
-   attached keyboard to enter commands. [Boot UART](../../hal/src/boot_main.c) · [Reference run record](bare-metal-reference.md#attempt-record-template)
+   attached keyboard to enter commands. [Boot UART](../../kernel/src/arch/x86_64/boot.rs) · [Reference run record](bare-metal-reference.md#attempt-record-template)
 2. Record the image SHA-256, intended firmware mode, exact boot entry, whether
    the installed test disk is attached, and the timeout. Preserve the whole
    capture, including the last marker, any panic or fault, and what appeared

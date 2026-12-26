@@ -3,7 +3,7 @@
 //! Hard IRQs use preallocated storage; heap locks preserve the caller's IF.
 
 use core::alloc::{GlobalAlloc, Layout};
-#[cfg(not(test))]
+#[cfg(all(not(test), target_arch = "x86_64"))]
 use core::cell::UnsafeCell;
 use core::ptr;
 
@@ -16,12 +16,24 @@ use core_alloc::{
     CpuCache, HeapInner, SlabNode, CLASS_BLOCK_SIZES, NUM_CLASSES,
 };
 
+// Own one allocator implementation; only the physical backing and CPU-local
+// admission differ. The x86 host fixture retains its existing interfaces.
+#[cfg(target_arch = "x86_64")]
 use crate::memory::pmm::PhysicalAddress;
+#[cfg(target_arch = "aarch64")]
+use crate::{bootstrap::heap_runtime as arm_heap, pmm_pool::PhysicalAddress};
 use crate::sync::SpinLock;
 
 const PAGE_SIZE: usize = 4096;
 const HEAP_GROW_CHUNK: usize = 1024 * 1024;
+#[cfg(target_arch = "x86_64")]
 const CPU_CACHE_SLOTS: usize = crate::cpu::CPU_CAPACITY;
+#[cfg(target_arch = "aarch64")]
+const CPU_CACHE_SLOTS: usize = arm_heap::CPU_COUNT;
+#[cfg(target_arch = "x86_64")]
+use crate::cpu::index as cpu_index;
+#[cfg(target_arch = "aarch64")]
+use arm_heap::cpu_index;
 
 /// Acquired PMM backing that has not been published to the heap.
 struct HeapRegion {
@@ -33,8 +45,13 @@ struct HeapRegion {
 impl HeapRegion {
     fn acquire(min_bytes: usize) -> Option<Self> {
         let size = align_up_checked(min_bytes.max(HEAP_GROW_CHUNK), PAGE_SIZE)?;
-        let physical = crate::memory::pmm::get_pmm()?.alloc_contiguous_reclaim(size / PAGE_SIZE)?;
-        let virtual_start = crate::memory::vmm::phys_to_virt(physical.as_usize());
+        #[cfg(target_arch = "aarch64")]
+        let (physical, virtual_start) = arm_heap::acquire_backing(size)?;
+        #[cfg(target_arch = "x86_64")]
+        let (physical, virtual_start) = {
+            let physical = crate::memory::pmm::get_pmm()?.alloc_contiguous_reclaim(size / PAGE_SIZE)?;
+            (physical, crate::memory::vmm::phys_to_virt(physical.as_usize()))
+        };
         let region = Self { physical, virtual_start, size };
         if virtual_start == 0 {
             region.release();
@@ -44,8 +61,13 @@ impl HeapRegion {
     }
 
     fn release(self) {
-        let pmm = crate::memory::pmm::get_pmm().expect("unpublished heap backing owns PMM frames");
-        pmm.free_contiguous(self.physical, self.size / PAGE_SIZE);
+        #[cfg(target_arch = "aarch64")]
+        arm_heap::release_backing(self.physical, self.size);
+        #[cfg(target_arch = "x86_64")]
+        {
+            let pmm = crate::memory::pmm::get_pmm().expect("unpublished heap backing owns PMM frames");
+            pmm.free_contiguous(self.physical, self.size / PAGE_SIZE);
+        }
     }
 }
 
@@ -160,7 +182,7 @@ impl KernelAllocator {
     }
 
     unsafe fn dealloc_small(&self, class_idx: usize, node: *mut SlabNode) {
-        let slot = &self.caches[crate::cpu::index()];
+        let slot = &self.caches[cpu_index()];
         {
             let mut cache = slot.lock.lock();
             if !cache.is_full(class_idx) {
@@ -181,10 +203,12 @@ impl KernelAllocator {
 
 unsafe impl GlobalAlloc for KernelAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        #[cfg(all(feature = "boot-smoke-tests", not(test)))]
+        #[cfg(all(feature = "boot-smoke-tests", target_arch = "x86_64", not(test)))]
         assert_outside_hard_irq();
+        #[cfg(target_arch = "aarch64")]
+        arm_heap::assert_alloc_context();
 
-        let small = size_class_for(layout).map(|class| (class, crate::cpu::index()));
+        let small = size_class_for(layout).map(|class| (class, cpu_index()));
         if let Some((class_idx, slot)) = small {
             let result = Self::take_cached(&mut self.caches[slot].lock.lock(), class_idx);
             if !result.is_null() {
@@ -240,8 +264,10 @@ unsafe impl GlobalAlloc for KernelAllocator {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, _layout: Layout) {
-        #[cfg(all(feature = "boot-smoke-tests", not(test)))]
+        #[cfg(all(feature = "boot-smoke-tests", target_arch = "x86_64", not(test)))]
         assert_outside_hard_irq();
+        #[cfg(target_arch = "aarch64")]
+        arm_heap::assert_alloc_context();
         if ptr.is_null() {
             return;
         }
@@ -256,13 +282,13 @@ unsafe impl GlobalAlloc for KernelAllocator {
     }
 }
 
-#[cfg(all(feature = "boot-smoke-tests", not(test)))]
+#[cfg(all(feature = "boot-smoke-tests", target_arch = "x86_64", not(test)))]
 fn assert_outside_hard_irq() {
     use core::sync::atomic::Ordering::Relaxed;
     assert!(!crate::cpu::runtime().hard_irq.load(Relaxed), "hard IRQ reached the heap");
 }
 
-#[cfg(all(feature = "boot-smoke-tests", not(test)))]
+#[cfg(all(feature = "boot-smoke-tests", target_arch = "x86_64", not(test)))]
 pub(crate) fn verify_irq_progress(wait_for: impl FnOnce() -> bool) {
     let _growth = ALLOCATOR.growth.lock();
     let _heap = ALLOCATOR.inner.lock();
@@ -293,15 +319,15 @@ pub fn allocator_telemetry() -> AllocatorTelemetry {
 
 // Boot initializes the allocator with this buffer once, using raw pointers.
 #[repr(align(4096))]
-#[cfg(not(test))]
+#[cfg(all(not(test), target_arch = "x86_64"))]
 struct AlignedHeap(UnsafeCell<[u8; 2 * 1024 * 1024]>);
-#[cfg(not(test))]
+#[cfg(all(not(test), target_arch = "x86_64"))]
 unsafe impl Sync for AlignedHeap {}
 
-#[cfg(not(test))]
+#[cfg(all(not(test), target_arch = "x86_64"))]
 static KERNEL_HEAP: AlignedHeap = AlignedHeap(UnsafeCell::new([0; 2 * 1024 * 1024]));
 
-#[cfg(not(test))]
+#[cfg(all(not(test), target_arch = "x86_64"))]
 pub fn init() {
     crate::memory::serial_write("[HEAP] START\r\n");
 

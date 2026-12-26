@@ -12,7 +12,7 @@ from dunit_cli import ROOT
 class ExecutionOwnership(unittest.TestCase):
     def compile_leases(self, send=False):
         source=(ROOT/'tools/test_execution_host.rs.in').read_text()
-        for name,path in [('SYNC','kernel/src/sync.rs'),('REGISTRY','kernel/src/process/registry.rs'),
+        for name,path in [('ARCH','kernel/src/arch/mod.rs'),('SYNC','kernel/src/sync.rs'),('REGISTRY','kernel/src/process/registry.rs'),
                           ('EXECUTION','kernel/src/process/execution.rs')]:
             source=source.replace('@'+name+'@',json.dumps(str(ROOT/path)))
         source=source.replace('@SEND@','std::thread::spawn(move||drop(lease));' if send else 'drop(lease);')

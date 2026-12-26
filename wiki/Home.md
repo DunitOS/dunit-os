@@ -11,7 +11,7 @@ Unlike monolithic systems or academic toy kernels, Dunit OS is built around **ho
 The documentation is organized into clear functional portals modeled after the ArchWiki structure:
 
 ### 1. System Architecture & Internals
-* **[Architecture](Architecture)** — Complete system layering, Limine boot handoff, C/NASM HAL, Rust `no_std` microkernel, memory management (PMM, VMM, Kernel Heap), preemptive scheduler, threading model, and Inter-Process Communication (IPC).
+* **[Architecture](Architecture)** — Complete system layering, Limine boot handoff, Rust-owned HAL, Rust `no_std` microkernel, memory management (PMM, VMM, Kernel Heap), preemptive scheduler, threading model, and Inter-Process Communication (IPC).
 * **[Kernel & Syscalls](Kernel-and-Syscalls)** — The x86_64 `syscall` calling convention, full catalog of syscalls (0 through 40), error code definitions (`errno`), memory protection, and process control.
 * **[Hardware & Drivers](Hardware-and-Drivers)** — CPU setup, interrupt controllers (PIC/IOAPIC, IDT), 8042 PS/2 keyboard and mouse, Bochs VBE and VGA display adapters, AHCI/SATA storage, and Intel e1000 PCI network interface detection.
 * **[Storage & Filesystems](Storage-and-Filesystems)** — Virtual File System (VFS) architecture, standard file descriptors, in-memory MemFS root, Initrd packaging, and persistent DunitFS v2 on-disk filesystem.
@@ -35,7 +35,7 @@ The documentation is organized into clear functional portals modeled after the A
 The design and evolution of Dunit OS adhere to four fundamental principles:
 
 1. **Honest Subsystems**: Subsystems report their real state. If a feature or syscall is unimplemented, it returns `ENOSYS`, `EAGAIN`, or `EOPNOTSUPP` rather than pretending to succeed.
-2. **Strict Layering**: Clear boundaries separate bootloader (Limine), hardware abstraction (C/NASM HAL), microkernel (Rust `no_std`), system services (`gui_server`, `vfs`, `devfs`), and userspace applications.
+2. **Strict Layering**: Clear boundaries separate bootloader (Limine), hardware abstraction (Rust-owned HAL), microkernel (Rust `no_std`), system services (`gui_server`, `vfs`, `devfs`), and userspace applications.
 3. **Deterministic Verification**: Every milestone and bugfix is proven through observable serial logs and automated test harnesses (`tools/qemu_test.py`, `boot_markers.json`).
 4. **Lean & Purposeful Runtime**: Zero unnecessary abstractions. Userspace binaries are statically linked ELF executables using tailored runtimes (`libdunit`, `dunit-musl`).
 

@@ -84,7 +84,7 @@ pub(super) fn resolution_ns() -> Option<u64> {
 }
 
 pub(super) fn counter_to_ns(delta: u64, period_fs: u64) -> u64 {
-    (delta as u128 * period_fs as u128 / 1_000_000).min(u64::MAX as u128) as u64
+    crate::clock::timebase::scale_floor(delta, period_fs, 1_000_000).expect("nonzero scale")
 }
 
 #[cfg(feature = "boot-smoke-tests")]

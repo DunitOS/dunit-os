@@ -143,7 +143,7 @@ mode missing from the evidence remains unqualified.
   firmware-reported CPU count, `[SMP] hardware_online=` and
   `[SMP-DISPATCH] dispatch_cpus=`. Compare a diagnostic `smp=off` row with the
   supported SMP configuration. Record `xapic-mmio`, `x2apic-msr` or
-  `not-configured` as reported by the HAL. [APIC selection](hal/src/mp.c)
+  `not-configured` as reported by the HAL. [APIC selection](kernel/src/arch/x86_64/mp.rs)
 - [ ] Verify PIT tick progress while idle and under I/O load, local APIC
   timer/IPI acknowledgement on each online CPU, rescheduling across CPUs and
   prompt idle wakeup. Record HPET detection or PIT fallback, monotonic progress

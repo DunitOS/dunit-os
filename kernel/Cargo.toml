@@ -4,9 +4,10 @@ version = "0.1.0"
 edition = "2021"
 
 [lib]
+path = "src/entry.rs"
 crate-type = ["staticlib"]
 
-[dependencies]
+[target.'cfg(target_arch = "x86_64")'.dependencies]
 dunit_socket_abi = { path = "../abi/socket" }
 dunit_packet_abi = { path = "../abi/packet" }
 dunit_file_cap_abi = { path = "../abi/file-cap" }
@@ -17,9 +18,16 @@ bitflags = "2.11"
 # the userspace stack (dwm_settings -> gui_terminal). Pure const data, no_std.
 term_theme = { path = "../runtime/term_theme" }
 
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+# Limine v8, base revision 3. No heap is required at hardware entry.
+limine = "=0.5.0"
+fdt = "=0.1.5"
+
 [features]
 default = []
 boot-smoke-tests = []
+# Private external ELF / EL0 exception mechanism qualification only.
+arm-el0-probe = []
 
 [profile.dev]
 panic = "abort"

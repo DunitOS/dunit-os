@@ -3,7 +3,7 @@
   "run": { "config": "limine.conf", "cmd": ["exec /app/musl_pipe"] },
   "required": [
     { "marker": "[TERM-007] Starting main loop", "claim": "booted to terminal", "source": "kernel/src/lib.rs" },
-    { "marker": "[PIPE] reader got hello OK", "claim": "a reader blocked on an empty pipe woke on write and its read re-executed to return the real bytes (syscall-restart)", "source": "hal/src/syscall.asm" },
+    { "marker": "[PIPE] reader got hello OK", "claim": "a reader blocked on an empty pipe woke on write and its read re-executed to return the real bytes (syscall-restart)", "source": "kernel/src/arch/x86_64/syscall_entry.rs" },
     { "marker": "[PIPE] reader eof OK", "claim": "closing the write end unblocks the reader with EOF", "source": "kernel/src/pipe.rs" },
     { "marker": "[PIPE] DONE", "claim": "main joined the reader — no hang", "source": "userspace/ctests/musl_pipe.c" }
   ],

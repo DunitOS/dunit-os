@@ -117,7 +117,7 @@
     {
       "marker": "GDT loaded",
       "claim": "GDT",
-      "source": "hal/src/gdt.c"
+      "source": "kernel/src/arch/x86_64/descriptor_runtime.rs"
     },
     {
       "marker": "IDT loaded with 256 entries",

@@ -85,6 +85,9 @@ fn pending_and_partial_lines_cannot_be_stolen_or_overwritten() {
 }
 
 #[allow(dead_code)]
+#[path = "../src/arch/mod.rs"]
+mod arch;
+#[allow(dead_code)]
 #[path = "../src/sync.rs"]
 mod actual_sync;
 

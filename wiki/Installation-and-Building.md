@@ -50,7 +50,7 @@ git submodule update --init --recursive
 ```
 
 Directory structure overview:
-* `hal/`: C and NASM low-level CPU initialization, GDT/IDT, syscall trampolines.
+* `kernel/src/arch/`: Rust HAL and machine entry instructions, GDT/IDT and syscall trampolines. `hal/` retains architecture boot metadata and the AArch64 early adapter. NASM is needed only for a separate disk-root test fixture, not the native kernel build.
 * `kernel/`: Core Rust `no_std` kernel (memory, scheduling, VFS, IPC, ELF loader).
 * `userspace/`: System libraries (`libdunit`) and core user applications.
 * `assets/`: Wallpapers, fonts, DWM styles (`.dss`), and icons.

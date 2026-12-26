@@ -1,4 +1,7 @@
 //! Exercises the actual PTY and pipe tables with interrupt and process hooks.
+#[allow(dead_code)]
+#[path = "../kernel/src/arch/mod.rs"]
+mod arch;
 extern crate alloc;
 #[allow(dead_code)] #[path = "../kernel/src/sync.rs"] mod actual_sync;
 mod sync {

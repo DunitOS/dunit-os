@@ -8,8 +8,10 @@ import struct
 import subprocess
 import tempfile
 import tomllib
-from check_userspace_elf import InvalidElf, check as check_elf
+from check_userspace_elf import InvalidElf, MACHINES, check as check_elf
 from image_profile import ROOT, load_profile
+from boot_image_validation import EFI, extract_fat, extract_iso, verify_efi_media
+from check_kernel_elf import validate_bytes as check_kernel
 
 
 LIBC_SO = "/system/lib/libc.so"
@@ -26,6 +28,8 @@ def read_archive(data: bytes) -> dict[str, bytes]:
     if len(data) < 12 or data[:8] != b"DUNITRD1":
         raise ValueError("invalid initrd header")
     count, = struct.unpack_from("<I", data, 8)
+    if not 0 < count <= (len(data)-12)//8:
+        raise ValueError("invalid initrd entry count")
     offset = 12
     entries = {}
     for _ in range(count):
@@ -37,7 +41,8 @@ def read_archive(data: bytes) -> dict[str, bytes]:
             raise ValueError("truncated initrd payload")
         name = data[offset:offset + namesize].decode("utf-8")
         offset += namesize
-        if not name.startswith("/") or ".." in name.split("/") or name in entries:
+        if (not name.startswith("/") or any(part in ("", ".", "..") for part in name[1:].split("/"))
+                or "\x00" in name or name in entries):
             raise ValueError(f"invalid/duplicate initrd path: {name}")
         entries[name] = data[offset:offset + size]
         offset += size
@@ -46,21 +51,26 @@ def read_archive(data: bytes) -> dict[str, bytes]:
     return entries
 
 
-def verify_musl_runtime(entries: dict[str, bytes]) -> None:
-    for path in (LIBC_SO, MUSL_INTERPRETER):
+def check_native(data: bytes, architecture: str, *, allow_dynamic: bool = False) -> None:
+    check_elf(data, allow_dynamic=allow_dynamic, architecture=architecture)
+
+
+def verify_musl_runtime(entries: dict[str, bytes], architecture: str = "x86_64") -> None:
+    interpreter = f"/system/lib/ld-musl-{architecture}.so.1"
+    for path in (LIBC_SO, interpreter):
         if path not in entries:
             raise ValueError(f"missing dynamic runtime: {path}")
-    runtime = entries[MUSL_INTERPRETER]
+    runtime = entries[interpreter]
     if runtime != entries[LIBC_SO]:
-        raise ValueError(f"{MUSL_INTERPRETER} differs from {LIBC_SO}")
+        raise ValueError(f"{interpreter} differs from {LIBC_SO}")
     try:
-        check_elf(runtime, allow_dynamic=True)
+        check_native(runtime, architecture, allow_dynamic=True)
     except InvalidElf as error:
-        raise ValueError(f"invalid dynamic runtime {MUSL_INTERPRETER}: {error}") from error
+        raise ValueError(f"invalid dynamic runtime {interpreter}: {error}") from error
 
     kind, _, _, entry, phoff = struct.unpack_from("<HHIQQ", runtime, 16)
     if kind != ET_DYN or not entry:
-        raise ValueError(f"{MUSL_INTERPRETER} must be ET_DYN with a loader entry point")
+        raise ValueError(f"{interpreter} must be ET_DYN with a loader entry point")
     phsize, phnum = struct.unpack_from("<HH", runtime, 54)
     loads = []
     dynamic_segments = []
@@ -69,33 +79,94 @@ def verify_musl_runtime(entries: dict[str, bytes]) -> None:
             "<IIQQQQ", runtime, phoff + index * phsize
         )
         if p_type == PT_INTERP:
-            raise ValueError(f"{MUSL_INTERPRETER} requests another interpreter")
+            raise ValueError(f"{interpreter} requests another interpreter")
         if p_type == PT_DYNAMIC:
             dynamic_segments.append((offset, address, filesz))
         elif p_type == PT_LOAD:
             loads.append((offset, address, filesz))
 
     if len(dynamic_segments) != 1:
-        raise ValueError(f"{MUSL_INTERPRETER} needs one PT_DYNAMIC segment")
+        raise ValueError(f"{interpreter} needs one PT_DYNAMIC segment")
     offset, address, size = dynamic_segments[0]
     if not any(
         start <= offset and offset + size <= start + length
         and address - vaddr == offset - start
         for start, vaddr, length in loads
     ):
-        raise ValueError(f"{MUSL_INTERPRETER} has an unmapped dynamic table")
+        raise ValueError(f"{interpreter} has an unmapped dynamic table")
     tag_format = "<qQ"
     if size % struct.calcsize(tag_format):
-        raise ValueError(f"{MUSL_INTERPRETER} has a misaligned dynamic table")
+        raise ValueError(f"{interpreter} has a misaligned dynamic table")
     for tag, _ in struct.iter_unpack(tag_format, memoryview(runtime)[offset:offset + size]):
         if tag == DT_NULL:
             return
         if tag == DT_NEEDED:
-            raise ValueError(f"{MUSL_INTERPRETER} has an external DT_NEEDED dependency")
-    raise ValueError(f"{MUSL_INTERPRETER} has an unterminated dynamic table")
+            raise ValueError(f"{interpreter} has an external DT_NEEDED dependency")
+    raise ValueError(f"{interpreter} has an unterminated dynamic table")
 
 
-def verify_entries(entries: dict[str, bytes], name: str) -> None:
+def verify_relocatable(data: bytes, architecture: str) -> None:
+    # Relocatable linker inputs have no executable entry or GNU_STACK program
+    # header. Validate their native ELF identity separately from programs.
+    if len(data) < 64 or data[:7] != b"\x7fELF\x02\x01\x01":
+        raise ValueError("invalid native relocatable ELF")
+    kind, machine, version = struct.unpack_from("<HHI", data, 16)
+    shoff, = struct.unpack_from("<Q", data, 40)
+    flags, ehsize, _, phnum, shsize, shnum, _ = struct.unpack_from("<IHHHHHH", data, 48)
+    if (kind != 1 or machine != MACHINES[architecture] or version != 1 or flags
+            or ehsize != 64 or phnum or shsize != 64 or not shnum
+            or shoff > len(data) or shnum*shsize > len(data)-shoff):
+        raise ValueError(f"invalid {architecture} native linker object")
+
+
+def verify_static_library(data: bytes, architecture: str) -> None:
+    # Standalone sysroot libraries must be ordinary ar archives (not thin
+    # references to producer files). Validate every object member.
+    if not data.startswith(b"!<arch>\n"):
+        raise ValueError("invalid native static library")
+    offset, objects = 8, 0
+    while offset < len(data):
+        if len(data)-offset < 60 or data[offset+58:offset+60] != b"`\n":
+            raise ValueError("invalid static library member header")
+        name = data[offset:offset+16].rstrip()
+        size_field = data[offset+48:offset+58].strip()
+        if not size_field.isdigit():
+            raise ValueError("invalid static library member size")
+        size = int(size_field)
+        at = offset+60
+        offset = at+size+(size&1)
+        if offset > len(data):
+            raise ValueError("truncated static library member")
+        if name in (b"/", b"//", b"/SYM64/", b"__.SYMDEF", b"__.SYMDEF SORTED"):
+            continue # symbol and long-name tables, not object members
+        member = memoryview(data)[at:at+size]
+        if name.startswith(b"#1/"):  # BSD extended name
+            count = name[3:]
+            if not count.isdigit() or int(count) >= size:
+                raise ValueError("invalid extended library member name")
+            member = member[int(count):]
+        verify_relocatable(member, architecture)
+        objects += 1
+    if not objects:
+        raise ValueError("empty native static library")
+
+
+def verify_link_inputs(entries: dict[str, bytes], architecture: str) -> None:
+    for path, data in entries.items():
+        if not path.startswith(("/system/lib/", "/system/tcc/")):
+            continue
+        try:
+            if path.endswith(".a"):
+                verify_static_library(data, architecture)
+            elif path.endswith(".o"):
+                verify_relocatable(data, architecture)
+            elif path.endswith(".so") and path != LIBC_SO:
+                check_native(data, architecture, allow_dynamic=True)
+        except ValueError as error:
+            raise ValueError(f"{path}: {error}") from error
+
+
+def verify_entries(entries: dict[str, bytes], name: str, architecture: str = "x86_64") -> None:
     profile = load_profile(name)
     if json.loads(entries["/system/share/dunit-image.json"]) != profile:
         raise ValueError("image metadata does not match the selected profile")
@@ -120,8 +191,17 @@ def verify_entries(entries: dict[str, bytes], name: str) -> None:
         for required in ("/system/share/dwm/default.toml", "/system/bin/tcc", "/system/bin/lua"):
             if required not in entries:
                 raise ValueError(f"missing desktop payload: {required}")
+    # Validate actual executable bytes as well as profile membership; this
+    # catches accidentally stale, cross-target or corrupted staged programs.
+    programs = expected | libexec | {path for path in entries if path.startswith("/system/bin/")}
+    for path in sorted(programs):
+        try:
+            check_native(entries[path], architecture)
+        except InvalidElf as error:
+            raise ValueError(f"{path}: invalid native {architecture} program: {error}") from error
     if profile["toolchain"]:
-        verify_musl_runtime(entries)
+        verify_musl_runtime(entries, architecture)
+        verify_link_inputs(entries, architecture)
     if profile["desktop"]:
         desktop = tomllib.loads(entries["/system/share/dwm/default.toml"].decode())
         for app_id, app in desktop.get("application", {}).items():
@@ -136,26 +216,36 @@ def verify_entries(entries: dict[str, bytes], name: str) -> None:
                     raise ValueError(f"service executable missing: {executable}")
 
 
+def verify_installer(esp: Path, live: bytes, kernel: bytes, loader: bytes, architecture: str,
+                     dest: Path) -> None:
+    name, _ = EFI[architecture]
+    for path, output, expected in (
+        ("::/boot/initrd.img", "installed-initrd.img", live),
+        ("::/boot/kernel.elf", "installed-kernel.elf", kernel),
+        (f"::/EFI/BOOT/{name}", f"installed-{name}", loader),
+    ):
+        if extract_fat(esp, path, dest / output) != expected:
+            raise ValueError(f"Live and installed image payloads differ: {path}")
+
+
 def check_iso(iso: Path, profile: str) -> None:
+    # Production releases are still x86_64 only. ARM bootstrap validation
+    # is intentionally separate, and never treats an early kernel as a release.
     with tempfile.TemporaryDirectory(prefix="dunit-image-") as folder:
         dest = Path(folder)
-        for source, output in (("/boot/root-archive.bin", "initrd.img"),
-                               ("/boot/limine/limine.conf", "limine.conf"),
-                               ("/boot/installer-esp.img", "installer.img")):
-            subprocess.run(["xorriso", "-osirrox", "on", "-indev", str(iso),
-                            "-extract", source, str(dest / output)], check=True,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        live = (dest / "initrd.img").read_bytes()
+        live = extract_iso(iso, "/boot/root-archive.bin", dest / "initrd.img")
+        kernel = extract_iso(iso, "/boot/kernel.elf", dest / "kernel.elf")
+        config = extract_iso(iso, "/boot/limine/limine.conf", dest / "limine.conf")
+        extract_iso(iso, "/boot/installer-esp.img", dest / "installer.img")
         entries = read_archive(live)
         verify_entries(entries, profile)
-        if (dest / "limine.conf").read_bytes() != (ROOT / load_profile(profile)["boot_config"]).read_bytes():
+        check_kernel(kernel)
+        if config != (ROOT / load_profile(profile)["boot_config"]).read_bytes():
             raise ValueError("release boot configuration mismatch")
-        subprocess.run(["mcopy", "-i", str(dest / "installer.img"),
-                        "::/boot/initrd.img", str(dest / "installed-initrd.img")], check=True)
-        if (dest / "installed-initrd.img").read_bytes() != live:
-            raise ValueError("Live and installed image payloads differ")
+        loaders = verify_efi_media(iso, dest, ("x86_64",))
+        verify_installer(dest / "installer.img", live, kernel, loaders["x86_64"], "x86_64", dest)
         print(f"[IMAGE] {iso.name}: {profile} verified; {len(entries)} files, "
-              f"{len(live)} initrd bytes; installer payload matches")
+              f"{len(live)} initrd bytes; installer kernel, archive and EFI match")
 
 
 if __name__ == "__main__":

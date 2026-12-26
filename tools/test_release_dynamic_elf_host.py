@@ -13,6 +13,7 @@ import unittest
 
 from check_image_profile import LIBC_SO, MUSL_INTERPRETER
 from check_release_dynamic_elf import inventory
+from check_userspace_elf import check, InvalidElf
 from test_previous_release_static import LUA_SOURCE, release_lua
 
 
@@ -48,6 +49,46 @@ def build_archive(entries):
         file_entry(path, payload) for path, payload in entries.items()
     )
 
+
+class ArchitectureProfileTests(unittest.TestCase):
+    def test_static_profiles_require_the_selected_machine(self):
+        x86 = build_elf(kind=2, machine=62)
+        arm = build_elf(kind=2, machine=183)
+        # Keep the existing default behavior and allow only explicit ARM.
+        self.assertEqual(check(x86), check(x86, architecture="x86_64"))
+        self.assertEqual(check(arm, architecture="aarch64")["loads"], 1)
+        with self.assertRaisesRegex(InvalidElf, "expected x86_64"):
+            check(arm)
+        with self.assertRaisesRegex(InvalidElf, "expected aarch64"):
+            check(x86, architecture="aarch64")
+        with self.assertRaisesRegex(InvalidElf, "unsupported userspace architecture"):
+            check(arm, architecture="riscv64")
+
+    def test_arm_profile_keeps_static_security_checks(self):
+        with self.assertRaisesRegex(InvalidElf, "expected static ET_EXEC"):
+            check(build_elf(kind=3, machine=183), architecture="aarch64")
+        with self.assertRaisesRegex(InvalidElf, "dynamic userspace profile"):
+            check(build_elf(kind=3, machine=183), allow_dynamic=True, architecture="aarch64")
+        for field in ("writable executable LOAD", "executable GNU_STACK", "expected aarch64"):
+            bad = bytearray(build_elf(kind=2, machine=183))
+            if field == "writable executable LOAD":
+                struct.pack_into("<I", bad, 68, 7)
+            elif field == "executable GNU_STACK":
+                struct.pack_into("<I", bad, 64 + 56 + 4, 7)
+            else:
+                struct.pack_into("<I", bad, 48, 1) # nonzero e_flags
+            with self.assertRaisesRegex(InvalidElf, field):
+                check(bad, architecture="aarch64")
+
+    def test_arm_entry_and_load_match_instruction_and_page_profile(self):
+        for field in ("entry is not instruction-aligned", "LOAD does not match the 4 KiB"):
+            bad = bytearray(build_elf(kind=2, machine=183))
+            if field.startswith("entry"):
+                struct.pack_into("<Q", bad, 24, 0x400001)
+            else:
+                struct.pack_into("<Q", bad, 64 + 48, 65536)
+            with self.assertRaisesRegex(InvalidElf, field):
+                check(bad, architecture="aarch64")
 
 class InventoryTests(unittest.TestCase):
     def test_native_static_foreign_and_nonelf_are_distinguished(self):

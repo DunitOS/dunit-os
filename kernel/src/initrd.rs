@@ -2,31 +2,12 @@ use crate::sync::{OnceCell, SpinLock};
 use alloc::string::String;
 use alloc::vec::Vec;
 
-/// Archive magic. Must match the header written by tools/pack_initrd.py.
+use crate::initrd_archive as archive;
+pub use archive::LoadError;
+
 /// The HAL uses the same signature to identify the module at handoff.
 #[no_mangle]
-pub static DUNIT_INITRD_MAGIC: [u8; 8] = *b"DUNITRD1";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LoadError {
-    MissingModule,
-    Truncated,
-    InvalidSignature,
-    InvalidName,
-    EmptyArchive,
-}
-
-impl LoadError {
-    pub fn message(self) -> &'static str {
-        match self {
-            Self::MissingModule => "Limine did not supply the archive",
-            Self::Truncated => "DUNITRD1 archive is truncated",
-            Self::InvalidSignature => "module signature is invalid (expected DUNITRD1)",
-            Self::InvalidName => "DUNITRD1 entry has an invalid UTF-8 name",
-            Self::EmptyArchive => "DUNITRD1 archive has no files",
-        }
-    }
-}
+pub static DUNIT_INITRD_MAGIC: [u8; 8] = archive::MAGIC;
 
 /// One file unpacked from the initrd archive. `data` is a zero-copy slice into
 /// the Limine module memory (see `parse_module`); it is never heap-copied here.
@@ -57,12 +38,14 @@ impl Initrd {
     }
 }
 
-/// Limine module pointer+length, handed over by the boot shim (boot_main.c ->
-/// kernel_main -> `set_module`). The address is an HHDM virtual address.
+/// Limine module pointer+length, handed over by the architecture boot shim.
+/// The address is an HHDM virtual address; ARM validates the complete reserved
+/// module extent and translation before publishing it here.
 ///
 /// Limine places boot modules in memmap type 6 ("kernel and modules") memory,
 /// which the PMM never reclaims (it only frees type-0 usable regions, see
-/// memory/pmm.rs). The module therefore lives for the kernel's whole lifetime,
+/// memory/pmm.rs and the ARM boot memory handoff). The module therefore lives
+/// for the kernel's whole lifetime,
 /// so slices into it are sound to hand out as `&'static [u8]` — exactly the
 /// pattern `storage::installer::payload()` already relies on.
 static MODULE: OnceCell<(usize, usize)> = OnceCell::new();
@@ -77,10 +60,6 @@ pub fn set_module(ptr: *const u8, len: usize) {
 static INITRD_INSTANCE: OnceCell<Result<Initrd, LoadError>> = OnceCell::new();
 static INITRD_INIT: SpinLock<()> = SpinLock::new(());
 
-fn read_u32_le(buf: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([buf[at], buf[at + 1], buf[at + 2], buf[at + 3]])
-}
-
 fn parse_module() -> Result<Initrd, LoadError> {
     let &(ptr, len) = MODULE.get().ok_or(LoadError::MissingModule)?;
     if ptr == 0 {
@@ -93,34 +72,12 @@ fn parse_module() -> Result<Initrd, LoadError> {
 }
 
 fn parse_archive(module: &'static [u8]) -> Result<Initrd, LoadError> {
-    let (header, mut entries) = module.split_at_checked(12).ok_or(LoadError::Truncated)?;
-    if header[..8] != DUNIT_INITRD_MAGIC {
-        return Err(LoadError::InvalidSignature);
-    }
-    let count = read_u32_le(header, 8) as usize;
-    if count == 0 {
-        return Err(LoadError::EmptyArchive);
-    }
-    if count > entries.len() / 8 {
-        return Err(LoadError::Truncated);
-    }
-
     let mut initrd = Initrd::new();
-    for _ in 0..count {
-        let (lengths, rest) = entries.split_at_checked(8).ok_or(LoadError::Truncated)?;
-        let name_len = read_u32_le(lengths, 0) as usize;
-        let data_len = read_u32_le(lengths, 4) as usize;
-        let (name, rest) = rest
-            .split_at_checked(name_len)
-            .ok_or(LoadError::Truncated)?;
-        let (data, rest) = rest
-            .split_at_checked(data_len)
-            .ok_or(LoadError::Truncated)?;
-        let name = core::str::from_utf8(name).map_err(|_| LoadError::InvalidName)?;
-        entries = rest;
+    for entry in archive::Entries::new(module)? {
+        let entry = entry?;
         initrd.files.push(InitrdFile {
-            name: String::from(name),
-            data,
+            name: String::from(entry.name),
+            data: entry.data,
         });
     }
     Ok(initrd)

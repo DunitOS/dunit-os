@@ -15,7 +15,7 @@ class Guards(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / 'check.rs'
             binary = Path(folder) / 'check'
-            source.write_text('#[allow(dead_code)]\n#[path=' + json.dumps(str(ROOT / 'kernel/src/sync.rs')) + '] mod sync;\n' + body)
+            source.write_text('#[allow(dead_code)]\n#[path=' + json.dumps(str(ROOT / 'kernel/src/arch/mod.rs')) + '] mod arch;\n#[allow(dead_code)]\n#[path=' + json.dumps(str(ROOT / 'kernel/src/sync.rs')) + '] mod sync;\n' + body)
             result = subprocess.run([os.environ.get('RUSTC', 'rustc'), '--edition=2021', str(source), '-o', str(binary)], capture_output=True, text=True)
             if run and result.returncode == 0:
                 subprocess.run([str(binary)], check=True, timeout=30)

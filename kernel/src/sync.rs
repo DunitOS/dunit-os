@@ -10,41 +10,33 @@ use core::sync::atomic::{AtomicBool, Ordering};
 #[cfg(all(feature = "boot-smoke-tests", target_os = "none"))]
 pub(crate) mod irq_off_probe;
 
-/// Возвращает `true`, если прерывания сейчас разрешены (RFLAGS.IF установлен).
+/// Current CPU-local maskable IRQ state, independent of register encoding.
 #[inline]
 pub fn interrupts_enabled() -> bool {
-    let flags: u64;
-    unsafe {
-        core::arch::asm!("pushfq; pop {}", out(reg) flags, options(nomem));
-    }
-    (flags & (1 << 9)) != 0
+    crate::arch::local_irq::enabled()
 }
 
-/// Запрещает аппаратные прерывания (`cli`).
+/// Mask normal IRQ delivery on the current CPU.
 #[inline]
 pub fn disable_interrupts() {
-    unsafe {
-        core::arch::asm!("cli", options(nostack));
-    }
+    unsafe { crate::arch::local_irq::disable() }
 }
 
-/// Разрешает аппаратные прерывания (`sti`).
+/// Unmask normal IRQ delivery at an established IRQ-safe boundary.
 #[inline]
 pub fn enable_interrupts() {
-    unsafe {
-        core::arch::asm!("sti", options(nostack));
-    }
+    unsafe { crate::arch::local_irq::enable() }
 }
 
 /// RAII-страж, запрещающий прерывания на время своей жизни и восстанавливающий
-/// предыдущее состояние IF при уничтожении. Безопасен при вложенности: каждый
+/// предыдущее состояние IRQ при уничтожении. Безопасен при вложенности: каждый
 /// страж запоминает своё исходное состояние, поэтому внутренний страж никогда
 /// не включит прерывания раньше внешнего.
 pub struct InterruptGuard {
     were_enabled: bool,
     #[cfg(all(feature = "boot-smoke-tests", target_os = "none"))]
     started_ns: Option<u64>,
-    // IF belongs to the acquiring CPU; this guard must never migrate.
+    // IRQ mask belongs to the acquiring CPU; this guard must never migrate.
     _cpu_bound: PhantomData<*mut ()>,
 }
 

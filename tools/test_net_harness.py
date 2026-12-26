@@ -1,6 +1,7 @@
 """Private network smoke activation uses exact, bounded boot options."""
 from argparse import Namespace
 import ctypes
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -75,19 +76,16 @@ class NetworkConfiguration(unittest.TestCase):
                     network_test_config(str(source), root / 'run')
 
     def test_actual_hal_parser_requires_an_exact_bounded_token(self):
-        source = (ROOT / 'hal/src/boot_main.c').read_text()
-        start = source.index('static int cmdline_has_token(')
-        # Stop at the parser's top-level closing brace, not a later HAL declaration.
-        end = source.index('\n}\n', start) + len('\n}')
-        actual = source[start:end]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            c = root / 'options.c'
-            c.write_text(actual + '\nint check(const char *line) {\n'
-                         'return cmdline_has_token(line,"net_irq_test=1"); }\n')
+            rust = root / 'options.rs'
+            parser = ROOT / 'kernel/src/arch/x86_64/boot_options.rs'
+            rust.write_text(f'#[allow(dead_code)] #[path = "{parser}"] mod boot_options;\n'
+                            '#[no_mangle] pub unsafe extern "C" fn check(line:*const u8)->i32 {\n'
+                            '  i32::from(boot_options::cmdline_has_token(boot_options::bounded_cmdline(line), b"net_irq_test=1"))\n}\n')
             library = root / 'options.so'
-            subprocess.run(['cc', '-shared', '-fPIC', '-Wall', '-Wextra', '-Werror',
-                            str(c), '-o', str(library)], check=True)
+            subprocess.run([os.environ.get('RUSTC', 'rustc'), '--edition=2021',
+                            '--crate-type', 'cdylib', '-O', str(rust), '-o', str(library)], check=True)
             check = ctypes.CDLL(str(library)).check
             check.argtypes = [ctypes.c_char_p]
             for text in [b'net_irq_test=1', b'mode=terminal net_irq_test=1 other=0',

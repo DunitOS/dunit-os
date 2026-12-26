@@ -58,26 +58,7 @@ pub fn trace(s: &str) {
 /// empty.
 #[inline]
 fn serial_write_byte(byte: u8) {
-    unsafe {
-        loop {
-            let status: u8;
-            core::arch::asm!(
-                "in al, dx",
-                out("al") status,
-                in("dx") 0x3FDu16,
-                options(nomem, nostack)
-            );
-            if (status & 0x20) != 0 {
-                break;
-            }
-        }
-        core::arch::asm!(
-            "out dx, al",
-            in("dx") 0x3F8u16,
-            in("al") byte,
-            options(nomem, nostack)
-        );
-    }
+    unsafe { crate::arch::uart::write_byte(byte); }
 }
 
 /// Write a UTF-8 string to COM1 byte-for-byte.

@@ -2,7 +2,6 @@
 .PHONY: installed-native-c
 
 CC = gcc
-AS = nasm
 LD_LLD ?= ld.lld
 # Prefer the rustup shim so the build works even when a distro-packaged stable
 # cargo shadows it on PATH. The shim honors rust-toolchain.toml (nightly +
@@ -94,10 +93,8 @@ USERSPACE_CARGO_FLAGS = --release --target ../../../userspace/x86_64-unknown-non
 	-Z build-std=core,alloc -Z build-std-features=compiler-builtins-mem -Z json-target-spec
 
 KERNEL_FEATURES =
-SYSCALL_HAL = $(BUILD_DIR)/syscall.o
 ifneq ($(filter limine_test_terminal.conf limine_test_gui.conf,$(notdir $(LIMINE_CONFIG))),)
 KERNEL_FEATURES = --features boot-smoke-tests
-SYSCALL_HAL = $(BUILD_DIR)/syscall-smoke.o
 endif
 # `boot-smoke-tests` is enabled ONLY for the two smoke ISOs above; it switches on
 # the in-kernel smoke assertions. The DWM config that ships as default.toml is NO
@@ -109,75 +106,16 @@ endif
 # legacy GUI has been removed entirely; the default build is the userspace-DWM
 # kernel, and the kernel embeds no application binaries or desktop assets.
 
-HAL_OBJS = $(BUILD_DIR)/boot.o $(BUILD_DIR)/boot_main.o $(BUILD_DIR)/limine.o $(BUILD_DIR)/hal.o $(BUILD_DIR)/ports.o \
-           $(BUILD_DIR)/gdt.o $(BUILD_DIR)/gdt_asm.o \
-           $(BUILD_DIR)/idt.o $(BUILD_DIR)/idt_asm.o $(BUILD_DIR)/interrupts.o \
-           $(BUILD_DIR)/context_switch.o $(SYSCALL_HAL) \
-           $(BUILD_DIR)/hal_test.o $(BUILD_DIR)/cpu_local.o $(BUILD_DIR)/mp.o $(BUILD_DIR)/mp_asm.o
-
-CFLAGS = -ffreestanding -fno-stack-protector -fno-pic -mno-red-zone \
-         -mcmodel=kernel -mno-sse -mno-sse2 -O2 -Wall -Wextra
-ASFLAGS = -f elf64
-
 all: $(BUILD_DIR)/kernel.elf
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
 
-$(BUILD_DIR)/boot.o: $(HAL_DIR)/src/boot32.asm | $(BUILD_DIR)
-	$(AS) $(ASFLAGS) $< -o $@
+# HAL entry code is compiled by the same Rust kernel build. The legacy
+# hal goal now builds that actual archive rather than a detached object set.
+hal: $(BUILD_DIR)/kernel.o
 
-$(BUILD_DIR)/boot_main.o: $(HAL_DIR)/src/boot_main.c $(HAL_DIR)/src/limine.h | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/limine.o: $(HAL_DIR)/src/limine.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/hal.o: $(HAL_DIR)/src/hal.c $(HAL_DIR)/src/cpu_local.h | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/ports.o: $(HAL_DIR)/src/ports.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/gdt.o: $(HAL_DIR)/src/gdt.c $(HAL_DIR)/src/cpu_local.h | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/gdt_asm.o: $(HAL_DIR)/src/gdt.asm | $(BUILD_DIR)
-	$(AS) $(ASFLAGS) $< -o $@
-
-$(BUILD_DIR)/idt.o: $(HAL_DIR)/src/idt.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/idt_asm.o: $(HAL_DIR)/src/idt.asm | $(BUILD_DIR)
-	$(AS) $(ASFLAGS) $< -o $@
-
-$(BUILD_DIR)/interrupts.o: $(HAL_DIR)/src/interrupts.asm $(HAL_DIR)/src/cpu_local.inc | $(BUILD_DIR)
-	$(AS) $(ASFLAGS) $< -o $@
-
-$(BUILD_DIR)/context_switch.o: $(HAL_DIR)/src/context_switch.asm | $(BUILD_DIR)
-	$(AS) $(ASFLAGS) $< -o $@
-
-$(BUILD_DIR)/syscall.o: $(HAL_DIR)/src/syscall.asm $(HAL_DIR)/src/cpu_local.inc | $(BUILD_DIR)
-	$(AS) $(ASFLAGS) $< -o $@
-
-$(BUILD_DIR)/syscall-smoke.o: $(HAL_DIR)/src/syscall.asm $(HAL_DIR)/src/cpu_local.inc | $(BUILD_DIR)
-	$(AS) $(ASFLAGS) -DSYSCALL_IRQ_PROBE $< -o $@
-
-$(BUILD_DIR)/mp.o: $(HAL_DIR)/src/mp.c $(HAL_DIR)/src/mp.h $(HAL_DIR)/src/cpu_local.h | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/mp_asm.o: $(HAL_DIR)/src/mp.asm | $(BUILD_DIR)
-	$(AS) $(ASFLAGS) $< -o $@
-
-$(BUILD_DIR)/cpu_local.o: $(HAL_DIR)/src/cpu_local.c $(HAL_DIR)/src/cpu_local.h | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/hal_test.o: $(HAL_DIR)/src/hal_test.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-hal: $(HAL_OBJS)
-
-$(BUILD_DIR)/kernel.o: hal userspace
+$(BUILD_DIR)/kernel.o: cpu-layout userspace | $(BUILD_DIR)
 	cd $(KERNEL_DIR) && $(CARGO) build --release $(KERNEL_FEATURES) -Z build-std=core,alloc,compiler_builtins -Z build-std-features=compiler-builtins-mem -Z json-target-spec
 	cp $(KERNEL_DIR)/target/x86_64-unknown-none/release/libkernel.a $(BUILD_DIR)/kernel.o
 
@@ -187,7 +125,7 @@ cpu-layout:
 	python3 tools/gen_cpu_local.py --check
 
 $(BUILD_DIR)/kernel.elf: kernel cpu-layout
-	$(LD_LLD) --gc-sections -T $(KERNEL_DIR)/linker.ld -o $@ $(HAL_OBJS) $(BUILD_DIR)/kernel.o
+	$(LD_LLD) --gc-sections -T $(KERNEL_DIR)/linker.ld -o $@ $(BUILD_DIR)/kernel.o
 	python3 tools/check_kernel_elf.py $@
 
 list-cargo:
@@ -441,3 +379,15 @@ run-terminal: iso
 clean:
 	rm -rf $(BUILD_DIR)
 	cd $(KERNEL_DIR) && $(CARGO) clean
+
+# Early AArch64 EL1 payload; never substitutes for the x86 release kernel.
+include hal/arch/aarch64/bringup.mk
+
+include userspace/minimal-aarch64.mk
+
+# Isolated developer/CI checkout only. This is native x86 Minimal + ARM early
+# kernel verification, not a production dual-architecture release.
+DUAL_ARCH_SMOKE_OUT ?= $(BUILD_DIR)/dual-arch-smoke
+.PHONY: dual-arch-smoke
+dual-arch-smoke:
+	python3 tools/dual_arch_smoke.py --out-dir "$(DUAL_ARCH_SMOKE_OUT)"

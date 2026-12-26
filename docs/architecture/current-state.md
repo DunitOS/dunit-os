@@ -7,7 +7,7 @@ and [performance roadmap](../../DUNIT_OS_PERFORMANCE_ROADMAP.md) own future work
 
 ## Architecture
 
-Limine boots the Rust Green Tea Kernel through a C/NASM HAL on x86_64.
+Limine boots the Rust Green Tea Kernel through its Rust-owned HAL on x86_64.
 HAL owns CPU entry, descriptor tables and context switches. The kernel owns
 memory, tasks, scheduling, IPC, handles, VFS and device mechanisms. Applications
 use the generated [native Dunit ABI](../../abi/README.md); musl translates POSIX

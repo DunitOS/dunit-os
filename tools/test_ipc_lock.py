@@ -11,7 +11,7 @@ from dunit_cli import ROOT
 class IpcLock(unittest.TestCase):
     def compile(self,negative=False):
         source=(ROOT/'tools/test_ipc_lock_host.rs.in').read_text()
-        for key,path in [('SYNC','kernel/src/sync.rs'),('IPC','kernel/src/ipc/mod.rs')]:
+        for key,path in [('ARCH','kernel/src/arch/mod.rs'),('SYNC','kernel/src/sync.rs'),('IPC','kernel/src/ipc/mod.rs')]:
             source=source.replace('@'+key+'@',json.dumps(str(ROOT/path)))
         source=source.replace('@NEGATIVE@',"let _escaped: &'static mut ipc::InboxShard = &mut *ipc::inbox(ProcessId(100)).unwrap();" if negative else '')
         with tempfile.TemporaryDirectory() as folder:

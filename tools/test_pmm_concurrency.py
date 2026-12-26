@@ -9,6 +9,7 @@ import unittest
 from dunit_cli import ROOT
 
 SOURCE = r'''
+#[allow(dead_code)] #[path=@ARCH@] mod arch;
 #[allow(dead_code)] #[path=@SYNC@] mod actual_sync;
 mod sync { pub use crate::actual_sync::{SpinLock,SpinLock as IrqSafeSpinLock,OnceCell}; }
 mod fs { pub mod page_cache {
@@ -23,7 +24,7 @@ mod fs { pub mod page_cache {
     }
     #[path=@PMM@] pub mod pmm;
 }
-use memory::pmm::{PhysicalMemoryManager as Pmm, PhysicalAddress as Phys, MemRegion};
+use memory::pmm::{PhysicalMemoryManager as Pmm, PhysicalAddress as Phys, MemRegion, PendingMappingFrame};
 #[no_mangle] static boot_mem_region_count:u64=2;
 #[no_mangle] static boot_mem_regions:[MemRegion;32]={
     let mut map=[MemRegion{base:0,length:0,region_type:1,_pad:0};32];
@@ -39,6 +40,14 @@ fn main() {
         Pmm::new(0x100000,9*PAGE,Box::leak(vec![0;1].into_boxed_slice()));return;
     }
     assert!(memory::pmm::get_pmm().is_none());
+    let lease_pool=pool(2);
+    let frame=lease_pool.alloc_frame().unwrap();
+    { let _pending=unsafe { PendingMappingFrame::from_allocated(&lease_pool,frame) };assert_eq!(lease_pool.available_memory(),PAGE); }
+    assert_eq!(lease_pool.available_memory(),2*PAGE);
+    let frame=lease_pool.alloc_frame().unwrap();
+    let pending=unsafe { PendingMappingFrame::from_allocated(&lease_pool,frame) };
+    assert_eq!(pending.commit(),frame);assert_eq!(lease_pool.available_memory(),PAGE);
+    lease_pool.free_frame(frame);assert_eq!(lease_pool.available_memory(),2*PAGE);
     let p=pool(9);
     let frames:Vec<_>=(0..9).map(|_|p.alloc_frame().unwrap()).collect();
     assert_eq!(frames.iter().map(|f|f.0).collect::<Vec<_>>(),(0..9).map(|n|0x100000+n*PAGE).collect::<Vec<_>>());
@@ -126,7 +135,7 @@ fn main() {
 
 class PmmConcurrency(unittest.TestCase):
     def test_actual_allocator(self):
-        source=SOURCE.replace('@SYNC@',json.dumps(str(ROOT/'kernel/src/sync.rs'))).replace('@PMM@',json.dumps(str(ROOT/'kernel/src/memory/pmm.rs')))
+        source=SOURCE.replace('@ARCH@',json.dumps(str(ROOT/'kernel/src/arch/mod.rs'))).replace('@SYNC@',json.dumps(str(ROOT/'kernel/src/sync.rs'))).replace('@PMM@',json.dumps(str(ROOT/'kernel/src/memory/pmm.rs')))
         with tempfile.TemporaryDirectory() as folder:
             src=Path(folder)/'pmm.rs';binary=Path(folder)/'pmm';src.write_text(source)
             result=subprocess.run([os.environ.get('RUSTC','rustc'),'--edition=2021','-O',str(src),'-o',str(binary)],capture_output=True,text=True)

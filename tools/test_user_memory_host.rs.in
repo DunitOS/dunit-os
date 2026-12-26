@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 extern crate alloc;
+#[path=@USER_VM@] pub mod user_vm;
+#[allow(dead_code)] #[path=@ARCH@] mod arch;
 #[path=@SYNC@]mod actual_sync;
 // Run the production mapping logic with allocation tracking on its lock.
 mod sync {

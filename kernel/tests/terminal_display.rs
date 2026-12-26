@@ -9,8 +9,15 @@ use std::sync::{
 use std::time::Duration;
 
 #[allow(dead_code)]
+#[path = "../src/arch/mod.rs"]
+mod arch;
+#[allow(dead_code)]
 #[path = "../src/sync.rs"]
 mod actual_sync;
+#[path = "../src/display_geometry.rs"]
+mod display_geometry;
+#[path = "../src/boot_screen.rs"]
+mod boot_screen;
 mod sync {
     pub use crate::actual_sync::SpinLock;
 }
@@ -197,6 +204,13 @@ fn setup() {
         let pixels = Box::leak(vec![CANARY; VRAM_BYTES / 4 + 128].into_boxed_slice());
         let address = unsafe { pixels.as_mut_ptr().add(64) } as usize;
         VRAM.store(address, Ordering::Release);
+        // Bad geometry must not publish a mapping; the first real one still succeeds.
+        for (addr, width, height, pitch) in [(0, 96, 64, 384), (address, 0, 64, 384),
+            (address + 1, 96, 64, 384), (address, 96, 64, 380), (address, 96, 64, 385),
+            (usize::MAX & !3, 96, 64, 384)] {
+            assert!(!unsafe { display::init_boot(addr, width, height, pitch) });
+            assert!(display::framebuffer_snapshot().is_none());
+        }
         assert!(unsafe { display::init_boot(address, 96, 64, 384) });
         display::init();
         assert!(terminal::init());

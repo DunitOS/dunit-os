@@ -20,8 +20,10 @@ Dunit is an independent x86_64 desktop OS: Green Tea Kernel, native Dunit ABI,
 userspace services/apps, DunitFS and a configurable DWM desktop. It is not a Linux
 ABI implementation. POSIX and the musl fork provide C source portability.
 
-Limine hands BIOS/UEFI boot to the C/NASM HAL and Rust `no_std` kernel.
-HAL owns hardware entry, GDT/TSS/IDT, syscall and context-switch assembly.
+Limine hands BIOS/UEFI boot to the Rust `no_std` kernel and its Rust-owned
+x86_64 HAL. The HAL owns hardware entry, GDT/TSS/IDT, syscall and context-switch
+machine instructions inside Rust modules. The kernel links only its Rust
+archive; userspace and host toolchain C remain separate.
 The kernel owns memory/VM, process/thread scheduling, IPC, capability objects,
 VFS/block storage and device mechanisms. `init` supervises userspace services.
 Independent Rust/C ELF processes use `libdunit`, the native SDK or Dunit musl.

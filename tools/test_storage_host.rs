@@ -1,6 +1,11 @@
 //! Run the real drivers with a bounded frame pool and simulated port I/O.
+#[allow(dead_code)]
+#[path = "../kernel/src/arch/mod.rs"]
+mod arch;
 #[path = "../kernel/src/sync.rs"]
 mod sync;
+#[path = "../kernel/src/initrd_archive.rs"]
+mod initrd_archive;
 extern crate alloc;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, OnceLock};

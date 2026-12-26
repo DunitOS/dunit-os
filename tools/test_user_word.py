@@ -11,6 +11,7 @@ from dunit_cli import ROOT
 
 SOURCE = r'''
 extern crate alloc;
+#[allow(dead_code)] #[path=@ARCH@] mod arch;
 #[allow(dead_code)] #[path=@SYNC@] mod actual_sync;
 mod sync {
     pub use crate::actual_sync::{SpinLock, SpinLockGuard};
@@ -220,7 +221,7 @@ fn main() { process::run(); }
 class UserWordTest(unittest.TestCase):
     def compile_run(self, extra='', expect_ok=True):
         source = SOURCE
-        for key, path in {'SYNC':'kernel/src/sync.rs', 'WAIT':'kernel/src/process/wait_queue.rs',
+        for key, path in {'ARCH':'kernel/src/arch/mod.rs','SYNC':'kernel/src/sync.rs', 'WAIT':'kernel/src/process/wait_queue.rs',
                           'REGISTRY':'kernel/src/process/registry.rs', 'WORD':'kernel/src/process/user_word.rs', 'FUTEX':'kernel/src/process/futex.rs'}.items():
             source = source.replace('@'+key+'@', json.dumps(str(ROOT/path)))
         source = source.replace('@EXTRA@',extra)

@@ -21,7 +21,7 @@ preemption interrupt from userspace also checks pending wait deadlines
 after acknowledging the IRQ. The scheduler can wake a halted AP with an IPI.
 [IRQ handling](../../kernel/src/interrupts.rs),
 [AP dispatch](../../kernel/src/process/runner.rs),
-[APIC calibration and delivery](../../hal/src/mp.c)
+[APIC calibration and delivery](../../kernel/src/arch/x86_64/mp.rs)
 
 The wait queue stores absolute monotonic nanoseconds for WaitSet, poll,
 sleep, IPC and futex timeouts. Both registration and expiry compare against
@@ -52,7 +52,7 @@ The driver verifies observed APIC mode, firmware, clock, vCPU and dispatch
 counts, AP timer and IPI activity at boot, and a remote CPL3 IPI stop on SMP.
 Each run checks HPET progress with interrupts masked or confirms PIT fallback,
 and checks cross-CPU brackets for the selected clock.
-[Limine request](../../hal/src/limine.c)
+[Limine request](../../kernel/src/arch/x86_64/limine.rs)
 
 The guest first waits on a single 1,003 ms absolute timer to sample idle IRQs.
 Then it runs quiet and loaded scenes, each with a warmup and five measured
@@ -170,7 +170,7 @@ Boot calibration needs either a usable HPET or incoming PIT IRQ0. If both
 are unavailable, calibration times out before the BSP LAPIC watchdog can be
 armed, as it did with the original periodic fallback. The physical CPU and
 firmware checks remain on the bare-metal roadmap.
-[APIC calibration](../../hal/src/mp.c),
+[APIC calibration](../../kernel/src/arch/x86_64/mp.rs),
 [Bare-metal roadmap](../../DUNIT_OS_BARE_METAL_ROADMAP.md)
 
 ### Absolute deadline checks

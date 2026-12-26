@@ -1,0 +1,537 @@
+//! EL1-owned TTBR0, 4 KiB granules and a four-level walk.
+//! Boot owns the sole CPU and masks IRQs. All table/data frames come from the
+//! common physical allocator; the firmware TTBR1/HHDM stays intact.
+//! The same walker supplies private user roots. No concurrent mapping or
+//! ASID allocator exists; selecting roots is explicitly CPU-local.
+use crate::{
+    boot_frames::PAGE_SIZE,
+    pmm_pool::{PendingMappingFrame, PhysicalAddress, PhysicalMemoryManager},
+    user_vm::LeafPermissions,
+};
+use core::{arch::asm, marker::PhantomData, ptr};
+
+const DESC_ADDR: u64 = 0x0000_ffff_ffff_f000;
+const TABLE: u64 = 3;
+const AF: u64 = 1 << 10;
+const NG: u64 = 1 << 11;
+const PXN: u64 = 1 << 53;
+const UXN: u64 = 1 << 54;
+const NX: u64 = PXN | UXN;
+const EL0_ACCESS: u64 = 1 << 6;
+const EL1_RO: u64 = 1 << 7;
+const SH_INNER: u64 = 3 << 8;
+const SH_OUTER: u64 = 2 << 8;
+
+#[derive(Clone, Copy)]
+pub(super) enum Access {
+    ReadWrite,
+    ReadOnly,
+}
+
+/// No representation of writable+executable user pages.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum UserAccess {
+    ReadOnly,
+    ReadWrite,
+    ReadExecute,
+}
+
+impl UserAccess {
+    pub(super) fn permissions(self) -> LeafPermissions {
+        LeafPermissions {
+            present: true,
+            user: true,
+            writable: self == Self::ReadWrite,
+            executable: self == Self::ReadExecute,
+        }
+    }
+
+    fn flags(self) -> u64 {
+        let permissions = self.permissions();
+        EL0_ACCESS
+            | PXN
+            | if permissions.writable { 0 } else { EL1_RO }
+            | if permissions.executable { 0 } else { UXN }
+    }
+}
+
+// A peripheral mapping borrows an MMIO page; it never owns a PMM frame.
+#[derive(Clone, Copy)]
+enum LeafBacking {
+    OwnedRam,
+    BorrowedDevice,
+}
+
+pub(super) struct Mmu<'a> {
+    pool: &'a PhysicalMemoryManager,
+    hhdm: usize,
+    root: usize,
+    phys_limit: usize,
+    device: u64,
+    normal: u64,
+    tcr: u64,
+    active: bool,
+    // The page-table owner and local PAR/TLB regime cannot migrate CPUs.
+    _cpu_bound: PhantomData<*mut ()>,
+}
+
+impl<'a> Mmu<'a> {
+    /// Caller is the exclusive boot CPU at EL1, using TTBR1 only for code,
+    /// stack and the HHDM. Pool names actual mapped normal RAM.
+    pub(super) unsafe fn new(pool: &'a PhysicalMemoryManager, hhdm: usize) -> Option<Self> {
+        let tcr: u64;
+        let mair: u64;
+        let sctlr: u64;
+        asm!("mrs {}, TCR_EL1", out(reg) tcr, options(nomem, nostack));
+        asm!("mrs {}, MAIR_EL1", out(reg) mair, options(nomem, nostack));
+        asm!("mrs {}, SCTLR_EL1", out(reg) sctlr, options(nomem, nostack));
+        // No LPA2/52-bit descriptors, alternate granules, or disabled MMU.
+        // T0SZ=16, TG0=00, SH0=shareable, both table-walk caches WBWA. Limine v8 may
+        // select outer-shareable tables; keep that regime and synchronize with
+        // full-system DSB while only the BSP owns the tables.
+        if tcr & 0x3f != 16
+            || (tcr >> 14) & 3 != 0
+            || (tcr >> 59) & 1 != 0
+            || !matches!((tcr >> 12) & 3, 2 | 3)
+            || (tcr >> 8) & 0xf != 5
+            || sctlr & 1 == 0
+        {
+            return None;
+        }
+        let bits = *[32, 36, 40, 42, 44, 48].get(((tcr >> 32) & 7) as usize)?;
+        let phys_limit = 1usize << bits;
+        let device = (0..8).find(|i| (mair >> (8 * i)) & 0xff == 0)? << 2;
+        let normal = (0..8).find(|i| (mair >> (8 * i)) & 0xff == 0xff)? << 2;
+        let mut mmu = Self {
+            pool,
+            hhdm,
+            root: 0,
+            phys_limit,
+            device,
+            normal,
+            tcr,
+            active: false,
+            _cpu_bound: PhantomData,
+        };
+        mmu.root = mmu.alloc_zeroed()?;
+        Some(mmu)
+    }
+
+    pub(super) fn root(&self) -> usize {
+        self.root
+    }
+
+    fn va_valid(va: usize) -> bool {
+        va != 0 && va < 1usize << 48 && va.is_multiple_of(PAGE_SIZE)
+    }
+    fn pa_valid(&self, pa: usize) -> bool {
+        pa < self.phys_limit && pa.is_multiple_of(PAGE_SIZE)
+    }
+    fn index(va: usize, level: usize) -> usize {
+        (va >> (39 - 9 * level)) & 511
+    }
+    fn direct(&self, phys: usize) -> Option<*mut u64> {
+        self.pa_valid(phys).then_some(())?;
+        let va = self.hhdm.checked_add(phys)?;
+        va.checked_add(PAGE_SIZE - 1)?;
+        Some(va as *mut u64)
+    }
+    fn alloc_zeroed(&self) -> Option<usize> {
+        let frame = self.pool.alloc_frame_below(self.phys_limit)?;
+        let phys = frame.as_usize();
+        let Some(ptr) = self
+            .direct(phys)
+            .filter(|p| translated(*p as usize, phys, PAGE_SIZE, Probe::El1Write))
+        else {
+            self.pool.free_frame(frame);
+            return None;
+        };
+        unsafe { ptr::write_bytes(ptr, 0, PAGE_SIZE / 8) };
+        Some(phys)
+    }
+    fn slot(&self, table: usize, va: usize, level: usize) -> Option<*mut u64> {
+        Some(unsafe { self.direct(table)?.add(Self::index(va, level)) })
+    }
+    fn child(&self, entry: u64) -> Option<usize> {
+        // Only our own table descriptors, never silently interpret a block
+        // or a descriptor with unexpected attributes as a table.
+        if entry & !DESC_ADDR != TABLE {
+            return None;
+        }
+        let child = (entry & DESC_ADDR) as usize;
+        self.pa_valid(child).then_some(child)
+    }
+
+    /// Build all missing levels offline, then publish the complete chain in
+    /// one store. On OOM or invalid state no partial walk is published.
+    unsafe fn map(&mut self, va: usize, pa: usize, attrs: u64) -> Option<()> {
+        if !Self::va_valid(va) || !self.pa_valid(pa) {
+            return None;
+        }
+        let descriptor = pa as u64 | attrs | TABLE | AF | NG;
+        let mut table = self.root;
+        for level in 0..3 {
+            let slot = self.slot(table, va, level)?;
+            let previous = slot.read_volatile();
+            if previous == 0 {
+                let mut new = [0; 3];
+                let count = 3 - level;
+                let mut n = 0;
+                while n < count {
+                    match self.alloc_zeroed() {
+                        Some(frame) => {
+                            new[n] = frame;
+                            n += 1;
+                        }
+                        None => {
+                            for frame in &new[..n] {
+                                self.pool.free_frame(PhysicalAddress(*frame));
+                            }
+                            return None;
+                        }
+                    }
+                }
+                // Every allocated frame has already passed direct-map checks.
+                for i in 0..count - 1 {
+                    self.slot(new[i], va, level + 1 + i)?
+                        .write_volatile(new[i + 1] as u64 | TABLE);
+                }
+                self.slot(new[count - 1], va, 3)?.write_volatile(descriptor);
+                asm!("dsb sy", options(nostack));
+                slot.write_volatile(new[0] as u64 | TABLE);
+                self.invalidate_page(va);
+                return Some(());
+            }
+            table = self.child(previous)?;
+        }
+        let leaf = self.slot(table, va, 3)?;
+        if leaf.read_volatile() != 0 {
+            return None;
+        }
+        leaf.write_volatile(descriptor);
+        self.invalidate_page(va);
+        Some(())
+    }
+
+    /// Allocate a zeroed, exclusively owned data page. No EL0 or executable
+    /// mapping is admitted by this boot API.
+    pub(super) fn map_ram(&mut self, va: usize, access: Access) -> Option<usize> {
+        let flags = match access {
+            Access::ReadWrite => 0,
+            Access::ReadOnly => EL1_RO,
+        };
+        self.map_owned(va, self.normal | SH_INNER | flags | NX)
+    }
+
+    fn map_owned(&mut self, va: usize, attrs: u64) -> Option<usize> {
+        if !Self::va_valid(va) {
+            return None;
+        }
+        let pa = self.alloc_zeroed()?;
+        let reservation =
+            unsafe { PendingMappingFrame::from_allocated(self.pool, PhysicalAddress(pa)) };
+        unsafe { self.map(va, pa, attrs)? };
+        Some(reservation.commit().as_usize())
+    }
+
+    pub(super) fn map_user(&mut self, va: usize, access: UserAccess) -> Option<usize> {
+        // Only the owning UserAddressSpace validates its range and guard.
+        if self.active || current_root() == self.root {
+            return None;
+        }
+        self.map_owned(va, self.normal | SH_INNER | access.flags())
+    }
+
+    fn user_leaf(&self, value: u64) -> Option<(usize, UserAccess)> {
+        let pa = (value & DESC_ADDR) as usize;
+        let attrs = value & !DESC_ADDR;
+        let permission = [
+            UserAccess::ReadOnly,
+            UserAccess::ReadWrite,
+            UserAccess::ReadExecute,
+        ]
+        .into_iter()
+        .find(|p| attrs == self.normal | SH_INNER | TABLE | AF | NG | p.flags())?;
+        self.pa_valid(pa).then_some((pa, permission))
+    }
+
+    fn leaf(&self, va: usize) -> Option<u64> {
+        let page = va & !(PAGE_SIZE - 1);
+        if !Self::va_valid(page) {
+            return None;
+        }
+        let mut table = self.root;
+        for i in 0..3 {
+            table = self.child(unsafe { self.slot(table, page, i)?.read_volatile() })?;
+        }
+        Some(unsafe { self.slot(table, page, 3)?.read_volatile() })
+    }
+
+    pub(super) fn user_page(&self, va: usize) -> Option<(usize, UserAccess)> {
+        self.user_leaf(self.leaf(va)?)
+    }
+
+    pub(super) fn user_direct(&self, va: usize) -> Option<(*mut u8, UserAccess)> {
+        let (phys, access) = self.user_page(va)?;
+        let ptr = self.direct(phys)?.cast::<u8>();
+        Some((unsafe { ptr.add(va & (PAGE_SIZE - 1)) }, access))
+    }
+
+    pub(super) fn unmap_user(&mut self, va: usize) -> Option<()> {
+        if self.active || current_root() == self.root {
+            return None;
+        }
+        let (phys, _) = self.user_leaf(self.leaf(va)?)?;
+        // Trees are inactive and all TLBs were flushed on return to kernel.
+        unsafe { self.unmap_leaf(va, phys, LeafBacking::OwnedRam) }
+    }
+
+    /// Retire an inactive user-only tree, including every data, intermediate
+    /// and root frame. Invalid/foreign descriptors are fatal, not arbitrary
+    /// allocator frees. No user mapping exposes page-table memory.
+    pub(super) unsafe fn destroy_user(&mut self) {
+        assert!(!self.active && current_root() != self.root);
+        // All prior root switches invalidate every EL1 translation/ASID.
+        invalidate_all();
+        self.release_user_table(self.root, 0);
+        self.root = 0;
+    }
+
+    unsafe fn release_user_table(&self, table: usize, level: usize) {
+        let base = self.direct(table).expect("owned user table has no HHDM");
+        for i in 0..512 {
+            let slot = base.add(i);
+            let value = slot.read_volatile();
+            if value == 0 {
+                continue;
+            }
+            slot.write_volatile(0);
+            if level == 3 {
+                let (phys, _) = self.user_leaf(value).expect("foreign user leaf");
+                self.pool.free_frame(PhysicalAddress(phys));
+            } else {
+                let child = self.child(value).expect("foreign user table");
+                self.release_user_table(child, level + 1);
+            }
+        }
+        self.pool.free_frame(PhysicalAddress(table));
+    }
+
+    /// Activate a private user root only while all exceptions are masked.
+    /// Must restore the boot root before touching its low MMIO VA. The
+    /// closure cannot mutate the borrowed inactive tree; future EL0 entry
+    /// requires a separate vector/scheduler ownership protocol.
+    pub(super) unsafe fn selected<T>(&self, kernel: &Mmu<'_>, f: impl FnOnce() -> T) -> Option<T> {
+        let daif: u64;
+        asm!("mrs {}, daif", out(reg) daif, options(nomem, nostack));
+        let old = read_ttbr0();
+        if self.active
+            || !kernel.active
+            || daif & 0x3c0 != 0x3c0
+            || current_root() != kernel.root
+            || self.root == kernel.root
+        {
+            return None;
+        }
+        let _restore = RestoreRoot(old);
+        select_root(self.root as u64);
+        Some(f())
+    }
+
+    /// Publish executable bytes on the inactive user root from the HHDM
+    /// write alias. Clean all touched data to PoU and invalidate the local
+    /// I-cache including the future user VA alias, then synchronize.
+    pub(super) fn sync_user_code(&self, page: usize) -> Option<()> {
+        let (phys, access) = self.user_page(page)?;
+        if access != UserAccess::ReadExecute || self.active || current_root() == self.root {
+            return None;
+        }
+        let ctr: u64;
+        unsafe {
+            asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack));
+        }
+        let line = 4usize << ((ctr >> 16) & 0xf);
+        if line > PAGE_SIZE {
+            return None;
+        }
+        let base = self.direct(phys)? as usize;
+        for offset in (0..PAGE_SIZE).step_by(line) {
+            unsafe {
+                asm!("dc cvau, {}", in(reg) base + offset, options(nostack));
+            }
+        }
+        unsafe {
+            asm!("dsb sy", "ic iallu", "dsb sy", "isb", options(nostack));
+        }
+        Some(())
+    }
+
+    /// Map an explicitly validated firmware peripheral page, not RAM. Caller
+    /// guarantees a non-overlapping MMIO resource and safe hardware ownership.
+    pub(super) unsafe fn map_device(&mut self, va: usize, phys: usize) -> Option<()> {
+        self.map(va, phys, self.device | SH_OUTER | NX)
+    }
+
+    /// Map an explicitly validated config page with Device memory attributes
+    /// and EL1 read-only/NX permissions; it never owns a PMM frame.
+    pub(super) unsafe fn map_device_read_only(&mut self, va: usize, phys: usize) -> Option<()> {
+        self.map(va, phys, self.device | SH_OUTER | NX | EL1_RO)
+    }
+
+    pub(super) unsafe fn unmap_device_read_only(&mut self, va: usize, phys: usize) -> Option<()> {
+        let value = self.leaf(va)?;
+        if (value & DESC_ADDR) as usize != phys
+            || value & !DESC_ADDR != (self.device | SH_OUTER | TABLE | AF | NG | NX | EL1_RO)
+        {
+            return None;
+        }
+        self.unmap_leaf(va, phys, LeafBacking::BorrowedDevice)
+    }
+
+    /// Retire an owned normal-RAM mapping and any empty descendant tables.
+    /// The caller must retire all CPU/device access to the page first.
+    pub(super) unsafe fn unmap_ram(&mut self, va: usize) -> Option<()> {
+        let value = self.leaf(va)?;
+        if value & !DESC_ADDR & !EL1_RO != (self.normal | SH_INNER | TABLE | AF | NG | NX) {
+            return None;
+        }
+        let phys = (value & DESC_ADDR) as usize;
+        self.unmap_leaf(va, phys, LeafBacking::OwnedRam)
+    }
+
+    unsafe fn unmap_leaf(&mut self, va: usize, phys: usize, backing: LeafBacking) -> Option<()> {
+        if !Self::va_valid(va) || !self.pa_valid(phys) {
+            return None;
+        }
+        let mut tables = [self.root; 4];
+        for i in 0..3 {
+            let entry = self.slot(tables[i], va, i)?.read_volatile();
+            tables[i + 1] = self.child(entry)?;
+        }
+        let leaf = self.slot(tables[3], va, 3)?;
+        // Break, flush all ASIDs for this VA (including walk caches), then
+        // recycle physical backing. Never change a valid output PA in place.
+        leaf.write_volatile(0);
+        self.invalidate_page(va);
+        if matches!(backing, LeafBacking::OwnedRam) {
+            self.pool.free_frame(PhysicalAddress(phys));
+        }
+        for i in (1..=3).rev() {
+            let table = self.direct(tables[i])?;
+            if (0..512).any(|n| table.add(n).read_volatile() != 0) {
+                break;
+            }
+            self.slot(tables[i - 1], va, i - 1)?.write_volatile(0);
+            // Remove stale intermediate walks before recycling the table.
+            if self.active {
+                invalidate_all();
+            }
+            self.pool.free_frame(PhysicalAddress(tables[i]));
+        }
+        Some(())
+    }
+
+    unsafe fn invalidate_page(&self, va: usize) {
+        if self.active {
+            asm!("dsb sy", "tlbi vaae1is, {}", "dsb sy", "isb",
+                in(reg) va >> 12, options(nostack));
+        }
+    }
+
+    /// The entire running kernel, stack and HHDM must already reside in
+    /// TTBR1 and no other CPU use this translation regime.
+    pub(super) unsafe fn activate(&mut self) {
+        asm!("dsb sy", "msr ttbr0_el1, {}", "isb",
+            in(reg) self.root, options(nostack));
+        if self.tcr & (1 << 7) != 0 {
+            asm!("msr tcr_el1, {}", "isb", in(reg) (self.tcr & !(1 << 7)), options(nostack));
+        }
+        invalidate_all();
+        self.active = true;
+    }
+}
+
+fn read_ttbr0() -> u64 {
+    let value;
+    unsafe {
+        asm!("mrs {}, ttbr0_el1", out(reg) value, options(nomem, nostack));
+    }
+    value
+}
+fn current_root() -> usize {
+    (read_ttbr0() & DESC_ADDR) as usize
+}
+unsafe fn select_root(ttbr: u64) {
+    asm!("dsb sy", "msr ttbr0_el1, {}", "isb", in(reg) ttbr, options(nostack));
+    invalidate_all();
+}
+struct RestoreRoot(u64);
+impl Drop for RestoreRoot {
+    fn drop(&mut self) {
+        unsafe { select_root(self.0) };
+    }
+}
+
+unsafe fn invalidate_all() {
+    asm!(
+        "dsb sy",
+        "tlbi vmalle1is",
+        "dsb sy",
+        "isb",
+        options(nostack)
+    );
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Probe {
+    El1Read,
+    El1Write,
+    El0Read,
+    El0Write,
+}
+
+pub(super) fn translate(va: usize, probe: Probe) -> Option<usize> {
+    let par: u64;
+    unsafe {
+        // PAR_EL1 belongs to this CPU. Boot does not permit IRQ handlers to
+        // perform competing probes.
+        match probe {
+            Probe::El1Read => asm!("at s1e1r, {va}", "isb", "mrs {pa}, par_el1",
+                va=in(reg) va, pa=out(reg) par, options(nostack)),
+            Probe::El1Write => asm!("at s1e1w, {va}", "isb", "mrs {pa}, par_el1",
+                va=in(reg) va, pa=out(reg) par, options(nostack)),
+            Probe::El0Read => asm!("at s1e0r, {va}", "isb", "mrs {pa}, par_el1",
+                va=in(reg) va, pa=out(reg) par, options(nostack)),
+            Probe::El0Write => asm!("at s1e0w, {va}", "isb", "mrs {pa}, par_el1",
+                va=in(reg) va, pa=out(reg) par, options(nostack)),
+        }
+    }
+    (par & 1 == 0).then_some((par & DESC_ADDR) as usize | (va & (PAGE_SIZE - 1)))
+}
+
+/// Validate the complete virtual span against the expected physical backing,
+/// including any partial endpoint pages, using the CPU's actual translations.
+pub(super) fn translated(va: usize, pa: usize, size: usize, probe: Probe) -> bool {
+    if size == 0 || (va ^ pa) & (PAGE_SIZE - 1) != 0 {
+        return false;
+    }
+    let Some(end) = pa.checked_add(size) else {
+        return false;
+    };
+    let mut phys = pa & !(PAGE_SIZE - 1);
+    let mut virt = va & !(PAGE_SIZE - 1);
+    while phys < end {
+        if translate(virt, probe) != Some(phys) {
+            return false;
+        }
+        let Some(next) = phys.checked_add(PAGE_SIZE) else {
+            return false;
+        };
+        phys = next;
+        let Some(next) = virt.checked_add(PAGE_SIZE) else {
+            return false;
+        };
+        virt = next;
+    }
+    true
+}

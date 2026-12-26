@@ -19,7 +19,7 @@ class Parking(unittest.TestCase):
 
     def test_remote_gap_stale_callback_and_deadlines(self):
         source=(ROOT/'tools/test_parking_host.rs.in').read_text()
-        for name,path in [('SYNC','kernel/src/sync.rs'),('REGISTRY','kernel/src/process/registry.rs'),
+        for name,path in [('ARCH','kernel/src/arch/mod.rs'),('SYNC','kernel/src/sync.rs'),('REGISTRY','kernel/src/process/registry.rs'),
                           ('WAIT','kernel/src/process/wait_queue.rs'),('PARKING','kernel/src/process/parking.rs'),
                           ('WAIT_CALL','kernel/src/process/wait_call.rs')]:
             source=source.replace('@'+name+'@',json.dumps(str(ROOT/path)))

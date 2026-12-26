@@ -14,9 +14,11 @@ precedence, including permission already granted in the session.
 Each fork records its upstream base in `UPSTREAM.md`, plan in `PORTING.md`
 and maintained delta in `DELTA.md`.
 
-Green Tea Kernel is Rust `no_std`, built as `libkernel.a` and linked with the
-C/NASM HAL. Limine supplies BIOS/UEFI boot. HAL owns hardware entry, GDT/TSS/IDT,
-syscall entry/return, context-switch assembly and port I/O. The kernel provides
+Green Tea Kernel is Rust `no_std`, built as `libkernel.a` and linked directly.
+Limine supplies BIOS/UEFI boot. The Rust HAL owns hardware entry, GDT/TSS/IDT,
+syscall entry/return, context switching and port I/O; required machine
+instructions live in Rust `asm!`/`global_asm!` or naked entries. The AArch64
+bootstrap is separately qualified; a complete native ARM session is not yet a release. The kernel provides
 VM, processes/threads, scheduling, VFS/storage, IPC, handles and device mechanisms.
 Independent Rust/C ELF applications use the generated native Dunit ABI through
 `libdunit`, the SDK or Dunit musl. POSIX provides source portability; the kernel

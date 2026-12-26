@@ -116,7 +116,13 @@ class NativeIsa(unittest.TestCase):
         self.assertRegex(dry_run("musl-ldso-fixtures"), re.escape(f"{target_cc} {dunit_cc} -shared"))
         minimal = dry_run("iso", "minimal")
         self.assertNotIn(target_cc, minimal)
-        self.assertIn(f"{self.default_v3} -ffreestanding -fno-stack-protector", minimal)
+        # The final native kernel C HAL unit was removed. The host-selected
+        # compiler must build Limine itself, not any freestanding kernel C.
+        self.assertNotIn(f"{self.default_v3} -ffreestanding -fno-stack-protector", minimal)
+        self.assertNotRegex(minimal, r"(?:gcc|clang|cc) [^\n]*-c hal/src/[^\n]*\.c")
+        self.assertNotRegex(minimal, r"(?m)^\s*nasm\b")
+        self.assertIn("--release", minimal)
+        self.assertRegex(minimal, r"(?m)^\S*ld\.lld --gc-sections -T kernel/linker\.ld -o build/kernel\.elf build/kernel\.o$")
         self.assertIn(f"{self.default_v3} -O2 -o limine/limine limine/limine.c", minimal)
 
     def test_link_provenance_counts_only_archive_members_without_paths(self):

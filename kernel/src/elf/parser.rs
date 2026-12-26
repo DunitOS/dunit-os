@@ -1,84 +1,16 @@
-//! x86-64 ELF records, bounded program-header traversal and image placement.
+//! Allocation-owning legacy x86 ELF API, backed by the common no-alloc decoder.
 extern crate alloc;
-
 use self::alloc::vec::Vec;
 use core::ops::Range;
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct ElfHeader {
-    pub magic: [u8; 4],
-    pub class: u8,
-    pub data: u8,
-    pub version: u8,
-    pub os_abi: u8,
-    pub abi_version: u8,
-    pub padding: [u8; 7],
-    pub elf_type: u16,
-    pub machine: u16,
-    pub version2: u32,
-    pub entry: u64,
-    pub phoff: u64,
-    pub shoff: u64,
-    pub flags: u32,
-    pub ehsize: u16,
-    pub phentsize: u16,
-    pub phnum: u16,
-    pub shentsize: u16,
-    pub shnum: u16,
-    pub shstrndx: u16,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct ProgramHeader {
-    pub p_type: u32,
-    pub p_flags: u32,
-    pub p_offset: u64,
-    pub p_vaddr: u64,
-    pub p_paddr: u64,
-    pub p_filesz: u64,
-    pub p_memsz: u64,
-    pub p_align: u64,
-}
-
-pub const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
-pub const ELF_CLASS_64: u8 = 2;
-pub const ELF_DATA_LSB: u8 = 1;
-pub const ELF_MACHINE_X86_64: u16 = 0x3E;
-pub const ELF_TYPE_EXEC: u16 = 2;
-pub(super) const ELF_TYPE_DYN: u16 = 3;
-pub const PT_LOAD: u32 = 1;
-const PT_DYNAMIC: u32 = 2;
-const PT_INTERP: u32 = 3;
-const PT_PHDR: u32 = 6;
-pub const PT_TLS: u32 = 7;
-pub const PT_GNU_STACK: u32 = 0x6474_e551;
-pub const PF_X: u32 = 0x1;
-pub const PF_W: u32 = 0x2;
-pub const PF_R: u32 = 0x4;
-pub(super) const PAGE_SIZE: usize = 4096;
-
-#[derive(Debug)]
-pub enum ElfError {
-    InvalidMagic,
-    InvalidClass,
-    InvalidArchitecture,
-    InvalidType,
-    UnsupportedDynamicLinking,
-    InvalidProgramHeader,
-    TooManyProgramHeaders,
-    OutOfMemory,
-}
-
-pub struct ElfParser<'a> {
-    pub(super) data: &'a [u8],
-    pub(super) header: ElfHeader,
-}
-
-pub(super) struct AuxProgramHeaders<'a> {
-    pub mapped_address: Option<u64>,
-    pub bytes: &'a [u8],
-}
+#[path = "decoder.rs"]
+mod decoder;
+pub use decoder::{ElfDecoder as ElfParser, ElfHeader, ProgramHeader, ProgramHeaderIterator,
+    ElfError, ELF_MAGIC, ELF_CLASS_64, ELF_DATA_LSB, ELF_MACHINE_X86_64,
+    ELF_TYPE_EXEC, PT_LOAD, PT_TLS, PT_GNU_STACK, PF_X, PF_W, PF_R};
+pub(super) use decoder::{AuxProgramHeaders, LoadSegment, ELF_TYPE_DYN, PAGE_SIZE};
+use decoder::{Architecture,ValidatedImage};
+#[cfg(test)]
+use decoder::{PT_DYNAMIC, PT_INTERP, PT_PHDR};
 
 pub(super) struct ImageLoadPlan<'a> {
     pub entry: usize,
@@ -86,14 +18,6 @@ pub(super) struct ImageLoadPlan<'a> {
     pub segments: Vec<LoadSegment<'a>>,
     pub executable_stack: bool,
 }
-
-pub(super) struct LoadSegment<'a> {
-    pub start: usize,
-    pub pages: Range<usize>,
-    pub bytes: &'a [u8],
-    pub flags: u32,
-}
-
 pub(super) struct InterpreterLoadPlan<'a> {
     pub image: ImageLoadPlan<'a>,
     pub base: usize,
@@ -102,8 +26,6 @@ pub(super) struct InterpreterLoadPlan<'a> {
 impl<'a> ElfParser<'a> {
     pub fn new(data: &'a [u8]) -> Result<Self, ElfError> {
         let parser = Self::parse_image(data)?;
-        // This loader enters the main image directly. Refuse images that
-        // need a linker before mapping any bytes or preparing an entry point.
         let (dynamic, path) = parser.linker_requirement()?;
         if dynamic || path.is_some() {
             return Err(ElfError::UnsupportedDynamicLinking);
@@ -111,71 +33,9 @@ impl<'a> ElfParser<'a> {
         Ok(parser)
     }
 
-    pub(super) fn parse_image(data: &'a [u8]) -> Result<Self, ElfError> {
-        if data.len() < core::mem::size_of::<ElfHeader>() {
-            return Err(ElfError::InvalidMagic);
-        }
-
-        let header = unsafe { core::ptr::read_unaligned(data.as_ptr() as *const ElfHeader) };
-
-        if header.magic != ELF_MAGIC {
-            return Err(ElfError::InvalidMagic);
-        }
-
-        if header.class != ELF_CLASS_64 {
-            return Err(ElfError::InvalidClass);
-        }
-
-        if header.machine != ELF_MACHINE_X86_64 {
-            return Err(ElfError::InvalidArchitecture);
-        }
-
-        if !matches!(header.elf_type, ELF_TYPE_EXEC | ELF_TYPE_DYN) {
-            return Err(ElfError::InvalidType);
-        }
-
-        if header.data != ELF_DATA_LSB
-            || header.version != 1
-            || header.version2 != 1
-            || header.ehsize as usize != core::mem::size_of::<ElfHeader>()
-        {
-            return Err(ElfError::InvalidProgramHeader);
-        }
-
-        let parser = Self { data, header };
-        parser.program_header_bytes()?;
-        Ok(parser)
+    pub(super) fn parse_image(data:&'a [u8])->Result<Self,ElfError>{
+        Self::parse(data,Architecture::X86_64)
     }
-
-    pub(super) fn linker_requirement(&self) -> Result<(bool, Option<&'a str>), ElfError> {
-        let mut dynamic = self.header.elf_type == ELF_TYPE_DYN;
-        let mut interpreter = None;
-        for ph in self.program_headers()? {
-            match ph.p_type {
-                PT_DYNAMIC => dynamic = true,
-                PT_INTERP => {
-                    if interpreter.is_some() {
-                        return Err(ElfError::InvalidProgramHeader);
-                    }
-                    let bytes = self.file_bytes(&ph)?;
-                    let path = bytes
-                        .strip_suffix(&[0])
-                        .ok_or(ElfError::InvalidProgramHeader)?;
-                    if !path.starts_with(b"/")
-                        || path.len() <= 1
-                        || path.contains(&0)
-                    {
-                        return Err(ElfError::InvalidProgramHeader);
-                    }
-                    interpreter = Some(core::str::from_utf8(path)
-                        .map_err(|_| ElfError::InvalidProgramHeader)?);
-                }
-                _ => {}
-            }
-        }
-        Ok((dynamic, interpreter))
-    }
-
     pub(super) fn interpreted_load_plan(
         &self,
         resolved_path: &str,
@@ -188,7 +48,7 @@ impl<'a> ElfParser<'a> {
             return Err(ElfError::InvalidProgramHeader);
         }
         let interpreter = Self::parse_image(interpreter_data)?;
-        if interpreter.header.elf_type != ELF_TYPE_DYN
+        if interpreter.header().elf_type != ELF_TYPE_DYN
             || interpreter.linker_requirement()?.1.is_some()
             || interpreter_bias == 0
         {
@@ -213,200 +73,28 @@ impl<'a> ElfParser<'a> {
         Ok((main, InterpreterLoadPlan { image, base: interpreter_bias }))
     }
 
-    pub fn header(&self) -> &ElfHeader {
-        &self.header
+
+    pub(super) fn load_plan(&self, load_bias:usize, allowed:Range<usize>)
+        ->Result<ImageLoadPlan<'a>,ElfError>{
+        self.collect_plan(self.validated_image(load_bias,allowed)?)
     }
 
-    pub fn entry_point(&self) -> u64 {
-        self.header.entry
+    fn collect_plan(&self,plan:ValidatedImage<'a>)->Result<ImageLoadPlan<'a>,ElfError>{
+        let mut segments=Vec::new();
+        segments.try_reserve_exact(self.header().phnum as usize)
+            .map_err(|_|ElfError::OutOfMemory)?;
+        for segment in plan.segments(){segments.push(segment?);}
+        Ok(ImageLoadPlan{entry:plan.entry(),program_headers:plan.program_headers(),
+            segments,executable_stack:plan.executable_stack()})
     }
 
-    fn program_header_bytes(&self) -> Result<&'a [u8], ElfError> {
-        let phoff =
-            usize::try_from(self.header.phoff).map_err(|_| ElfError::InvalidProgramHeader)?;
-        let phnum = self.header.phnum as usize;
-        let phentsize = self.header.phentsize as usize;
-
-        if phentsize != core::mem::size_of::<ProgramHeader>() || phoff % 8 != 0 {
+    pub(super) fn bounded_boot_plan(&self,allowed:Range<usize>,max_mapped:usize)
+        ->Result<ImageLoadPlan<'a>,ElfError>{
+        let plan=self.validated_image(0,allowed)?;
+        if plan.mapped_bytes()?>max_mapped||plan.executable_stack(){
             return Err(ElfError::InvalidProgramHeader);
         }
-        let end = phnum
-            .checked_mul(phentsize)
-            .and_then(|size| phoff.checked_add(size))
-            .ok_or(ElfError::InvalidProgramHeader)?;
-        let bytes = self
-            .data
-            .get(phoff..end)
-            .ok_or(ElfError::InvalidProgramHeader)?;
-        if phnum > 256 {
-            return Err(ElfError::TooManyProgramHeaders);
-        }
-        Ok(bytes)
-    }
-
-    pub fn program_headers(&self) -> Result<ProgramHeaderIterator<'a>, ElfError> {
-        Ok(ProgramHeaderIterator {
-            entries: self
-                .program_header_bytes()?
-                .chunks_exact(core::mem::size_of::<ProgramHeader>()),
-        })
-    }
-
-    fn file_bytes(&self, ph: &ProgramHeader) -> Result<&'a [u8], ElfError> {
-        let start = usize::try_from(ph.p_offset).map_err(|_| ElfError::InvalidProgramHeader)?;
-        let size = usize::try_from(ph.p_filesz).map_err(|_| ElfError::InvalidProgramHeader)?;
-        let end = start.checked_add(size).ok_or(ElfError::InvalidProgramHeader)?;
-        self.data.get(start..end).ok_or(ElfError::InvalidProgramHeader)
-    }
-
-    /// Check the complete image before mapping anything. The caller supplies
-    /// the image's allowed page range, excluding reserved regions such as the
-    /// initial stack. A fixed ET_EXEC uses a zero load bias.
-    pub(super) fn load_plan(
-        &self,
-        load_bias: usize,
-        allowed: Range<usize>,
-    ) -> Result<ImageLoadPlan<'a>, ElfError> {
-        if load_bias % PAGE_SIZE != 0 || (self.header.elf_type == ELF_TYPE_EXEC && load_bias != 0) {
-            return Err(ElfError::InvalidProgramHeader);
-        }
-        let rebase = |address| {
-            usize::try_from(address)
-                .ok()
-                .and_then(|address| load_bias.checked_add(address))
-                .ok_or(ElfError::InvalidProgramHeader)
-        };
-        let entry = rebase(self.entry_point())?;
-        let entry_page = entry & !(PAGE_SIZE - 1);
-        let mut segments = Vec::new();
-        segments.try_reserve_exact(self.header.phnum as usize)
-            .map_err(|_| ElfError::OutOfMemory)?;
-        let mut executable_stack = false;
-        for ph in self.program_headers()? {
-            if ph.p_type == PT_GNU_STACK {
-                executable_stack |= ph.p_flags & PF_X != 0;
-            }
-            if ph.p_type != PT_LOAD {
-                continue;
-            }
-            if ph.p_filesz > ph.p_memsz
-                || ph.p_flags & (PF_W | PF_X) == (PF_W | PF_X)
-                || (ph.p_align > 1
-                    && (!ph.p_align.is_power_of_two()
-                        || ph.p_vaddr % ph.p_align != ph.p_offset % ph.p_align
-                        || load_bias as u64 % ph.p_align != 0))
-            {
-                return Err(ElfError::InvalidProgramHeader);
-            }
-            let bytes = self.file_bytes(&ph)?;
-            if ph.p_memsz == 0 {
-                continue;
-            }
-            let start = rebase(ph.p_vaddr)?;
-            let size = usize::try_from(ph.p_memsz).map_err(|_| ElfError::InvalidProgramHeader)?;
-            let end = start
-                .checked_add(size)
-                .and_then(|end| end.checked_add(PAGE_SIZE - 1))
-                .ok_or(ElfError::InvalidProgramHeader)?;
-            let pages = (start & !(PAGE_SIZE - 1))..(end & !(PAGE_SIZE - 1));
-            if pages.start < allowed.start || pages.end > allowed.end {
-                return Err(ElfError::InvalidProgramHeader);
-            }
-            segments.push(LoadSegment {
-                start,
-                pages,
-                bytes,
-                flags: ph.p_flags,
-            });
-        }
-        // Preserve legacy ET_EXEC page sharing. A position-independent image
-        // has no such compatibility constraint and needs an executable
-        // entry after the mapper's writable-wins W^X merge.
-        if !segments.iter().any(|segment| {
-            segment.flags & PF_X != 0
-                && (segment.start..segment.start + segment.bytes.len()).contains(&entry)
-        }) || (self.header.elf_type == ELF_TYPE_DYN
-            && segments.iter().any(|segment| {
-                segment.flags & PF_W != 0 && segment.pages.contains(&entry_page)
-            }))
-        {
-            return Err(ElfError::InvalidProgramHeader);
-        }
-
-        let mut program_headers = self.aux_program_headers()?;
-        if let Some(address) = program_headers.mapped_address {
-            program_headers.mapped_address = Some(rebase(address)? as u64);
-        }
-        Ok(ImageLoadPlan { entry, program_headers, segments, executable_stack })
-    }
-
-    /// Locate the complete header table in a file-backed LOAD. A declared PHDR
-    /// must describe the same mapped bytes. The static stack can copy the table
-    /// when the image has no mapped or declared table.
-    pub(super) fn bounded_boot_plan(
-        &self,
-        allowed: Range<usize>,
-        max_mapped: usize,
-    ) -> Result<ImageLoadPlan<'a>, ElfError> {
-        let plan = self.load_plan(0, allowed)?;
-        let mapped = plan.segments.iter().try_fold(0usize, |total, segment| {
-            total.checked_add(segment.pages.len()).ok_or(ElfError::InvalidProgramHeader)
-        })?;
-        if mapped > max_mapped || plan.executable_stack {
-            return Err(ElfError::InvalidProgramHeader);
-        }
-        Ok(plan)
-    }
-
-    pub(super) fn aux_program_headers(&self) -> Result<AuxProgramHeaders<'a>, ElfError> {
-        let bytes = self.program_header_bytes()?;
-        let table_start = self.header.phoff;
-        let table_end = table_start
-            .checked_add(bytes.len() as u64)
-            .ok_or(ElfError::InvalidProgramHeader)?;
-        let mut mapped = None;
-        let mut declared = None;
-        for ph in self.program_headers()? {
-            if ph.p_type == PT_PHDR {
-                if declared.replace(ph.p_vaddr).is_some()
-                    || ph.p_offset != table_start
-                    || ph.p_filesz != bytes.len() as u64
-                    || ph.p_memsz != ph.p_filesz
-                {
-                    return Err(ElfError::InvalidProgramHeader);
-                }
-            }
-            if ph.p_type != PT_LOAD || ph.p_offset > table_start {
-                continue;
-            }
-            let file_end = ph
-                .p_offset
-                .checked_add(ph.p_filesz)
-                .ok_or(ElfError::InvalidProgramHeader)?;
-            if file_end < table_end {
-                continue;
-            }
-            let address = ph
-                .p_vaddr
-                .checked_add(table_start - ph.p_offset)
-                .ok_or(ElfError::InvalidProgramHeader)?;
-            address
-                .checked_add(bytes.len() as u64)
-                .ok_or(ElfError::InvalidProgramHeader)?;
-            if mapped
-                .replace(address)
-                .is_some_and(|previous| previous != address)
-            {
-                return Err(ElfError::InvalidProgramHeader);
-            }
-        }
-        if declared.is_some() && declared != mapped {
-            return Err(ElfError::InvalidProgramHeader);
-        }
-        Ok(AuxProgramHeaders {
-            mapped_address: mapped,
-            bytes,
-        })
+        self.collect_plan(plan)
     }
 }
 
@@ -761,19 +449,5 @@ mod tests {
             ElfParser::new(&image(257)),
             Err(ElfError::TooManyProgramHeaders)
         ));
-    }
-}
-
-pub struct ProgramHeaderIterator<'a> {
-    entries: core::slice::ChunksExact<'a, u8>,
-}
-
-impl<'a> Iterator for ProgramHeaderIterator<'a> {
-    type Item = ProgramHeader;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let bytes = self.entries.next()?;
-        // Each entry has exactly the size of ProgramHeader and may be unaligned.
-        Some(unsafe { core::ptr::read_unaligned(bytes.as_ptr().cast::<ProgramHeader>()) })
     }
 }

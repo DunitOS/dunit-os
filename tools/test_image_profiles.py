@@ -33,9 +33,22 @@ class ImageProfiles(unittest.TestCase):
             "sysroot/lib/libdunit_posix_sockets.a": b"POSIX socket archive",
         }.items():
             self.write(path, data)
+        # Actual ELF fixture instead of arbitrary placeholder bytes at
+        # executable paths. Profile verification must reject placeholders.
+        self.write("static.c", b"void _start(void) {}\n")
+        binary = self.root / "static"
+        subprocess.run(["cc", "-nostdlib", "-static", "-no-pie", "-Wl,-z,noexecstack",
+                        str(self.root / "static.c"), "-o", str(binary)], check=True)
+        self.program = binary.read_bytes()
+        obj = self.root / "static.o"
+        lib = self.root / "static.a"
+        subprocess.run(["cc", "-c", str(self.root / "static.c"), "-o", str(obj)], check=True)
+        subprocess.run(["ar", "rcs", str(lib), str(obj)], check=True)
+        self.write("sysroot/lib/libdunit_ui.a", lib.read_bytes())
+        self.write("sysroot/lib/libdunit_posix_sockets.a", lib.read_bytes())
         profile = load_profile("dwm")
         for app in profile["apps"] + profile["c_apps"] + load_profile("full")["libexec"] + ["test_only"]:
-            self.write("apps/" + app, app.encode())
+            self.write("apps/" + app, self.program)
 
     def write(self, path, data):
         target = self.root / path
@@ -53,8 +66,8 @@ class ImageProfiles(unittest.TestCase):
     def dwm_release_entries(self):
         self.args.profile = "dwm"
         self.args.config = "limine_dwm.conf"
-        self.write("toolchain/tcc", b"compiler")
-        self.write("toolchain/lua", b"interpreter")
+        self.write("toolchain/tcc", self.program)
+        self.write("toolchain/lua", self.program)
         self.args.tcc_bin = self.root / "toolchain/tcc"
         self.args.lua_bin = self.root / "toolchain/lua"
         self.write("assets/dwm/default.toml", b'[application.gui_server]\nexec = "/app/gui_server"\n')
@@ -169,7 +182,7 @@ class ImageProfiles(unittest.TestCase):
         entries = dict(collect(self.args))
         self.assertEqual(entries["/app/dsh"], b"SDK executable")
         self.assertEqual(entries["/system/share/dunit/apps/demo/dunit.toml"], b"manifest")
-        self.assertEqual((self.args.userspace_dir / "dsh").read_bytes(), b"dsh")
+        self.assertEqual((self.args.userspace_dir / "dsh").read_bytes(), self.program)
         self.assertEqual(entries, read_archive(pack(sorted(entries.items()))))
         (overlay / "escape").symlink_to(self.args.assets_dir, target_is_directory=True)
         with self.assertRaisesRegex(RuntimeError, "symlinks"):
@@ -225,9 +238,40 @@ class ImageProfiles(unittest.TestCase):
             self.assertEqual(entries[path], payload)
         self.assertEqual((self.args.userspace_dir / "dsh").read_bytes(), original_app)
 
+    def test_release_verifier_rejects_invalid_and_cross_arch_program(self):
+        entries = dict(collect(self.args))
+        for bad in (b"not an executable", self.program[:55]):
+            entries["/app/dsh"] = bad
+            with self.assertRaisesRegex(ValueError, "invalid native x86_64 program"):
+                verify_entries(entries, "minimal")
+        entries = dict(collect(self.args))
+        with self.assertRaisesRegex(ValueError, "invalid native aarch64 program"):
+            verify_entries(entries, "minimal", "aarch64")
+        wrong = bytearray(entries["/app/dsh"])
+        struct.pack_into("<H", wrong, 18, 183)
+        entries["/app/dsh"] = bytes(wrong)
+        with self.assertRaisesRegex(ValueError, "invalid native x86_64 program"):
+            verify_entries(entries, "minimal")
+
+    def test_native_static_library_rejects_truncation_and_wrong_arch(self):
+        from check_image_profile import verify_static_library
+        data = (self.args.sysroot_dir / "lib/libdunit_ui.a").read_bytes()
+        verify_static_library(data, "x86_64")
+        with self.assertRaisesRegex(ValueError, "aarch64"):
+            verify_static_library(data, "aarch64")
+        with self.assertRaises(ValueError):
+            verify_static_library(data[:80], "x86_64")
+
+    def test_dual_packer_rejects_x86_as_arm(self):
+        from build_dual_bootstrap_iso import native_arm_archive
+        original = pack(collect(self.args))
+        with self.assertRaisesRegex(ValueError, "expected aarch64"):
+            native_arm_archive(self.args.userspace_dir, original)
+
     def test_archive_rejects_corruption_and_duplicate_paths(self):
         valid = pack([("/app/a", b"a")])
-        for data in (valid[:-1], valid + b"trailing", b"invalid", pack([("/a", b"a"), ("/a", b"b")])):
+        for data in (valid[:-1], valid + b"trailing", b"invalid", pack([("/a", b"a"), ("/a", b"b")]), pack([("/a//b", b"x")]),
+                     pack([("/a/./b", b"x")]), pack([])):
             with self.assertRaises(ValueError):
                 read_archive(data)
 

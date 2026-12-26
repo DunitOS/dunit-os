@@ -31,12 +31,12 @@ Dunit OS follows a modular microkernel-inspired design. System responsibilities 
 |     - IPC Subsystem: Per-PID byte message queues, Shared Memory Objects |
 +-------------------------------------------------------------------------+
                                     |
-                                    v (Direct C ABI function calls)
+                                    v (Rust-owned hardware entry points)
 +-------------------------------------------------------------------------+
-|                  Hardware Abstraction Layer (HAL - C/NASM)              |
+|                  Hardware Abstraction Layer (Rust + machine instructions)              |
 |     - GDT & TSS: User/Kernel Segment Selectors                          |
 |     - IDT: 256 Interrupt Gates, Exception Traps, PIC Remapping         |
-|     - Low-level Syscall Entry Trampoline (`hal/src/syscall.asm`)        |
+|     - Low-level Syscall Entry Trampoline (Rust-owned global_asm)        |
 |     - Device Drivers: 8042 PS/2 Keyboard/Mouse, Bochs VBE, AHCI, e1000  |
 +-------------------------------------------------------------------------+
                                     |
@@ -60,13 +60,13 @@ During system startup, Limine performs:
 4. **Framebuffer Handoff**: Initializes the linear graphics framebuffer (e.g. 1920x1080x32 bpp or 1280x800x32 bpp) and passes the physical address, stride, resolution, and color masks to the kernel.
 5. **Initrd Transfer**: Loads the initial ramdisk (`initrd.img`) into memory and delivers its physical location and length.
 
-Upon completing setup, Limine jumps to the kernel entry point defined in `hal/src/entry.asm`.
+Upon completing x86_64 setup, Limine jumps to `_start` defined in `kernel/src/arch/x86_64/machine_entry.rs`.
 
 ---
 
 ## 3. Hardware Abstraction Layer (HAL)
 
-The HAL lives in `hal/` and is written in C and NASM assembly. It isolates low-level CPU architectural mechanics from the Rust kernel.
+The x86_64 HAL lives in `kernel/src/arch/x86_64/` and is compiled into the Rust kernel. Small hardware entry/return instructions are owned in `asm!`/`global_asm!`; the kernel links no standalone C or NASM.
 
 ### Global Descriptor Table (GDT)
 The HAL installs a 64-bit GDT with five primary segment descriptors and a Task State Segment (TSS):
@@ -92,8 +92,8 @@ The IDT contains 256 gates configured as 64-bit interrupt gates (`type = 0x8E`):
 The fast system call interface uses the x86_64 `syscall` instruction. In `syscall_init`, the HAL programs the Model-Specific Registers (MSRs):
 * `IA32_EFER`: Enables System Call Extensions (bit `SCE`).
 * `IA32_STAR`: Encodes the target kernel code selector (`0x08`) and user base selector (`0x18`).
-* `IA32_LSTAR`: Points to the assembly entry point `syscall_entry` in `hal/src/syscall.asm`.
-* `IA32_SFMASK`: Masks flags on entry (specifically clearing `IF` to disable interrupts during transition).
+* `IA32_LSTAR`: Points to the assembly entry point `syscall_entry` in `kernel/src/arch/x86_64/syscall_entry.rs`.
+* `IA32_SFMASK`: Masks flags on entry (clearing IF and DF for the kernel entry ABI; the saved user RFLAGS remain unchanged).
 
 ---
 

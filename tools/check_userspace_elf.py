@@ -14,7 +14,12 @@ class InvalidElf(ValueError):
     pass
 
 
-def check(data, allowed_osabi=(0,), allow_dynamic=False):
+# Only architecture profiles whose ELF encoding this checker understands.
+# Default remains exactly the x86-64 release profile used by existing callers.
+MACHINES = {"x86_64": 62, "aarch64": 183}
+
+
+def check(data, allowed_osabi=(0,), allow_dynamic=False, *, architecture="x86_64"):
     def require(condition, reason):
         if not condition:
             raise InvalidElf(reason)
@@ -24,6 +29,11 @@ def check(data, allowed_osabi=(0,), allow_dynamic=False):
                 "table or segment extends beyond file")
         return data[offset:offset + size]
 
+    require(architecture in MACHINES, "unsupported userspace architecture")
+    # The current AArch64 deliverables are static Rust utilities. A dynamic
+    # interpreter/TLS/relocations profile has not been qualified on ARM.
+    require(architecture != "aarch64" or not allow_dynamic,
+            "AArch64 dynamic userspace profile is not supported")
     require(len(data) >= 64, "truncated ELF header")
     require(data[:7] == b"\x7fELF\x02\x01\x01", "expected ELF64 little-endian version 1")
     require(data[7] in allowed_osabi and data[8] == 0, "unsupported ELF OSABI/version")
@@ -33,7 +43,10 @@ def check(data, allowed_osabi=(0,), allow_dynamic=False):
         require(kind in (2, 3), "expected ET_EXEC or ET_DYN")
     else:
         require(kind == 2, "expected static ET_EXEC")
-    require(machine == 62 and version == 1 and flags == 0, "expected x86_64 ABI v0")
+    require(machine == MACHINES[architecture] and version == 1 and flags == 0,
+            f"expected {architecture} native ELF ABI profile")
+    if architecture == "aarch64":
+        require(entry % 4 == 0, "AArch64 entry is not instruction-aligned")
     require(ehsize == 64 and phsize == 56 and 0 < phnum < 65535,
             "invalid/extended program-header layout")
     region(phoff, phsize * phnum)
@@ -58,6 +71,9 @@ def check(data, allowed_osabi=(0,), allow_dynamic=False):
             require(not (pf & 1 and pf & 2), "writable executable LOAD")
             require(align in (0, 1) or (align & (align-1) == 0 and va % align == off % align),
                     "invalid LOAD alignment")
+            if architecture == "aarch64":
+                require(align <= 4096 and va % 4096 == off % 4096,
+                        "AArch64 LOAD does not match the 4 KiB page profile")
             require(va < (1 << 47) and ms <= (1 << 47)-va, "LOAD outside userspace")
             if pf & 1 and va <= entry < va + fs:
                 entry_ok = True
@@ -115,6 +131,8 @@ def check(data, allowed_osabi=(0,), allow_dynamic=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", type=Path, nargs="+")
+    parser.add_argument("--arch", choices=tuple(MACHINES), default="x86_64",
+                        help="required target ELF architecture (default: x86_64)")
     parser.add_argument("--allowed-osabi", type=int, action="append", default=None,
                         help="allowed ELF identification OSABI (default: System V=0)")
     parser.add_argument("--allow-dynamic", action="store_true",
@@ -123,7 +141,8 @@ def main():
     failed = False
     for path in args.files:
         try:
-            result = check(path.read_bytes(), args.allowed_osabi or (0,), allow_dynamic=args.allow_dynamic)
+            result = check(path.read_bytes(), args.allowed_osabi or (0,), allow_dynamic=args.allow_dynamic,
+                           architecture=args.arch)
             print(f"[ELF] OK {path} loads={result['loads']} symbols={result['symbols']}")
         except (OSError, InvalidElf, struct.error) as error:
             failed = True

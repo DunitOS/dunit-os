@@ -15,15 +15,9 @@ pub(crate) fn halt_if(no_work: impl FnOnce() -> bool) -> bool {
         let were_enabled = interrupts_enabled();
         disable_interrupts();
         if POKED_CPUS.load(SeqCst) & cpu_bit == 0 && !crate::interrupts::has_deferred_work() {
-            // STI's interrupt shadow covers HLT. A wake between the check and
-            // sleep remains pending and immediately releases the halted CPU.
-            unsafe {
-                if were_enabled {
-                    core::arch::asm!("sti; hlt", options(nostack));
-                } else {
-                    core::arch::asm!("sti; hlt; cli", options(nostack));
-                }
-            }
+            // The architecture performs the no-lost-wake transition
+            // after this final check with local IRQs masked.
+            unsafe { crate::arch::local_irq::idle_after_mask(were_enabled); }
             halted = true;
         } else if were_enabled {
             enable_interrupts();

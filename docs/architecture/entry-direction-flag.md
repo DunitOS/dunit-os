@@ -28,11 +28,11 @@ intermittent corruption mechanism has been removed.
 
 ## Fix
 
-`hal/src/interrupts.asm` executes `CLD` in the common entry stub before any
+`kernel/src/arch/x86_64/interrupt_entry.rs` executes `CLD` in the common entry stub before any
 Rust/C handler. The CPU's interrupt frame keeps the original RFLAGS. Normal
 `IRETQ` and the preemption context therefore restore the interrupted direction.
 
-`hal/src/syscall.asm` programs IA32_FMASK with IF and DF (`0x600`). The original
+`kernel/src/arch/x86_64/syscall_entry.rs` programs IA32_FMASK with IF and DF (`0x600`). The original
 user flags remain in R11 and are restored on return. No saved flags are
 sanitized, no interrupt is disabled for the duration of a copy, and no syscall,
 privilege or userspace ABI contract changes.

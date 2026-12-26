@@ -13,6 +13,7 @@ class WaitQueueTest(unittest.TestCase):
     def test_fifo_limits_cancellation_and_reentry(self):
         source = r'''
 extern crate alloc;
+#[allow(dead_code)] #[path=@ARCH@] mod arch;
 #[allow(dead_code)] #[path=@SYNC@] mod actual_sync;
 mod sync { pub use crate::actual_sync::SpinLock; }
 mod process {
@@ -125,7 +126,7 @@ mod process {
     }
 }
 fn main() { process::run(); }
-'''.replace('@SYNC@', json.dumps(str(ROOT / 'kernel/src/sync.rs'))).replace('@WAIT@', json.dumps(str(ROOT / 'kernel/src/process/wait_queue.rs')))
+'''.replace('@ARCH@', json.dumps(str(ROOT / 'kernel/src/arch/mod.rs'))).replace('@SYNC@', json.dumps(str(ROOT / 'kernel/src/sync.rs'))).replace('@WAIT@', json.dumps(str(ROOT / 'kernel/src/process/wait_queue.rs')))
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'wait.rs'
             binary = Path(folder) / 'wait'

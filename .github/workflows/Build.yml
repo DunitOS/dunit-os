@@ -71,6 +71,14 @@ jobs:
           python3 tools/test_play_mix_host.py
           rustc --edition=2021 --test tools/test_memory_host.rs -o /tmp/dunit-memory-test
           /tmp/dunit-memory-test
+          rustc --edition=2021 --test tools/test_x86_descriptor_layout.rs -o /tmp/dunit-x86-descriptor-test
+          /tmp/dunit-x86-descriptor-test
+          rustc --edition=2021 --test tools/test_boot_handoff_host.rs -o /tmp/dunit-boot-handoff-test
+          /tmp/dunit-boot-handoff-test
+          rustc --edition=2021 --test tools/test_mp_hal_host.rs -o /tmp/dunit-mp-hal-test
+          /tmp/dunit-mp-hal-test
+          python3 tools/test_x86_entry_equivalence.py
+          python3 tools/test_x86_syscall_equivalence.py
           rustc --edition=2021 --test tools/test_usb_keyboard_host.rs -o /tmp/dunit-keyboard-test
           /tmp/dunit-keyboard-test
           rustc --edition=2021 --test userspace/system_apps/gui_server/src/damage_plan.rs -o /tmp/dunit-damage-plan-test
@@ -101,12 +109,15 @@ jobs:
         run: |
           rustc --edition=2021 --test tools/test_storage_host.rs -o /tmp/dunit-storage-test
           /tmp/dunit-storage-test
+          rustc --edition=2021 --test tools/test_initrd_store.rs -o /tmp/dunit-initrd-store-test
+          /tmp/dunit-initrd-store-test --test-threads=1
           rustc --edition=2021 --test tools/test_gpt_host.rs -o /tmp/dunit-gpt-test
           /tmp/dunit-gpt-test
           rustc --edition=2021 --crate-type rlib --crate-name dunit_file_cap_abi abi/file-cap/src/lib.rs -o /tmp/libdunit_file_cap_abi.rlib
           rustc --edition=2021 --test tools/test_file_caps_host.rs --extern dunit_file_cap_abi=/tmp/libdunit_file_cap_abi.rlib -o /tmp/dunit-file-caps-test
           /tmp/dunit-file-caps-test
           python3 tools/test_user_memory.py
+          python3 tools/test_user_vm.py
           python3 tools/test_dunitfs_recovery_host.py
           python3 tools/test_installed_system_image.py
           python3 tools/test_installed_session_host.py
@@ -155,6 +166,7 @@ jobs:
           /tmp/dunit-scanout-diagnostics-host
           cargo test --manifest-path userspace/dwm_settings/Cargo.toml --locked --test diagnostics
           python3 tools/test_image_profiles.py
+          python3 tools/test_boot_image_validation.py
           python3 tools/test_release_dynamic_elf_host.py
           python3 tools/test_c_sdk_headers.py
           python3 tools/test_native_c_sdk_failure_host.py

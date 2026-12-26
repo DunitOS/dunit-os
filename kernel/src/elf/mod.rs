@@ -3,7 +3,8 @@ use alloc::vec::Vec;
 
 mod exec;
 pub(crate) use exec::{prepare_exec, PreparedExec};
-use crate::exec_limits::{MAX_ITEMS as EXEC_ARGS_MAX, MAX_ITEM_BYTES as EXEC_STRING_MAX};
+mod initial_stack;
+use initial_stack::{InitialStack, StackAbi, StackImage, StackRandom};
 mod interpreter;
 mod parser;
 pub use parser::*;
@@ -16,16 +17,6 @@ use crate::process::{Process, ProcessId};
 pub const USER_STACK_SIZE: usize = 0x10000;
 pub const USER_STACK_TOP: usize = 0x00007FFF_FFFFF000;
 
-
-// SysV auxiliary-vector types the initial stack carries (static-first subset).
-const AT_PHDR: u64 = 3;
-const AT_PHENT: u64 = 4;
-const AT_PHNUM: u64 = 5;
-const AT_PAGESZ: u64 = 6;
-const AT_BASE: u64 = 7;
-const AT_ENTRY: u64 = 9;
-const AT_SECURE: u64 = 23;
-const AT_RANDOM: u64 = 25;
 
 fn align_down(value: usize, align: usize) -> usize {
     value & !(align - 1)
@@ -225,181 +216,54 @@ mod handoff_smoke;
 #[cfg(feature = "boot-smoke-tests")]
 pub(crate) use handoff_smoke::run_handoff_smoke;
 
-struct InitialStack {
-    rsp: usize,
-    argc: usize,
-    argv: usize,
-    envp: usize,
-}
-
-/// Dunit userspace exec ABI v1.
-///
-/// On process entry:
-/// - `%rsp` points at the stack block below and is 8 mod 16, matching the
-///   x86_64 SysV function-entry contract a Rust `_start` expects after `call`.
-///   (A libc `crt0`/`crt1` — including musl's — re-aligns with `and $-16,%rsp`,
-///   so this convention serves both.)
-/// - `%rdi = argc`, `%rsi = argv`, `%rdx = envp` for no-libc Rust `_start`.
-/// - Stack memory contains a SysV-style initial block:
-///
-/// ```text
-/// rsp -> argc: u64
-///        argv[0]: *const u8
-///        ...
-///        argv[argc - 1]: *const u8
-///        NULL
-///        envp[0]: *const u8
-///        ...
-///        NULL
-///        auxv[0]: { a_type: u64, a_val: u64 }   (e.g. AT_PAGESZ, AT_RANDOM)
-///        ...
-///        { AT_NULL = 0, 0 }
-///        padding, then NUL-terminated argv/env strings and the AT_RANDOM bytes
-/// ```
-///
-/// The auxiliary vector is the piece a libc startup (musl `__libc_start_main`)
-/// reads after the envp NULL; a no-libc Rust `_start` simply ignores everything
-/// above `envp`. `envp` is intentionally minimal for now.
+/// The detached x86 loader and exec path both use the same no-alloc stack
+/// plan as the AArch64 entry path. The current address-space owner remains
+/// pinned during the complete preflight and write. All existing callers
+/// discard their suspended or detached image if this routine fails.
 fn prepare_initial_stack(
     space: &AddressSpace,
-    parser: &ElfParser,
-    plan: &ImageLoadPlan<'_>,
+    parser: &ElfParser<'_>,
+    main: &ImageLoadPlan<'_>,
     interpreter: Option<&InterpreterLoadPlan<'_>>,
     argv: &[impl AsRef<[u8]>],
     env: &[impl AsRef<[u8]>],
 ) -> Result<InitialStack, ElfError> {
-    if argv.is_empty() || argv.len() > EXEC_ARGS_MAX || env.len() > EXEC_ARGS_MAX {
-        return Err(ElfError::InvalidProgramHeader);
-    }
-
-    let mut sp = initial_user_stack();
-    let mut argv_storage = [0; EXEC_ARGS_MAX];
-    let mut env_storage = [0; EXEC_ARGS_MAX];
-    let argv_ptrs = &mut argv_storage[..argv.len()];
-    let env_ptrs = &mut env_storage[..env.len()];
-
-    for (value, slot) in argv.iter().zip(argv_ptrs.iter_mut()).rev() {
-        *slot = write_stack_string(space, &mut sp, value.as_ref())?;
-    }
-    for (value, slot) in env.iter().zip(env_ptrs.iter_mut()).rev() {
-        *slot = write_stack_string(space, &mut sp, value.as_ref())?;
-    }
-
-    // 16 random bytes for the auxv AT_RANDOM entry (libc seeds its stack guard
-    // / TLS canary from these). Written in the strings region before alignment.
     let mut random = [0u8; 16];
     crate::entropy::fill_bytes(&mut random);
-    let random_ptr = write_stack_bytes(space, &mut sp, &random)?;
-
-    // Use the actual mapped table when a LOAD contains it. musl derives its
-    // static TLS template from these records, rather than the kernel's TCB.
-    let phdr_address = match plan.program_headers.mapped_address {
-        Some(address) => address,
-        None => {
-            // Header-less LOAD layouts are valid static ET_EXECs. With no
-            // PT_PHDR load-bias record, absolute vaddrs remain valid when the
-            // exact header table is copied into the bounded initial stack.
-            write_stack_bytes(space, &mut sp, plan.program_headers.bytes)? as u64
-        }
-    };
-    let auxv: [(u64, u64); 7] = [
-        (AT_PHDR, phdr_address),
-        (AT_PHENT, parser.header.phentsize as u64),
-        (AT_PHNUM, parser.header.phnum as u64),
-        (AT_ENTRY, plan.entry as u64),
-        (AT_PAGESZ, PAGE_SIZE as u64),
-        (AT_SECURE, 0),
-        (AT_RANDOM, random_ptr as u64),
-    ];
-
-    // Final %rsp must be 8 mod 16. The auxv contributes an even number of words,
-    // so it never changes the parity the pad below corrects for.
-    let words = argv_ptrs.len() + env_ptrs.len() + 3;
-    sp &= !0xF;
-    if words % 2 == 0 {
-        sp = sp.checked_sub(8).ok_or(ElfError::InvalidProgramHeader)?;
-        write_user_u64(space, sp, 0)?;
+    let result = (|| {
+        let plan = initial_stack::plan(
+            USER_STACK_TOP - USER_STACK_SIZE..USER_STACK_TOP,
+            StackAbi::X86_64,
+            StackImage {
+                entry: main.entry,
+                phent: parser.header().phentsize,
+                phnum: parser.header().phnum,
+                mapped_phdr: main.program_headers.mapped_address,
+                header_bytes: main.program_headers.bytes,
+                interpreter_base: interpreter.map(|plan| plan.base),
+            },
+            argv, env, StackRandom::Trusted(&random),
+        ).map_err(|_| ElfError::InvalidProgramHeader)?;
+        plan.write_to(
+            &mut &*space,
+            |space, range| {
+                for page in (align_down(range.start, PAGE_SIZE)..range.end).step_by(PAGE_SIZE) {
+                    let flags = space.user_page_flags(VirtualAddress::from_usize(page))
+                        .map_err(|_| ElfError::InvalidProgramHeader)?
+                        .ok_or(ElfError::InvalidProgramHeader)?;
+                    if !flags.contains(PageFlags::PRESENT | PageFlags::USER | PageFlags::WRITABLE) {
+                        return Err(ElfError::InvalidProgramHeader);
+                    }
+                }
+                Ok(())
+            },
+            |space, address, bytes| write_user_bytes(space, address, bytes),
+        )
+    })();
+    for byte in &mut random {
+        unsafe { core::ptr::write_volatile(byte, 0) };
     }
-
-    // auxv, top-down: AT_NULL terminator highest, then entries (type at the
-    // lower address of each pair). Order among non-NULL entries is irrelevant.
-    push_user_u64(space, &mut sp, 0)?;
-    push_user_u64(space, &mut sp, 0)?;
-    if let Some(interpreter) = interpreter {
-        push_user_u64(space, &mut sp, interpreter.base as u64)?;
-        push_user_u64(space, &mut sp, AT_BASE)?;
-    }
-    for (a_type, a_val) in auxv.iter().rev() {
-        push_user_u64(space, &mut sp, *a_val)?;
-        push_user_u64(space, &mut sp, *a_type)?;
-    }
-
-    push_user_u64(space, &mut sp, 0)?;
-    for ptr in env_ptrs.iter().rev() {
-        push_user_u64(space, &mut sp, *ptr as u64)?;
-    }
-    let envp = sp;
-
-    push_user_u64(space, &mut sp, 0)?;
-    for ptr in argv_ptrs.iter().rev() {
-        push_user_u64(space, &mut sp, *ptr as u64)?;
-    }
-    let argv_addr = sp;
-
-    push_user_u64(space, &mut sp, argv_ptrs.len() as u64)?;
-
-    if sp & 0xF != 8 {
-        return Err(ElfError::InvalidProgramHeader);
-    }
-
-    Ok(InitialStack {
-        rsp: sp,
-        argc: argv_ptrs.len(),
-        argv: argv_addr,
-        envp,
-    })
-}
-
-fn write_stack_string(
-    space: &AddressSpace,
-    sp: &mut usize,
-    value: &[u8],
-) -> Result<usize, ElfError> {
-    if value.len() > EXEC_STRING_MAX {
-        return Err(ElfError::InvalidProgramHeader);
-    }
-
-    let total = value.len() + 1;
-    *sp = sp
-        .checked_sub(total)
-        .ok_or(ElfError::InvalidProgramHeader)?;
-    write_user_bytes(space, *sp, value)?;
-    write_user_bytes(space, *sp + value.len(), &[0])?;
-    Ok(*sp)
-}
-
-/// Write raw bytes into the stack strings region and return their (16-aligned)
-/// address — used for the auxv AT_RANDOM blob.
-fn write_stack_bytes(
-    space: &AddressSpace,
-    sp: &mut usize,
-    bytes: &[u8],
-) -> Result<usize, ElfError> {
-    *sp = sp
-        .checked_sub(bytes.len())
-        .ok_or(ElfError::InvalidProgramHeader)?;
-    *sp &= !0xF;
-    write_user_bytes(space, *sp, bytes)?;
-    Ok(*sp)
-}
-
-fn push_user_u64(space: &AddressSpace, sp: &mut usize, value: u64) -> Result<(), ElfError> {
-    *sp = sp.checked_sub(8).ok_or(ElfError::InvalidProgramHeader)?;
-    write_user_u64(space, *sp, value)
-}
-
-fn write_user_u64(space: &AddressSpace, addr: usize, value: u64) -> Result<(), ElfError> {
-    write_user_bytes(space, addr, &value.to_le_bytes())
+    result
 }
 
 fn write_user_bytes(space: &AddressSpace, addr: usize, bytes: &[u8]) -> Result<(), ElfError> {
@@ -488,14 +352,14 @@ fn initial_tls<'a>(parser: &ElfParser<'a>) -> Result<Option<TlsTemplate<'a>>, El
         let end = start
             .checked_add(ph.p_filesz as usize)
             .ok_or(ElfError::InvalidProgramHeader)?;
-        if end > parser.data.len() || ph.p_memsz == 0 || ph.p_memsz > 1024 * 1024 {
+        if end > parser.data().len() || ph.p_memsz == 0 || ph.p_memsz > 1024 * 1024 {
             return Err(ElfError::InvalidProgramHeader);
         }
         let align = (ph.p_align as usize).max(1);
         if !align.is_power_of_two() || align > PAGE_SIZE {
             return Err(ElfError::InvalidProgramHeader);
         }
-        tls = Some(TlsTemplate { image: &parser.data[start..end], mem_size: ph.p_memsz as usize, align });
+        tls = Some(TlsTemplate { image: &parser.data()[start..end], mem_size: ph.p_memsz as usize, align });
     }
     Ok(tls)
 }

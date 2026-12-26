@@ -1,6 +1,9 @@
 //! Exercises VFS open descriptions and capabilities over MemFS and DunitFS.
 #![feature(allocator_ext)]
 extern crate alloc;
+#[allow(dead_code)]
+#[path = "../kernel/src/arch/mod.rs"]
+mod arch;
 #[path = "../kernel/src/sync.rs"]
 mod actual_sync;
 mod sync {

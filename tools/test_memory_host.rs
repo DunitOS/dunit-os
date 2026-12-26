@@ -1,5 +1,8 @@
 //! Actual kernel heap and ELF parser with host CPU identity and physical backing.
 #[allow(dead_code)]
+#[path = "../kernel/src/arch/mod.rs"]
+mod arch;
+#[allow(dead_code)]
 #[path = "../kernel/src/sync.rs"]
 mod actual_sync;
 mod sync {

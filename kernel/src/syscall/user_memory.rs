@@ -87,6 +87,7 @@ pub(crate) fn copy_buffer_to_user(ptr: *mut u8, data: &[u8]) -> Result<(), i64> 
 }
 
 use crate::memory::vmm::{AddressSpace, PageFlags, VirtualAddress};
+use crate::user_vm::{LeafPermissions, UserBounds, UserOperation};
 use core::marker::PhantomData;
 #[derive(Clone, Copy)]
 enum Backing<'a> {
@@ -106,6 +107,14 @@ pub(super) struct UserMapping<'a> {
     backing: Backing<'a>,
     _cpu_bound: PhantomData<*mut ()>,
 }
+fn leaf_permissions(flags: PageFlags) -> LeafPermissions {
+    LeafPermissions {
+        present: flags.contains(PageFlags::PRESENT),
+        user: flags.contains(PageFlags::USER),
+        writable: flags.contains(PageFlags::WRITABLE),
+        executable: !flags.contains(PageFlags::NO_EXECUTE),
+    }
+}
 impl UserMapping<'_> {
     fn flags(&self, page: u64) -> Result<PageFlags, i64> {
         let address = VirtualAddress::from_usize(page as usize);
@@ -122,19 +131,15 @@ impl UserMapping<'_> {
         if self.len == 0 {
             return Ok(());
         }
-        let mut page = self.ptr & !4095;
-        let last = (self.ptr + self.len as u64 - 1) & !4095;
-        loop {
-            let flags = self.flags(page)?;
-            if !flags.contains(PageFlags::PRESENT | PageFlags::USER)
-                || (self.writable && !flags.contains(PageFlags::WRITABLE))
-            {
-                return Err(EFAULT);
-            }
-            if page == last {
-                break;
-            }
-            page += 4096;
+        // The syscall's pre-existing pointer/length checks ran before this
+        // pin. Keep those policies and the empty-buffer exception unchanged.
+        let span = UserBounds::new(0)
+            .span(usize::try_from(self.ptr).map_err(|_| EFAULT)?, self.len)
+            .ok_or(EFAULT)?;
+        let operation = if self.writable { UserOperation::Write } else { UserOperation::Read };
+        for page in span.pages() {
+            let p = leaf_permissions(self.flags(page as u64)?);
+            if !p.allows(operation) { return Err(EFAULT); }
         }
         Ok(())
     }
@@ -142,7 +147,7 @@ impl UserMapping<'_> {
         self.len != 0
             && self
                 .flags(self.ptr & !4095)
-                .map(|flags| !flags.contains(PageFlags::NO_EXECUTE))
+                .map(|flags| leaf_permissions(flags).allows(UserOperation::Execute))
                 .unwrap_or(false)
     }
     pub(super) fn copy_into(&self, out: &mut [u8]) {

@@ -1,0 +1,52 @@
+name: Native cross-architecture bootstrap smoke
+
+on:
+  push:
+    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install host build and firmware dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc nasm lld xorriso mtools dosfstools parted \
+            qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64
+      - name: Rust nightly with source
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src, llvm-tools-preview
+      - name: Verify native ELF, EFI and image orchestration
+        run: |
+          python3 tools/gen_abi.py --check
+          python3 tools/test_image_profiles.py
+          python3 tools/test_boot_image_validation.py
+          python3 tools/test_dual_arch_smoke.py
+          rustc --edition 2021 --test tools/test_arm64_pci_host.rs -o /tmp/dunit-arm-pci-host
+          /tmp/dunit-arm-pci-host
+      - name: Build native Minimal payloads and boot one ISO in four native guest configurations
+        run: |
+          set -o pipefail
+          mkdir -p build
+          make dual-arch-smoke 2>&1 | tee build/cross-architecture-smoke.log
+      - name: Preserve boot evidence (not a release)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cross-architecture-bootstrap-evidence
+          path: |
+            build/cross-architecture-smoke.log
+            build/dual-arch-smoke/evidence/provenance.json
+            build/dual-arch-smoke/evidence/*/result.json
+            build/dual-arch-smoke/evidence/*/harness.log
+            build/dual-arch-smoke/evidence/*/qemu-serial.full.log
+          if-no-files-found: warn
+          retention-days: 7

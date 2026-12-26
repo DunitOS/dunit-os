@@ -43,7 +43,8 @@ pub(crate) struct Framebuffer {
 
 impl Framebuffer {
     pub(super) fn byte_len(self) -> Option<usize> {
-        (self.pitch as usize).checked_mul(self.height as usize)
+        crate::display_geometry::Geometry::new(self.address, u64::from(self.width),
+            u64::from(self.height), u64::from(self.pitch)).map(|geometry| geometry.byte_len())
     }
 }
 
@@ -212,25 +213,12 @@ static STATE: SpinLock<DisplayState> = SpinLock::new(DisplayState {
 /// The boot mapping must remain writable for the kernel lifetime. Call once
 /// before device initialization, AP work or application dispatch.
 pub unsafe fn init_boot(address: usize, width: u32, height: u32, pitch: u32) -> bool {
+    let Some(geometry) = crate::display_geometry::Geometry::new(address,
+        u64::from(width), u64::from(height), u64::from(pitch)) else { return false; };
     let framebuffer = Framebuffer {
-        address,
-        width,
-        height,
-        pitch,
+        address: geometry.address(), width: geometry.width(), height: geometry.height(),
+        pitch: geometry.pitch(),
     };
-    if address == 0
-        || address & 3 != 0
-        || pitch & 3 != 0
-        || width == 0
-        || height == 0
-        || width.checked_mul(4).is_none_or(|bytes| bytes > pitch)
-        || framebuffer
-            .byte_len()
-            .and_then(|bytes| address.checked_add(bytes))
-            .is_none()
-    {
-        return false;
-    }
     let mut state = STATE.lock();
     assert!(
         state.framebuffer.is_none(),

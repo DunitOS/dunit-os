@@ -11,7 +11,7 @@ from dunit_cli import ROOT
 class UserMemory(unittest.TestCase):
     def compile(self,negative=''):
         source=(ROOT/'tools/test_user_memory_host.rs.in').read_text()
-        for name,path in [('SYNC','kernel/src/sync.rs'),('MEMORY','kernel/src/syscall/user_memory.rs')]:
+        for name,path in [('ARCH','kernel/src/arch/mod.rs'),('SYNC','kernel/src/sync.rs'),('MEMORY','kernel/src/syscall/user_memory.rs'),('USER_VM','kernel/src/memory/user_vm.rs')]:
             source=source.replace('@'+name+'@',json.dumps(str(ROOT/path)))
         syscall = (ROOT / 'kernel/src/syscall/mod.rs').read_text()
         caps = (ROOT / 'kernel/src/syscall/file_cap.rs').read_text()

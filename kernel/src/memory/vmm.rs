@@ -1,4 +1,7 @@
-use super::pmm::{get_pmm, PhysicalAddress};
+use super::pmm::{get_pmm, PhysicalAddress, PendingMappingFrame};
+use crate::user_vm::UserBounds;
+#[cfg(feature = "boot-smoke-tests")]
+use crate::user_vm::page_aligned;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use crate::sync::SpinLock;
 
@@ -7,8 +10,10 @@ pub(crate) use range::RetiredUserFrames;
 #[cfg(feature = "boot-smoke-tests")]
 mod rss;
 
-const PAGE_SIZE: usize = 4096;
-const USER_SPACE_END: usize = 0x0000_8000_0000_0000;
+const PAGE_SIZE: usize = crate::user_vm::PAGE_SIZE;
+// Legacy lookup and range walks permit zero; individual maps/protection do not.
+const USER_LOOKUP: UserBounds = UserBounds::new(0);
+const USER_MAP: UserBounds = UserBounds::new(PAGE_SIZE);
 const PML4_KERNEL_START: usize = 256;
 const KERNEL_MMIO_BASE: usize = 0xFFFF_C000_0000_0000;
 const KERNEL_MMIO_SIZE: usize = 0x0000_0080_0000_0000;
@@ -247,7 +252,7 @@ impl AddressSpace {
         present: bool,
     ) -> Result<PhysicalAddress, AddressSpaceError> {
         let virt_addr = virt.as_usize();
-        if virt_addr == 0 || virt_addr >= USER_SPACE_END || (virt_addr & (PAGE_SIZE - 1)) != 0 {
+        if !USER_MAP.contains_page(virt_addr) {
             return Err(AddressSpaceError::InvalidUserAddress);
         }
 
@@ -255,15 +260,12 @@ impl AddressSpace {
         let frame = pmm
             .alloc_frame_reclaim()
             .ok_or(AddressSpaceError::OutOfMemory)?;
+        let reservation = unsafe { PendingMappingFrame::from_allocated(pmm, frame) };
         unsafe {
             core::ptr::write_bytes(phys_to_virt(frame.as_usize()) as *mut u8, 0, PAGE_SIZE);
         }
-
-        if let Err(error) = self.map_user_page_with_frame(virt, frame, flags, present) {
-            pmm.free_frame(frame);
-            return Err(error);
-        }
-        Ok(frame)
+        self.map_user_page_with_frame(virt, frame, flags, present)?;
+        Ok(reservation.commit())
     }
 
     /// Maps a caller-allocated zeroed PMM frame into the address space and transfers
@@ -286,7 +288,7 @@ impl AddressSpace {
     /// resulting empty user P1/P2/P3 page tables back to PMM after TLB invalidation.
     pub fn unmap_user_page(&mut self, virt: VirtualAddress) -> Result<bool, AddressSpaceError> {
         let virt_addr = virt.as_usize();
-        if virt_addr == 0 || virt_addr >= USER_SPACE_END || (virt_addr & (PAGE_SIZE - 1)) != 0 {
+        if !USER_MAP.contains_page(virt_addr) {
             return Err(AddressSpaceError::InvalidUserAddress);
         }
 
@@ -397,12 +399,11 @@ impl AddressSpace {
         raw_flags: u64,
     ) -> Result<(), AddressSpaceError> {
         let virt_addr = virt.as_usize();
-        if virt_addr == 0
-            || virt_addr >= USER_SPACE_END
-            || (virt_addr & (PAGE_SIZE - 1)) != 0
-            || (phys.as_usize() & (PAGE_SIZE - 1)) != 0
-            || (raw_flags & PageFlags::GLOBAL.bits()) != 0
-        {
+        if !USER_MAP.admits_leaf(
+            virt_addr,
+            phys.as_usize(),
+            (raw_flags & PageFlags::GLOBAL.bits()) != 0,
+        ) {
             return Err(AddressSpaceError::InvalidUserAddress);
         }
 
@@ -431,7 +432,7 @@ impl AddressSpace {
         present: bool,
     ) -> Result<bool, AddressSpaceError> {
         let addr = virt.as_usize();
-        if addr == 0 || addr >= USER_SPACE_END || addr & (PAGE_SIZE - 1) != 0 || flags.contains(PageFlags::GLOBAL) {
+        if !USER_MAP.contains_page(addr) || flags.contains(PageFlags::GLOBAL) {
             return Err(AddressSpaceError::InvalidUserAddress);
         }
         let Some((phys, _)) = self.user_page_mapping(virt)? else {
@@ -496,7 +497,7 @@ fn user_page_mapping_from_root(
     root_frame: PhysicalAddress,
     virt: VirtualAddress,
 ) -> Result<Option<(PhysicalAddress, PageFlags)>, AddressSpaceError> {
-    if virt.as_usize() >= USER_SPACE_END {
+    if !USER_LOOKUP.contains(virt.as_usize()) {
         return Err(AddressSpaceError::InvalidUserAddress);
     }
 
@@ -562,11 +563,7 @@ pub unsafe fn map_active_user_frame(
     flags: PageFlags,
 ) -> Result<(), AddressSpaceError> {
     let virt_addr = virt.as_usize();
-    if virt_addr == 0
-        || virt_addr >= USER_SPACE_END
-        || (virt_addr & (PAGE_SIZE - 1)) != 0
-        || (phys.as_usize() & (PAGE_SIZE - 1)) != 0
-    {
+    if !USER_MAP.contains_page(virt_addr) || !page_aligned(phys.as_usize()) {
         return Err(AddressSpaceError::InvalidUserAddress);
     }
 
