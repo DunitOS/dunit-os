@@ -115,6 +115,57 @@ def diagnose(serial, transfer, source_pid, target_pid):
     return report
 
 
+def ready_to_drop(serial, target_x):
+    """The live drag in this case has accepted a format at its final peer.
+
+    A successful Result alone can acknowledge a rejection, and a delayed
+    acceptance after cancellation is stale. Track the newest offer and peer;
+    a decision from the source window must not unlock a cross-window drop.
+    The existing exact post-drop readback remains the success criterion.
+    """
+    trace = list(events(serial))
+    grant = None
+    for i in range(1, len(trace)):
+        source, result = trace[i-1:i+1]
+        if (source.direction == "rx" and source.kind == "DragOffer"
+                and source.transfer == 0 and source.captured
+                and result.is_("tx", source.pid, "Result", result.transfer)
+                and result.transfer and result.arg0 == 0):
+            grant = (i, source.pid, result.transfer)
+    if grant is None:
+        return False
+
+    start, source, transfer = grant
+    peer = None
+    motion_x = None
+    accepted = False
+    for i in range(start+1, len(trace)):
+        event = trace[i]
+        if event.direction == "unknown":
+            return False
+        if event.transfer != transfer:
+            continue
+        if event.direction == "tx":
+            if event.kind in ("Cancelled", "DragDrop", "Finished"):
+                return False
+            if event.kind == "DragEnter":
+                peer = event.pid
+                accepted, motion_x = False, None
+            elif event.kind == "DragLeave" and event.pid == peer:
+                peer = None
+                accepted, motion_x = False, None
+            elif event.kind == "DragMotion" and event.pid == peer:
+                motion_x = event.arg0
+        if (peer is not None and peer != source
+                and event.is_("rx", peer, "DragAccept", transfer)
+                and i+2 < len(trace)):
+            result, action = trace[i+1:i+3]
+            if (result.is_("tx", peer, "Result", transfer) and result.arg0 == 0
+                    and action.is_("tx", source, "DragAction", transfer)):
+                accepted = 0 <= action.arg0 < MAX_FORMATS
+    return peer is not None and peer != source and motion_x == target_x and accepted
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("serial", type=Path)

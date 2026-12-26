@@ -527,6 +527,27 @@ def run_command_actions(qmp: Qmp, serial: SerialTail, steps: list[dict],
                 if time.monotonic() >= wait_deadline:
                     raise RuntimeError(f"command action marker not seen: {marker!r}")
                 time.sleep(poll_ms / 1000)
+        elif "wait_drag_ready" in step:
+            from dnd_matrix_trace import ready_to_drop
+            spec = step["wait_drag_ready"]
+            if (not isinstance(spec, dict) or set(spec) != {"case", "target_x"}
+                    or type(spec["case"]) is not int or not 1 <= spec["case"] <= 1024
+                    or type(spec["target_x"]) is not int or not 0 <= spec["target_x"] <= 4096):
+                raise ValueError("invalid native drag readiness check")
+            timeout = step.get("timeout", 15)
+            if type(timeout) not in (int, float) or not 0 < timeout <= 45:
+                raise ValueError("invalid drag readiness timeout")
+            marker = f'[MATRIX] case {spec["case"]} ready'
+            wait_deadline = min(deadline, time.monotonic() + timeout)
+            while True:
+                serial.pump()
+                output = serial.text[output_start:]
+                case_start = output.rfind(marker)
+                if case_start >= 0 and ready_to_drop(output[case_start:], spec["target_x"]):
+                    break
+                if time.monotonic() >= wait_deadline:
+                    raise RuntimeError(f"case {spec['case']}: target did not accept live drag at x={spec['target_x']}")
+                time.sleep(0.02)
         elif "type_text" in step:
             # Slow software-rendered editors need realistic input pacing; keep
             # the existing terminal default and bound manifest overrides.

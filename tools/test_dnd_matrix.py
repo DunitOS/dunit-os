@@ -7,7 +7,7 @@ import unittest
 import zlib
 from unittest.mock import patch
 import dnd_matrix
-from dnd_matrix_trace import diagnose
+from dnd_matrix_trace import diagnose, ready_to_drop
 from dunit_manifest import parse_manifest
 
 class MatrixTests(unittest.TestCase):
@@ -263,6 +263,41 @@ class DragTraceTests(unittest.TestCase):
             "[XFR] tx pid=205 kind=DragEnter transfer=329 arg0=0",
             *body,
         ))
+
+    def test_wait_for_actual_target_acceptance_at_final_motion(self):
+        motion = "[XFR] tx pid=205 kind=DragMotion transfer=329 arg0=280"
+        accept = ("[XFR] rx pid=205 kind=DragAccept transfer=329 captured=false",
+                  "[XFR] tx pid=205 kind=Result transfer=329 arg0=0",
+                  "[XFR] tx pid=204 kind=DragAction transfer=329 arg0=0")
+        reject = (*accept[:2], accept[2].replace("arg0=0", "arg0=4294967295"))
+        self.assertFalse(ready_to_drop(self.events(motion, *reject), 280))
+        self.assertTrue(ready_to_drop(self.events(motion, *reject, *accept), 280))
+        self.assertFalse(ready_to_drop(self.events(motion, *accept, *reject), 280))
+        self.assertFalse(ready_to_drop(self.events(motion, *accept), 279))
+        self.assertFalse(ready_to_drop(self.events(motion, *accept,
+            "[XFR] tx pid=205 kind=DragLeave transfer=329 arg0=0"), 280))
+        self.assertFalse(ready_to_drop(self.events(motion, *reject,
+            "[XFR] tx pid=204 kind=Cancelled transfer=329 arg0=5", *accept), 280))
+        self.assertFalse(ready_to_drop(self.events(motion, *accept,
+            "[XFR] tx pid=204 kind=DragDrop transfer=329 arg0=0"), 280))
+        self.assertFalse(ready_to_drop(self.events(motion, *accept,
+            "[XFR] tx pid=206 kind=DragEnter transfer=329 arg0=0"), 280))
+
+    def test_positive_cases_wait_inside_gesture_and_keep_exact_readback(self):
+        with tempfile.TemporaryDirectory() as folder:
+            overlay=Path(folder)/"overlay";overlay.mkdir()
+            env={"DUNIT_MATRIX_CASES":"gui_terminal->gui_settings,gui_editor->gui_image"}
+            with patch.dict("os.environ",env,clear=True):
+                markers=json.loads(dnd_matrix.prepare(overlay).read_text())
+            actions=markers["run"]["command_actions"]["exec /app/gui_server"]
+            waits=[(i,a) for i,a in enumerate(actions) if "wait_drag_ready" in a]
+            self.assertEqual(len(waits),1)
+            i,a=waits[0]
+            self.assertEqual(a["wait_drag_ready"],{"case":42,"target_x":280})
+            self.assertEqual(actions[i+2]["arguments"]["events"],
+                             [{"type":"btn","data":{"down":False,"button":"left"}}])
+            self.assertTrue(any(x.get("wait_marker")==" kind=Complete transfer=" for x in actions[i+3:]))
+            self.assertTrue(any(x.get("wait_marker")=="[DND] gui_terminal->gui_settings ok" for x in actions[i+3:]))
 
     def test_reject_result_zero_and_late_stale_are_not_positive_acceptance(self):
         report = diagnose(self.events(

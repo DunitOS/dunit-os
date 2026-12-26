@@ -263,7 +263,13 @@ def prepare(overlay, *, diagnostics_dir=None):
             offered+=1;wait(' kind=DragOffer transfer=0',offered)
         else:delay(180)
         if not move_files:control(True)
-        move(tx,ty);delay(250);screenshot('drop');button(False)
+        move(tx,ty);delay(250)
+        if positive:
+            # The real target can reject an intermediate glyph hit and only
+            # accept after its deferred redraw. Do not release the button
+            # before the broker has accepted the current transfer/peer.
+            actions.append({'wait_drag_ready':{'case': case_index, 'target_x': tx-600}, 'timeout': 15})
+        screenshot('drop');button(False)
         if not move_files:control(False)
         if positive:
             completed+=1;wait(' kind=Complete transfer=',completed)
