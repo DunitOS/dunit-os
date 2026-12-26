@@ -159,7 +159,7 @@ fn classify_nic(dev: PciDevice) -> NicKind {
     match (dev.vendor_id, dev.device_id) {
         (VENDOR_REALTEK, 0x8139) => NicKind::Rtl8139,
         (VENDOR_REALTEK, 0x8168) => NicKind::Rtl8168,
-        (VENDOR_REDHAT, 0x1000) => NicKind::VirtioNet,
+        (VENDOR_REDHAT, 0x1000 | 0x1041) => NicKind::VirtioNet,
         _ => NicKind::Unknown,
     }
 }

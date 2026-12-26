@@ -5,6 +5,8 @@ mod virtio_split_ring;
 #[allow(dead_code)]
 #[path = "../kernel/src/drivers/virtio_pci_caps.rs"]
 mod virtio_pci_caps;
+#[path = "../kernel/src/drivers/virtio_modern_pci.rs"]
+mod virtio_modern_pci;
 #[allow(dead_code)]
 #[path = "../kernel/src/arch/mod.rs"]
 mod arch;
@@ -599,7 +601,9 @@ mod drivers {
             { let mut h=crate::HARDWARE.lock().unwrap(); h.modern=Some(crate::ModernBlk::default());
               h.config.insert(0x80000004,0x00100106); h.config.insert(0x80000034,0x84);
               h.config.insert(0x80000084,0x05149409); }
-            let caps=read_capabilities(0,0,0); assert_eq!(caps.count,1);
+            let caps=read_capabilities(0,0,0,true); assert_eq!(caps.count,1);
+            let mut d=crate::pci_device(0);d.vendor_id=0x1af4;d.device_id=0x1041;d.capabilities.first_pointer=0x84;
+            assert!(!message_interrupts_disabled(d));
             assert_eq!(crate::HARDWARE.lock().unwrap().modern.as_ref().unwrap().accesses,0);
         }
     }

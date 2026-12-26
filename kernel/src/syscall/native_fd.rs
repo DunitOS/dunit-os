@@ -3,11 +3,7 @@
 use super::*;
 
 use crate::native_fd_control::{DescriptorControl, READ, APPEND, CREATE_PIPE};
-const POLL_READ: u16 = 1;
-const POLL_WRITE: u16 = 2;
-const POLL_HUP: u16 = 4;
-const POLL_ERROR: u16 = 8;
-const POLL_INVALID: u16 = 16;
+use crate::native_poll::{POLL_READ, POLL_WRITE, POLL_HUP, POLL_ERROR, POLL_INVALID};
 
 /// Commands: 0 get descriptor flags, 1 set descriptor flags, 2 get status,
 /// 3 set APPEND/NONBLOCK, 4 duplicate from minimum, 5 duplicate with CLOEXEC,
@@ -149,40 +145,30 @@ pub(crate) fn readiness_for(entry: &crate::process::FdEntry, events: u16) -> u16
 /// Array records: {fd:i32, requested:u16, returned:u16}, all little-endian.
 /// deadline_ns: 0=snapshot, MAX=infinite; otherwise absolute MONOTONIC ns.
 pub(super) fn poll(records: *mut u8, count: usize, deadline_ns: u64) -> i64 {
-    if count > 1024 {
-        return EINVAL;
-    }
-    let length = count * 8;
-    if let Err(error) = validate_user_mapping(records as u64, length, true) {
+    use crate::native_poll::{self, Request, Rows};
+    let request = match Request::validate(count) {
+        Ok(request) => request,
+        Err(error) => return error,
+    };
+    if let Err(error) = validate_user_mapping(records as u64, request.length(), true) {
         return error;
     }
-    let mut data = match copy_buffer_from_user(records, length) {
+    let data = match copy_buffer_from_user(records, request.length()) {
         Ok(data) => data,
         Err(error) => return error,
     };
     // Reject the complete owned request before probing readiness. Neither input
     // allocation nor parsing needs to exclude interrupts. A checkpoint before
     // the first probe closes every producer gap through atomic registration.
-    for record in data.chunks_exact(8) {
-        let events = u16::from_le_bytes(record[4..6].try_into().unwrap());
-        if events & !(POLL_READ | POLL_WRITE) != 0 {
-            return EINVAL;
-        }
-    }
+    let mut rows = match Rows::validate(request, data) {
+        Ok(rows) => rows,
+        Err(error) => return error,
+    };
     let checkpoint = crate::process::wait_checkpoint();
-    let mut ready = 0;
-    for record in data.chunks_exact_mut(8) {
-        let fd = i32::from_le_bytes(record[..4].try_into().unwrap());
-        let events = u16::from_le_bytes(record[4..6].try_into().unwrap());
-        let returned = readiness(fd, events);
-        record[6..8].copy_from_slice(&returned.to_le_bytes());
-        if returned != 0 {
-            ready += 1;
-        }
-    }
-    if ready != 0 || deadline_ns == 0 || crate::clock::monotonic_ns() >= deadline_ns {
-        return match copy_buffer_to_user(records, &data) {
-            Ok(()) => ready,
+    let ready = rows.evaluate(|_, fd, events| readiness(fd as i32, events));
+    if native_poll::complete(ready, deadline_ns, crate::clock::monotonic_ns) {
+        return match copy_buffer_to_user(records, rows.bytes()) {
+            Ok(()) => ready as i64,
             Err(error) => error,
         };
     }

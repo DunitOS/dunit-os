@@ -379,6 +379,23 @@ impl<'a> UserAddressSpace<'a> {
         Some(())
     }
 
+    /// Private AP qualification, unpublished immutable user root only.
+    /// Clean the actual table tree and two owned data aliases before any
+    /// remote CPU can translate it. No general cross-core mutation API.
+    #[cfg(feature = "arm-secondary-el0-probe")]
+    pub(super) fn clean_ap_fixture(&self, pages: [usize; 2], mut clean: impl FnMut(usize, usize, bool) -> Option<()>) -> Option<()> {
+        if pages[0] == pages[1] || !self.tree.can_edit_user() || !self.borrowed.is_empty() {
+            return None;
+        }
+        self.tree.clean_secondary_tables(|va,n| clean(va,n,true))?;
+        for page in pages {
+            let (va, _) = self.tree.user_direct(page)?;
+            clean(va as usize, PAGE_SIZE, true)?;
+            clean(va as usize, PAGE_SIZE, false)?;
+        }
+        Some(())
+    }
+
     /// A sealed parser plan, not untrusted ELF arithmetic in the VM layer.
     /// Failure drops the entire unpublished root and all frames; no process,
     /// stack pointer, or entry point can be published early.

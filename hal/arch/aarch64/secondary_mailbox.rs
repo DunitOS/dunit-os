@@ -11,7 +11,7 @@ fn handshake<'j>(job: &'j Job<'_>) -> &'j Handshake {
 }
 /// Preflight every target before any command publication, publish all slots
 /// before sending every directed SGI, then observe the full reply barrier.
-fn round(
+pub(super) fn round(
     jobs: &mut [Option<Job<'_>>],
     method: Conduit,
     gic: SecondaryGic,
@@ -53,7 +53,13 @@ fn round(
         job.sent = true;
     }
     let start = counter();
-    let budget = frequency().checked_mul(2)?;
+    let budget = frequency().checked_mul(
+        if cfg!(feature = "arm-secondary-child-pmm-probe") && generation == 2 {
+            4
+        } else {
+            2
+        },
+    )?;
     for _ in 0..2_000_000 {
         let mut complete = true;
         for job in jobs.iter_mut().flatten() {

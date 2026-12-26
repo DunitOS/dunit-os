@@ -33,6 +33,8 @@ struct Job<'p> {
     sender: u64,
     roots: Option<ApRoots<'p>>,
     root_pair: (usize, usize),
+    #[cfg(feature = "arm-secondary-el0-probe")]
+    user_identity: Option<(usize,usize,usize)>,
     result: i32,
     phase: Phase,
     transition: PowerTransition,
@@ -99,6 +101,8 @@ impl<'p> Job<'p> {
                 shared,
             )?;
             let root_pair = roots.roots();
+            #[cfg(feature = "arm-secondary-el0-probe")]
+            let user_identity=roots.user_identity();
             roots.populate(&mut context, entry, phys, sender);
             unsafe {
                 ptr::write_bytes(va as *mut u8, 0, PAGES * PAGE_SIZE);
@@ -127,6 +131,8 @@ impl<'p> Job<'p> {
                 sender,
                 roots: Some(roots),
                 root_pair,
+                #[cfg(feature = "arm-secondary-el0-probe")]
+                user_identity,
                 result: -1,
                 phase: Phase::Prepared,
                 transition: PowerTransition::default(),
@@ -231,6 +237,8 @@ impl<'p> Job<'p> {
         }
         #[cfg(feature = "arm-secondary-tlbi-probe")]
         let returned_leaf = self.roots.as_ref()?.probe_retired_state();
+        #[cfg(feature = "arm-secondary-el0-probe")]
+        let user_stack=self.roots.as_ref()?.user_retired_stack();
         drop(self.roots.take());
         let snapshot = if ran {
             unsafe {
@@ -241,6 +249,8 @@ impl<'p> Job<'p> {
                     probe_retire_state: returned_leaf,
                     ..snapshot
                 };
+                #[cfg(feature = "arm-secondary-el0-probe")]
+                let snapshot=Context {el0_stack_value:user_stack.0,el0_stack_brk:user_stack.1,..snapshot};
                 Some(snapshot)
             }
         } else {
@@ -262,6 +272,11 @@ fn independent(jobs: &[Option<Job<'_>>]) -> bool {
         };
         let start = a.arena.as_usize();
         let end = start + PAGES * PAGE_SIZE;
+        #[cfg(feature = "arm-secondary-el0-probe")]
+        if let Some((root,code,stack))=a.user_identity {
+            let vals=[root,code,stack];
+            if root==code || root==stack || code==stack || vals.iter().any(|&v| (start..end).contains(&v) || v==a.root_pair.0 || v==a.root_pair.1) {return false;}
+        }
         if a.root_pair.0 == a.root_pair.1 {
             return false;
         }
@@ -276,6 +291,12 @@ fn independent(jobs: &[Option<Job<'_>>]) -> bool {
                 .any(|r| (bs..be).contains(&r))
             {
                 return false;
+            }
+            #[cfg(feature = "arm-secondary-el0-probe")]
+            if i!=j {
+                if let Some((r,c,s))=a.user_identity {
+                    if [r,c,s].iter().any(|&v| (bs..be).contains(&v) || v==b.root_pair.0 || v==b.root_pair.1 || b.user_identity.is_some_and(|(x,y,z)|v==x||v==y||v==z)) {return false;}
+                }
             }
             if i != j
                 && (a.target == b.target
@@ -579,6 +600,11 @@ pub(super) fn prove(
     uart: &mut impl Write,
 ) -> Option<()> {
     let baseline = pool.available_memory();
+    #[cfg(feature = "arm-secondary-el0-probe")]
+    {
+        super::secondary_el0::prove_prepare_oom(pool,hhdm)?;
+        writeln!(uart,"[Green Tea] ARM AP EL0 unpublished user-root OOM: actual shared mapper prefix rollback, no remote admission, exact PMM balance").ok()?;
+    }
     if topology.count() >= 3 {
         let mut ids = topology.secondaries();
         let a = ids.next()?;
@@ -636,10 +662,28 @@ pub(super) fn prove(
             (b, lb),
             uart,
         )?;
+        #[cfg(feature = "arm-secondary-child-pmm-probe")]
+        contention::prove_child_incomplete(
+            pool,
+            hhdm,
+            kernel,
+            method,
+            entry,
+            gic,
+            (a, la),
+            (b, lb),
+            uart,
+        )?;
     }
     let budget = frequency().checked_mul(4)?;
     #[cfg(feature = "arm-secondary-atomic-probe")]
-    let shared_owner = contention::Owner::new(pool, hhdm, kernel, topology.count() - 1)?;
+    let shared_owner = contention::Owner::new(
+        pool,
+        hhdm,
+        kernel,
+        topology.count() - 1,
+        cfg!(feature = "arm-secondary-child-pmm-probe"),
+    )?;
     let mut jobs: [Option<Job<'_>>; MAX_APS] = core::array::from_fn(|_| None);
     let mut count = 0;
     // Complete preparation of all owned AP resources before any CPU_ON.
@@ -778,6 +822,8 @@ pub(super) fn prove(
             let result = job.result;
             let sent = job.sent;
             let root_pair = job.root_pair;
+            #[cfg(feature = "arm-secondary-el0-probe")]
+            let user_identity=job.user_identity;
             match job.retire(pool, kernel)? {
                 Some(snapshot) => {
                     if (
@@ -807,6 +853,18 @@ pub(super) fn prove(
                             writeln!(uart,"[ARM-SECONDARY-FAIL] AP atomic affinity={:#x} state={:#x} ticket={} stale={} attempts={} done={}",target,snapshot.state,snapshot.atomic_ticket,snapshot.atomic_stale,snapshot.atomic_attempted,snapshot.atomic_done).ok()?;
                         } else {
                             writeln!(uart,"[Green Tea] ARM AP atomic affinity={:#x}: ticket={} stale-first-CAS={} retries={} actual Rust PC={:#x}",target,snapshot.atomic_ticket,snapshot.atomic_stale,snapshot.atomic_retries,snapshot.atomic_pc).ok()?;
+                            #[cfg(feature="arm-secondary-child-pmm-probe")]
+                            writeln!(uart,"[Green Tea] ARM AP child PMM affinity={:#x}: actual unique physical frame={:#x}, sentinel={:#x}, pool exhausted while held and exact release, Rust PC={:#x}",target,snapshot.child_frame,snapshot.child_value,snapshot.child_pc).ok()?;
+                        }
+                    }
+                    #[cfg(feature = "arm-secondary-el0-probe")]
+                    {
+                        if user_identity.is_some_and(|id|super::secondary_el0::valid(&snapshot,cookie,id)) {
+                            writeln!(uart,"[Green Tea] ARM AP EL0 affinity={:#x}: actual SVC ESR={:#x} ELR={:#x}, guard ESR={:#x} FAR={:#x}, RX write ESR={:#x} FAR={:#x}, NX fetch ESR={:#x} FAR={:#x}; user root={:#x} code/stack={:#x}/{:#x}, kernel root restored={:#x}, physical stack readback OK",target,snapshot.el0_svc_esr,snapshot.el0_svc_elr,snapshot.el0_guard_esr,snapshot.el0_guard_far,snapshot.el0_write_esr,snapshot.el0_write_far,snapshot.el0_nx_esr,snapshot.el0_nx_far,snapshot.el0_root,snapshot.el0_code_phys,snapshot.el0_stack_phys,snapshot.el0_restored_root).ok()?;
+                            writeln!(uart,"[Green Tea] ARM AP EL0 rejected affinity={:#x}: actual unexpected SVC ESR={:#x} ELR={:#x}, no resume accepted, exact AP kernel root restored={:#x}, physical stack unchanged",target,snapshot.el0_reject_esr,snapshot.el0_reject_elr,snapshot.el0_reject_restored).ok()?;
+                        }else{
+                            qualified=false;
+                            writeln!(uart,"[ARM-SECONDARY-FAIL] AP EL0 affinity={:#x}: state={:#x} phase={} result={} selected={:#x} returned={:#x} fault={:#x}/{:#x} stack={:#x}/{:#x} reject-phase={} reject-ESR={:#x} reject-root={:#x}",target,snapshot.state,snapshot.el0_phase,snapshot.el0_result,snapshot.el0_selected_root,snapshot.el0_restored_root,snapshot.el0_failure_esr,snapshot.el0_failure_far,snapshot.el0_stack_value,snapshot.el0_stack_brk,snapshot.el0_reject_phase,snapshot.el0_reject_esr,snapshot.el0_reject_restored).ok()?;
                         }
                     }
                     if validate_snapshot(
@@ -832,10 +890,16 @@ pub(super) fn prove(
     }
     #[cfg(feature = "arm-secondary-atomic-probe")]
     {
-        qualified &= shared_owner.verify(&evidence);
+        qualified &= shared_owner.verify(&evidence, uart);
         shared_owner.release(pool, kernel)?;
         if qualified && pool.available_memory() == baseline {
             writeln!(uart,"[Green Tea] ARM AP atomic contention: {} APs actual counter-zero rendezvous, one winning CAS and {} genuine stale CAS losers, unique tickets, all OFF and exact shared-page/PMM reclaim",count,count-1).ok()?;
+            #[cfg(feature="arm-secondary-child-pmm-probe")]
+            writeln!(uart,"[Green Tea] ARM AP child PMM: {} concurrent APs allocated distinct real child frames, actual exhausted common pool, data readback, each release and exact child/global PMM reclaim",count).ok()?;
+            #[cfg(feature="arm-secondary-el0-probe")]
+            writeln!(uart,"[Green Tea] ARM AP EL0: {} actual independent user roots, SVC/resume, guard translation/RX write/NX fetch faults, each AP kernel root restored and OFF; exact private user/global PMM reclaim; no scheduler",count).ok()?;
+            #[cfg(feature="arm-secondary-el0-probe")]
+            writeln!(uart,"[Green Tea] ARM AP EL0 rejected admission: {} actual unexpected SVCs, no resume, all AP kernel roots restored, all OFF and exact private user/global PMM reclaim",count).ok()?;
         }
     }
     if !qualified || pool.available_memory() != baseline {

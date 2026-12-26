@@ -111,12 +111,32 @@ def project(path):
     return manifest, package, app
 
 
-def build(manifest, package, app, tests=False):
-    command = [cargo(), *sdk_cargo_options(manifest), "test" if tests else "build", "--manifest-path", str(manifest),
-               "--bin", app.binary, *FLAGS, "--message-format=json"]
+def build(manifest, package, app, tests=False, *, architecture="x86_64", target_dir=None, locked=False):
+    if architecture == "x86_64":
+        flags = FLAGS
+        action = "test" if tests else "build"
+        linker = []
+    elif architecture == "aarch64" and not tests:
+        # Same qualified static Rust target as userspace/minimal-aarch64.mk.
+        action = "rustc"
+        flags = ["--release", "--target", "aarch64-unknown-none-softfloat",
+                 "-Z", "build-std=core,alloc", "-Z", "build-std-features=compiler-builtins-mem"]
+        linker = ["--", "-C", "link-arg=-z", "-C", "link-arg=max-page-size=0x1000",
+                  "-C", "link-arg=-z", "-C", "link-arg=noexecstack"]
+    else:
+        raise ValueError(f"unsupported SDK build profile: {architecture}, tests={tests}")
+    command = [cargo(), *sdk_cargo_options(manifest), action, "--manifest-path", str(manifest),
+               "--bin", app.binary, *flags, "--message-format=json"]
+    if locked:
+        command += ["--locked"]
     if tests:
         command += ["--no-run"]
-    process = subprocess.Popen(command, cwd=manifest.parent, stdout=subprocess.PIPE, text=True)
+    command += linker
+    environment = None
+    if target_dir is not None:
+        environment = dict(os.environ, CARGO_TARGET_DIR=str(target_dir))
+    process = subprocess.Popen(command, cwd=manifest.parent, stdout=subprocess.PIPE, text=True,
+                               env=environment)
     artifacts = []
     for line in process.stdout:
         message = json.loads(line)
@@ -277,6 +297,10 @@ def main(argv=None):
     for name in ("build", "run", "test"):
         command = commands.add_parser(name)
         command.add_argument("--manifest-path", type=Path, default=Path("Cargo.toml"))
+        if name == "build":
+            command.add_argument("--portable-preview", action="store_true", help="experimental dual native static CLI artifact set (source checkout only)")
+            command.add_argument("--portable-output", type=Path, help="new host generation directory; requires --portable-preview")
+            command.add_argument("--portable-resources", type=Path, help="explicit common asset directory; requires --portable-preview")
         if name != "build":
             command.add_argument("--accel", choices=("auto", "kvm", "tcg"), default="auto")
             command.add_argument("--timeout", type=float, default=240)
@@ -300,9 +324,28 @@ def main(argv=None):
             native_environment = os.environ.copy()
             configure_sdk_cargo_home(args.manifest_path)
             manifest, package, app = project(args.manifest_path)
-            artifact = build(manifest, package, app, args.command == "test")
-            if args.command != "build":
-                boot(args, app, artifact, args.command == "test", native_environment)
+            if args.command == "build" and args.portable_preview:
+                if STANDALONE:
+                    raise ValueError("portable preview requires a complete SDK source checkout")
+                from dunit_portable import build_preview
+                if app.kind != "cli":
+                    raise ValueError("portable preview qualifies only native static CLI builds")
+                workspace = Path(checked([cargo(), "locate-project", "--workspace", "--message-format", "plain",
+                    "--manifest-path", str(manifest)], capture_output=True, text=True).stdout.strip()).parent
+                lock = workspace / "Cargo.lock"
+                if not lock.is_file():
+                    checked([cargo(), "generate-lockfile", "--manifest-path", str(manifest)], cwd=workspace)
+                base = Path(os.environ.get("CARGO_TARGET_DIR", str(workspace / "target"))).resolve() / "dunit-portable-build"
+                output = args.portable_output or workspace / "target/dunit/portable" / app.id
+                def compile_target(arch):
+                    return build(manifest, package, app, architecture=arch, target_dir=base / arch, locked=True)
+                build_preview(output, app, args.portable_resources, compile_target, lock, ROOT)
+            else:
+                if args.command == "build" and (args.portable_output is not None or args.portable_resources is not None):
+                    raise ValueError("portable options require --portable-preview")
+                artifact = build(manifest, package, app, args.command == "test")
+                if args.command != "build":
+                    boot(args, app, artifact, args.command == "test", native_environment)
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
         print(f"[dunit] {error}", file=sys.stderr)

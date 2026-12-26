@@ -47,7 +47,21 @@ architecture; the launcher must select and validate the matching executable.
   functional and performance gates. Share runtime libraries only within a
   qualified native ABI and architecture. Full offline bundles may contain both.
 
-This is a forward design goal, not an implemented universal launcher. Native
+Implemented preview: [dual-native CLI host build](docs/sdk/portable-preview.md)
+compiles one existing Rust CLI project to two validated static ELF variants,
+shares content-addressed assets and emits separately compressed deployable
+payloads and symbol-bearing originals. The preview has native x86 terminal and
+private ARM owner execution evidence for the same selected package. The default
+CLI, release image and ordinary ARM session/launcher contracts are not changed
+by this experiment. [Design and remaining gates](docs/sdk/multi-architecture-workflow.md).
+
+The native SDK also has an optional [local resource ownership graph](docs/sdk/native-api.md#local-resource-ownership-observations)
+for real File, Child and Pty wrappers. It observes operations and retirement
+within an app; it is not an authoritative kernel-wide graph. POSIX adapters
+retain their existing behavior. Future object and service types need explicit
+native ownership and lifecycle qualification.
+
+This remains a forward design goal, not an implemented universal launcher. Native
 compilation is not transparent cross-ISA Linux binary execution. Keep POSIX
 source compatibility and any Linux binary compatibility profile independent,
 with their own explicit acceptance tests.

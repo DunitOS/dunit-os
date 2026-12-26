@@ -16,10 +16,11 @@ class NetworkConfiguration(unittest.TestCase):
         endpoint = "127.0.0.1:30000"
         for model in NET_NIC_MODELS:
             with self.subTest(model=model):
-                options = ",disable-modern=on,disable-legacy=off" if model == "virtio-net-pci" else ""
+                options = {"virtio-net-pci": ",disable-modern=on,disable-legacy=off", "virtio-net-pci-modern": ",disable-modern=off,disable-legacy=on"}.get(model, "")
+                device = "virtio-net-pci" if model == "virtio-net-pci-modern" else model
                 self.assertEqual(network_peer_arguments(model, (endpoint,)), [
                     "-nic", "none", "-netdev", f"socket,id=dunit-test,connect={endpoint}",
-                    "-device", f"{model},netdev=dunit-test,mac=52:54:00:12:34:56{options}",
+                    "-device", f"{device},netdev=dunit-test,mac=52:54:00:12:34:56{options}",
                 ])
 
     def test_dual_peer_uses_distinct_backends_mac_addresses_and_device_ids(self):

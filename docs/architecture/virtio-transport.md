@@ -151,5 +151,61 @@ sanitized PCI command restoration; otherwise it quarantines the pages.
 
 The existing legacy block selection takes precedence and its implementation is
 unchanged. This is a conservative polled fallback/bring-up path, not a direct
-MMIO performance claim, multiqueue, modern net/GPU, ACCESS_PLATFORM/IOMMU,
+MMIO performance claim, multiqueue, modern GPU, ACCESS_PLATFORM/IOMMU,
 non-coherent DMA, or ARM device support. See [native verification](../verification/virtio-modern-blk-2026-12-26.md).
+
+## Shared modern polled owner and modern-only x86 network
+
+The checked owner in `kernel/src/drivers/virtio_modern_pci.rs` centralizes
+PCI_CFG claim, reset, VERSION_1 feature acknowledgement, queue selection,
+notification extent, pointer/enable verification and retirement for the x86
+block and network drivers. Device-specific configuration and DMA allocations
+remain in their owners. Each selected queue's size and notification binding
+are rechecked before the first physical pointer is written; the interrupt
+admission and generic PCI cap scan both reject known vendor-capability body
+links without reading indirect data as another header. The shared primitive
+still does not map a host BAR or grant user access to PCI/DMA.
+
+The polled network owner recognizes exact modern-only PCI ID 1af4:1041,
+standard network class/programming interface and modern revision >= 1. It
+requires VERSION_1, MAC, and only optionally link STATUS. It does not negotiate
+mergeable receive buffers, checksum/GSO offloads, multiqueue, promiscuity or
+other control-queue features. The two existing split queues use the modern
+12-byte network header (legacy remains 10 bytes without MRG_RXBUF), separate
+header and packet descriptors, existing frame size, rights and completion
+checks. A generation-stable MAC snapshot protects session identity; link
+changes are supported, unexpected changed MAC/transport ownership fails the
+session. No application or protocol-policy change is involved.
+
+On loss or malformed completion, packet submissions fail immediately and
+bus mastering is disabled, without recycling published backing. Only verified
+whole-device reset, disabled required queues, all six physical address words
+zero per queue, ISR acknowledgement and sanitized PCI command restoration permit
+retirement. A new supervised owner may claim only after successful retirement;
+uncertain ownership permanently quarantines old DMA. Native QEMU BIOS/UEFI
+wire exchange, supervised restart and independent external pointer readback,
+legacy regression and actual BME-loss/revocation are recorded in
+[the modern network verification](../verification/virtio-modern-net-2026-12-26.md).
+
+## Modern-only x86 entropy device
+
+The polled RNG owner now selects legacy 1af4:1005 when present, otherwise
+modern-only 1af4:1044 through the same bounded PCI_CFG owner. VirtIO entropy
+has no device-specific configuration structure; the shared owner permits an
+absent device capability only when the exact driver requires zero config bytes.
+Block/network require their previous nonzero extent and still fail closed
+when no such capability exists. The entropy owner does not access device
+configuration, negotiate optional feature bits, enable interrupts, or grant
+any new application/DMA permission.
+
+The 1024-entry fixed QEMU split queue fits the existing eight-page budget.
+Private ring and data pages are retained before any physical pointer is
+published; the same VERSION_1/queue binding/readback and BME/DRIVER_OK checks
+apply. The entropy driver accepts only actual positive, bounded completions
+of its own outstanding writable descriptor, copies that exact prefix, erases
+the private request buffer, and advertises availability only once the initial
+64 bytes were truly delivered. Short valid completions accumulate; timeout,
+invalid lengths/identity/index and lost PCI ownership return no fabricated
+bytes and prevent reclaims. Published pages are erased/released only after
+verified reset, master-off, disabled queue and address readback, otherwise
+quarantined. See [native RNG verification](../verification/virtio-modern-rng-2026-12-26.md).

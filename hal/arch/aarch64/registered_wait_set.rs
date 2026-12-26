@@ -2,61 +2,30 @@
 //! static app. Admit only its own redirected/granted regular descriptors and
 //! elapsed monotonic TIMER interests. No global process/IPC/epoll objects or
 //! other asynchronous readiness providers are installed in this profile.
-use super::{RegisteredApp, Streams, UserAddressSpace, MAX_CAPTURE, USER_START,
+use super::{RegisteredApp, Streams, registered_readiness,
     registered_deadline::{BlockOutcome, DeadlineState, DispatchOutcome, Plan}};
 use crate::{
     arch::vectors::SwitchScope,
     clock::{self, arm_wait, Deadline},
-    descriptor_slots::DescriptorBinding,
-    fs::vfs::{FileSystem, FileType},
     native_call::numbers::{EBADF, EFAULT, ENOMEM, EOPNOTSUPP},
     native_wait_set::{self, Evaluation, Request, Snapshot},
     task_identity::TaskIdentity,
-    user_vm::UserBounds,
 };
 use alloc::vec::Vec;
 use core::fmt::Write;
-use dunit_wait_abi::{Interest, DESCRIPTOR, ERROR, HANGUP, READ, TIMER, WRITE};
-
-fn writable(space: &UserAddressSpace<'_>, output: u64, len: usize) -> Result<(), i64> {
-    if len == 0 { return Ok(()); }
-    let span = UserBounds::new(USER_START).span(usize::try_from(output).map_err(|_| EFAULT)?, len).ok_or(EFAULT)?;
-    if span.pages().any(|page| space.page(page).map(|p| p.1) != Some(super::UserAccess::ReadWrite)) {
-        return Err(EFAULT);
-    }
-    Ok(())
-}
+use dunit_wait_abi::{Interest, DESCRIPTOR, ERROR, HANGUP, TIMER};
 
 fn binding(streams: &Streams, interest: &Interest) -> Result<u64, i64> {
     match interest.kind {
-        DESCRIPTOR => streams.slots.get(&(interest.object as u32)).map(DescriptorBinding::binding).ok_or(EBADF),
+        DESCRIPTOR => registered_readiness::binding(streams, interest.object as u32).ok_or(EBADF),
         TIMER => Ok(0),
         _ => Err(EOPNOTSUPP), // no private global Process/IPC authority
     }
 }
 
 fn readiness(streams: &mut Streams, interest: &Interest, identity: u64) -> (u32, u64) {
-    let fd = interest.object as u32;
-    if streams.slots.get_matching(fd, identity).is_none() {
-        return (HANGUP | ERROR, 0);
-    }
-    // These are actual pinned regular file descriptions. Read at EOF is
-    // still nonblocking READ readiness, never consume or move their offset.
-    if let Some(file) = streams.input(u64::from(fd)) {
-        let ready = match file.stat() {
-            Ok(stat) if stat.file_type == FileType::File => interest.interest & READ,
-            _ => ERROR,
-        };
-        return (ready, 0);
-    }
-    // Redirected writable output is an actual private unmounted MemFS
-    // handle, not terminal readiness or a synthetic socket/pipe source.
-    let ready = match streams.writer(u64::from(fd)).and_then(|handle| streams.capture.stat_handle(handle).ok()) {
-        Some(stat) if stat.file_type == FileType::File && stat.size < MAX_CAPTURE => interest.interest & WRITE,
-        Some(stat) if stat.file_type == FileType::File => if interest.interest & WRITE != 0 { ERROR } else { 0 },
-        _ => ERROR,
-    };
-    (ready, 0)
+    (registered_readiness::ready(streams, interest.object as u32, interest.interest, identity)
+        .unwrap_or(HANGUP | ERROR), 0)
 }
 
 struct Pending {
@@ -67,7 +36,7 @@ struct Pending {
 impl Pending {
     fn begin(app: &RegisteredApp<'_>, args: [u64; 6]) -> Result<Self, i64> {
         let request = Request::validate(args[1] as usize, args[3] as usize, args[5])?;
-        writable(&app.space, args[2], request.output_len())?;
+        registered_readiness::writable(&app.space, args[2], request.output_len())?;
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(request.input_len()).map_err(|_| ENOMEM)?;
         bytes.resize(request.input_len(), 0);
@@ -78,7 +47,7 @@ impl Pending {
         Ok(Self { snapshot, output: args[2], deadline: native_wait_set::deadline(clock::monotonic_ns(), args[4]) })
     }
     fn evaluate(&self, app: &mut RegisteredApp<'_>, now: u64) -> Result<Evaluation, i64> {
-        writable(&app.space, self.output, self.snapshot.output_len())?;
+        registered_readiness::writable(&app.space, self.output, self.snapshot.output_len())?;
         self.snapshot.evaluate(now, self.deadline, |interest, identity| readiness(&mut app.streams, interest, identity))
     }
     fn copy_result(&self, app: &mut RegisteredApp<'_>, bytes: &[u8]) -> i64 {

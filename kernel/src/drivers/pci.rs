@@ -382,23 +382,20 @@ pub fn set_command(dev: PciDevice, value: u16) {
 pub fn message_interrupts_disabled(dev: PciDevice) -> bool {
     let mut config = CONFIG.lock();
     let mut offset = dev.capabilities.first_pointer;
+    let mut occupied = 0u64;
     for _ in 0..48 {
-        if offset == 0 {
-            return true;
-        }
-        if offset < 0x40 {
-            return false;
-        }
+        if offset == 0 { return true; }
+        if offset < 0x40 || offset & 3 != 0 || occupied & (1u64 << (offset / 4)) != 0 { return false; }
         let cap = config.read(dev.bus, dev.device, dev.function, offset);
+        let Some(span) = checked_capability_span(offset, cap, dev.vendor_id == 0x1af4) else { return false; };
         let enabled = match cap as u8 {
             CAP_ID_MSI => cap & (1 << 16) != 0,
             CAP_ID_MSIX => cap & (1 << 31) != 0,
             _ => false,
         };
-        if cap == u32::MAX || enabled {
-            return false;
-        }
-        offset = (cap >> 8) as u8 & 0xfc;
+        if enabled || occupied & span != 0 { return false; }
+        occupied |= span;
+        offset = (cap >> 8) as u8;
     }
     offset == 0
 }
@@ -490,11 +487,26 @@ fn read_device(bus: u8, device: u8, function: u8) -> Option<PciDevice> {
         header_type: ((header >> 16) & 0xFF) as u8,
         interrupt_line: (irq & 0xFF) as u8,
         interrupt_pin: ((irq >> 8) & 0xFF) as u8,
-        capabilities: read_capabilities(bus, device, function),
+        capabilities: read_capabilities(bus, device, function, vendor_id == 0x1af4),
     })
 }
 
-fn read_capabilities(bus: u8, device: u8, function: u8) -> PciCapabilities {
+// Both generic scans and message-interrupt admission follow the same checked
+// capability spans. In particular a known PCI_CFG data DWORD is never treated
+// as another list header; malformed type-5 lengths are rejected for VirtIO.
+fn checked_capability_span(pointer: u8, cap: u32, virtio: bool) -> Option<u64> {
+    if pointer < 0x40 || pointer & 3 != 0 || cap == u32::MAX { return None; }
+    let mut span = 1u64 << (pointer / 4);
+    if cap as u8 == 9 {
+        let length = ((cap >> 16) & 0xff) as u16;
+        let end = u16::from(pointer) + length;
+        if length < 4 || end > 256 || (virtio && cap >> 24 == 5 && length < 20) { return None; }
+        for slot in u16::from(pointer) / 4..end.div_ceil(4) { span |= 1u64 << slot; }
+    }
+    Some(span)
+}
+
+fn read_capabilities(bus: u8, device: u8, function: u8, virtio: bool) -> PciCapabilities {
     let status = ((read_config(bus, device, function, 0x04) >> 16) & 0xFFFF) as u16;
     if (status & PCI_STATUS_CAPABILITIES) == 0 {
         return empty_capabilities();
@@ -511,19 +523,9 @@ fn read_capabilities(bus: u8, device: u8, function: u8) -> PciCapabilities {
         let bit = 1u64 << (pointer / 4);
         if occupied & bit != 0 { break; }
         let cap = read_config(bus, device, function, pointer);
-        if cap == u32::MAX { break; }
+        let Some(span) = checked_capability_span(pointer, cap, virtio) else { break; };
         let id = (cap & 0xFF) as u8;
         let next = (cap >> 8) as u8;
-        // Vendor-specific capabilities carry a byte length. Never follow a
-        // malformed forward/backward link into a known capability body (in
-        // particular the VirtIO PCI_CFG indirect data register).
-        let mut span = bit;
-        if id == 9 {
-            let length = ((cap >> 16) & 0xff) as u16;
-            let end = u16::from(pointer) + length;
-            if length < 4 || end > 256 { break; }
-            for slot in u16::from(pointer) / 4..end.div_ceil(4) { span |= 1u64 << slot; }
-        }
         if occupied & span != 0 { break; }
         occupied |= span;
         if id == CAP_ID_MSI {

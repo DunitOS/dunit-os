@@ -135,3 +135,25 @@ VirtIO EIO at the second existing payload sector and observes actual QMP
 flush counts and exact disk bytes. This orders the possible written prefix;
 it does not make the failed write atomic or guarantee physical power-loss
 recovery.
+
+## Legacy v2 allocation admission
+
+A decodable, CRC-valid legacy v2 slot is not necessarily safe to mount
+writable. Its bitmap must reserve the metadata range and every decoded
+live extent, and a file must not contain self-overlapping extents. The
+existing node scan separately rejects overlaps between distinct files.
+Legacy loading now uses the same required-live-allocation validation as
+strict installed Data; extra allocated bits remain compatible in legacy
+v2, whereas installed Data and v3 still require exact population. If the
+newest legacy candidate is unsafe, the loader checks the older candidate
+and otherwise uses the existing read-only salvage path. Mount/validation
+never repairs or writes the bitmap. Existing historical v2 fsck verdict
+semantics and the on-disk format/ABI remain unchanged.
+
+The native fixture `tools/fixtures/native_legacy_alloc` uses the ordinary
+archive-root legacy boot and a disposable v2 partition with a synthetic
+CRC-valid bitmap omission for one genuine existing file. Before the fix,
+a second created file may reuse that live sector; after admission refuses
+mutation, the original file remains readable and exact. A valid legacy
+control still permits a distinct file write. No transfer or disk-format
+policy is widened.

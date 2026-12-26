@@ -59,6 +59,28 @@ def with_legacy(trace, counts):
 
 
 class WorkEvidence(unittest.TestCase):
+    def test_parser_accounts_exact_multi_region_submissions_without_same_resource_claim(self):
+        trace = virtio().replace("logical_pixels=4163200", "logical_pixels=4155392").replace(
+            "rect=800,400,160,100 full=0 backing=same",
+            "rects=64,64,64,64;1680,880,64,64 full=0 backing=retained")
+        update = next(r for r in parse(trace, GEOMETRY) if r.event=="direct-present")
+        self.assertEqual(update.rects, ((64,64,64,64),(1680,880,64,64)))
+        self.assertIsNone(update.rect)
+        self.assertEqual(update.backing,"retained")
+        for bad in (trace.replace("4155392","4155393"),
+                    trace.replace("rects=","rect="),
+                    trace.replace("1680,880,64,64","2000,880,64,64"),
+                    trace.replace("full=0 backing=retained","full=1 backing=retained")):
+            with self.assertRaises(ValueError):
+                parse(bad,GEOMETRY)
+
+    def test_retained_mapping_does_not_certify_same_active_resource(self):
+        accepted = evidence(virtio("retained"), "virtio", PATCH, GEOMETRY)
+        self.assertEqual(accepted["qualification"], "passed")
+        self.assertEqual(accepted["scroll_backing"], "retained")
+        self.assertFalse(accepted["same_backing_partial"]["observed"])
+        self.assertEqual(accepted["same_backing_partial"]["status"], "open")
+
     def test_guest_trace_uses_production_source(self):
         src = Path(__file__).with_name("test_scanout_diagnostics_host.rs")
         with tempfile.TemporaryDirectory(prefix="scanout-trace-") as folder:

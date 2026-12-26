@@ -186,3 +186,69 @@ fn installed_data_rejects_crc_valid_allocation_mismatches_without_writes() {
     generation(&overlapping);
     assert_eq!(load().err(), Some(DunitFsError::InvalidAllocationBitmap));
 }
+
+#[test]
+fn legacy_mount_never_reuses_live_clear_bitmap_sector_or_self_overlap() {
+    use crate::vfs::{FileSystem, OpenFlags as F, VfsError as E};
+    let _up = crate::KERNEL.lock().unwrap();
+    let writable = BlockDeviceInfo { readonly: false, ..DEVICE };
+    // Real mounted legacy backend, not an allocator model. No host fixture
+    // is allowed to perform a repair or write during validation, and unsafe
+    // metadata must never admit a writable handle.
+    block::register_device(writable, read_block, |_, _| unreachable!("legacy mount must not write"));
+    let load = || DunitFs::load_legacy_for_test(writable, 0, PARTITION_BLOCKS as u64);
+    let clean = slot(&[("older", DATA_START, 1)], &[DATA_START]);
+    let unsafe_image = slot(&[("sentinel", DATA_START, 1)], &[]);
+    let seed = |newer: &[u8; SLOT_BYTES], older: &[u8; SLOT_BYTES]| {
+        let mut disk = IMAGE.lock().unwrap();
+        write_generation(&mut disk[..], 0, 2, newer);
+        write_generation(&mut disk[..], 1, 1, older);
+        disk[DATA_START * BLOCK_SIZE..(DATA_START+1)*BLOCK_SIZE].fill(0x6d);
+    };
+    // If there is a good predecessor it remains writable and selected.
+    seed(&unsafe_image, &clean);
+    let mut fs = load().unwrap();
+    assert!(fs.stat("older").is_ok());
+    assert_eq!(fs.stat("sentinel"), Err(E::NotFound));
+    let file = fs.open("older", F::READ_WRITE).unwrap();
+    fs.close(file).unwrap();
+    drop(fs);
+
+    // No safe generation: read-only salvage of actual decoded contents,
+    // not silently allocating the live extent to a second file.
+    for bad in [unsafe_image, {
+        let mut image = slot(&[("sentinel", DATA_START, 1)], &[DATA_START]);
+        let entry = &mut image[BLOCK_SIZE..BLOCK_SIZE+NODE_SIZE];
+        entry[4] = 2;
+        entry[48..56].copy_from_slice(&(DATA_START as u64).to_le_bytes());
+        entry[56..64].copy_from_slice(&1u64.to_le_bytes());
+        let checksum = crc32(&entry[..NODE_SIZE-4]);
+        entry[NODE_SIZE-4..].copy_from_slice(&checksum.to_le_bytes());
+        image
+    }] {
+        seed(&bad, &bad);
+        let before = *IMAGE.lock().unwrap();
+        let mut fs = load().expect("decode read-only salvage");
+        let reader = fs.open("sentinel", F::READ).unwrap();
+        let mut content = [0;BLOCK_SIZE];
+        assert_eq!(fs.read(reader, &mut content), Ok(BLOCK_SIZE));
+        assert!(content.iter().all(|b|*b==0x6d));
+        assert_eq!(fs.open("sentinel", F::READ_WRITE), Err(E::PermissionDenied));
+        assert_eq!(fs.create("new"), Err(E::PermissionDenied));
+        assert_eq!(fs.truncate("sentinel"), Err(E::PermissionDenied));
+        assert_eq!(fs.remove("sentinel"), Err(E::PermissionDenied));
+        fs.fsync(reader).unwrap();
+        fs.close(reader).unwrap();
+        assert_eq!(*IMAGE.lock().unwrap(), before);
+        drop(fs);
+    }
+    // Legacy excess allocation is compatible (not converted into the strict
+    // v3/installed-Data exact rule), but never considered free by allocator.
+    let extra=slot(&[("sentinel",DATA_START,1)], &[DATA_START,DATA_START+1]);
+    seed(&extra, &extra);
+    let mut fs=load().unwrap();
+    let fd=fs.open("sentinel",F::READ_WRITE).unwrap();
+    fs.close(fd).unwrap();
+    // The existing installed Data admission remains stricter.
+    assert!(matches!(DunitFs::load_installed_data(writable,0,PARTITION_BLOCKS as u64),Err(DunitFsError::InvalidAllocationBitmap)));
+}

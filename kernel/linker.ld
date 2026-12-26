@@ -30,6 +30,14 @@ SECTIONS {
 
     . = ALIGN(4K);
 
+    /* Private AP-owned exception entry/vector page; no adjacent kernel text. */
+    .arm_secondary_el0 : ALIGN(4K) {
+        KEEP(*(.arm_secondary_el0))
+    } :text
+    ASSERT(SIZEOF(.arm_secondary_el0) <= 4096,
+           "AP EL0 entry/vector must fit one RX page")
+    . = ALIGN(4K);
+
     .rodata : ALIGN(4K) {
         *(.rodata .rodata.*)
     } :rodata

@@ -63,7 +63,7 @@ fn main() {
         assert_eq!(profiler.stamp(), None);
         profiler.present(None, 42, true);
         profiler.present_legacy(None, 42, true, 168, true);
-        profiler.scanout_present(Some([1, 2, 6, 7]), 10, 10, scanout_diagnostics::Backing::Same);
+        profiler.scanout_present(&[[1, 2, 6, 7]], 10, 10, scanout_diagnostics::Backing::Same);
         profiler.scanout_frame(false, true, true, true);
         profiler.frame();
     }
@@ -75,7 +75,7 @@ fn main() {
     profiler.configure_scanout(true);
     let start = profiler.stamp();
     profiler.present(start, 100, true);
-    profiler.scanout_present(None, 10, 10, scanout_diagnostics::Backing::Initial);
+    profiler.scanout_present(&[], 10, 10, scanout_diagnostics::Backing::Initial);
     profiler.scanout_frame(false, true, true, false);
     assert_eq!(WORK_REPORTS.load(Relaxed), 2);
     assert_eq!(TIMED_REPORTS.load(Relaxed), 1);

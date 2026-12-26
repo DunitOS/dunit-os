@@ -48,7 +48,11 @@ impl InterruptGuard {
         Self {
             were_enabled,
             #[cfg(all(feature = "boot-smoke-tests", target_os = "none"))]
-            started_ns: if were_enabled { irq_off_probe::start_guard() } else { None },
+            started_ns: if were_enabled {
+                irq_off_probe::start_guard()
+            } else {
+                None
+            },
             _cpu_bound: PhantomData,
         }
     }
@@ -133,7 +137,21 @@ impl<T: ?Sized> SpinLock<T> {
         }
     }
 
-    #[inline]
+    /// One actual weak-CAS attempt for the private bounded shared child
+    /// PMM probe. Unlike lock(), this never waits or spins internally.
+    #[cfg(feature = "arm-secondary-child-pmm-probe")]
+    #[inline(always)]
+    pub(crate) fn try_lock_weak(&self) -> Option<SpinLockGuard<'_, T>> {
+        self.locked
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .ok()
+            .map(|_| SpinLockGuard {
+                lock: self,
+                _cpu_bound: PhantomData,
+            })
+    }
+
+    #[inline(always)]
     fn release(&self) {
         self.locked.store(false, Ordering::Release);
     }
@@ -150,18 +168,21 @@ unsafe impl<T: Sync + ?Sized> Sync for SpinLockGuard<'_, T> {}
 
 impl<T: ?Sized> Deref for SpinLockGuard<'_, T> {
     type Target = T;
+    #[inline(always)]
     fn deref(&self) -> &T {
         unsafe { &*self.lock.data.get() }
     }
 }
 
 impl<T: ?Sized> DerefMut for SpinLockGuard<'_, T> {
+    #[inline(always)]
     fn deref_mut(&mut self) -> &mut T {
         unsafe { &mut *self.lock.data.get() }
     }
 }
 
 impl<T: ?Sized> Drop for SpinLockGuard<'_, T> {
+    #[inline(always)]
     fn drop(&mut self) {
         self.lock.release();
     }

@@ -14,7 +14,13 @@ pub(super) const STACK_TOP_HIGH: usize = STACK_HIGH + PAGE_SIZE;
 pub(super) const GUARD_HIGH: usize = STACK_HIGH - PAGE_SIZE;
 pub(super) const HANDSHAKE_HIGH: usize = 0xffff_8000_0003_0000;
 const MASK: usize = (1usize << 48) - 1;
-const MAX_MAPS: usize = 9;
+const MAX_MAPS: usize = if cfg!(feature = "arm-secondary-el0-probe") {
+    18
+} else if cfg!(feature = "arm-secondary-child-pmm-probe") {
+    16
+} else {
+    9
+};
 /// A deliberately shared, separately owned coherent fixture page, never
 /// a PMM allocator or general scheduling data structure.
 #[derive(Clone, Copy)]
@@ -23,6 +29,8 @@ pub(super) struct SharedSpec {
     pub(super) phys: usize,
     pub(super) index: usize,
     pub(super) count: usize,
+    pub(super) child_control: usize,
+    pub(super) child_data: usize,
 }
 #[cfg(feature = "arm-secondary-atomic-probe")]
 pub(super) const ATOMIC_HIGH: usize = 0xffff_8000_0007_0000;
@@ -210,6 +218,8 @@ pub(super) struct ApRoots<'p> {
     shared: Option<SharedSpec>,
     #[cfg(feature = "arm-secondary-tlbi-probe")]
     probe: Option<ProbeFrames<'p>>,
+    #[cfg(feature = "arm-secondary-el0-probe")]
+    user: Option<super::secondary_el0::ApUserRoot<'p>>,
 }
 impl<'p> ApRoots<'p> {
     pub(super) fn prepare(
@@ -291,7 +301,32 @@ impl<'p> ApRoots<'p> {
                 return None;
             }
             high.map(ATOMIC_HIGH & MASK, spec.phys, SecondaryAccess::ReadWrite)?;
+            #[cfg(feature = "arm-secondary-child-pmm-probe")]
+            if spec.child_control != 0 {
+                if spec.child_data == 0 {
+                    return None;
+                }
+                low.map(
+                    super::secondary_child_pmm::CONTROL_LOW,
+                    spec.child_control,
+                    SecondaryAccess::ReadWrite,
+                )?;
+                for i in 0..spec.count {
+                    high.map(
+                        (super::secondary_child_pmm::DATA_HIGH + i * PAGE_SIZE) & MASK,
+                        spec.child_data.checked_add(i * PAGE_SIZE)?,
+                        SecondaryAccess::ReadWrite,
+                    )?;
+                }
+            }
         }
+        #[cfg(feature = "arm-secondary-el0-probe")]
+        let user = if shared.is_some_and(|spec|spec.child_control!=0) {
+            let user=super::secondary_el0::ApUserRoot::prepare(pool,hhdm)?;
+            high.map(super::secondary_el0::STUB_HIGH & MASK,user.stub_phys(),SecondaryAccess::ReadExecute)?;
+            high.map(super::secondary_el0::STACK_ALIAS & MASK,user.stack_phys(),SecondaryAccess::ReadWrite)?;
+            Some(user)
+        } else {None};
         low.clean()?;
         high.clean()?;
         #[cfg(feature = "arm-secondary-tlbi-probe")]
@@ -309,6 +344,8 @@ impl<'p> ApRoots<'p> {
             shared,
             #[cfg(feature = "arm-secondary-tlbi-probe")]
             probe,
+            #[cfg(feature = "arm-secondary-el0-probe")]
+            user,
         })
     }
     pub(super) fn populate(&self, c: &mut Context, entry: usize, arena: usize, sender: u64) {
@@ -338,11 +375,22 @@ impl<'p> ApRoots<'p> {
             c.atomic_shared_phys = spec.phys as u64;
             c.atomic_index = spec.index as u64;
             c.atomic_count = spec.count as u64;
+            #[cfg(feature = "arm-secondary-child-pmm-probe")]
+            if spec.child_control != 0 {
+                c.child_pmm_entry =
+                    (super::secondary_compute::COMPUTE_HIGH + self.compute.child_offset) as u64;
+                c.child_control_va = super::secondary_child_pmm::CONTROL_LOW as u64;
+                c.child_control_phys = spec.child_control as u64;
+                c.child_data_va = super::secondary_child_pmm::DATA_HIGH as u64;
+                c.child_data_phys = spec.child_data as u64;
+            }
         }
         #[cfg(feature = "arm-secondary-tlbi-probe")]
         if let Some(probe) = &self.probe {
             probe.populate(c);
         }
+        #[cfg(feature = "arm-secondary-el0-probe")]
+        if let Some(user)=&self.user {user.populate(c);}
     }
     /// After submission the roots and all table frames remain retained,
     /// even on error paths, until the strict power transition is proven OFF.
@@ -353,6 +401,8 @@ impl<'p> ApRoots<'p> {
     pub(super) fn submitted(&mut self) {
         self.low.remote = true;
         self.high.remote = true;
+        #[cfg(feature = "arm-secondary-el0-probe")]
+        if let Some(user)=&mut self.user {user.submitted();}
         #[cfg(feature = "arm-secondary-tlbi-probe")]
         if let Some(probe) = &mut self.probe {
             probe.remote = true;
@@ -362,6 +412,10 @@ impl<'p> ApRoots<'p> {
     pub(super) fn probe_retired_state(&self) -> u64 {
         self.probe.as_ref().map_or(0, |p| p.returned_state)
     }
+    #[cfg(feature = "arm-secondary-el0-probe")]
+    pub(super) fn user_identity(&self)->Option<(usize,usize,usize)> {self.user.as_ref().map(|u|u.identity())}
+    #[cfg(feature = "arm-secondary-el0-probe")]
+    pub(super) fn user_retired_stack(&self)->(u64,u64) {self.user.as_ref().map_or((0,0),|u|u.retired_stack())}
     pub(super) fn powered_off(&mut self) -> Option<()> {
         // If a returned probe leaf is not one of its exact expected
         // states, retain its physical data and root ownership.
@@ -370,6 +424,8 @@ impl<'p> ApRoots<'p> {
             probe.restore_for_retirement()?;
             probe.remote = false;
         }
+        #[cfg(feature = "arm-secondary-el0-probe")]
+        if let Some(user)=&mut self.user {user.powered_off()?;}
         self.low.remote = false;
         self.high.remote = false;
         Some(())

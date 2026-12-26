@@ -50,7 +50,7 @@ DEFAULT_READY_MARKER = "[TERM-007] Starting main loop"
 DEFAULT_CONFIG = "limine_test_terminal.conf"
 
 NET_NIC_MODELS = ("e1000", "e1000-82544gc", "e1000-82545em", "e1000e",
-                  "rtl8139", "virtio-net-pci")
+                  "rtl8139", "virtio-net-pci", "virtio-net-pci-modern")
 
 # ---------------------------------------------------------------------------
 # ASCII -> QEMU qcode mapping for send-key. Values are (qcode, needs_shift).
@@ -760,12 +760,14 @@ def network_peer_arguments(model: str, endpoints: tuple[str, ...]) -> list[str]:
     for index, endpoint in enumerate(endpoints):
         suffix = str(index) if len(endpoints) > 1 else ""
         network_id = f"dunit-test{suffix}"
-        device = model
+        device = "virtio-net-pci" if model == "virtio-net-pci-modern" else model
         if suffix:
             device += f",id=dunit-nic{suffix}"
         device += f",netdev={network_id},mac=52:54:00:12:34:{0x56 + index:02x}"
         if model == "virtio-net-pci":
             device += ",disable-modern=on,disable-legacy=off"
+        elif model == "virtio-net-pci-modern":
+            device += ",disable-modern=off,disable-legacy=on"
         arguments += ["-netdev", f"socket,id={network_id},connect={endpoint}",
                       "-device", device]
     return arguments

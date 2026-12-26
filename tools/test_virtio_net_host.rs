@@ -1,8 +1,14 @@
-//! Exercise the production legacy VirtIO-net descriptors and DMA lifetime.
+//! Exercise production legacy and modern VirtIO-net descriptors and DMA lifetime.
 
 #[allow(dead_code)]
 #[path = "../kernel/src/drivers/virtio_split_ring.rs"]
 mod virtio_split_ring;
+#[allow(dead_code)]
+#[path = "../kernel/src/drivers/virtio_pci_caps.rs"]
+mod virtio_pci_caps;
+#[allow(dead_code)]
+#[path = "../kernel/src/drivers/virtio_modern_pci.rs"]
+mod virtio_modern_pci;
 #[path = "../kernel/src/drivers/dma.rs"]
 mod dma;
 #[path = "../kernel/src/drivers/net/receive.rs"]
@@ -65,7 +71,27 @@ impl Allocation {
     }
 }
 
+struct ModernFixture {
+    feature_page: usize,
+    driver_page: usize,
+    features: [u32;2],
+    addresses: [[u32;6];2],
+    enabled: [bool;2],
+    mac: [u8;6],
+    generation: u8,
+    link: bool,
+    fail_tx_address: bool,
+    bad_notify: bool,
+    msi: bool,
+    notifications: [usize;2],
+}
+impl ModernFixture {
+    fn new() -> Self { Self { feature_page: 0, driver_page: 0, features: [0;2],
+        addresses: [[0x123000,0,0x124000,0,0x125000,0],[0x456000,0,0x457000,0,0x458000,0]],
+        enabled:[true;2],mac:MAC,generation:0,link:true,fail_tx_address:false,bad_notify:false,msi:false,notifications:[0;2] } }
+}
 struct Fixture {
+    modern: Option<ModernFixture>,
     command: u16,
     assigned_base: u32,
     status: u8,
@@ -87,6 +113,7 @@ struct Fixture {
 impl Fixture {
     const fn new() -> Self {
         Self {
+            modern: None,
             command: ORIGINAL_COMMAND,
             assigned_base: BASE as u32,
             status: 7,
@@ -107,7 +134,9 @@ impl Fixture {
     }
 
     fn queue_address(&mut self, index: usize) -> usize {
-        self.virtual_address(self.pfns[index] as usize * PAGE_SIZE)
+        let phys = self.modern.as_ref().map_or(self.pfns[index] as usize * PAGE_SIZE,
+            |m| (u64::from(m.addresses[index][0]) | (u64::from(m.addresses[index][1]) << 32)) as usize);
+        self.virtual_address(phys)
     }
 
     fn virtual_address(&mut self, physical: usize) -> usize {
@@ -160,8 +189,13 @@ mod drivers {
                 // New master enable may only use previously published private
                 // RX/TX pages. Leaving inherited BME on through reset is okay.
                 if command & 4 != 0 && state.command & 4 == 0 {
-                    assert!(state.pfns.iter().all(|&pfn| pfn != 0 && state.allocations.iter().any(|a| a.physical == pfn as usize * crate::PAGE_SIZE && a.published)));
-                    assert_eq!(state.status, 3);
+                    if let Some(m) = state.modern.as_ref() {
+                        assert_eq!(m.enabled,[true;2]); assert_eq!(state.status,11);
+                        assert!(m.addresses.iter().all(|q| q[0] != 0 && state.allocations.iter().any(|a| a.physical == q[0] as usize && a.published)));
+                    } else {
+                        assert!(state.pfns.iter().all(|&pfn| pfn != 0 && state.allocations.iter().any(|a| a.physical == pfn as usize * crate::PAGE_SIZE && a.published)));
+                        assert_eq!(state.status, 3);
+                    }
                 }
                 state.command = command;
                 true
@@ -169,11 +203,70 @@ mod drivers {
         }
 
         pub fn read_config(_: u8, _: u8, _: u8, offset: u8) -> u32 {
-            match offset {
-                0x08 => 0,
-                0x40 => (1 << 31) | 0x11,
-                _ => panic!("unexpected PCI configuration read {offset:#x}"),
-            }
+            with_device(|state| {
+                if let Some(m) = state.modern.as_ref() {
+                    return match offset {
+                        0 => 0x10411af4, 4 => 1 << 20 | u32::from(state.command), 8 => 0x02000001,
+                        0x0c => 0, 0x34 => 0x40, 0x10|0x14|0x18|0x1c|0x24 => 0,
+                        0x20 => 0x10000004,
+                        0x40 => 0x01105009, 0x44 => 4, 0x48 => 0, 0x4c => 0x1000,
+                        0x50 => 0x02146409, 0x54 => 4, 0x58 => 0x3000, 0x5c => 0x1000, 0x60 => 4,
+                        0x64 => 0x03107409, 0x68 => 4, 0x6c => 0x1000, 0x70 => 0x1000,
+                        0x74 => 0x04108409, 0x78 => 4, 0x7c => 0x2000, 0x80 => 0x1000,
+                        0x84 => if m.msi {0x05149809} else {0x05140009}, 0x98 => 0x00010005,
+                        _ => panic!("modern discovery must not touch PCI_CFG data or unknown field {offset:#x}"),
+                    };
+                }
+                match offset { 0x08 => 0, 0x40 => (1 << 31) | 0x11, _ => panic!("unexpected PCI configuration read {offset:#x}") }
+            })
+        }
+        pub fn virtio_cfg_access(_: PciDevice, access: crate::virtio_pci_caps::ConfigAccess, write: Option<u32>) -> Option<u32> {
+            assert_eq!(access.selector,0x84); assert_eq!(access.bar,4);
+            let (at,width)=(access.offset,access.width);
+            with_device(|state| {
+                let m=state.modern.as_mut().expect("modern-only access");
+                let q=state.queue;
+                match (at,width,write) {
+                    (0,4,Some(v))=>m.feature_page=v as usize,
+                    (0,4,None)=>return Some(m.feature_page as u32),
+                    (4,4,None)=>return Some(if m.feature_page==0 {crate::MAC_AND_STATUS | (1<<15) | (1<<27)} else {1}),
+                    (8,4,Some(v))=>m.driver_page=v as usize,
+                    (8,4,None)=>return Some(m.driver_page as u32),
+                    (12,4,Some(v))=>m.features[m.driver_page]=v,
+                    (12,4,None)=>return Some(m.features[m.driver_page] ^ u32::from(state.bad_feature_readback)),
+                    (16|26,2,Some(v))=>assert_eq!(v,0xffff),
+                    (16|26,2,None)=>return Some(0xffff),
+                    (18,2,None)=>return Some(2),
+                    (20,1,Some(v))=>{
+                        if v==0 { assert_eq!(state.command&4,0); state.resets+=1;
+                            if state.reset_stuck {return Some(0);} m.enabled=[false;2]; m.features=[0;2]; }
+                        else if v==15 { assert_eq!(state.command&0x404,0x404); assert_eq!(m.enabled,[true;2]); }
+                        state.status=v as u8;
+                    }
+                    (20,1,None)=>return Some(u32::from(state.status)),
+                    (21,1,None)=>return Some(u32::from(m.generation)),
+                    (22,2,Some(v))=>{state.selections+=1; if !state.selector_fail_after.is_some_and(|n|state.selections>=n){state.queue=v as usize;}},
+                    (22,2,None)=>return Some(q as u32),
+                    (24,2,None)=>return Some(u32::from(crate::QUEUE_SIZE)),
+                    (28,2,Some(v))=>{assert_eq!(state.command&4,0);assert_ne!(m.addresses[q][0],0);m.enabled[q]=v==1;},
+                    (28,2,None)=>return Some(u32::from(m.enabled[q])),
+                    (30,2,None)=>return Some(if m.bad_notify&&q==1 {65535} else {q as u32}),
+                    (32..=52,4,Some(v))=>{
+                        assert_eq!(state.command&4,0);let i=(at as usize-32)/4;
+                        if m.fail_tx_address&&q==1&&i==0&&v!=0 {state.reset_stuck=true;return Some(0);}
+                        if state.stale_pfns_after_reset&&v==0&&m.addresses[q][i]!=0 {return Some(0);}
+                        m.addresses[q][i]=v;
+                        if i==0&&v!=0 {state.allocations.iter_mut().find(|a|a.physical==v as usize).unwrap().published=true;}
+                    }
+                    (32..=52,4,None)=>return Some(m.addresses[q][(at as usize-32)/4]),
+                    (0x1000,1,None)=>return Some(0),
+                    (0x2000..=0x2005,1,None)=>return Some(u32::from(m.mac[(at-0x2000) as usize])),
+                    (0x2006,2,None)=>return Some(u32::from(m.link)),
+                    (0x3000|0x3004,2,Some(v))=>{assert_eq!(state.status,15);assert_eq!(state.command&0x404,0x404);assert_eq!(v,(at-0x3000)/4);m.notifications[v as usize]+=1;},
+                    _=>panic!("bad modern device window access {at:#x}/{width} {write:?}"),
+                }
+                Some(0)
+            })
         }
 
         pub fn read_assigned_io_bar(_: PciDevice, index: u8) -> Option<u32> {
@@ -324,7 +417,8 @@ mod memory {
                     if state.allocations[index].published {
                         assert_eq!(state.command & 4, 0);
                         assert_eq!(state.status, 0);
-                        assert_eq!(state.pfns, [0; 2]);
+                        if let Some(m)=state.modern.as_ref() {assert_eq!(m.addresses,[[0;6];2]);assert_eq!(m.enabled,[false;2]);}
+                        else {assert_eq!(state.pfns, [0; 2]);}
                     }
                     let allocation = &mut state.allocations[index];
                     allocation.freed += 1;
@@ -357,6 +451,12 @@ fn device() -> PciDevice {
         function: 0,
         capabilities: PciCapabilities { first_pointer: 0 },
     }
+}
+
+fn modern_device() -> PciDevice {
+    let mut dev=device(); dev.device_id=0x1041;
+    with_device(|state| {state.modern=Some(ModernFixture::new());state.status=15;});
+    dev
 }
 
 unsafe fn descriptor(base: usize, index: usize) -> (usize, u32, u16, u16) {
@@ -602,4 +702,48 @@ fn unaligned_inherited_bar_never_accesses_legacy_header() {
         assert_eq!(state.status, 7);
         assert!(state.allocations.is_empty());
     });
+}
+
+#[test]
+fn modern_probe_and_exact_version1_header_packet_retirement() {
+    let dev=modern_device(); assert_eq!(probe(dev),Some((MAC,true)));
+    with_device(|s| {assert_eq!(s.command,ORIGINAL_COMMAND&!4);assert_eq!(s.modern.as_ref().unwrap().addresses,[[0;6];2]);assert!(s.allocations.is_empty());assert_eq!(s.bar_probes,0);});
+    let mut ctrl=Controller::start(dev).unwrap(); assert_eq!(ctrl.mac(),MAC);assert!(ctrl.link_up());
+    with_device(|s| {let m=s.modern.as_ref().unwrap();assert_eq!(m.features,[MAC_AND_STATUS,1]);assert_eq!(m.enabled,[true;2]);assert_eq!(m.notifications,[1,0]);assert_eq!(s.bar_probes,0);});
+    let rx=with_device(|s|s.queue_address(0));let tx=with_device(|s|s.queue_address(1));
+    let (header,len,flags,next)=unsafe{descriptor(rx,0)};assert_eq!((len,flags,next),(12,3,1));
+    let (packet,len,flags,_)=unsafe{descriptor(rx,1)};assert_eq!((packet-header,len,flags),(12,1514,2));
+    let frame=[0x42;60]; unsafe {std::ptr::copy_nonoverlapping(frame.as_ptr(),memory::vmm::phys_to_virt(packet) as *mut u8,42);complete(rx,0,0,54);}
+    ctrl.poll();assert_eq!(&ctrl.rx_frame(0).unwrap()[..42],&frame[..42]);assert_eq!(&ctrl.rx_frame(0).unwrap()[42..],&[0;18]);ctrl.consume_rx(1);
+    ctrl.submit_packet(&frame).unwrap();let (h,l,f,n)=unsafe{descriptor(tx,0)};assert_eq!((l,f,n),(12,1,1));let (p,l,f,_)=unsafe{descriptor(tx,1)};assert_eq!((p-h,l,f),(12,60,0));
+    unsafe{assert_eq!(std::slice::from_raw_parts(memory::vmm::phys_to_virt(h) as *const u8,12),&[0;12]);assert_eq!(std::slice::from_raw_parts(memory::vmm::phys_to_virt(p) as *const u8,60),&frame);complete(tx,0,0,0);}
+    ctrl.poll();assert_eq!(ctrl.counters().tx_completed,1);assert!(ctrl.stop());drop(ctrl);
+    with_device(|s|{assert_eq!(s.command,ORIGINAL_COMMAND&!4);assert_eq!(s.modern.as_ref().unwrap().addresses,[[0;6];2]);assert!(s.allocations.iter().all(|a|a.freed==a.words.len()*8/PAGE_SIZE));});
+}
+#[test]
+fn modern_link_change_allowed_but_changed_mac_fails_closed() {
+    let mut ctrl=Controller::start(modern_device()).unwrap();
+    with_device(|s|{let m=s.modern.as_mut().unwrap();m.generation+=1;m.link=false;});ctrl.poll();assert!(!ctrl.failed());assert!(!ctrl.link_up());
+    with_device(|s|{let m=s.modern.as_mut().unwrap();m.generation+=1;m.link=true;});ctrl.poll();assert!(ctrl.link_up());
+    with_device(|s|{let m=s.modern.as_mut().unwrap();m.generation+=1;m.mac[5]^=1;});ctrl.poll();assert!(ctrl.failed());assert_eq!(with_device(|s|s.command)&4,0);assert!(ctrl.stop());
+}
+#[test]
+fn modern_absent_irq_ownership_or_invalid_notify_never_allocates_dma() {
+    for mode in 0..3 {let dev=modern_device();with_device(|s|match mode{0=>s.modern.as_mut().unwrap().msi=true,1=>s.modern.as_mut().unwrap().bad_notify=true,_=>s.bad_feature_readback=true});
+        assert!(Controller::start(dev).is_err());assert!(with_device(|s|s.allocations.is_empty()));
+        if mode==0{assert_eq!(with_device(|s|s.command),ORIGINAL_COMMAND);}else{assert_eq!(with_device(|s|s.command)&4,0);}}
+}
+#[test]
+fn modern_partial_second_queue_publication_unconfirmed_reset_keeps_all_dma() {
+    let dev=modern_device();with_device(|s|s.modern.as_mut().unwrap().fail_tx_address=true);
+    assert!(matches!(Controller::start(dev),Err(StartError::Quarantined)));
+    with_device(|s|{assert_eq!(s.command&4,0);assert!(s.modern.as_ref().unwrap().enabled[0]);assert_eq!(s.allocations.len(),3);assert!(s.allocations[..2].iter().all(|a|a.freed==0));assert_eq!(s.allocations[2].freed,s.allocations[2].words.len()*8/PAGE_SIZE);});
+}
+#[test]
+fn modern_external_bme_loss_revokes_and_never_resubmits() {
+    let mut ctrl=Controller::start(modern_device()).unwrap();
+    let count=with_device(|s|{s.command&=!4;s.modern.as_ref().unwrap().notifications});
+    assert_eq!(ctrl.submit_packet(&[0x42;60]),Err(rings::Error::Completion));assert!(ctrl.failed());assert!(!ctrl.tx_ready());assert_eq!(ctrl.submit_packet(&[0x42;60]),Err(rings::Error::Completion));
+    assert_eq!(with_device(|s|s.modern.as_ref().unwrap().notifications),count);assert!(ctrl.stop());drop(ctrl);
+    with_device(|s|{assert_eq!(s.modern.as_ref().unwrap().addresses,[[0;6];2]);assert!(s.allocations.iter().all(|a|a.freed==a.words.len()*8/PAGE_SIZE));});
 }

@@ -88,6 +88,8 @@ pub(super) struct ComputeImage {
     pub(super) entry_offset: usize,
     #[cfg(feature = "arm-secondary-atomic-probe")]
     pub(super) atomic_offset: usize,
+    #[cfg(feature = "arm-secondary-child-pmm-probe")]
+    pub(super) child_offset: usize,
 }
 #[cfg(feature = "arm-secondary-rust-service-probe")]
 extern "C" {
@@ -122,11 +124,22 @@ pub(super) fn image() -> Option<ComputeImage> {
         }
         pointer - start
     };
+    #[cfg(feature = "arm-secondary-child-pmm-probe")]
+    let child_offset = {
+        let pointer =
+            super::secondary_child_pmm::green_tea_arm_secondary_child_pmm as *const () as usize;
+        if !(start..end).contains(&pointer) {
+            return None;
+        }
+        pointer - start
+    };
     Some(ComputeImage {
         phys,
         entry_offset: entry - start,
         #[cfg(feature = "arm-secondary-atomic-probe")]
         atomic_offset,
+        #[cfg(feature = "arm-secondary-child-pmm-probe")]
+        child_offset,
     })
 }
 #[cfg(feature = "arm-secondary-rust-service-probe")]

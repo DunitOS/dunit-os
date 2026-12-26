@@ -8,6 +8,8 @@ applications are independent ELF processes; the compositor owns display/input.
 - [POSIX sockets](posix-sockets.md): opt-in C adapter for granted outbound IPv4.
 - [Threads and synchronization](threads.md): owning workers, joining handles, mutex and condition variables.
 - [Tooling](tooling.md): cargo dunit, manifests, native tests and desktop discovery.
+- [Dual-native CLI preview](portable-preview.md): verified separate ELF variants, shared resources and host selection.
+- [Local resource ownership observations](native-api.md#local-resource-ownership-observations): typed SDK owners and explicit outcomes over the existing ABI.
 - [Standalone distribution](standalone.md): verified installation, offline builds, relocation and delegated native execution.
 - [Components and windows](layout-window.md): rendering, layout, scrolling, workspace and buffer lifetime.
 - [Controls](widgets.md): buttons, choices, numbers, menus, collections and file dialogs.

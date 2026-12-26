@@ -803,6 +803,7 @@ fn run_selected<'a>(
     let mut sleeps = registered_sleep::SleepState::new();
     let mut deadlines = registered_deadline::DeadlineState::new();
     let mut waits = registered_wait_set::WaitSetState::new();
+    let mut polls = registered_poll::PollState::new();
     for _ in 0..MAX_TRAPS {
         if overall.expired(){
             writeln!(uart,"[ARM-APP-FAIL] overall job deadline reached").ok()?;
@@ -848,10 +849,11 @@ fn run_selected<'a>(
             return None;
         }
         let args = site.call.args();
-        if matches!(site.call.decode(), Some(Syscall::Sleep | Syscall::WaitSetWait)) {
+        if matches!(site.call.decode(), Some(Syscall::Sleep | Syscall::WaitSetWait | Syscall::Poll)) {
             let outcome = match site.call.decode() {
                 Some(Syscall::Sleep) => sleeps.run(&mut deadlines, &mut execution, actual, root, args[0], overall, uart)?,
                 Some(Syscall::WaitSetWait) => waits.run(&mut deadlines, &mut execution, actual, root, args, overall, uart)?,
+                Some(Syscall::Poll) => polls.run(&mut deadlines, &mut execution, actual, root, args, overall, uart)?,
                 _ => unreachable!(),
             };
             match outcome {
@@ -1050,6 +1052,7 @@ fn run_selected<'a>(
     }
     sleeps.report(id, uart)?;
     waits.report(id, uart)?;
+    polls.report(id, uart)?;
     writeln!(uart,"[ARM-APP-TIMER] entries={} max_entry_observed_ns={} job_elapsed_ns={} entry_budget_ns={} job_budget_ns={}",
         entries,longest_entry_ns,job_elapsed,Watchdog::ENTRY_LIMIT_NS,MAX_JOB_NS).ok()?;
     writeln!(uart,"[ARM-APP-OWNER] retired id={} Exit({}) getpid_calls={}; actual root/frame/streams/cwd retired, one-shot result",id.raw(),code,pid_reads).ok()?;
@@ -1194,3 +1197,9 @@ mod registered_deadline;
 
 #[path = "registered_wait_set.rs"]
 mod registered_wait_set;
+
+#[path = "registered_readiness.rs"]
+mod registered_readiness;
+
+#[path = "registered_poll.rs"]
+mod registered_poll;

@@ -161,6 +161,8 @@ pub(crate) struct Discovery {
     pub ignored_reserved_bar: usize,
     #[cfg(any(target_arch = "x86_64", test))]
     pub pci_cfg: Option<PciCfg>,
+    #[cfg(any(target_arch = "x86_64", test))]
+    pub message_interrupts_enabled: bool,
 }
 impl Discovery {
     /// Multiple same-type structures are legal; retain the device's list
@@ -207,6 +209,8 @@ pub(crate) fn discover(mut read: impl FnMut(u16) -> Option<u32>) -> Result<Disco
         ignored_reserved_bar: 0,
         #[cfg(any(target_arch = "x86_64", test))]
         pci_cfg: None,
+        #[cfg(any(target_arch = "x86_64", test))]
+        message_interrupts_enabled: false,
     };
     while pointer != 0 {
         if pointer < 0x40 || pointer > 0xfc || pointer & 3 != 0 {
@@ -225,6 +229,9 @@ pub(crate) fn discover(mut read: impl FnMut(u16) -> Option<u32>) -> Result<Disco
         let cap_id = header as u8;
         let next = (header >> 8) as u8;
         if cap_id != CAP_VENDOR {
+            #[cfg(any(target_arch = "x86_64", test))]
+            { caps.message_interrupts_enabled |= (cap_id == 0x05 && header & (1 << 16) != 0)
+                || (cap_id == 0x11 && header & (1 << 31) != 0); }
             occupied |= bit; // only the generic aligned header was read
             pointer = next;
             continue;

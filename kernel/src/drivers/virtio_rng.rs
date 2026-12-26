@@ -1,15 +1,18 @@
-// Polled legacy PCI VirtIO-RNG, device 0x1af4:0x1005.
-// No modern-only transport, interrupt, or arbitrary userspace DMA support.
+// Polled PCI VirtIO-RNG: transitional 1af4:1005 or modern-only 1af4:1044.
+// Modern uses bounded device-local PCI_CFG. No interrupt or app DMA support.
 use super::dma::DmaRegion;
 use crate::clock::{self, Deadline};
 use crate::drivers::pci::{self, PciBar, PciDevice};
 use crate::hal;
 use crate::sync::SpinLock;
 use crate::virtio_split_ring::{before_notify, Layout, DESC_BYTES};
-use core::sync::atomic::{compiler_fence, fence, Ordering};
+use crate::virtio_modern_pci::{ClaimError, Owner, QueueBinding};
+use core::sync::atomic::{compiler_fence, fence, AtomicBool, Ordering};
 
 const VENDOR: u16 = 0x1af4;
 const LEGACY_ID: u16 = 0x1005;
+const MODERN_ID: u16 = 0x1044;
+const MODERN_QUEUES: [u16;1] = [0];
 const PCI_IO: u16 = 1;
 const PCI_MASTER: u16 = 1 << 2;
 const PCI_INTX_DISABLE: u16 = 1 << 10;
@@ -187,8 +190,30 @@ impl RngDma {
     }
 }
 
+enum Transport {
+    Legacy(Ports),
+    Modern { owner: Owner, binding: QueueBinding },
+}
+impl Transport {
+    fn healthy(&self) -> bool {
+        match self { Self::Legacy(p) => p.status_matches(ACK | DRIVER | DRIVER_OK), Self::Modern { owner, .. } => owner.healthy() }
+    }
+    fn notify(&self) -> bool {
+        match self {
+            Self::Legacy(p) => { p.write16(REG_QUEUE_NOTIFY, 0); true }
+            Self::Modern { owner, binding } => owner.notify(*binding),
+        }
+    }
+    fn completed(&self) -> bool {
+        self.healthy() && match self { Self::Legacy(_) => true, Self::Modern { owner, .. } => owner.ack_isr() }
+    }
+    fn stop(&self) -> bool {
+        match self { Self::Legacy(p) => p.stop(), Self::Modern { owner, .. } => owner.stop(&MODERN_QUEUES) }
+    }
+}
+
 struct VirtioRngDevice {
-    ports: Ports,
+    transport: Transport,
     dma: Option<RngDma>,
     layout: Layout,
     avail_idx: u16,
@@ -198,21 +223,20 @@ struct VirtioRngDevice {
 
 // Only initialization and synchronous CSPRNG reseeding submit requests.
 static RNG0: SpinLock<Option<VirtioRngDevice>> = SpinLock::new(None);
+// An unconfirmed startup must not permit another claim of stale DMA.
+static STARTED: AtomicBool = AtomicBool::new(false);
 
 pub fn init() {
-    if RNG0.lock().is_some() {
-        return;
-    }
-    let mut candidate = None;
+    if STARTED.swap(true, Ordering::AcqRel) { return; }
+    let (mut legacy, mut modern) = (None, None);
     pci::for_each_device(|dev| {
-        if candidate.is_none() && dev.vendor_id == VENDOR && dev.device_id == LEGACY_ID {
-            candidate = Some(dev);
+        if dev.vendor_id == VENDOR {
+            if dev.device_id == LEGACY_ID && legacy.is_none() { legacy = Some(dev); }
+            if dev.device_id == MODERN_ID && modern.is_none() { modern = Some(dev); }
         }
     });
-    let Some(dev) = candidate else {
-        return;
-    };
-    let mut device = match init_device(dev) {
+    let Some(dev) = legacy.or(modern) else { return; };
+    let mut device = match if dev.device_id == MODERN_ID { init_modern(dev) } else { init_device(dev) } {
         Ok(d) => d,
         Err(reason) => {
             crate::serial_write("[VIRTIO-RNG] init failed: ");
@@ -315,49 +339,80 @@ fn init_device(device: PciDevice) -> Result<VirtioRngDevice, &'static str> {
         });
         return Err("queue exceeds bounded allocation");
     };
-    let Some(queue) = DmaRegion::allocate_below(layout.bytes(), PFN_LIMIT) else {
-        ports.fail();
-        return Err("queue allocation");
-    };
-    let Some(data) = DmaRegion::allocate(PAGE_SIZE) else {
-        ports.fail();
-        return Err("data allocation");
-    };
-    let Ok(pfn) = u32::try_from(queue.physical() / PAGE_SIZE) else {
-        ports.fail();
-        return Err("queue PFN out of range");
-    };
-    if pfn == 0
-        || queue.physical() % PAGE_SIZE != 0
-        || layout
-            .memory(queue.virtual_address(), layout.bytes())
-            .is_none()
-    {
-        ports.fail();
-        return Err("invalid queue address");
-    }
-
+    let dma = match allocate_dma(layout) { Ok(dma) => dma, Err(reason) => { ports.fail(); return Err(reason); } };
+    let pfn = (dma.queue.physical() / PAGE_SIZE) as u32;
     let mut dev = VirtioRngDevice {
-        ports,
-        dma: Some(RngDma { queue, data }),
-        layout,
-        avail_idx: 0,
-        used_idx: 0,
-        failed: false,
+        transport: Transport::Legacy(ports), dma: Some(dma), layout,
+        avail_idx: 0, used_idx: 0, failed: false,
     };
     // Mark pages published before the device ever sees their address.
     dev.dma.as_mut().unwrap().publish();
-    dev.ports.write32(REG_QUEUE_PFN, pfn);
-    if dev.ports.read32(REG_QUEUE_PFN) != pfn || !dev.ports.bus_master(true) {
+    let Transport::Legacy(ports) = &dev.transport else { unreachable!() };
+    ports.write32(REG_QUEUE_PFN, pfn);
+    if ports.read32(REG_QUEUE_PFN) != pfn || !ports.bus_master(true) {
         offline(&mut dev, "queue publication refused");
         return Err("queue publication refused");
     }
-    dev.ports
-        .write8(REG_DEVICE_STATUS, ACK | DRIVER | DRIVER_OK);
-    if !dev.ports.status_matches(ACK | DRIVER | DRIVER_OK) {
+    ports.write8(REG_DEVICE_STATUS, ACK | DRIVER | DRIVER_OK);
+    if !ports.status_matches(ACK | DRIVER | DRIVER_OK) {
         offline(&mut dev, "DRIVER_OK refused");
         return Err("DRIVER_OK refused");
     }
+    Ok(dev)
+}
+
+fn allocate_dma(layout: Layout) -> Result<RngDma, &'static str> {
+    let queue = DmaRegion::allocate_below(layout.bytes(), PFN_LIMIT).ok_or("queue allocation")?;
+    let data = DmaRegion::allocate(PAGE_SIZE).ok_or("data allocation")?;
+    let pfn = u32::try_from(queue.physical() / PAGE_SIZE).map_err(|_| "queue PFN out of range")?;
+    if pfn == 0 || queue.physical() % PAGE_SIZE != 0 || layout.memory(queue.virtual_address(), layout.bytes()).is_none() {
+        return Err("invalid queue address");
+    }
+    Ok(RngDma { queue, data })
+}
+
+fn init_modern(device: PciDevice) -> Result<VirtioRngDevice, &'static str> {
+    // VirtIO entropy has no device-specific configuration; never attempt an
+    // access to an optional device-region capability.
+    let owner = Owner::claim(device, MODERN_ID, 0).map_err(|e| match e {
+        ClaimError::Unsupported(reason) => reason, ClaimError::Unconfirmed => "modern PCI command unconfirmed",
+    })?;
+    if owner.reset_clear(&MODERN_QUEUES).is_none() { return Err("modern inherited reset or pointer clear unconfirmed"); }
+    let prepared = (|| {
+        let offered = owner.offered().ok_or("modern VERSION_1 unavailable")?;
+        owner.negotiate(offered, 0).ok_or("modern FEATURES_OK refused")?;
+        owner.mask_config_msix().ok_or("modern config vector refused")?;
+        let binding = owner.binding(0).ok_or("modern queue binding unavailable")?;
+        let layout = Layout::new(binding.size).filter(|l| l.bytes() <= MAX_QUEUE_PAGES * PAGE_SIZE)
+            .ok_or("modern queue exceeds bounded allocation")?;
+        let dma = allocate_dma(layout)?;
+        // No interrupts or EVENT_IDX are negotiated; publish suppression
+        // before any physical pointer reaches the device.
+        unsafe { core::ptr::write_volatile((dma.queue.virtual_address() + layout.avail()) as *mut u16, 1u16.to_le()); }
+        Ok((binding,layout,dma))
+    })();
+    let (binding, layout, dma) = match prepared {
+        Ok(v) => v,
+        Err(reason) => { return Err(if owner.stop(&MODERN_QUEUES) { reason } else { "modern prepublication reset unconfirmed" }); }
+    };
+    let mut dev = VirtioRngDevice {
+        transport: Transport::Modern { owner, binding }, dma: Some(dma), layout,
+        avail_idx: 0, used_idx: 0, failed: false,
+    };
+    // Both DMA regions remain retained before the first queue address write;
+    // partial setup is independently retired or completely quarantined.
+    let dma = dev.dma.as_mut().unwrap();
+    dma.publish();
+    let Transport::Modern { owner, binding } = &dev.transport else { unreachable!() };
+    if owner.install(*binding, dma.queue.physical() as u64, layout).is_none() || !owner.enable_master() {
+        offline(&mut dev, "modern queue publication refused");
+        return Err("modern queue publication refused");
+    }
+    if owner.driver_ready().is_none() || !owner.healthy() {
+        offline(&mut dev, "modern DRIVER_OK refused");
+        return Err("modern DRIVER_OK refused");
+    }
+    crate::serial_write("[VIRTIO-RNG] modern PCI_CFG; VERSION_1; no optional features\r\n");
     Ok(dev)
 }
 
@@ -366,7 +421,7 @@ fn read_chunk(dev: &mut VirtioRngDevice, out: &mut [u8]) -> usize {
     if req_len == 0 || dev.failed {
         return 0;
     }
-    if dev.avail_idx != dev.used_idx || !dev.ports.status_matches(ACK | DRIVER | DRIVER_OK) {
+    if dev.avail_idx != dev.used_idx || !dev.transport.healthy() {
         offline(dev, "queue or device not ready");
         return 0;
     }
@@ -389,7 +444,7 @@ fn read_chunk(dev: &mut VirtioRngDevice, out: &mut [u8]) -> usize {
             return 0;
         }
         before_notify();
-        dev.ports.write16(REG_QUEUE_NOTIFY, 0);
+        if !dev.transport.notify() { offline(dev, "notification refused"); return 0; }
         let deadline = clock::is_high_resolution().then(|| Deadline::after_ms(TIMEOUT_MS));
         let mut spins = 0usize;
         while ring.used_index() == dev.used_idx {
@@ -407,7 +462,7 @@ fn read_chunk(dev: &mut VirtioRngDevice, out: &mut [u8]) -> usize {
                 if entry.id == 0
                     && entry.length != 0
                     && entry.length as usize <= req_len
-                    && dev.ports.status_matches(ACK | DRIVER | DRIVER_OK) =>
+                    && dev.transport.completed() =>
             {
                 entry.length as usize
             }
@@ -432,7 +487,7 @@ fn offline(dev: &mut VirtioRngDevice, reason: &str) {
         return;
     }
     dev.failed = true;
-    let stopped = dev.ports.stop();
+    let stopped = dev.transport.stop();
     if let Some(mut dma) = dev.dma.take() {
         if stopped {
             // Complete reset and verified disabled bus mastering required.

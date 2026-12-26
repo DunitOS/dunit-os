@@ -19,6 +19,7 @@ pub mod net;
 pub mod process;
 pub mod pty;
 pub mod rand;
+pub mod resources;
 pub mod system;
 pub mod terminal;
 pub mod sync;

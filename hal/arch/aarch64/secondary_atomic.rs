@@ -30,7 +30,7 @@ impl SharedPage {
 /// Checked single-bit publication, finite weak-CAS retries. No unbounded
 /// fetch_or/strong-CAS helper or arbitrary lock acquisition.
 #[inline(always)]
-fn set_once(atom: &AtomicU64, bit: u64, allowed: u64) -> bool {
+pub(super) fn set_once(atom: &AtomicU64, bit: u64, allowed: u64) -> bool {
     let mut previous = atom.load(Ordering::Acquire);
     for _ in 0..MAX_CAS {
         if bit & !allowed != 0 || previous & (bit | !allowed) != 0 {

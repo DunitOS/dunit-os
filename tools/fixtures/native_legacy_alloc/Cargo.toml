@@ -1,0 +1,9 @@
+[package]
+name = "native_legacy_alloc"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+dunit = { path = "../../../runtime/dunit" }
+libdunit = { path = "../../../userspace/libdunit" }
+[profile.release]
+panic = "abort"

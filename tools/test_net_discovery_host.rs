@@ -2,6 +2,12 @@
 #![allow(dead_code)]
 #[path = "../kernel/src/drivers/virtio_split_ring.rs"]
 mod virtio_split_ring;
+#[allow(dead_code)]
+#[path = "../kernel/src/drivers/virtio_pci_caps.rs"]
+mod virtio_pci_caps;
+#[allow(dead_code)]
+#[path = "../kernel/src/drivers/virtio_modern_pci.rs"]
+mod virtio_modern_pci;
 use std::sync::{Mutex,atomic::{AtomicBool,AtomicU16,AtomicUsize,Ordering}};
 static COMMAND:AtomicU16=AtomicU16::new(0);
 static STICKY_MASTER: AtomicBool = AtomicBool::new(false);
@@ -67,6 +73,7 @@ mod drivers {
         pub fn probe_quiesced_io_bar(_:PciDevice,_:u8,_:u32)->Option<PciBarInfo>{panic!("no VirtIO device in this Intel discovery fixture")}
         pub fn set_command_checked(device:PciDevice,value:u16)->bool{set_command(device,value);command(device)==value}
         pub fn read_config(_:u8,device:u8,_:u8,offset:u8)->u32{if offset==0x2c && device != 3{0x11001af4}else{0}}
+        pub fn virtio_cfg_access(_:PciDevice,_:crate::virtio_pci_caps::ConfigAccess,_:Option<u32>)->Option<u32>{panic!("no modern VirtIO device in Intel-only discovery fixture")}
         pub fn write_config(_: u8, _: u8, _: u8, _: u8, _: u32) {
             panic!("discovery must not write PCI configuration outside the command register")
         }

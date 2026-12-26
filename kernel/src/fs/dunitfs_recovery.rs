@@ -195,9 +195,9 @@ pub(super) fn scan_nodes(slot: &[u8], geom: &Geometry, nodes: &mut [Option<Node>
 }
 
 #[cfg(target_arch = "x86_64")]
-pub(super) fn exact_live_allocation(bitmap: &[u8], geom: &Geometry, nodes: &[Option<Node>]) -> bool {
+fn required_live_allocation(bitmap: &[u8], geom: &Geometry, nodes: &[Option<Node>]) -> Option<u64> {
     if !allocated_range(bitmap, 0, geom.data_start) {
-        return false;
+        return None;
     }
     let mut expected = geom.data_start;
     for node in nodes.iter().flatten() {
@@ -209,12 +209,25 @@ pub(super) fn exact_live_allocation(bitmap: &[u8], geom: &Geometry, nodes: &[Opt
             if extents[..index].iter().any(|&(first, blocks)| first < end && start < first + blocks)
                 || !allocated_range(bitmap, start, end)
             {
-                return false;
+                return None;
             }
             expected += len;
         }
     }
+    Some(expected)
+}
 
+/// Legacy v2 permits additional allocated blocks, but never a writable
+/// mount with a live extent marked free or a self-overlapping extent list.
+/// The caller has already checked cross-node overlap with scan_nodes.
+#[cfg(target_arch = "x86_64")]
+pub(super) fn safe_legacy_allocation(bitmap: &[u8], geom: &Geometry, nodes: &[Option<Node>]) -> bool {
+    required_live_allocation(bitmap, geom, nodes).is_some()
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(super) fn exact_live_allocation(bitmap: &[u8], geom: &Geometry, nodes: &[Option<Node>]) -> bool {
+    let Some(expected) = required_live_allocation(bitmap, geom, nodes) else { return false; };
     // All required bits are set with no overlap. An exact population count
     // excludes unreferenced allocations without allocating a second bitmap.
     // The padding beyond total_blocks does not describe any disk sector.

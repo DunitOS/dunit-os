@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 type Result<T> = core::result::Result<T, DunitFsError>;
 
 pub(super) use super::recovery::reserve_slot;
-use super::recovery::{newest_first, reserve_nodes, scan_nodes, exact_live_allocation};
+use super::recovery::{newest_first, reserve_nodes, scan_nodes, exact_live_allocation, safe_legacy_allocation};
 use super::FsckReport;
 
 /// Reserve the entire slot before the installer can replace the target's GPT.
@@ -228,6 +228,11 @@ impl DunitFs {
         Self::load_v2(device, partition_start, headers, false)
     }
 
+    #[cfg(test)]
+    pub(crate) fn load_legacy_for_test(device: BlockDeviceInfo, start: u64, blocks: u64) -> Result<Self> {
+        Self::load(device, start, blocks)
+    }
+
     fn load_v2(
         device: BlockDeviceInfo,
         partition_start: u64,
@@ -253,11 +258,21 @@ impl DunitFs {
             }
             let report = scan_nodes(&slot, &geom, &mut nodes)?;
             if report.is_clean() {
-                if installed_data && !exact_live_allocation(&slot[..geom.bitmap_len()], &geom, &nodes) {
-                    return Err(DunitFsError::InvalidAllocationBitmap);
+                let bitmap = &slot[..geom.bitmap_len()];
+                // A CRC-valid legacy slot may claim live sectors as free.
+                // Never give the allocator that image: prefer an older safe
+                // generation or the existing read-only salvage path. Keep
+                // historical v2 extra allocated bits compatible.
+                let allocation_safe = if installed_data {
+                    exact_live_allocation(bitmap, &geom, &nodes)
+                } else {
+                    safe_legacy_allocation(bitmap, &geom, &nodes)
+                };
+                if allocation_safe {
+                    let published = publication_lba(headers, lba, sb);
+                    return Ok(Self::from_metadata(device, partition_start, sb, published, slot, nodes, false));
                 }
-                let published = publication_lba(headers, lba, sb);
-                return Ok(Self::from_metadata(device, partition_start, sb, published, slot, nodes, false));
+                if installed_data { return Err(DunitFsError::InvalidAllocationBitmap); }
             }
             if installed_data {
                 return Err(DunitFsError::CorruptMetadata);

@@ -228,6 +228,46 @@ global_asm!(r#"
     mov x2,#1
     str x2,[x19,#{atomic_checks}]
  .Lap_no_shared_mapping:
+    ldr x1,[x19,#{child_control_va}]
+    cbz x1,.Lap_no_child_mapping
+    at s1e1w,x1
+    isb
+    mrs x3,PAR_EL1
+    tbnz x3,#0,.Lap_bad_mmu
+    and x3,x3,#0x0000fffffffff000
+    ldr x2,[x19,#{child_control_phys}]
+    cmp x3,x2
+    b.ne .Lap_bad_mmu
+    at s1e0r,x1
+    isb
+    mrs x3,PAR_EL1
+    tbz x3,#0,.Lap_bad_mmu
+    ldr x1,[x19,#{child_data_va}]
+    ldr x2,[x19,#{child_data_phys}]
+    ldr x5,[x19,#{atomic_count}]
+    cmp x5,#2
+    b.lo .Lap_bad_mmu
+    cmp x5,#7
+    b.hi .Lap_bad_mmu
+ .Lap_child_map_check:
+    at s1e1w,x1
+    isb
+    mrs x3,PAR_EL1
+    tbnz x3,#0,.Lap_bad_mmu
+    and x3,x3,#0x0000fffffffff000
+    cmp x3,x2
+    b.ne .Lap_bad_mmu
+    at s1e0r,x1
+    isb
+    mrs x3,PAR_EL1
+    tbz x3,#0,.Lap_bad_mmu
+    add x1,x1,#1,lsl#12
+    add x2,x2,#1,lsl#12
+    subs x5,x5,#1
+    b.ne .Lap_child_map_check
+    mov x2,#1
+    str x2,[x19,#{child_checks}]
+ .Lap_no_child_mapping:
     // Switch to the actual high-half stack and CPU-local alias.
     ldr x3,[x19,#{stack_high_top}]
     ldr x19,[x19,#{ctx_high}]
@@ -616,6 +656,8 @@ global_asm!(r#"
     cbz x0,.Lap_rust_probe_fail
  .Lap_rust_probe_done:
     ldp x8,x10,[sp],#16
+    cmp x6,#2
+    b.eq .Lap_child_pmm_maybe
     ldr x0,[x19,#{atomic_shared_va}]
     cbz x0,.Lap_rust_digest
     cmp x6,#1
@@ -657,6 +699,45 @@ global_asm!(r#"
  .Lap_atomic_reject:
     add sp,sp,#96
     b .Lap_bad_atomic
+ .Lap_child_pmm_maybe:
+    ldr x0,[x19,#{child_control_va}]
+    cbz x0,.Lap_rust_digest
+    ldr x1,[x19,#{child_attempted}]
+    cbnz x1,.Lap_bad_child
+    mov x1,#1
+    str x1,[x19,#{child_attempted}]
+    sub sp,sp,#96
+    stp x5,x6,[sp,#32]
+    stp x7,x8,[sp,#48]
+    stp x10,x18,[sp,#64]
+    stp x17,x9,[sp,#80]
+    ldr x1,[x19,#{atomic_index}]
+    ldr x2,[x19,#{atomic_count}]
+    mrs x3,CNTFRQ_EL0
+    add x3,x3,x3,lsl #1        // bounded 3-second child transaction/cleanup
+    ldr x4,[x19,#{child_data_va}]
+    mov x5,sp                  // fixed 32-byte AP result
+    ldr x11,[x19,#{child_pmm_entry}]
+    blr x11                    // actual bounded Rust PMM transaction
+    ldp x5,x6,[sp,#32]
+    ldp x7,x8,[sp,#48]
+    ldp x10,x18,[sp,#64]
+    ldp x17,x9,[sp,#80]
+    cmp x0,#1
+    b.ne .Lap_child_reject
+    ldp x12,x13,[sp]            // actual physical frame, real sentinel
+    ldp x14,x15,[sp,#16]        // actual OOM flag, Rust callee PC
+    add sp,sp,#96
+    str x12,[x19,#{child_frame}]
+    str x13,[x19,#{child_value}]
+    str x14,[x19,#{child_oom}]
+    str x15,[x19,#{child_pc}]
+    mov x1,#1
+    str x1,[x19,#{child_done}]
+    b .Lap_rust_digest
+ .Lap_child_reject:
+    add sp,sp,#96
+    b .Lap_bad_child
  .Lap_rust_digest:
     str x10,[x19,#{mb_digest}]
     ldr x3,[x19,#{handshake_high}]
@@ -784,6 +865,44 @@ global_asm!(r#"
  // No shared vector or scheduler dispatch. The CPU interface itself must
  // return the actual firmware-described PPI token, and ISTATUS must assert.
  .Lap_timer:
+    // Optional AP-private EL0 lifecycle. Entry and all its exception
+    // vectors live in a separate EL1 RX high page; no BSP code or heap.
+    ldr x1,[x19,#{el0_stub}]
+    cbz x1,.Lap_timer_local
+    at s1e1r,x1
+    isb
+    mrs x3,PAR_EL1
+    tbnz x3,#0,.Lap_bad_el0
+    and x3,x3,#0x0000fffffffff000
+    ldr x2,[x19,#{el0_stub_phys}]
+    cmp x3,x2
+    b.ne .Lap_bad_el0
+    at s1e1w,x1
+    isb
+    mrs x3,PAR_EL1
+    tbz x3,#0,.Lap_bad_el0
+    at s1e0r,x1
+    isb
+    mrs x3,PAR_EL1
+    tbz x3,#0,.Lap_bad_el0
+    mov x0,#0
+    blr x1
+    cbz x0,.Lap_bad_el0
+    // Re-enter the same retained user root only after the actual first
+    // kernel-root restoration. An unexpected SVC must return failure,
+    // not dispatch, resume or mark the second EL0 attempt successful.
+    ldr x1,[x19,#{el0_stub}]
+    mov x0,#1
+    blr x1
+    cbnz x0,.Lap_bad_el0
+    ldr x0,[x19,#{el0_reject_phase}]
+    cmp x0,#2
+    b.ne .Lap_bad_el0
+    ldr x0,[x19,#{el0_reject_restored}]
+    ldr x1,[x19,#{ap_low}]
+    cmp x0,x1
+    b.ne .Lap_bad_el0
+ .Lap_timer_local:
     mrs x28,CNTFRQ_EL0
     mov x1,#50                 // genuine 20ms timer pulse
     udiv x1,x28,x1
@@ -862,6 +981,12 @@ global_asm!(r#"
  .Lap_ipi_timeout:
     str x1,[x19,#{ipi_elapsed}]
     mov x16,#0x109
+    b .Lap_cleanup
+ .Lap_bad_el0:
+    mov x16,#0x10f
+    b .Lap_cleanup
+ .Lap_bad_child:
+    mov x16,#0x10e
     b .Lap_cleanup
  .Lap_bad_atomic:
     mov x16,#0x10d
@@ -1234,6 +1359,17 @@ global_asm!(r#"
     cmp x10,x11
     b.lo .Lap_atomic_clean
  .Lap_no_atomic_clean:
+    // Coherent real child PMM control page may still be read/written
+    // by other PEs. Clean this AP's alias, never invalidate live peers.
+    ldr x10,[x19,#{child_control_va}]
+    cbz x10,.Lap_no_child_clean
+    add x11,x10,#1,lsl#12
+ .Lap_child_clean:
+    dc cvac,x10
+    add x10,x10,x14
+    cmp x10,x11
+    b.lo .Lap_child_clean
+ .Lap_no_child_clean:
     dsb sy
  .Lap_to_phys:
     adr x9,.Lap_off_phys
@@ -1334,5 +1470,7 @@ global_asm!(r#"
  probe_va=const offset_of!(Context,probe_va),probe_slot=const offset_of!(Context,probe_slot),probe_old_pa=const offset_of!(Context,probe_old_pa),probe_new_pa=const offset_of!(Context,probe_new_pa),probe_old_desc=const offset_of!(Context,probe_old_desc),probe_new_desc=const offset_of!(Context,probe_new_desc),probe_old_value=const offset_of!(Context,probe_old_value),probe_new_value=const offset_of!(Context,probe_new_value),probe_checks=const offset_of!(Context,probe_checks),probe_fault_stage=const offset_of!(Context,probe_fault_stage),probe_fault_esr=const offset_of!(Context,probe_fault_esr),probe_fault_far=const offset_of!(Context,probe_fault_far),
  async_mode=const offset_of!(Context,async_irq_mode),async_phase=const offset_of!(Context,async_irq_phase),async_status=const offset_of!(Context,async_irq_status),async_token=const offset_of!(Context,async_irq_token),async_count=const offset_of!(Context,async_irq_count),async_regs=const offset_of!(Context,async_irq_regs_verified),async_spsr=const offset_of!(Context,async_irq_spsr),async_sp=const offset_of!(Context,async_irq_sp),async_tpidr=const offset_of!(Context,async_irq_tpidr),
  rust_entry=const offset_of!(Context,rust_compute_entry),rust_phys=const offset_of!(Context,rust_compute_phys),rust_checks=const offset_of!(Context,rust_entry_checks),rust_calls=const offset_of!(Context,rust_calls),rust_rejects=const offset_of!(Context,rust_rejects),rust_pc=const offset_of!(Context,rust_observed_pc),
- atomic_entry=const offset_of!(Context,atomic_entry),atomic_shared_va=const offset_of!(Context,atomic_shared_va),atomic_shared_phys=const offset_of!(Context,atomic_shared_phys),atomic_index=const offset_of!(Context,atomic_index),atomic_count=const offset_of!(Context,atomic_count),atomic_checks=const offset_of!(Context,atomic_checks),atomic_attempted=const offset_of!(Context,atomic_attempted),atomic_done=const offset_of!(Context,atomic_done),atomic_ticket=const offset_of!(Context,atomic_ticket),atomic_stale=const offset_of!(Context,atomic_stale),atomic_retries=const offset_of!(Context,atomic_retries),atomic_pc=const offset_of!(Context,atomic_pc)
+ atomic_entry=const offset_of!(Context,atomic_entry),atomic_shared_va=const offset_of!(Context,atomic_shared_va),atomic_shared_phys=const offset_of!(Context,atomic_shared_phys),atomic_index=const offset_of!(Context,atomic_index),atomic_count=const offset_of!(Context,atomic_count),atomic_checks=const offset_of!(Context,atomic_checks),atomic_attempted=const offset_of!(Context,atomic_attempted),atomic_done=const offset_of!(Context,atomic_done),atomic_ticket=const offset_of!(Context,atomic_ticket),atomic_stale=const offset_of!(Context,atomic_stale),atomic_retries=const offset_of!(Context,atomic_retries),atomic_pc=const offset_of!(Context,atomic_pc),
+ child_pmm_entry=const offset_of!(Context,child_pmm_entry),child_control_va=const offset_of!(Context,child_control_va),child_control_phys=const offset_of!(Context,child_control_phys),child_data_va=const offset_of!(Context,child_data_va),child_data_phys=const offset_of!(Context,child_data_phys),child_checks=const offset_of!(Context,child_checks),child_attempted=const offset_of!(Context,child_attempted),child_done=const offset_of!(Context,child_done),child_frame=const offset_of!(Context,child_frame),child_value=const offset_of!(Context,child_value),child_oom=const offset_of!(Context,child_oom),child_pc=const offset_of!(Context,child_pc),
+ el0_stub=const offset_of!(Context,el0_stub),el0_stub_phys=const offset_of!(Context,el0_stub_phys),el0_reject_phase=const offset_of!(Context,el0_reject_phase),el0_reject_restored=const offset_of!(Context,el0_reject_restored)
 );

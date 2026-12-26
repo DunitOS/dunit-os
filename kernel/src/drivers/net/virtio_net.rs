@@ -1,4 +1,4 @@
-//! Polled VirtIO-net using the transitional PCI I/O layout.
+//! Polled VirtIO-net with transitional I/O or bounded modern PCI_CFG transport.
 
 use super::dma::DmaRegion;
 use super::packet::{Hardware, StartError};
@@ -11,6 +11,9 @@ use crate::hal::{hal_inb, hal_inl, hal_inw, hal_outb, hal_outl, hal_outw};
 use core::ptr::{copy_nonoverlapping, read_volatile, write_bytes, write_volatile};
 use core::sync::atomic::{fence, Ordering};
 use dunit_packet_abi::{MAX_FRAME_LEN, MAX_RECORDS, MIN_FRAME_LEN};
+#[path = "virtio_net/modern.rs"]
+mod modern;
+use modern::ModernNet;
 
 const PCI_IO_ENABLE: u16 = 1;
 const PCI_MEMORY_ENABLE: u16 = 1 << 1;
@@ -47,9 +50,10 @@ const DESC_WRITE: u16 = 2;
 const AVAIL_NO_INTERRUPT: u16 = 1;
 // Legacy virtio_net_hdr without MRG_RXBUF. Keep it in a separate descriptor
 // because ANY_LAYOUT is not negotiated.
-const HEADER_BYTES: usize = 10;
+const LEGACY_HEADER_BYTES: usize = 10;
+// VERSION_1 requires num_buffers even without MRG_RXBUF negotiation.
+const MODERN_HEADER_BYTES: usize = 12;
 const ETHERNET_HEADER_BYTES: usize = 14;
-const BUFFER_BYTES: usize = HEADER_BYTES + MAX_FRAME_LEN;
 const RESET_TIMEOUT_NS: u64 = 100_000_000;
 const RESET_POLLS: usize = 100_000;
 const TX_TIMEOUT_NS: u64 = 1_000_000_000;
@@ -241,12 +245,84 @@ fn message_irqs_disabled(device: PciDevice) -> bool {
 }
 
 pub(super) fn probe(device: PciDevice) -> Option<([u8; 6], bool)> {
+    if device.device_id == 0x1041 { return ModernNet::open(device).ok()?.probe(); }
     let ports = Ports::open(device).ok()?;
     let features = ports.read32(DEVICE_FEATURES);
     if features == u32::MAX || features & FEATURE_MAC == 0 {
         return None;
     }
     Some((ports.mac()?, ports.link_up(features)))
+}
+
+/// Packet queues and their retirement are shared. Transport-specific register
+/// operations stay below this boundary, as does each header's wire width.
+enum Transport {
+    Legacy(Ports),
+    Modern(ModernNet),
+}
+impl Transport {
+    fn open(dev: PciDevice) -> Result<Self, StartError> {
+        if dev.device_id == 0x1041 { ModernNet::open(dev).map(Self::Modern) }
+        else { Ports::open(dev).map(Self::Legacy) }
+    }
+    fn header_bytes(&self) -> usize {
+        match self { Self::Legacy(_) => LEGACY_HEADER_BYTES, Self::Modern(_) => MODERN_HEADER_BYTES }
+    }
+    fn modern(&self) -> bool { matches!(self, Self::Modern(_)) }
+    fn prepare(&mut self) -> Result<([u8;6], u32, usize, usize), StartError> {
+        match self {
+            Self::Modern(port) => port.prepare().ok_or(StartError::Device),
+            Self::Legacy(port) => {
+                port.write8(DEVICE_STATUS, ACKNOWLEDGE);
+                if port.read8(DEVICE_STATUS) != ACKNOWLEDGE { return Err(StartError::Device); }
+                port.write8(DEVICE_STATUS, ACKNOWLEDGE | DRIVER);
+                if port.read8(DEVICE_STATUS) != ACKNOWLEDGE | DRIVER { return Err(StartError::Device); }
+                let offered = port.read32(DEVICE_FEATURES);
+                if offered == u32::MAX || offered & FEATURE_MAC == 0 { return Err(StartError::Device); }
+                let features = offered & (FEATURE_MAC | FEATURE_STATUS);
+                let mac = port.mac().ok_or(StartError::Device)?;
+                port.write32(GUEST_FEATURES, features);
+                if port.read32(GUEST_FEATURES) != features { return Err(StartError::Device); }
+                Ok((mac,features,port.queue_size(RX_QUEUE)?,port.queue_size(TX_QUEUE)?))
+            }
+        }
+    }
+    fn install(&self, index:u16, queue:&Queue) -> bool {
+        match self { Self::Legacy(p) => p.install(index, queue), Self::Modern(p) => p.install(index, queue) }
+    }
+    fn bus_master(&self, enabled:bool) -> bool {
+        match self { Self::Legacy(p) => p.bus_master(enabled), Self::Modern(p) => p.bus_master(enabled) }
+    }
+    fn start_device(&self) -> bool {
+        match self {
+            Self::Legacy(p) => { p.write8(DEVICE_STATUS, ACKNOWLEDGE | DRIVER | DRIVER_OK); self.device_ready() }
+            Self::Modern(p) => p.start_device(),
+        }
+    }
+    fn device_ready(&self) -> bool {
+        match self {
+            Self::Legacy(p) => {
+                p.read8(DEVICE_STATUS) & (ACKNOWLEDGE | DRIVER | DRIVER_OK | NEEDS_RESET | FAILED)
+                    == ACKNOWLEDGE | DRIVER | DRIVER_OK
+            }
+            Self::Modern(p) => p.healthy(),
+        }
+    }
+    fn notify(&self,index:u16) -> bool {
+        match self {
+            Self::Legacy(p) => { p.notify(index); true }
+            Self::Modern(p) => { before_notify(); p.notify(index) }
+        }
+    }
+    fn link_up(&self, features:u32) -> bool {
+        match self { Self::Legacy(p) => p.link_up(features), Self::Modern(p) => p.link_up() }
+    }
+    fn ack_isr(&self) -> bool {
+        match self { Self::Legacy(p) => { let _ = p.read8(ISR_STATUS); true }, Self::Modern(p) => p.ack_isr() }
+    }
+    fn quiesce(&mut self) -> bool {
+        match self { Self::Legacy(p) => p.quiesce(), Self::Modern(p) => p.stop() }
+    }
 }
 
 #[repr(C)]
@@ -263,17 +339,20 @@ struct RingLayout {
     ring: Layout,
     buffers: usize,
     slots: usize,
+    header_bytes: usize,
+    buffer_bytes: usize,
 }
 
 impl RingLayout {
-    fn new(size: usize) -> Option<Self> {
+    fn new(size: usize, header_bytes: usize) -> Option<Self> {
         if !(2..=MAX_RING_SIZE).contains(&size) {
             return None;
         }
         let ring = Layout::new(size)?;
         let buffers = ring.bytes().checked_next_multiple_of(16)?;
         let slots = (size / 2).min(MAX_RECORDS);
-        Some(Self { ring, buffers, slots })
+        if !matches!(header_bytes, LEGACY_HEADER_BYTES | MODERN_HEADER_BYTES) { return None; }
+        Some(Self { ring, buffers, slots, header_bytes, buffer_bytes: header_bytes + MAX_FRAME_LEN })
     }
 }
 
@@ -289,9 +368,9 @@ struct Queue {
 }
 
 impl Queue {
-    fn allocate(size: usize) -> Result<Self, StartError> {
-        let layout = RingLayout::new(size).ok_or(StartError::Device)?;
-        let bytes = layout.buffers.checked_add(layout.slots.checked_mul(BUFFER_BYTES).ok_or(StartError::Device)?).ok_or(StartError::Device)?;
+    fn allocate(size: usize, header_bytes: usize) -> Result<Self, StartError> {
+        let layout = RingLayout::new(size, header_bytes).ok_or(StartError::Device)?;
+        let bytes = layout.buffers.checked_add(layout.slots.checked_mul(layout.buffer_bytes).ok_or(StartError::Device)?).ok_or(StartError::Device)?;
         let dma = DmaRegion::allocate_below(bytes, 1usize << 32).ok_or(StartError::NoMemory)?;
         let ring = layout.ring.memory(dma.virtual_address(), bytes).ok_or(StartError::Device)?;
         let pfn = (dma.physical() / PAGE_SIZE) as u32;
@@ -323,7 +402,7 @@ impl Queue {
     }
 
     fn buffer_offset(&self, slot: usize) -> usize {
-        self.layout.buffers + slot * BUFFER_BYTES
+        self.layout.buffers + slot * self.layout.buffer_bytes
     }
 
     fn buffer_address(&self, slot: usize) -> usize {
@@ -346,7 +425,7 @@ impl Queue {
                 desc.add(head),
                 Descriptor {
                     address,
-                    length: HEADER_BYTES as u32,
+                    length: self.layout.header_bytes as u32,
                     flags: flags | DESC_NEXT,
                     next: (head + 1) as u16,
                 },
@@ -354,7 +433,7 @@ impl Queue {
             write_volatile(
                 desc.add(head + 1),
                 Descriptor {
-                    address: address + HEADER_BYTES as u64,
+                    address: address + self.layout.header_bytes as u64,
                     length: length as u32,
                     flags,
                     next: 0,
@@ -394,7 +473,7 @@ enum DmaState {
 }
 
 pub(super) struct Controller {
-    ports: Ports,
+    ports: Transport,
     rx: Queue,
     tx: Queue,
     pending: RxQueue,
@@ -409,23 +488,15 @@ pub(super) struct Controller {
 
 impl Controller {
     pub(super) fn start(device: PciDevice) -> Result<Self, StartError> {
-        let mut ports = Ports::open(device)?;
+        let mut ports = Transport::open(device)?;
         // Nothing reaches the device until queue pointers are installed. Even
         // a pre-publication negotiation/OOM failure resets and confirms the
         // transport again before another session may attempt to claim it.
         let prepared = (|| {
-            ports.write8(DEVICE_STATUS, ACKNOWLEDGE);
-            if ports.read8(DEVICE_STATUS) != ACKNOWLEDGE { return Err(StartError::Device); }
-            ports.write8(DEVICE_STATUS, ACKNOWLEDGE | DRIVER);
-            if ports.read8(DEVICE_STATUS) != ACKNOWLEDGE | DRIVER { return Err(StartError::Device); }
-            let offered = ports.read32(DEVICE_FEATURES);
-            if offered == u32::MAX || offered & FEATURE_MAC == 0 { return Err(StartError::Device); }
-            let features = offered & (FEATURE_MAC | FEATURE_STATUS);
-            let mac = ports.mac().ok_or(StartError::Device)?;
-            ports.write32(GUEST_FEATURES, features);
-            if ports.read32(GUEST_FEATURES) != features { return Err(StartError::Device); }
-            let mut rx = Queue::allocate(ports.queue_size(RX_QUEUE)?)?;
-            let tx = Queue::allocate(ports.queue_size(TX_QUEUE)?)?;
+            let (mac, features, rx_size, tx_size) = ports.prepare()?;
+            let header_bytes = ports.header_bytes();
+            let mut rx = Queue::allocate(rx_size, header_bytes)?;
+            let tx = Queue::allocate(tx_size, header_bytes)?;
             let pending = RxQueue::allocate(MAX_RECORDS).ok_or(StartError::NoMemory)?;
             for slot in 0..rx.layout.slots {
                 rx.post(slot, MAX_FRAME_LEN, true).map_err(|_| StartError::Device)?;
@@ -458,19 +529,26 @@ impl Controller {
         {
             return Err(ctrl.start_error());
         }
-        ctrl.ports
-            .write8(DEVICE_STATUS, ACKNOWLEDGE | DRIVER | DRIVER_OK);
-        if !ctrl.device_ready() {
+        if !ctrl.ports.start_device() || !ctrl.ports.notify(RX_QUEUE) {
             return Err(ctrl.start_error());
         }
-        ctrl.ports.notify(RX_QUEUE);
+        if ctrl.ports.modern() {
+            crate::serial_write("[NET:virtio] modern PCI_CFG; VERSION_1; two split queues; 12-byte headers\r\n");
+        }
         Ok(ctrl)
     }
 
-    fn device_ready(&self) -> bool {
-        let status = self.ports.read8(DEVICE_STATUS);
-        status & (ACKNOWLEDGE | DRIVER | DRIVER_OK | NEEDS_RESET | FAILED)
-            == ACKNOWLEDGE | DRIVER | DRIVER_OK
+    fn device_ready(&self) -> bool { self.ports.device_ready() }
+
+    fn fail_session(&mut self, reason: &str) {
+        if !self.failed && self.ports.modern() {
+            crate::serial_write("[NET:virtio] modern ");
+            crate::serial_write(reason);
+            crate::serial_write("; session failed, DMA retained\r\n");
+        }
+        self.failed = true;
+        self.tx_errors += 1;
+        let _ = self.ports.bus_master(false);
     }
 
     fn start_error(&mut self) -> StartError {
@@ -485,11 +563,11 @@ impl Controller {
         let mut completed = [0; MAX_RECORDS];
         let mut completed_count = 0;
         for _ in 0..self.rx.layout.slots {
-            let Some((slot, written)) = self.rx.complete(BUFFER_BYTES)? else {
+            let Some((slot, written)) = self.rx.complete(self.rx.layout.buffer_bytes)? else {
                 break;
             };
             let address = self.rx.buffer_address(slot);
-            let length = written.saturating_sub(HEADER_BYTES);
+            let length = written.saturating_sub(self.rx.layout.header_bytes);
             let valid = length >= ETHERNET_HEADER_BYTES
                 && unsafe {
                     // A fragmented/offloaded packet would require negotiated features.
@@ -500,7 +578,7 @@ impl Controller {
                 let padded = length.max(MIN_FRAME_LEN);
                 unsafe {
                     copy_nonoverlapping(
-                        (address + HEADER_BYTES) as *const u8,
+                        (address + self.rx.layout.header_bytes) as *const u8,
                         output.as_mut_ptr(),
                         length,
                     );
@@ -520,9 +598,7 @@ impl Controller {
         for &slot in &completed[..completed_count] {
             self.rx.post(slot, MAX_FRAME_LEN, true)?;
         }
-        if completed_count != 0 {
-            self.ports.notify(RX_QUEUE);
-        }
+        if completed_count != 0 && !self.ports.notify(RX_QUEUE) { return Err(Error::Completion); }
         Ok(())
     }
 
@@ -592,9 +668,7 @@ impl Hardware for Controller {
             return Err(Error::InvalidLength);
         }
         if !self.device_ready() {
-            self.failed = true;
-            self.tx_errors += 1;
-            let _ = self.ports.bus_master(false);
+            self.fail_session("transport ownership/config lost");
             return Err(Error::Completion);
         }
         let Some(slot) = self.tx.free_slot() else {
@@ -603,10 +677,10 @@ impl Hardware for Controller {
         };
         let address = self.tx.buffer_address(slot);
         unsafe {
-            write_bytes(address as *mut u8, 0, HEADER_BYTES);
+            write_bytes(address as *mut u8, 0, self.tx.layout.header_bytes);
             copy_nonoverlapping(
                 frame.as_ptr(),
-                (address + HEADER_BYTES) as *mut u8,
+                (address + self.tx.layout.header_bytes) as *mut u8,
                 frame.len(),
             );
         }
@@ -614,12 +688,13 @@ impl Hardware for Controller {
             self.tx_deadline = monotonic_ns().saturating_add(TX_TIMEOUT_NS);
         }
         if self.tx.post(slot, frame.len(), false).is_err() {
-            self.failed = true;
-            self.tx_errors += 1;
-            let _ = self.ports.bus_master(false);
+            self.fail_session("TX publication failed");
             return Err(Error::Completion);
         }
-        self.ports.notify(TX_QUEUE);
+        if !self.ports.notify(TX_QUEUE) {
+            self.fail_session("TX notification failed");
+            return Err(Error::Completion);
+        }
         self.counters.tx_packets += 1;
         self.counters.tx_bytes += frame.len() as u64;
         Ok(())
@@ -629,11 +704,10 @@ impl Hardware for Controller {
         if self.failed {
             return;
         }
-        let _ = self.ports.read8(ISR_STATUS);
-        if !self.device_ready() || self.drain_tx().is_err() || self.drain_rx().is_err() {
-            self.failed = true;
-            self.tx_errors += 1;
-            let _ = self.ports.bus_master(false);
+        if !self.ports.ack_isr() || !self.device_ready() {
+            self.fail_session("transport ownership/config lost");
+        } else if self.drain_tx().is_err() || self.drain_rx().is_err() {
+            self.fail_session("queue completion failed");
         }
     }
 
@@ -650,11 +724,15 @@ impl Hardware for Controller {
                 self.tx.dma.retire_after_reset();
             }
             self.state = DmaState::Retired;
-            crate::serial_write("[NET:virtio] reset confirmed, BME off, PFNs clear; DMA retired\r\n");
+            crate::serial_write(if self.ports.modern() {
+                "[NET:virtio] modern reset confirmed, BME off, both queue pointers clear; DMA retired\r\n"
+            } else { "[NET:virtio] reset confirmed, BME off, PFNs clear; DMA retired\r\n" });
             true
         } else {
             self.state = DmaState::Quarantined;
-            crate::serial_write("[NET:virtio] DMA quarantined after unconfirmed reset or PFN clear\r\n");
+            crate::serial_write(if self.ports.modern() {
+                "[NET:virtio] modern DMA quarantined after unconfirmed transport retirement\r\n"
+            } else { "[NET:virtio] DMA quarantined after unconfirmed reset or PFN clear\r\n" });
             false
         }
     }

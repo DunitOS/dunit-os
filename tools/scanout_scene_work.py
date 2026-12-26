@@ -10,7 +10,7 @@ RECORD = re.compile(
     + "".join(fr" {key}=([0-9]{{1,20}})" for key in STATS)
     + r"(?: timed_presents=([0-9]{1,20}) present_ns=([0-9]{1,20}))?"
     + r"(?: repack_bytes=([0-9]{1,20}) legacy_requested_bytes=([0-9]{1,20}) legacy_accepted_bytes=([0-9]{1,20}))?"
-    + r"(?: rect=([0-9]{1,10}),([0-9]{1,10}),([0-9]{1,10}),([0-9]{1,10}) full=([01]) backing=(initial|replaced|same))?"
+    + r"(?: (rect|rects)=([0-9]{1,10}(?:,[0-9]{1,10}){3}(?:;[0-9]{1,10}(?:,[0-9]{1,10}){3}){0,15}) full=([01]) backing=(initial|replaced|same|retained))?"
 )
 NO_DRAW = "[SCANOUT-SCENE] 12 pointer moves without client draw"
 RESTORED = "[SCANOUT-SCENE] restored 800x600"
@@ -22,6 +22,7 @@ class Report:
     event: str
     counts: dict[str, int]
     rect: tuple[int, ...] | None
+    rects: tuple[tuple[int, ...], ...]
     full: bool | None
     backing: str | None
     timing: tuple[int, int] | None
@@ -60,15 +61,21 @@ def parse(serial, geometry):
                 "invalid guest legacy-present byte counters")
         fields = values[len(STATS) + 5:]
         if fields[0] is not None:
-            rect = tuple(map(int, fields[:4]))
-            full = fields[4] == "1"
-            backing = fields[5]
-            x, y, w, h = rect
-            require(0 < w <= width - x and 0 < h <= height - y, "invalid scanout work rectangle")
-            require(not full or rect == (0, 0, width, height), "full scanout work rectangle is not full")
+            kind, encoded, full_flag, backing = fields
+            rects = tuple(tuple(map(int, item.split(","))) for item in encoded.split(";"))
+            require((kind == "rect" and len(rects) == 1) or
+                    (kind == "rects" and 2 <= len(rects) <= 16),
+                    "invalid scanout work rectangle count")
+            full = full_flag == "1"
+            for x,y,w,h in rects:
+                require(0 < w <= width - x and 0 < h <= height - y, "invalid scanout work rectangle")
+            require(not full or rects == ((0,0,width,height),),
+                    "full scanout work rectangle is not full")
+            rect = rects[0] if len(rects) == 1 else None
         else:
             rect = full = backing = None
-        report = Report(at, event, counts, rect, full, backing, timing, legacy)
+            rects = ()
+        report = Report(at, event, counts, rect, rects, full, backing, timing, legacy)
         if reports:
             require(event != "start", "restarted scanout work sequence")
             change = delta(reports[-1], report)
@@ -100,15 +107,15 @@ def parse(serial, geometry):
                         and accepted <= (change["accepted"] - change["direct_presents"]) * max_bytes
                         and requested - accepted <= (change["presents"] - change["accepted"]) * max_bytes,
                         "inconsistent guest legacy-present byte counters")
-            expected_area = rect[2] * rect[3] if rect else 0
+            expected_area = sum(r[2]*r[3] for r in rects)
             require(
-                change["direct_presents"] == int(rect is not None)
+                change["direct_presents"] == int(bool(rects))
                 and change["logical_pixels"] == expected_area
-                and (rect is not None) == (event in ("promote", "direct-present")),
+                and bool(rects) == (event in ("promote", "direct-present")),
                 "scanout work transfer lacks a matching accepted submission",
             )
         else:
-            require(event == "start" and not any(counts.values()) and rect is None,
+            require(event == "start" and not any(counts.values()) and not rects,
                     "no initial scanout work record")
             require(timing is None or timing == (0, 0), "nonzero initial scanout timing counters")
             require(legacy is None or legacy == (0, 0, 0), "nonzero initial legacy-present byte counters")
@@ -128,7 +135,7 @@ def parse(serial, geometry):
             direct = False
         elif event == "direct-present":
             require(direct and not overlay, "direct presentation outside active scanout")
-            require(backing in ("replaced", "same"), "invalid active scanout backing relation")
+            require(backing in ("replaced", "same", "retained"), "invalid active scanout backing relation")
         reports.append(report)
     require(reports, "missing opt-in scanout work records")
     require(not direct and not overlay, "unfinished scanout transition")
@@ -246,6 +253,14 @@ def evidence(serial, backend, scroll, geometry, characterize=False):
                           "replacement scroll backing did not receive a full transfer")
                     result["same_backing_partial"]["reason"] = (
                         "The observed scroll used a replacement backing; same-backing partial remains unobserved."
+                    )
+                elif update.backing == "retained":
+                    # This scene was specifically designed to qualify a
+                    # same-active-resource scroll, not an earlier cached one.
+                    check(update.full is False and update.rect == scroll,
+                          "retained scroll backing did not receive exactly the expected partial rectangle")
+                    result["same_backing_partial"]["reason"] = (
+                        "The scroll resumed an earlier mapping; same-active-backing partial remains unobserved."
                     )
                 elif check(update.full is False and update.rect == scroll,
                            "retained scroll backing did not receive exactly the expected partial rectangle"):

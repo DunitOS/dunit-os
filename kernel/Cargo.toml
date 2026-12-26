@@ -46,6 +46,10 @@ arm-secondary-async-irq-probe = ["arm-secondary-tlbi-probe"]
 arm-secondary-rust-service-probe = ["arm-secondary-async-irq-probe"]
 # Private simultaneous AP Rust atomic contention on one coherent page.
 arm-secondary-atomic-probe = ["arm-secondary-rust-service-probe"]
+# Private AP shared child-PMM real bounded frame transaction.
+arm-secondary-child-pmm-probe = ["arm-secondary-atomic-probe"]
+# Private AP-owned ERET/exception/root retirement, never process SMP.
+arm-secondary-el0-probe = ["arm-secondary-child-pmm-probe"]
 # Private display-master fixed VirGL experiments, disabled in normal kernel.
 private-g3-virgl = []
 g3-reset-fixture = ["private-g3-virgl"]

@@ -69,6 +69,53 @@ struct FramePool {
     next_hint: usize,
 }
 impl FramePool {
+    /// Actual common one-frame transaction under the existing leaf
+    /// spinlock. Keep bitmap hint, tail exclusion and free accounting.
+    /// Checked slice access also lets the private AP witness execute
+    /// without a compiler-generated panic path into general kernel text.
+    #[inline(always)]
+    fn take_one(&mut self, total_frames: usize) -> Option<usize> {
+        if self.free_frames == 0 || self.bitmap.is_empty() {
+            return None;
+        }
+        let len = self.bitmap.len();
+        let start = self.next_hint.min(len - 1);
+        let byte_index = self
+            .bitmap
+            .get(start..)?
+            .iter()
+            .position(|b| *b != 0xff)
+            .map(|off| start + off)
+            .or_else(|| self.bitmap.get(..start)?.iter().position(|b| *b != 0xff))?;
+        let byte = self.bitmap.get_mut(byte_index)?;
+        let bit = (!*byte).trailing_zeros() as usize;
+        let index = byte_index.checked_mul(8)?.checked_add(bit)?;
+        if index >= total_frames {
+            return None;
+        }
+        *byte |= 1u8.wrapping_shl(bit as u32);
+        self.free_frames -= 1;
+        self.next_hint = byte_index;
+        Some(index)
+    }
+
+    /// The same actual one-frame release for ordinary free and the
+    /// private bounded try-lock caller; invalid/double free is ignored.
+    #[inline(always)]
+    fn give_one(&mut self, index: usize) -> bool {
+        let Some(byte) = self.bitmap.get_mut(index / 8) else {
+            return false;
+        };
+        let mask = 1u8.wrapping_shl((index % 8) as u32);
+        if *byte & mask == 0 {
+            return false;
+        }
+        *byte &= !mask;
+        self.free_frames += 1;
+        self.next_hint = self.next_hint.min(index / 8);
+        true
+    }
+
     fn first_free_run(&self, count: usize, limit: usize) -> Option<usize> {
         let mut run = 0;
         for (index, &used) in self.bitmap[..limit.div_ceil(8)].iter().enumerate() {
@@ -241,23 +288,41 @@ impl PhysicalMemoryManager {
 
     pub fn alloc_frame(&self) -> Option<PhysicalAddress> {
         let mut pool = self.pool.lock();
-        if pool.free_frames == 0 || pool.bitmap.is_empty() {
-            return None;
-        }
-        let len = pool.bitmap.len();
-        let start = pool.next_hint.min(len - 1);
-        let byte_index = pool.bitmap[start..]
-            .iter()
-            .position(|b| *b != 0xff)
-            .map(|off| start + off)
-            .or_else(|| pool.bitmap[..start].iter().position(|b| *b != 0xff))?;
-        let bit = (!pool.bitmap[byte_index]).trailing_zeros() as usize;
-        let index = byte_index * 8 + bit;
-        debug_assert!(index < self.total_frames);
-        pool.bitmap[byte_index] |= 1 << bit;
-        pool.free_frames -= 1;
-        pool.next_hint = byte_index;
+        let index = pool.take_one(self.total_frames)?;
         Some(PhysicalAddress(self.base_addr + index * PAGE_SIZE))
+    }
+
+    /// Private child-pool only: outer None is real lock contention;
+    /// inner None is actual allocator exhaustion while holding the lock.
+    #[cfg(feature = "arm-secondary-child-pmm-probe")]
+    #[inline(always)]
+    pub(crate) fn try_alloc_frame_weak(&self) -> Option<Option<PhysicalAddress>> {
+        let mut pool = self.pool.try_lock_weak()?;
+        Some(
+            pool.take_one(self.total_frames)
+                .map(|index| PhysicalAddress(self.base_addr + index * PAGE_SIZE)),
+        )
+    }
+
+    #[cfg(feature = "arm-secondary-child-pmm-probe")]
+    #[inline(always)]
+    pub(crate) fn try_free_frame_weak(&self, addr: PhysicalAddress) -> Option<bool> {
+        let Some(offset) = addr.0.checked_sub(self.base_addr) else {
+            return Some(false);
+        };
+        if offset % PAGE_SIZE != 0 || offset / PAGE_SIZE >= self.total_frames {
+            return Some(false);
+        }
+        let mut pool = self.pool.try_lock_weak()?;
+        Some(pool.give_one(offset / PAGE_SIZE))
+    }
+
+    /// No unbounded acquisition even during private BSP retirement.
+    #[cfg(feature = "arm-secondary-child-pmm-probe")]
+    #[inline(always)]
+    pub(crate) fn try_stats_weak(&self) -> Option<(usize, usize)> {
+        let pool = self.pool.try_lock_weak()?;
+        Some((pool.usable_frames * PAGE_SIZE, pool.free_frames * PAGE_SIZE))
     }
 
     /// Allocates one frame strictly below `max_phys_end` (exclusive).
@@ -332,10 +397,7 @@ impl PhysicalMemoryManager {
             return;
         }
         let mut pool = self.pool.lock();
-        if pool.mark_free(index) {
-            pool.free_frames += 1;
-            pool.next_hint = pool.next_hint.min(index / 8);
-        }
+        pool.give_one(index);
     }
 
     /// Releases a contiguous run after its owner has retired all users/TLBs.

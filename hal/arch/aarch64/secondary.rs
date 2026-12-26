@@ -21,11 +21,17 @@ use limine::memory_map::{Entry, EntryType};
 #[cfg(feature = "arm-secondary-atomic-probe")]
 #[path = "secondary_atomic.rs"]
 mod secondary_atomic;
+#[cfg(feature = "arm-secondary-child-pmm-probe")]
+#[path = "secondary_child_pmm.rs"]
+mod secondary_child_pmm;
 #[cfg(feature = "arm-secondary-mailbox-probe")]
 #[path = "secondary_compute.rs"]
 mod secondary_compute;
 #[path = "secondary_entry.rs"]
 mod secondary_entry;
+#[cfg(feature = "arm-secondary-el0-probe")]
+#[path = "secondary_el0.rs"]
+mod secondary_el0;
 #[cfg(feature = "arm-secondary-fanout-probe")]
 #[path = "secondary_fanout.rs"]
 mod secondary_fanout;
@@ -153,6 +159,59 @@ struct Context {
     atomic_stale: u64,
     atomic_retries: u64,
     atomic_pc: u64,
+    child_pmm_entry: u64,
+    child_control_va: u64,
+    child_control_phys: u64,
+    child_data_va: u64,
+    child_data_phys: u64,
+    child_checks: u64,
+    child_attempted: u64,
+    child_done: u64,
+    child_frame: u64,
+    child_value: u64,
+    child_oom: u64,
+    child_pc: u64,
+    // Zero disables the independent, private EL0 qualification.
+    el0_stub: u64,
+    el0_stub_phys: u64,
+    el0_root: u64,
+    el0_code_phys: u64,
+    el0_stack_phys: u64,
+    el0_entry: u64,
+    el0_stack_top: u64,
+    el0_stack_alias: u64,
+    el0_guard: u64,
+    el0_after_svc: u64,
+    el0_guard_load: u64,
+    el0_code_write: u64,
+    el0_saved_sp: u64,
+    el0_saved_vbar: u64,
+    el0_phase: u64,
+    el0_result: u64,
+    el0_selected_root: u64,
+    el0_restored_root: u64,
+    el0_svc_esr: u64,
+    el0_svc_elr: u64,
+    el0_guard_esr: u64,
+    el0_guard_far: u64,
+    el0_write_esr: u64,
+    el0_write_far: u64,
+    el0_nx_esr: u64,
+    el0_nx_far: u64,
+    el0_failure_esr: u64,
+    el0_failure_far: u64,
+    // BSP-only physical stack readback, after authoritative OFF.
+    el0_stack_value: u64,
+    el0_stack_brk: u64,
+    // Separate actual second EL0 attempt with an unexpected SVC immediate.
+    // Never overwrites the accepted-path or restoration witnesses.
+    el0_mode: u64,
+    el0_reject_entry: u64,
+    el0_reject_phase: u64,
+    el0_reject_esr: u64,
+    el0_reject_elr: u64,
+    el0_reject_selected: u64,
+    el0_reject_restored: u64,
 }
 const _: () = {
     assert!(core::mem::size_of::<Context>() <= PAGE_SIZE);
@@ -839,6 +898,8 @@ pub(super) fn prove(
     let entry = code_phys(entries)?;
     #[cfg(feature = "arm-secondary-rust-service-probe")]
     secondary_compute::validate_image(entries)?;
+    #[cfg(feature = "arm-secondary-el0-probe")]
+    secondary_el0::validate_image(entries)?;
 
     #[cfg(feature = "arm-secondary-fanout-probe")]
     return secondary_fanout::prove(

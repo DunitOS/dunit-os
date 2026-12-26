@@ -21,11 +21,13 @@ FANOUT_FEATURE = "arm-secondary-fanout-probe"
 FANOUT_PREFIX = "[Green Tea] ARM AP fanout "
 EXTRA_FEATURES = ("", "arm-secondary-mailbox-probe", "arm-secondary-tlbi-probe",
                   "arm-secondary-async-irq-probe", "arm-secondary-rust-service-probe",
-                  "arm-secondary-atomic-probe")
-EXTRA_NAMES = ("", "mailbox", "tlbi", "async", "rust", "atomic")
+                  "arm-secondary-atomic-probe", "arm-secondary-child-pmm-probe",
+                  "arm-secondary-el0-probe")
+EXTRA_NAMES = ("", "mailbox", "tlbi", "async", "rust", "atomic", "child-pmm", "ap-el0")
 EXTRA_PREFIXES = ("[Green Tea] ARM AP mailbox", "[Green Tea] ARM AP TLBI",
                   "[Green Tea] ARM AP async IRQ", "[Green Tea] ARM AP Rust service",
-                  "[Green Tea] ARM AP atomic")
+                  "[Green Tea] ARM AP atomic", "[Green Tea] ARM AP child PMM",
+                  "[Green Tea] ARM AP EL0")
 VIRTUAL_FEATURE = "arm-secondary-mmu-probe"
 VIRTUAL_PREFIX = "[Green Tea] ARM AP virtual affinity="
 VIRTUAL_OOM = "[Green Tea] ARM AP temporary roots: bounded child PMM OOM rollback, borrowed pages retained, no remote publication OK"
@@ -51,6 +53,17 @@ def extra_markers(cpus, level):
         required += [EXTRA_PREFIXES[4]+f" contention: {count} APs actual counter-zero rendezvous, one winning CAS and {count-1} genuine stale CAS losers, unique tickets, all OFF and exact shared-page/PMM reclaim",
                      EXTRA_PREFIXES[4]+" incomplete barrier: 2 actual ON/ready, one Rust arrival and missing peer, bounded abort, zero tickets, both OFF and exact shared-page/PMM reclaim",
                      EXTRA_PREFIXES[4]+" shared-page OOM: real one-frame child pool, AP preparation refused before CPU_ON, untouched shared state and exact alias/PMM reclaim"]
+    if level>=6:
+        required += [EXTRA_PREFIXES[5]+f" affinity=0x{i:x}: actual unique physical frame=" for i in range(1,cpus)]
+        required += [EXTRA_PREFIXES[5]+f": {count} concurrent APs allocated distinct real child frames, actual exhausted common pool, data readback, each release and exact child/global PMM reclaim",
+                     EXTRA_PREFIXES[5]+" incomplete: 2 actual APs after atomic gen1, one real allocated/sentinel frame, missing peer bounded timeout, actual independent cleanup release, both OFF and exact child/global reclaim"]
+    if level>=7:
+        required += [EXTRA_PREFIXES[6]+f" affinity=0x{i:x}: actual SVC ESR=" for i in range(1,cpus)]
+        required += [EXTRA_PREFIXES[6]+f" rejected affinity=0x{i:x}: actual unexpected SVC ESR=" for i in range(1,cpus)]
+        required += [EXTRA_PREFIXES[6]+f": {count} actual independent user roots, SVC/resume, guard translation/RX write/NX fetch faults, each AP kernel root restored and OFF; exact private user/global PMM reclaim; no scheduler",
+                     EXTRA_PREFIXES[6]+f" rejected admission: {count} actual unexpected SVCs, no resume, all AP kernel roots restored, all OFF and exact private user/global PMM reclaim",
+                     EXTRA_PREFIXES[6]+" unpublished user-root OOM: actual shared mapper prefix rollback, no remote admission, exact PMM balance",
+                     EXTRA_PREFIXES[6]+" cancellation: two actual prebuilt private user roots never selected on missing-peer deadline, untouched physical stacks, both OFF and exact reclaim"]
     return required
 
 
@@ -108,6 +121,35 @@ def verify_extra(lines,cpus,level):
             tickets.add(ticket)
         if winners!=1 or tickets!=set(range(cpus-1)):
             raise RuntimeError("atomic uniqueness/one first CAS winner mismatch")
+
+
+    if level>=6:
+        pattern=re.compile(r"\[Green Tea\] ARM AP child PMM affinity=0x([0-9a-f]+): actual unique physical frame=(0x[0-9a-f]+), sentinel=(0x[0-9a-f]+), pool exhausted while held and exact release, Rust PC=(0x[0-9a-f]+)")
+        receipts=[pattern.fullmatch(l) for l in lines if l.startswith(EXTRA_PREFIXES[5]+" affinity=")]
+        if len(receipts)!=cpus-1 or not all(receipts):
+            raise RuntimeError("actual AP child PMM receipts missing")
+        frames=set()
+        for i,m in enumerate(receipts,1):
+            frame,value,pc=(int(m[k],16) for k in (2,3,4))
+            if int(m[1],16)!=i or frame in frames or frame==0 or frame&4095 or value!=(0x8ac5a38fc0cadd71^frame^((i-1)<<32)) or not 0xffff800000060000<=pc<0xffff800000061000:
+                raise RuntimeError("common child physical frame/sentinel or RX witness mismatch")
+            frames.add(frame)
+    if level>=7:
+        pattern=re.compile(r"\[Green Tea\] ARM AP EL0 affinity=0x([0-9a-f]+): actual SVC ESR=0x56000000 ELR=0x20000c, guard ESR=0x92000007 FAR=0x7ffffffee000, RX write ESR=0x9200004f FAR=0x200000, NX fetch ESR=0x8200000f FAR=0x7ffffffefff8; user root=(0x[0-9a-f]+) code/stack=(0x[0-9a-f]+)/(0x[0-9a-f]+), kernel root restored=(0x[0-9a-f]+), physical stack readback OK")
+        reject=re.compile(r"\[Green Tea\] ARM AP EL0 rejected affinity=0x([0-9a-f]+): actual unexpected SVC ESR=0x56000001 ELR=0x20002c, no resume accepted, exact AP kernel root restored=(0x[0-9a-f]+), physical stack unchanged")
+        ready=re.compile(r"\[Green Tea\] ARM AP fanout ready affinity=0x([0-9a-f]+) roots=(0x[0-9a-f]+)/0x[0-9a-f]+ arena=")
+        receipts=[pattern.fullmatch(l) for l in lines if l.startswith(EXTRA_PREFIXES[6]+" affinity=")]
+        rejects=[reject.fullmatch(l) for l in lines if l.startswith(EXTRA_PREFIXES[6]+" rejected affinity=")]
+        roots=[ready.match(l) for l in lines if l.startswith(FANOUT_PREFIX+"ready affinity=")]
+        if not (len(receipts)==len(rejects)==len(roots)==cpus-1 and all(receipts) and all(rejects) and all(roots)):
+            raise RuntimeError("actual independent AP EL0/abort/root receipts missing")
+        owned=set()
+        for i,(m,r,k) in enumerate(zip(receipts,rejects,roots),1):
+            user,code,stack,root=(int(m[j],16) for j in (2,3,4,5))
+            vals=(user,code,stack,root)
+            if int(m[1],16)!=i or int(r[1],16)!=i or int(k[1],16)!=i or int(r[2],16)!=root or int(k[2],16)!=root or len(set(vals))!=4 or any(v==0 or v&4095 or v in owned for v in vals):
+                raise RuntimeError("actual EL0 distinct physical ownership or restored AP root mismatch")
+            owned.update(vals)
 
 
 def marker_spec(root: Path, enabled: bool, cpus: int, gic: int, *, virtual=False, fanout=False, level=0) -> dict:
@@ -222,8 +264,10 @@ def kernel(root, out, evidence, enabled, *, virtual=False, fanout=False, level=0
             sysroot=Path(subprocess.check_output(["rustc","--print","sysroot"],text=True).strip())
             host=next(l.split(": ",1)[1] for l in subprocess.check_output(["rustc","-vV"],text=True).splitlines() if l.startswith("host: "))
             objdump=str(sysroot/"lib/rustlib"/host/"bin/llvm-objdump")
-        guard="test_arm_secondary_compute_elf.py" if level==4 else "test_arm_secondary_atomic_elf.py"
+        guard={4:"test_arm_secondary_compute_elf.py",5:"test_arm_secondary_atomic_elf.py",6:"test_arm_secondary_child_pmm_elf.py",7:"test_arm_secondary_child_pmm_elf.py"}[level]
         run_logged([sys.executable,str(root/"tools"/guard),str(elf),"--objdump",objdump],root,evidence/f"{name}-compute-elf.log")
+        if level==7:
+            run_logged([sys.executable,str(root/"tools/test_arm_secondary_el0_elf.py"),str(elf)],root,evidence/"ap-el0-vector-elf.log")
     return elf
 
 
@@ -243,7 +287,7 @@ def run(root, out):
         loader = root/"limine/BOOTAA64.EFI"
         check_efi(loader.read_bytes(), "aarch64")
         modes=[(False,False,False,0,((1,2),(4,2))), (True,False,False,0,((4,2),(8,3))), (True,True,False,0,((4,2),(8,3))), (True,True,True,0,((4,2),(8,3)))]
-        modes += [(True,True,True,level,((4,2),(8,3))) for level in range(1,6)]
+        modes += [(True,True,True,level,((4,2),(8,3))) for level in range(1,8)]
         for enabled, virtual, fanout, level, cases in modes:
             name = EXTRA_NAMES[level] if level else ("fanout" if fanout else ("virtual" if virtual else ("secondary" if enabled else "default")))
             elf = kernel(root,out,evidence,enabled,virtual=virtual,fanout=fanout,level=level)

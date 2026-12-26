@@ -115,7 +115,7 @@ impl DeadlineState {
         if !execution.blocked(id, generation) || execution.ready(id) || execution.returned_identity().is_some() {
             return None;
         }
-        // A previous Sleep OR WaitSet wait cannot resolve this new task
+        // A previous Sleep, WaitSet or Poll wait cannot resolve this new task
         // generation even if the temporary hardware registry reused zero.
         if let Some(previous) = self.last_generation {
             if execution.wake(id, previous).is_some() || execution.blocked_resources_mut(id, previous).is_some() {

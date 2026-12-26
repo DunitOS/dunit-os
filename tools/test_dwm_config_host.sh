@@ -36,7 +36,7 @@ if [ -n "${artifacts[3]}" ]; then manifest+=(--extern "dunit_app_manifest=${arti
 cat > "$test_dir/libdunit.rs" <<'RS'
 pub use native::{getenv, DirEntry, FileStat, FILE_TYPE_FILE, FILE_TYPE_DIRECTORY,
     ENOENT, EFBIG, EINVAL, EACCES, EEXIST, EIO, ENOSPC, ENOTDIR, EPERM,
-    OPEN_READ, OPEN_CREATE, OPEN_WRITE,
+    OPEN_READ, OPEN_CREATE, OPEN_WRITE, OPEN_TRUNC,
     KEYMOD_SHIFT, KEYMOD_CTRL, KEYMOD_ALT, KEYMOD_SUPER};
 pub fn mkdir(_: &str)->isize {panic!("unexpected I/O")}
 pub fn open(_: &str,_:usize)->isize {panic!("unexpected I/O")}

@@ -245,3 +245,56 @@ reaped without inheriting the failed service's restart policy.
 The service manager retains its own explicit loader entry and panic loop: the
 ordinary SDK entry exits on return/error/panic, whereas init must never terminate.
 This is an intentional service policy, not a second GUI or application runtime.
+
+## Local resource ownership observations
+
+`dunit::resources::Graph` is an optional, bounded **local** SDK diagnostic view.
+Its IDs identify observed wrappers, not kernel handles, file descriptors, PIDs or
+object identity. This is not a new capability, authority, resource registry or
+system-wide enumeration. Existing SDK calls and POSIX compatibility are unchanged.
+
+```rust
+use dunit::{io::Read, resources::{Graph, Ownership, Outcome}};
+let graph = Graph::try_new(16)?;
+let mut file = graph.open_file("/persist/example.txt")?;
+let local = file.id();
+let mut bytes = [0; 128];
+let count = file.read(&mut bytes)?;
+file.close()?;
+let snapshot = graph.snapshot()?;
+if let Some(id) = local {
+    let entry = snapshot.observations.iter().find(|entry| entry.id == id).unwrap();
+    assert_eq!(entry.ownership, Ownership::Consumed);
+    assert_eq!(entry.outcome, Outcome::CloseConfirmed);
+    graph.discard_retired(id); // remove metadata, not a resource
+}
+```
+
+- `track_file`, `track_child` and `track_pty` accept existing uniquely owned SDK
+  values without another syscall. The corresponding constructors delegate to
+  the existing native APIs; failures are not registered. `TrackedPty::spawn`
+  records the actual successful child construction as derived from that PTY if
+  both are observed. `into_inner` transfers the original value back and ends
+  graph observation; no raw-number adoption or ID-to-resource lookup exists.
+- Graph and tracked owners are explicitly thread-local and cannot outlive the
+  borrowed graph. Legacy `File`, `Child` and `Pty` types are unchanged. Metadata
+  capacity (0–1024 observations) is reserved at construction. At capacity, a
+  successfully opened/spawned resource remains usable (`id() == None`), with
+  `Snapshot::missed` recording missing observations. Snapshot allocation may
+  fail independently; it does not change any resource.
+- A snapshot is latest observed metadata, not an event log or a complete census.
+  Explicit `discard_retired` preserves nonreuse of IDs, never closes resources,
+  and increments `discarded`; a surviving derived observation may reference
+  discarded metadata. A live wrapper cannot be discarded by ID.
+- Close confirmation/error records the existing consuming close result; do not
+  retry a consumed file number. Normal Drop is `WrapperDropped`, not confirmed
+  kernel cleanup. `Child` wait records its actual reaped status (including
+  prepared-child status); a successful kill request or wait timeout is not a
+  reap. Child Drop does not kill or reap. The last observed outcome remains
+  visible after wrapper drop. No graph borrow spans a native call or destructor.
+
+GUI protocol objects, shared mappings, explicit capability transfers and
+services are future type-specific adapters, not implicitly covered by the graph.
+Global identities, inspection, revocation or cross-process subscriptions require
+separate native contracts; they are not provided here. ARM64 availability of an
+underlying operation depends on the currently supported native process services.
