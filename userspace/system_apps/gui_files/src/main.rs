@@ -259,7 +259,7 @@ fn hit_cell(files:&Files,lx:i32,ly:i32)->Option<Hit>{
 
 /// The interaction mode: plain browsing, a
 /// text-entry overlay (for New Folder / Rename), or a delete confirmation.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 enum Mode {
     Browse,
     Text { rename: bool, text: String },
@@ -319,6 +319,16 @@ struct Controls {
     mode: Mode,
     enabled: [bool; 8],
     pending: Option<Message>,
+}
+impl Controls {
+    // Pure canvas repaints do not change the retained model. In particular,
+    // a DragDrop captures an SDK input revision before its asynchronous Data
+    // arrives. An identical Sync would invalidate that context and cancel a
+    // valid filename drop (or clipboard edit) depending on packet timing.
+    fn sync_message(&self, mode: &Mode, enabled: [bool; 8]) -> Option<Message> {
+        (self.mode != *mode || self.enabled != enabled)
+            .then(|| Message::Sync(mode.clone(), enabled))
+    }
 }
 impl Component for Controls {
     type Message = Message;
@@ -407,13 +417,10 @@ fn paint(window: &mut Window, files: &mut Files, chrome:&mut Chrome, font: &Font
     let mut pixels = alloc::vec![0;w as usize*h as usize];
     chrome.render(&mut pixels,w,h,font,files,icons,mode);
     checked(window.set_canvas(pixels, w, h), "canvas frame");
-    checked(
-        window.update(Message::Sync(
-            mode.clone(),
-            core::array::from_fn(|i| action_enabled(MENU_ACTIONS[i].0, files)),
-        )),
-        "controls",
-    );
+    let enabled = core::array::from_fn(|i| action_enabled(MENU_ACTIONS[i].0, files));
+    if let Some(message) = window.component().sync_message(mode, enabled) {
+        checked(window.update(message), "controls");
+    }
 }
 fn palette_from_cfg(fcfg:&dwm_settings::FilesCfg)->(Palette,Color) {
     let pal = Palette {
@@ -1011,6 +1018,34 @@ mod tests {
         let input = app.input_context().expect("filename input focused");
         assert_eq!(input.key, "name");
         assert!(!input.editor().selection().is_empty());
+    }
+
+    #[test]
+    fn unchanged_canvas_repaint_preserves_deferred_filename_drop() {
+        let mode = Mode::Text { rename: true, text: String::new() };
+        let enabled = [true; 8];
+        let mut app = Application::new(Controls {
+            mode: mode.clone(),
+            enabled,
+            pending: None,
+        }).unwrap();
+        // The SDK captures this context on DragDrop; Data may arrive after
+        // Files paints its canvas rather than in the same IPC batch.
+        let context = app.text_drop_context("name", 0).unwrap();
+        if let Some(message) = app.component().sync_message(&mode, enabled) {
+            app.update(message).unwrap();
+        }
+        assert!(app.input_context_current(&context));
+        assert!(app.insert_at_context(&context, "browser").unwrap());
+        assert_eq!(app.input_context().unwrap().editor().text(), "browser");
+        assert!(matches!(&app.component().mode, Mode::Text {text,..} if text == "browser"));
+
+        // A genuine model transition must still invalidate stale data.
+        let context = app.text_drop_context("name", 0).unwrap();
+        let message = app.component().sync_message(&Mode::Browse, enabled).unwrap();
+        app.update(message).unwrap();
+        assert!(!app.input_context_current(&context));
+        assert!(!app.insert_at_context(&context, "stale").unwrap());
     }
 
     #[test]
