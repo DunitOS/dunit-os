@@ -129,6 +129,18 @@ fn legacy_x86_is_byte_identical_in_64_combinations() {
 }
 
 #[test]
+fn untrusted_bootstrap_preserves_existing_x86_layout_only() {
+    let args=[b"app".as_slice()]; let env=[b"KEY=val".as_slice()];
+    let rand=StackRandom::BootstrapUntrusted(&TEST_RANDOM);
+    let plan=initial_stack::plan(LOW..TOP,StackAbi::X86_64,image(true,None),&args,&env,rand).unwrap();
+    let mut sink=Sink::new(); let regs=write(&plan,&mut sink).unwrap();
+    let (old_regs, old)=legacy(&args,&env,true,None);
+    assert_eq!(regs,old_regs); assert_eq!(sink.bytes,old.bytes);
+    let rejected=initial_stack::plan(LOW..TOP,StackAbi::Aarch64,image(true,None),&args,&env,StackRandom::BootstrapUntrusted(&TEST_RANDOM));
+    assert_eq!(rejected.err(),Some(initial_stack::StackError::InvalidArgument));
+}
+
+#[test]
 fn arm_stack_alignment_actual_registers_and_optional_entropy() {
     let all=[b"app".as_slice(),b"arg",b""];
     let env=[b"KEY=val".as_slice(),b"ZERO="];

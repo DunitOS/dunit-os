@@ -32,14 +32,30 @@ fn receive_grant(start:Instant)->Result<NetGrant>{
         if sender==supervisor&&attachment==0&&n==4{let handle=u32::from_le_bytes(payload[..4].try_into().unwrap());require(handle!=0,"grant")?;return NetGrant::from_raw_handle(handle);}
     }
 }
-fn wait_status(grant:&NetGrant,start:Instant,up:bool)->Result<String>{
+#[cfg(not(feature="dhcp-carrier"))]
+const ADDRESS:[&str;2]=["ipv4=192.0.2.12/24","ipv4=192.0.2.12/24"];
+#[cfg(not(feature="dhcp-carrier"))]
+const DNS:[&str;2]=["dns4=192.0.2.1","dns4=192.0.2.1"];
+#[cfg(feature="dhcp-carrier")]
+const ADDRESS:[&str;2]=["ipv4=192.0.2.2/24","ipv4=192.0.2.3/24"];
+#[cfg(feature="dhcp-carrier")]
+const DNS:[&str;2]=["dns4=192.0.2.53","dns4=192.0.2.54"];
+fn wait_status(grant:&NetGrant,start:Instant,phase:Option<usize>)->Result<String>{
     loop {
         deadline(start)?;
         match query_status(grant,STEP) {
             Ok(s)=>{
-                let ready=s.lines().any(|line| if up {
-                    line.starts_with("nic0 ")&&line.contains("link=up")&&line.contains("ipv4=192.0.2.12/24")&&line.contains("dns4=192.0.2.1")
-                }else{line.starts_with("nic0 ")&&line.contains("link=down")&&!line.contains("ipv4=")&&!line.contains("dns4=")});
+                let ready=s.lines().any(|line| {
+                    let mut tokens=line.split_whitespace();
+                    if tokens.next()!=Some("nic0"){return false;}
+                    let link=tokens.next();
+                    let addr=tokens.clone().filter(|t|t.starts_with("ipv4="));
+                    let dns=tokens.filter(|t|t.starts_with("dns4="));
+                    match phase{
+                        Some(index)=>link==Some("link=up")&&addr.eq([ADDRESS[index]])&&dns.eq([DNS[index]]),
+                        None=>link==Some("link=down")&&addr.count()==0&&dns.count()==0,
+                    }
+                });
                 if ready{return Ok(s);}
             }
             Err(Error(errno::EAGAIN|errno::EPIPE|errno::EIO|errno::ENOENT))=>{},
@@ -48,10 +64,22 @@ fn wait_status(grant:&NetGrant,start:Instant,up:bool)->Result<String>{
         time::sleep(Duration::from_millis(40))?;
     }
 }
-fn route_ready(grant:&NetGrant,up:bool)->Result<()> {
+fn route_ready(grant:&NetGrant,phase:Option<usize>)->Result<()> {
     let routes=query_routes(grant,STEP)?;
-    if up{require(routes.lines().any(|l|l.starts_with("v4 192.0.2.0/24 dev nic0 ")&&l.ends_with("link up")),"usable IPv4 connected route")?;}
-    else{require(!routes.lines().any(|l|l.starts_with("v4 ")),"IPv4 routes fully withdrawn")?;}
+    let v4=routes.lines().filter(|l|l.starts_with("v4 "));
+    if let Some(_index)=phase{
+        require(v4.clone().any(|l|l.starts_with("v4 192.0.2.0/24 dev nic0 ")&&l.ends_with("link up")),"usable IPv4 connected route")?;
+        #[cfg(feature="dhcp-carrier")]
+        {
+            require(v4.clone().any(|l|l.starts_with("v4 198.51.100.0/24 via 192.0.2.254 dev nic0 ")&&l.ends_with("link up")),"DHCP classless gateway route")?;
+            require(v4.clone().any(|l|l.starts_with("v4 198.51.101.0/24 via on-link dev nic0 ")&&l.ends_with("link up"))==(_index==0),"DHCP old optional route changed")?;
+            require(v4.clone().count()==if _index==0{3}else{2},"exact DHCP IPv4 route set")?;
+        }
+    }else{
+        require(v4.count()==0,"IPv4 routes fully withdrawn")?;
+    }
+    #[cfg(feature="dhcp-carrier")]
+    for line in routes.lines(){dunit::println!("[NET-DHCP-LINK] route phase={:?}: {}",phase,line)?;}
     Ok(())
 }
 fn tcp(grant:&NetGrant)->Result<TcpStream>{let mut s=TcpStream::connect_timeout(grant,TCP,STEP)?;s.set_read_timeout(Some(STEP))?;s.set_write_timeout(Some(STEP))?;Ok(s)}
@@ -69,7 +97,16 @@ fn udp_echo<const N:usize>(s:&UdpSocket,p:&[u8;N])->Result<()> {
 #[dunit::main]
 fn main()->Result<()> {
     let start=Instant::now()?;let grant=receive_grant(start)?;
-    let _=wait_status(&grant,start,true)?;route_ready(&grant,true)?;
+    let initial=wait_status(&grant,start,Some(0))?;route_ready(&grant,Some(0))?;
+    #[cfg(feature="dhcp-carrier")]
+    {
+        dunit::println!("[NET-DHCP-LINK] initial state {}",initial.trim())?;
+        // DHCP ACD announces twice; keep carrier up long enough for the
+        // normal second announcement before deliberately cycling it.
+        time::sleep(Duration::from_millis(2500))?;
+    }
+    #[cfg(not(feature="dhcp-carrier"))]
+    let _=initial;
     require(resolve_ipv4_timeout(&grant,NAME,STEP)?==OLD_ANSWER,"initial DNS answer")?;
     require(resolve_ipv4_timeout(&grant,NAME,STEP)?==OLD_ANSWER,"initial DNS cache")?;
     let mut old_tcp=tcp(&grant)?;tcp_echo(&mut old_tcp,&payload::<64>(1))?;
@@ -80,12 +117,12 @@ fn main()->Result<()> {
     require(tcp_result==Err(Error(errno::EPIPE)),"active TCP read must wake EPIPE on carrier loss")?;
     let tcp_elapsed=before.elapsed()?;require(tcp_elapsed<Duration::from_secs(4),"bounded carrier-loss TCP wake")?;
     require(old_udp.recv(&mut one)==Err(Error(errno::EPIPE)),"active UDP must retire EPIPE")?;
-    let down=wait_status(&grant,start,false)?;route_ready(&grant,false)?;
+    let down=wait_status(&grant,start,None)?;route_ready(&grant,None)?;
     require(resolve_ipv4_timeout(&grant,NAME,STEP)==Err(Error(errno::EPIPE)),"withdrawn DNS cannot use old cache")?;
     dunit::println!("[NET-LINK] carrier down verified; TCP and UDP EPIPE; IPv4 route/DNS withdrawn; wake_ms={}",tcp_elapsed.as_millis())?;
     dunit::println!("[NET-LINK] down state {}",down.trim())?;
     dunit::println!("[NET-LINK] ready for reconnect")?;
-    let rebind=Instant::now()?;let up=wait_status(&grant,start,true)?;route_ready(&grant,true)?;
+    let rebind=Instant::now()?;let up=wait_status(&grant,start,Some(1))?;route_ready(&grant,Some(1))?;
     let rebind_ms=rebind.elapsed()?.as_millis();
     require(resolve_ipv4_timeout(&grant,NAME,STEP)?==NEW_ANSWER,"old DNS name has fresh post-link answer")?;
     require(resolve_ipv4_timeout(&grant,NAME,STEP)?==NEW_ANSWER,"new DNS cache")?;
@@ -95,6 +132,8 @@ fn main()->Result<()> {
     require(fresh_tcp.read(&mut one)?==0,"fresh TCP clean EOF")?;drop(fresh_tcp);
     let fresh_udp=udp(&grant)?;udp_echo(&fresh_udp,&payload::<96>(2))?;
     drop(fresh_udp);drop(old_tcp);drop(old_udp);
+    #[cfg(feature="dhcp-carrier")]
+    time::sleep(Duration::from_millis(2500))?;
     dunit::println!("[NET-LINK] up state {}",up.trim())?;
     dunit::println!("[NET-LINK] complete; same DNS name re-resolved; fresh TCP/UDP exact; old descriptors EPIPE; rebind_ms={}",rebind_ms)
 }

@@ -8,10 +8,20 @@ import tempfile
 import unittest
 
 from dunit_cli import ROOT
-from qemu_test import NET_NIC_MODELS, network_peer_arguments, network_test_config, run
+from qemu_test import NET_NIC_MODELS, network_peer_arguments, network_test_config, run, trusted_entropy_arguments
 
 
 class NetworkConfiguration(unittest.TestCase):
+    def test_trusted_entropy_is_explicit_single_real_provider(self):
+        self.assertEqual(trusted_entropy_arguments(["-nic", "none"], "x86_64"), [
+            "-nic", "none", "-object", "rng-random,id=dunit-test-entropy,filename=/dev/urandom",
+            "-device", "virtio-rng-pci,rng=dunit-test-entropy",
+        ])
+        with self.assertRaisesRegex(ValueError, "single RNG"):
+            trusted_entropy_arguments(["-device", "virtio-rng-pci"], "x86_64")
+        with self.assertRaisesRegex(ValueError, "x86_64"):
+            trusted_entropy_arguments([], "aarch64")
+
     def test_peer_model_uses_local_backend_and_expected_hardware_options(self):
         endpoint = "127.0.0.1:30000"
         for model in NET_NIC_MODELS:
@@ -44,6 +54,8 @@ class NetworkConfiguration(unittest.TestCase):
                 (dict(net_live=True, qemu_arg=["-netdev=socket,id=user"]), "peer owns"),
                 (dict(net_ipv6=True, qemu_arg=["--netdev", "socket,id=user"]), "peer owns"),
                 (dict(net_ipv6=True, qemu_arg=["-device", "rtl8139"]), "peer owns"),
+                (dict(net_dhcp_link_recovery=True, net_link_recovery=True), "choose one network test peer"),
+                (dict(net_dhcp_link_recovery=True, qemu_arg=["-netdev", "socket,id=user"]), "peer owns"),
             ]
             for options, message in cases:
                 with self.subTest(options=options), self.assertRaisesRegex(ValueError, message):

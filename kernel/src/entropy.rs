@@ -1,9 +1,15 @@
-//! Kernel ChaCha20 CSPRNG fed by CPU hardware entropy (RDSEED/RDRAND) and timing jitter.
+//! Kernel ChaCha20 CSPRNG. Only complete trusted-source deliveries establish
+//! crypto readiness or renew its output budget. Timing and other untrusted
+//! data are supplemental, never credited. The existing x86 ELF AT_RANDOM
+//! compatibility fallback has a separate, explicitly untrusted generator.
 use crate::sync::SpinLock;
-use core::sync::atomic::{compiler_fence, Ordering};
+use core::sync::atomic::{compiler_fence, AtomicBool, Ordering};
 
 const CHACHA_SIGMA: [u32; 4] = [0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574];
-const RESEED_BYTES: usize = 64 * 1024;
+pub(crate) const RESEED_BYTES: usize = 64 * 1024;
+/// One complete 64-byte delivery from a trusted platform source. CPU feature
+/// bits or partial/failed reads do not count as a seed.
+pub(crate) const TRUSTED_SEED_BYTES: usize = 64;
 
 #[inline]
 fn rdtsc() -> u64 {
@@ -221,27 +227,17 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     out
 }
 
-struct Csprng {
+// A private output stream is not itself an entropy assurance. The crypto
+// owner below admits output only after an actual trusted seed; the separate
+// bootstrap owner preserves only the existing non-crypto launch compatibility.
+struct Stream {
     key: [u8; 32],
     generation: u64,
-    bytes_since_reseed: usize,
-    seeded: bool,
-    rdseed: bool,
-    rdrand: bool,
-    jitter: u64,
 }
 
-impl Csprng {
+impl Stream {
     const fn new() -> Self {
-        Self {
-            key: [0u8; 32],
-            generation: 0,
-            bytes_since_reseed: 0,
-            seeded: false,
-            rdseed: false,
-            rdrand: false,
-            jitter: 0,
-        }
+        Self { key: [0; 32], generation: 0 }
     }
 
     fn mix(&mut self, samples: &[u64]) {
@@ -251,9 +247,7 @@ impl Csprng {
         msg[40..48].copy_from_slice(&rdtsc().to_le_bytes());
         let mut off = 48;
         for &val in samples {
-            if off + 8 > msg.len() {
-                break;
-            }
+            if off + 8 > msg.len() { break; }
             msg[off..off + 8].copy_from_slice(&val.to_le_bytes());
             off += 8;
         }
@@ -270,85 +264,139 @@ impl Csprng {
                 let mut raw = [0u8; 8];
                 raw[..slice.len()].copy_from_slice(slice);
                 words[count] = u64::from_le_bytes(raw);
+                zeroize(&mut raw);
                 count += 1;
             }
             self.mix(&words[..count]);
-        }
-    }
-
-    fn ensure_seeded(&mut self) {
-        if self.seeded && self.bytes_since_reseed < RESEED_BYTES {
-            return;
-        }
-        let (rdseed, rdrand) = hardware_features();
-        self.rdseed = rdseed;
-        self.rdrand = rdrand;
-
-        let mut samples = [0u64; 6];
-        for round in 0..4u64 {
-            for slot in &mut samples {
-                *slot = if let Some(hw) = hw_rand64(rdseed, rdrand) {
-                    hw ^ rdtsc()
-                } else {
-                    let t0 = rdtsc();
-                    let ns = crate::clock::monotonic_ns();
-                    let epoch = crate::clock::realtime().map_or(0, |(s, n)| s ^ n);
-                    let stack_addr = &raw const *slot as u64;
-                    t0.rotate_left(13) ^ ns ^ epoch ^ stack_addr ^ self.jitter ^ round
-                };
+            for word in &mut words {
+                unsafe { core::ptr::write_volatile(word, 0) };
             }
-            self.mix(&samples);
+            compiler_fence(Ordering::SeqCst);
         }
-        self.bytes_since_reseed = 0;
-        self.seeded = true;
     }
 
-    fn fill(&mut self, out: &mut [u8]) {
-        self.ensure_seeded();
-        // Mix fresh per-call timing + hardware sample before output.
-        let sample = hw_rand64(self.rdseed, self.rdrand).unwrap_or(0) ^ self.jitter;
-        self.mix(&[crate::clock::monotonic_ns(), sample, out.len() as u64]);
-
-        let nonce_bytes = {
-            let mut n = [0u8; 12];
-            n[..8].copy_from_slice(&self.generation.to_le_bytes());
-            n[8..12].copy_from_slice(&(out.len() as u32).to_le_bytes());
-            n
-        };
-
+    fn generate(&mut self, out: &mut [u8], supplemental: u64) {
+        // Supplemental timing, never a trusted-source credit.
+        self.mix(&[crate::clock::monotonic_ns(), supplemental, out.len() as u64]);
+        let mut nonce = [0u8; 12];
+        nonce[..8].copy_from_slice(&self.generation.to_le_bytes());
+        nonce[8..].copy_from_slice(&(out.len() as u32).to_le_bytes());
         let mut pos = 0usize;
         let mut counter = 1u32;
         while pos < out.len() {
-            let mut blk = chacha20_block(&self.key, counter, &nonce_bytes);
+            let mut blk = chacha20_block(&self.key, counter, &nonce);
             let take = (out.len() - pos).min(64);
             out[pos..pos + take].copy_from_slice(&blk[..take]);
             zeroize(&mut blk);
             pos += take;
             counter = counter.wrapping_add(1);
         }
-
-        // Fast-key-erasure: replace key immediately after output for backtracking resistance.
-        let mut rekey = chacha20_block(&self.key, 0, &nonce_bytes);
+        let mut rekey = chacha20_block(&self.key, 0, &nonce);
         self.key.copy_from_slice(&rekey[..32]);
         zeroize(&mut rekey);
-        self.bytes_since_reseed = self.bytes_since_reseed.saturating_add(out.len());
     }
 }
 
-// The timer only tries the lock; it skips sampling when it interrupts a fill.
-static RNG: SpinLock<Csprng> = SpinLock::new(Csprng::new());
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SeedSource { Cpu, Virtio }
+
+impl SeedSource {
+    fn name(self) -> &'static str {
+        match self { Self::Cpu => "cpu", Self::Virtio => "virtio" }
+    }
+}
+
+struct CryptoRng {
+    stream: Stream,
+    source: Option<SeedSource>,
+    bytes_since_reseed: usize,
+    jitter: u64,
+}
+
+impl CryptoRng {
+    const fn new() -> Self {
+        Self { stream: Stream::new(), source: None, bytes_since_reseed: 0, jitter: 0 }
+    }
+
+    fn install_seed(&mut self, seed: &[u8; TRUSTED_SEED_BYTES], source: SeedSource) {
+        self.stream.mix_bytes(seed);
+        self.source = Some(source);
+        self.bytes_since_reseed = 0;
+    }
+
+    fn can_fill(&self, len: usize) -> bool {
+        self.source.is_some() && len <= RESEED_BYTES.saturating_sub(self.bytes_since_reseed)
+    }
+
+    fn try_fill(&mut self, out: &mut [u8]) -> bool {
+        if out.is_empty() { return true; }
+        if !self.can_fill(out.len()) { return false; }
+        self.stream.generate(out, self.jitter);
+        self.bytes_since_reseed += out.len();
+        true
+    }
+
+    fn mix_untrusted(&mut self, bytes: &[u8]) {
+        // Never set source or reset the reseed/output budget.
+        self.stream.mix_bytes(bytes);
+    }
+}
+
+// The timer only tries the lock; it skips sampling during generation.
+static RNG: SpinLock<CryptoRng> = SpinLock::new(CryptoRng::new());
+
+fn collect_cpu_seed(seed: &mut [u8; TRUSTED_SEED_BYTES]) -> bool {
+    let (rdseed, rdrand) = hardware_features();
+    for slot in seed.chunks_exact_mut(8) {
+        let Some(mut word) = hw_rand64(rdseed, rdrand) else {
+            zeroize(seed);
+            return false;
+        };
+        slot.copy_from_slice(&word.to_le_bytes());
+        unsafe { core::ptr::write_volatile(&mut word, 0) };
+    }
+    compiler_fence(Ordering::SeqCst);
+    true
+}
+
+fn refresh_seed() {
+    // Never hold the RNG lock over a synchronous device request. Actual
+    // device completions only; partial deliveries are wiped, not credited.
+    let mut seed = [0u8; TRUSTED_SEED_BYTES];
+    let source = if crate::drivers::virtio_rng::try_fill_bytes(&mut seed) == seed.len() {
+        Some(SeedSource::Virtio)
+    } else {
+        zeroize(&mut seed);
+        collect_cpu_seed(&mut seed).then_some(SeedSource::Cpu)
+    };
+    if let Some(source) = source {
+        RNG.lock().install_seed(&seed, source);
+    }
+    zeroize(&mut seed);
+}
+
+/// The claimed VirtIO driver calls this only after a complete, validated
+/// initial request. No user-accessible write or timing source uses this API.
+pub(crate) fn accept_virtio_seed(seed: &[u8; TRUSTED_SEED_BYTES]) {
+    RNG.lock().install_seed(seed, SeedSource::Virtio);
+}
 
 pub fn init() {
-    let (rdseed, rdrand) = {
-        let mut rng = RNG.lock();
-        rng.ensure_seeded();
-        (rng.rdseed, rng.rdrand)
+    let needs_seed = { !RNG.lock().can_fill(1) };
+    if needs_seed { refresh_seed(); }
+    let (rdseed, rdrand) = hardware_features();
+    let source = {
+        let rng = RNG.lock();
+        if rng.can_fill(1) { rng.source } else { None }
     };
     let mut line = crate::FmtBuf::new();
     line.push_str("[ENTROPY] csprng=chacha20 rdseed=");
     line.push_u64(u64::from(rdseed));
     line.push_str(" rdrand=");
     line.push_u64(u64::from(rdrand));
+    line.push_str(" trusted=");
+    line.push_str(if source.is_some() { "ready source=" } else { "not-ready source=" });
+    line.push_str(source.map_or("none", SeedSource::name));
     line.push_str("\r\n");
     crate::memory::serial_write(line.as_str());
 }
@@ -360,35 +408,57 @@ pub fn mix_irq_jitter(source_tag: u64) {
     }
 }
 
-pub fn fill_bytes(out: &mut [u8]) {
-    if out.is_empty() {
-        return;
-    }
-    let mut rng = RNG.lock();
-    let needs_reseed = !rng.seeded || rng.bytes_since_reseed >= RESEED_BYTES;
-    if needs_reseed {
-        drop(rng);
-        let mut hw = [0u8; 32];
-        let got = crate::drivers::virtio_rng::try_fill_bytes(&mut hw);
-        let mut rng = RNG.lock();
-        if got > 0 {
-            rng.mix_bytes(&hw[..got]);
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub(crate) struct EntropyUnavailable;
+
+/// Bounded crypto request; failure is atomic (output remains untouched).
+/// Callers return explicit unavailability rather than inventing bytes, including if
+/// a complete fresh trusted seed cannot renew an exhausted output budget.
+pub(crate) fn try_fill_bytes(out: &mut [u8]) -> Result<(), EntropyUnavailable> {
+    if out.len() > RESEED_BYTES { return Err(EntropyUnavailable); }
+    if RNG.lock().try_fill(out) { return Ok(()); }
+    refresh_seed();
+    if RNG.lock().try_fill(out) { Ok(()) } else { Err(EntropyUnavailable) }
+}
+
+/// Public random-device writes may supplement the stream, but never create
+/// trusted readiness or renew its output budget.
+pub(crate) fn mix_untrusted_bytes(bytes: &[u8]) {
+    if !bytes.is_empty() { RNG.lock().mix_untrusted(bytes); }
+}
+
+struct BootstrapRng { stream: Stream, initialized: bool }
+
+impl BootstrapRng {
+    const fn new() -> Self { Self { stream: Stream::new(), initialized: false } }
+
+    fn fill(&mut self, out: &mut [u8; 16]) {
+        if !self.initialized {
+            self.stream.mix_bytes(b"Dunit x86 legacy AT_RANDOM compatibility only");
+            self.initialized = true;
         }
-        zeroize(&mut hw);
-        rng.fill(out);
-        return;
+        // Preserve the existing launch fallback without presenting its output
+        // as a trusted seed. In particular it must never feed CryptoRng.
+        let stack_addr = &raw const out as u64;
+        let epoch = crate::clock::realtime().map_or(0, |(s, n)| s ^ n);
+        self.stream.mix(&[rdtsc(), crate::clock::monotonic_ns(), epoch, stack_addr]);
+        self.stream.generate(out, 0);
     }
-    rng.fill(out);
 }
 
-/// Mix hardware entropy bytes (e.g. VirtIO-RNG) into the active CSPRNG pool.
-pub fn mix_hardware_bytes(bytes: &[u8]) {
-    if bytes.is_empty() {
-        return;
-    }
-    let mut rng = RNG.lock();
-    rng.ensure_seeded();
-    rng.mix_bytes(bytes);
-    rng.bytes_since_reseed = 0;
-}
+static BOOTSTRAP: SpinLock<BootstrapRng> = SpinLock::new(BootstrapRng::new());
+static BOOTSTRAP_FALLBACK_REPORTED: AtomicBool = AtomicBool::new(false);
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum BootstrapRandom { Trusted, CompatibilityOnly }
+
+/// Existing ordinary x86 ELF startup ABI, not a public weak random service.
+/// Strictly gating all normal process launches is a separate policy decision.
+pub(crate) fn fill_bootstrap_bytes(out: &mut [u8; 16]) -> BootstrapRandom {
+    if try_fill_bytes(out).is_ok() { return BootstrapRandom::Trusted; }
+    BOOTSTRAP.lock().fill(out);
+    if !BOOTSTRAP_FALLBACK_REPORTED.swap(true, Ordering::Relaxed) {
+        crate::memory::serial_write("[ENTROPY] AT_RANDOM compatibility-only; no trusted stack entropy\r\n");
+    }
+    BootstrapRandom::CompatibilityOnly
+}

@@ -139,7 +139,10 @@ def parse_request(frame: bytes, kind: int, address: bytes, destination: bytes) -
 
 def reply(kind: int, xid: int, address: bytes, *, unicast: bool = False,
           include_routes: bool = True, server: bytes = SERVER, relay: bytes = ZERO,
-          dns: bytes = DNS) -> bytes:
+          dns: bytes = DNS, lease_seconds: int = 28, renew_seconds: int = 14,
+          rebind_seconds: int = 20) -> bytes:
+    if not 0 < renew_seconds < rebind_seconds < lease_seconds <= 0xffffffff:
+        raise ValueError("invalid fixture lease duration")
     body = bytearray(240)
     body[:4] = bytes([2, 1, 6, int(relay != ZERO)])
     struct.pack_into("!I", body, 4, xid)
@@ -153,9 +156,9 @@ def reply(kind: int, xid: int, address: bytes, *, unicast: bool = False,
         if include_routes:
             routes = CLASSLESS_ROUTE if address == SECOND else CLASSLESS_ROUTE + ON_LINK_ROUTE
             body += option(121, routes) + option(3, SERVER)
-        body += option(51, struct.pack("!I", 28))
-        body += option(58, struct.pack("!I", 14))
-        body += option(59, struct.pack("!I", 20))
+        body += option(51, struct.pack("!I", lease_seconds))
+        body += option(58, struct.pack("!I", renew_seconds))
+        body += option(59, struct.pack("!I", rebind_seconds))
     body += b"\xff"
     body = body.ljust(300, b"\0")
     target = address if unicast else BROADCAST

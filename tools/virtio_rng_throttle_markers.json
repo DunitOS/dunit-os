@@ -1,5 +1,5 @@
 {
-  "description": "Native x86 SeaBIOS legacy VirtIO RNG limited to one byte per long period. Partial initial entropy is mixed but cannot advertise availability. A bounded completion timeout resets, disables PCI DMA and retires only verified quiescent memory.",
+  "description": "Native x86 SeaBIOS legacy VirtIO RNG limited to one byte per long period. Partial initial entropy is wiped and cannot establish trusted readiness. A bounded completion timeout resets, disables PCI DMA and retires only verified quiescent memory.",
   "run": {
     "ready_marker": "[TERM-007] Starting main loop"
   },

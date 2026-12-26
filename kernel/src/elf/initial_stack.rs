@@ -47,14 +47,16 @@ pub(crate) struct StackImage<'a> {
     pub interpreter_base: Option<usize>,
 }
 
-/// Production loading (including x86) requires genuine random bytes from the
-/// kernel entropy source. Explicit early static Rust/probe startup can omit
-/// AT_RANDOM if entropy has not been brought up; it must not start libc.
+/// Trusted random bytes are distinguished from existing x86 launch ABI
+/// compatibility without crypto readiness. Early static ARM no-libc probes
+/// can explicitly omit AT_RANDOM; ordinary ARM loading is not enabled.
 pub(crate) enum StackRandom<'a> {
     // The early ARM runner lacks a qualified entropy backend; retain the
     // real entropy input for the shared serializer once that backend exists.
     #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
     Trusted(&'a [u8; 16]),
+    #[cfg(any(test, target_arch = "x86_64"))]
+    BootstrapUntrusted(&'a [u8; 16]),
     #[cfg(any(test, target_arch = "aarch64"))]
     EarlyStaticNoLibc,
 }
@@ -136,6 +138,10 @@ pub(crate) fn plan<'a, A: AsRef<[u8]>, E: AsRef<[u8]>>(
     }
     let entropy_bytes = match random {
         StackRandom::Trusted(bytes) => Some(bytes),
+        #[cfg(any(test, target_arch = "x86_64"))]
+        StackRandom::BootstrapUntrusted(bytes) if abi == StackAbi::X86_64 => Some(bytes),
+        #[cfg(any(test, target_arch = "x86_64"))]
+        StackRandom::BootstrapUntrusted(_) => return Err(StackError::InvalidArgument),
         #[cfg(any(test, target_arch = "aarch64"))]
         StackRandom::EarlyStaticNoLibc
             if abi == StackAbi::Aarch64 && image.interpreter_base.is_none() =>

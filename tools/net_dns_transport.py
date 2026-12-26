@@ -25,15 +25,15 @@ Q_TCP = b"\x03tcp" + Q_DU
 Q_FAILOVER = b"\x08failover" + Q_DU
 
 
-def host_ipv4(protocol: int, payload: bytes, *, source: bytes) -> bytes:
-    return ethernet(GUEST_MAC, HOST_MAC, IPV4, ipv4(protocol, source, GUEST, payload))
+def host_ipv4(protocol: int, payload: bytes, *, source: bytes, guest: bytes = GUEST) -> bytes:
+    return ethernet(GUEST_MAC, HOST_MAC, IPV4, ipv4(protocol, source, guest, payload))
 
 
-def host_udp(source_ip: bytes, src_port: int, dst_port: int, data: bytes) -> bytes:
+def host_udp(source_ip: bytes, src_port: int, dst_port: int, data: bytes, *, guest: bytes = GUEST) -> bytes:
     length = 8 + len(data)
     dgram = struct.pack("!HHHH", src_port, dst_port, length, 0) + data
-    chk = checksum(pseudo(source_ip, GUEST, 17, length) + dgram) or 0xFFFF
-    return host_ipv4(17, dgram[:6] + struct.pack("!H", chk) + dgram[8:], source=source_ip)
+    chk = checksum(pseudo(source_ip, guest, 17, length) + dgram) or 0xFFFF
+    return host_ipv4(17, dgram[:6] + struct.pack("!H", chk) + dgram[8:], source=source_ip, guest=guest)
 
 
 def host_tcp(source_ip: bytes, src_port: int, dst_port: int, seq: int, ack: int, flags: int, data: bytes = b"") -> bytes:
@@ -43,12 +43,12 @@ def host_tcp(source_ip: bytes, src_port: int, dst_port: int, seq: int, ack: int,
     return host_ipv4(6, seg[:16] + struct.pack("!H", chk) + seg[18:], source=source_ip)
 
 
-def parse_udp(frame: bytes) -> tuple[bytes, int, int, bytes]:
+def parse_udp(frame: bytes, *, guest: bytes = GUEST) -> tuple[bytes, int, int, bytes]:
     src, dst, payload = parse_ipv4(frame, 17)
-    if frame[:6] != HOST_MAC or src != GUEST or len(payload) < 8:
+    if frame[:6] != HOST_MAC or src != guest or len(payload) < 8:
         raise ValueError("unexpected UDP frame")
     sport, dport, length, chk = struct.unpack("!HHHH", payload[:8])
-    if length != len(payload) or not chk or checksum(pseudo(GUEST, dst, 17, length) + payload):
+    if length != len(payload) or not chk or checksum(pseudo(guest, dst, 17, length) + payload):
         raise ValueError("bad UDP checksum/length")
     return dst, sport, dport, payload[8:]
 

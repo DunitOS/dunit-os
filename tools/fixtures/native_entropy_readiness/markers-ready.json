@@ -1,0 +1,27 @@
+{
+  "description": "Native musl random devices and actual Mbed TLS positive readiness via trusted platform source; no entropy-quality claim",
+  "run": {
+    "cmd": ["exec /app/entropy_readiness ready", "exec /app/mbedtls_selftest", "exec /app/mbedtls_native_platform", "exec /app/dufetch"],
+    "command_actions": {
+      "exec /app/entropy_readiness ready": [{"wait_marker": "[EXEC] /app/entropy_readiness returned code=0"}],
+      "exec /app/mbedtls_selftest": [{"wait_marker": "[EXEC] /app/mbedtls_selftest returned code=0"}],
+      "exec /app/mbedtls_native_platform": [{"wait_marker": "[EXEC] /app/mbedtls_native_platform returned code=0"}],
+      "exec /app/dufetch": [{"wait_marker": "[EXEC] /app/dufetch returned code=0"}]
+    }
+  },
+  "required": [
+    "trusted=ready source=",
+    "[ENTROPY-WITNESS] trusted getrandom/getentropy; 81920B beyond initial budget PASS",
+    "[ENTROPY-WITNESS] both random devices normal blocking/nonblocking reads/writes PASS",
+    "[ENTROPY-WITNESS] upstream Mbed TLS trusted PSA RNG PASS",
+    "[ENTROPY-WITNESS] READY PASS",
+    "[ All tests PASS ]",
+    "[MBEDTLS-NATIVE] X509 verification result=0 flags=0x00000000",
+    "[MBEDTLS-NATIVE] verified local X509 chain, hostname, dates; verification-required TLS context PASS",
+    "[EXEC] /app/entropy_readiness returned code=0",
+    "[EXEC] /app/mbedtls_selftest returned code=0",
+    "[EXEC] /app/mbedtls_native_platform returned code=0",
+    "[EXEC] /app/dufetch returned code=0"
+  ],
+  "forbidden": ["[PANIC]", "[USER-FAULT]", "[ENTROPY-WITNESS] FAIL", "[MBEDTLS-NATIVE] FAIL", "AT_RANDOM compatibility-only"]
+}

@@ -774,6 +774,11 @@ close M8 or N6, or grant ordinary sessions network status access.
   withdrawn and re-probed; active sockets retire, same-name DNS is resolved
   anew, and a fresh TCP/UDP exchange succeeds without a service restart.
   [Native carrier recovery verification](docs/verification/network-carrier-recovery-2026-12-26.md).
+- [x] Qualify ordinary DHCPv4 carrier recovery on reference E1000 and
+  modern-only VirtIO PCI. A real link cycle retires the old lease, routes,
+  resolver state and active sockets; distinct legitimate DHCP acquisition
+  restores a changed address and DNS server, with exact fresh TCP and UDP.
+  [Native DHCP carrier verification](docs/verification/network-dhcp-carrier-recovery-2026-12-26.md).
 - [ ] Extend the reference ownership/reset matrix to physical Intel hardware,
   other PCI transport and interrupt modes.
 - [ ] Qualify MSI/MSI-X and bounded IRQ drain/moderation alongside the existing

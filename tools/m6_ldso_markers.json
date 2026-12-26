@@ -4,7 +4,8 @@
     "config": "limine_test_terminal.conf",
     "cmd": [
       "exec /app/musl_ldso"
-    ]
+    ],
+    "trusted_entropy": true
   },
   "required": [
     "[TERM-007] Starting main loop",

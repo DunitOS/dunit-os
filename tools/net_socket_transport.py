@@ -29,8 +29,8 @@ STAGES = ("udp_datagram", "tcp_syn_retry_after_egress", "tcp_reset_challenged_an
           "address_conflict_injected")
 
 
-def host_ipv4(protocol: int, payload: bytes, *, remote: bytes = HOST) -> bytes:
-    return ethernet(GUEST_MAC, HOST_MAC, IPV4, ipv4(protocol, remote, GUEST, payload))
+def host_ipv4(protocol: int, payload: bytes, *, remote: bytes = HOST, guest: bytes = GUEST) -> bytes:
+    return ethernet(GUEST_MAC, HOST_MAC, IPV4, ipv4(protocol, remote, guest, payload))
 
 
 def host_udp(target: int, data: bytes) -> bytes:
@@ -41,16 +41,16 @@ def host_udp(target: int, data: bytes) -> bytes:
 
 
 def host_tcp(target: int, seq: int, ack: int, flags: int, data: bytes = b"",
-             *, window: int = 4096, remote: bytes = HOST) -> bytes:
+             *, window: int = 4096, remote: bytes = HOST, guest: bytes = GUEST) -> bytes:
     header = struct.pack("!HHIIBBHHH", TCP_PORT, target, seq, ack, 0x50, flags, window, 0, 0)
     segment = header + data
-    check = checksum(pseudo(remote, GUEST, 6, len(segment)) + segment)
-    return host_ipv4(6, segment[:16] + struct.pack("!H", check) + segment[18:], remote=remote)
+    check = checksum(pseudo(remote, guest, 6, len(segment)) + segment)
+    return host_ipv4(6, segment[:16] + struct.pack("!H", check) + segment[18:], remote=remote, guest=guest)
 
 
-def guest_transport(frame: bytes, protocol: int, *, remote: bytes = HOST) -> bytes:
+def guest_transport(frame: bytes, protocol: int, *, remote: bytes = HOST, guest: bytes = GUEST) -> bytes:
     source, destination, payload = parse_ipv4(frame, protocol)
-    if frame[:6] != HOST_MAC or source != GUEST or destination != remote:
+    if frame[:6] != HOST_MAC or source != guest or destination != remote:
         raise ValueError("unexpected destination or source in application socket frame")
     return payload
 

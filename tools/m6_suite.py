@@ -30,6 +30,8 @@ def compose(names):
         source = json.loads((ROOT / 'tools' / name).read_text())
         run = source.get('run', {})
         result['run']['cmd'].extend(run.get('cmd', []))
+        if run.get('trusted_entropy') is True:
+            result['run']['trusted_entropy'] = True
         for command, actions in run.get('command_actions', {}).items():
             old = result['run']['command_actions'].get(command)
             if old is not None and old != actions:

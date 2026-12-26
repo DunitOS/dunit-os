@@ -34,14 +34,14 @@ def data_at(round_no: int, start: int, count: int, *, echo: bool = False) -> byt
                  for i in range(start, start + count))
 
 
-def tcp_fields(frame: bytes):
-    p = guest_transport(frame, 6)
+def tcp_fields(frame: bytes, *, guest: bytes = GUEST):
+    p = guest_transport(frame, 6, guest=guest)
     if len(p) < 20:
         raise ValueError("short TCP")
     sport, dport, seq, ack, off, flags, win, _, urgent = struct.unpack("!HHIIBBHHH", p[:20])
     head = (off >> 4) * 4
     if (sport < 49152 or dport != TCP_PORT or off & 15 or urgent or
-            not 20 <= head <= len(p) or checksum(pseudo(GUEST, HOST, 6, len(p)) + p)):
+            not 20 <= head <= len(p) or checksum(pseudo(guest, HOST, 6, len(p)) + p)):
         raise ValueError("TCP checksum/tuple/header mismatch")
     return sport, seq, ack, flags, win, p[head:]
 

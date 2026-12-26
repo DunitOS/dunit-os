@@ -1,0 +1,86 @@
+{
+  "description": "Private stock-netd ordinary actual QEMU carrier down/up and legitimate DHCP DORA, changed lease/DNS/classless route, active TCP/UDP retirement and fresh byte-exact application exchange",
+  "run": {
+    "ready_marker": "[INIT] start: PID 1 userspace service manager",
+    "actions": [
+      {
+        "wait_marker": "[NET-LINK] before carrier: TCP/UDP exact echo and cached DNS; ready for disconnect",
+        "timeout": 30
+      },
+      {
+        "measure_start": "carrier-loss"
+      },
+      {
+        "execute": "set_link",
+        "arguments": {
+          "name": "dunit-test",
+          "up": false
+        }
+      },
+      {
+        "wait_marker": "[NET-LINK] carrier down verified; TCP and UDP EPIPE; IPv4 route/DNS withdrawn; wake_ms=",
+        "timeout": 12
+      },
+      {
+        "measure_end": "carrier-loss"
+      },
+      {
+        "wait_marker": "[NET-LINK] ready for reconnect",
+        "timeout": 10
+      },
+      {
+        "measure_start": "carrier-rebind"
+      },
+      {
+        "execute": "set_link",
+        "arguments": {
+          "name": "dunit-test",
+          "up": true
+        }
+      },
+      {
+        "wait_marker": "[NETD] DHCP bound 192.0.2.3",
+        "timeout": 30
+      },
+      {
+        "measure_end": "carrier-rebind"
+      },
+      {
+        "wait_marker": "[NET-LINK] complete; same DNS name re-resolved; fresh TCP/UDP exact; old descriptors EPIPE; rebind_ms=",
+        "timeout": 30
+      },
+      {
+        "wait_marker": "[INIT] net-link-test: exited cleanly (code 0)",
+        "timeout": 20
+      }
+    ],
+    "net_dhcp_link_recovery": true
+  },
+  "required": [
+    "[NETD] nic0 link down",
+    "[NETD] nic0 link up",
+    "[NET-LINK] before carrier: TCP/UDP exact echo and cached DNS; ready for disconnect",
+    "[NET-LINK] carrier down verified; TCP and UDP EPIPE; IPv4 route/DNS withdrawn; wake_ms=",
+    "[NET-LINK] complete; same DNS name re-resolved; fresh TCP/UDP exact; old descriptors EPIPE; rebind_ms=",
+    "[INIT] net-link-test: exited cleanly (code 0)",
+    "[NETD] DHCP bound 192.0.2.2",
+    "[NETD] DHCP lease removed",
+    "[NETD] DHCP bound 192.0.2.3",
+    "[NET-DHCP-LINK] route phase=Some(0): v4 198.51.101.0/24 via on-link dev nic0",
+    "[NET-DHCP-LINK] route phase=None: none",
+    "[NET-DHCP-LINK] route phase=Some(1): v4 198.51.100.0/24 via 192.0.2.254 dev nic0",
+    "[NET-DHCP-LINK] initial state nic0 link=up"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[USER-FAULT]",
+    "[NET-LINK] FAIL",
+    "[INIT] netd: restart",
+    "[INIT] netd: faulted",
+    "[INIT] netd: exited",
+    "DMA quarantined",
+    "[NETD] DHCP conflict",
+    "[NETD] DHCP renewed",
+    "[NET-DHCP-LINK] route phase=Some(1): v4 198.51.101.0/24"
+  ]
+}

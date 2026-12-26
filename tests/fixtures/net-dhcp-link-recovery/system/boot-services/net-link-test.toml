@@ -1,0 +1,5 @@
+name = "net-link-test"
+exec = "/system/libexec/net_link_test"
+net_connect = 35
+restart = "never"
+critical = false

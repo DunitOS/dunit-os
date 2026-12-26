@@ -2,7 +2,7 @@ name: Build Dunit OS
 
 on:
   push:
-    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services, review/runtime-platform, review/g3-recovery, review/runtime-owners, review/native-owner-scope, review/native-child-runtime, review/native-next-core, review/native-resource-owners, review/native-resource-runtime, ci/native-network-runtime]
+    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services, review/runtime-platform, review/g3-recovery, review/runtime-owners, review/native-owner-scope, review/native-child-runtime, review/native-next-core, review/native-resource-owners, review/native-resource-runtime, ci/native-network-runtime, ci/strict-entropy-network]
   workflow_dispatch:
 
 permissions:
@@ -171,6 +171,7 @@ jobs:
           python3 tools/test_net_harness.py
           python3 tools/test_net_reliability_transport.py
           python3 tools/test_net_link_recovery_transport.py
+          python3 tools/test_net_dhcp_link_recovery_transport.py
           python3 tools/test_net_resource_graph_transport.py
           python3 tools/test_x509_purpose.py
           python3 tools/test_wifi_firmware.py

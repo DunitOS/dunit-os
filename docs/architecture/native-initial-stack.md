@@ -17,12 +17,17 @@ plan requires an already mapped PHDR. Embedded NUL, overlong or excessive
 arguments, inconsistent headers, arithmetic overflow, and stack exhaustion
 reject before any sink write.
 
-The kernel continues to provide genuine entropy to x86 AT_RANDOM; no
-substitution or weaker RNG was introduced. The explicitly selected private
-early AArch64 static no-libc fixture omits AT_RANDOM because no production
-entropy service has been qualified there. Production libc/TLS startup and
-ordinary ARM task admission are not yet enabled. The stack writer is not
-a process scheduler or ABI extension.
+The x86 loader supplies genuine AT_RANDOM only while the kernel has a complete
+trusted-source seed and available CSPRNG budget. To retain the existing launch
+ABI on machines without a qualified seed, the compatibility-only AT_RANDOM
+path is explicitly untrusted and uses a separate generator; it must not be
+claimed as secure process startup. This does not admit cryptographic random
+requests. Requiring trusted entropy before all ordinary launches is a separate
+policy decision. See [entropy readiness](entropy-readiness.md). The explicitly
+selected private early AArch64 static no-libc fixture omits AT_RANDOM because no
+production entropy service has been qualified there. Production libc/TLS
+startup and ordinary ARM task admission are not yet enabled. The stack writer
+is not a process scheduler or ABI extension.
 
 Each mapping owner must remain private and stable through whole-range
 writable-page preflight and checked sink copies. If preflight fails, no

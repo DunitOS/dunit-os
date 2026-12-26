@@ -19,7 +19,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     for arg in ("kernel","init","netd","client","limine","output"):
         p.add_argument("--"+arg,required=True,type=Path)
-    p.add_argument("--scenario", choices=("reliability", "link"), default="reliability")
+    p.add_argument("--scenario", choices=("reliability", "link", "dhcp-link"), default="reliability")
     a=p.parse_args();output=a.output.resolve()
     if output.exists() or output.is_symlink():raise FileExistsError(output)
     output.parent.mkdir(parents=True,exist_ok=True)
@@ -27,8 +27,12 @@ def main():
     client = "net_reliability_test" if a.scenario == "reliability" else "net_link_test"
     entries={"/app/init":a.init.read_bytes(),"/system/libexec/netd":a.netd.read_bytes(),"/system/libexec/"+client:a.client.read_bytes()}
     for blob in entries.values():check(blob,architecture="x86_64")
-    fixture=ROOT/("tests/fixtures/net-reliability/system/boot-services" if a.scenario == "reliability" else "tests/fixtures/net-link-recovery/system/boot-services")
-    for name in ("netd.toml","netd-ipv4.conf","net-reliability-test.toml" if a.scenario == "reliability" else "net-link-test.toml"):
+    fixture=ROOT/"tests/fixtures"/{
+        "reliability":"net-reliability","link":"net-link-recovery",
+        "dhcp-link":"net-dhcp-link-recovery",
+    }[a.scenario]/"system/boot-services"
+    config="netd-nics.conf" if a.scenario == "dhcp-link" else "netd-ipv4.conf"
+    for name in ("netd.toml",config,"net-reliability-test.toml" if a.scenario == "reliability" else "net-link-test.toml"):
         entries["/system/boot-services/"+name]=(fixture/name).read_bytes()
     archive=pack(sorted(entries.items()))
     if read_archive(archive)!=entries:raise ValueError("unexpected private archive contents")

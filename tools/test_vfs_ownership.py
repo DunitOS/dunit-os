@@ -22,6 +22,8 @@ def contract():
     for name in SCENES:
         scene = json.loads((ROOT / f'tools/{name}_markers.json').read_text())
         result['run']['cmd'] += scene['run']['cmd']
+        if scene['run'].get('trusted_entropy') is True:
+            result['run']['trusted_entropy'] = True
         for key in ('required', 'forbidden'):
             result[key] += scene[key]
     return result

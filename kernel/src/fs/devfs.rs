@@ -182,8 +182,14 @@ impl FileSystem for DevFs {
                 Ok(buf.len())
             }
             DevNodeKind::Random | DevNodeKind::Urandom => {
-                crate::entropy::fill_bytes(buf);
-                Ok(buf.len())
+                let count = buf.len().min(crate::entropy::RESEED_BYTES);
+                // The native musl blocking read adapter retries EAGAIN
+                // through generic VFS poll (which has no entropy wait/wakeup).
+                // Report explicit device I/O unavailability instead of a
+                // misleading readable notification and an unbounded retry.
+                crate::entropy::try_fill_bytes(&mut buf[..count])
+                    .map_err(|_| VfsError::IoError)?;
+                Ok(count)
             }
             DevNodeKind::Audio => Err(VfsError::PermissionDenied),
         }
@@ -203,7 +209,7 @@ impl FileSystem for DevFs {
             DevNodeKind::Random | DevNodeKind::Urandom => {
                 let sample = buf.len().min(64);
                 if sample > 0 {
-                    crate::entropy::mix_hardware_bytes(&buf[..sample]);
+                    crate::entropy::mix_untrusted_bytes(&buf[..sample]);
                 }
                 Ok(buf.len())
             }

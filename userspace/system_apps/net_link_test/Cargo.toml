@@ -3,6 +3,9 @@ name = "net_link_test"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+dhcp-carrier = []
+
 [dependencies]
 dunit = { path = "../../../runtime/dunit" }
 libdunit = { path = "../../libdunit" }

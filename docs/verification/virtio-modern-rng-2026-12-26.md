@@ -34,7 +34,10 @@ BME and DRIVER_OK precede request. Initial entropy availability requires
 64 actual bytes from valid device completions. No zero/malformed completion
 or fabricated bytes count as device entropy. A positive short completion is
 copied exactly, followed by buffer erasure; on timeout the already valid
-prefix may be mixed but cannot advertise an incomplete source as ready.
+prefix could be mixed in this historical transport qualification but could not
+advertise an incomplete source as ready. The subsequent strict [entropy
+readiness policy](../architecture/entropy-readiness.md) discards incomplete
+seed deliveries and requires the complete request before crypto admission.
 An initialization attempt cannot reclaim an unconfirmed former queue a second
 time. On invalid completion, ownership loss or timeout, DMA stays retained
 until status zero, master-off, queue disabled, cleared physical pointer words,

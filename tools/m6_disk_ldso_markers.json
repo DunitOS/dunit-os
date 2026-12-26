@@ -2,13 +2,22 @@
   "description": "After booting the seeded installed disk, compare every fixture with its initrd reference and run the dynamic workload from /persist/ldso with its two DSOs. The native interpreter comes from the installed ESP initrd. The PT_GNU_RELRO test intentionally faults one child.",
   "run": {
     "config": "limine_test_terminal.conf",
-    "cmd": ["exec /app/musl_disk_ldso verify"],
+    "cmd": [
+      "exec /app/musl_disk_ldso verify"
+    ],
     "command_actions": {
       "exec /app/musl_disk_ldso verify": [
-        {"wait_marker": "[EXEC] /app/musl_disk_ldso returned code=", "timeout": 90},
-        {"wait_marker": "[PROCESS-RUN] VFS handles clean", "timeout": 10}
+        {
+          "wait_marker": "[EXEC] /app/musl_disk_ldso returned code=",
+          "timeout": 90
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean",
+          "timeout": 10
+        }
       ]
-    }
+    },
+    "trusted_entropy": true
   },
   "required": [
     "[TERM-007] Starting main loop",

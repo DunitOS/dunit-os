@@ -245,15 +245,14 @@ pub fn init() {
             return;
         }
     };
-    let mut initial = [0u8; 64];
+    let mut initial = [0u8; crate::entropy::TRUSTED_SEED_BYTES];
     let received = read_up_to(&mut device, &mut initial);
-    // Mix only actual positive, bounded device completions. Never advertise
-    // RNG availability if the initial read failed or was incomplete.
-    if received != 0 {
-        crate::entropy::mix_hardware_bytes(&initial[..received]);
-    }
+    // Only a complete, healthy delivery may establish crypto readiness.
+    // Partial bytes from an incomplete device initialization are not credited.
+    let trusted = received == initial.len() && !device.failed;
+    if trusted { crate::entropy::accept_virtio_seed(&initial); }
     zeroize(&mut initial);
-    if received != 64 || device.failed {
+    if !trusted {
         offline(&mut device, "initial entropy incomplete");
         crate::serial::write_record(|w| {
             let _ = write!(

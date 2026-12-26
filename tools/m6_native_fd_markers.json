@@ -3,7 +3,8 @@
     "config": "limine_test_terminal.conf",
     "cmd": [
       "exec /app/musl_native_fd"
-    ]
+    ],
+    "trusted_entropy": true
   },
   "required": [
     "[TERM-007] Starting main loop",

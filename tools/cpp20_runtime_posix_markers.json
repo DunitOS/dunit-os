@@ -2,17 +2,29 @@
   "description": "Use native C POSIX and a real C++ runtime together: authenticate signal and descriptor IPC by kernel sender PID, then parse, sort and return an exact random-correlated result.",
   "run": {
     "config": "limine_test_terminal.conf",
-    "cmd": ["exec /app/cpp20_runtime_posix_static static", "exec /app/cpp20_runtime_posix_pie pie"],
+    "cmd": [
+      "exec /app/cpp20_runtime_posix_static static",
+      "exec /app/cpp20_runtime_posix_pie pie"
+    ],
     "command_actions": {
       "exec /app/cpp20_runtime_posix_static static": [
-        {"wait_marker": "[EXEC] /app/cpp20_runtime_posix_static returned code=0"},
-        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+        {
+          "wait_marker": "[EXEC] /app/cpp20_runtime_posix_static returned code=0"
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean"
+        }
       ],
       "exec /app/cpp20_runtime_posix_pie pie": [
-        {"wait_marker": "[EXEC] /app/cpp20_runtime_posix_pie returned code=0"},
-        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+        {
+          "wait_marker": "[EXEC] /app/cpp20_runtime_posix_pie returned code=0"
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean"
+        }
       ]
-    }
+    },
+    "trusted_entropy": true
   },
   "required": [
     "[TERM-007] Starting main loop",
@@ -24,6 +36,9 @@
   "forbidden": [
     "[PANIC]",
     "[CPP20-RUNTIME-POSIX] FAIL",
-    {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}
+    {
+      "marker": "[USER-FAULT]",
+      "after": "[TERM-007] Starting main loop"
+    }
   ]
 }

@@ -759,6 +759,17 @@ def build_qemu_command(image: Path, is_disk: bool, accel: str, mem: str,
     return cmd
 
 
+def trusted_entropy_arguments(extra_args: list[str], arch: str) -> list[str]:
+    """Explicit host-backed VirtIO RNG for positive crypto test contracts only."""
+    if arch != "x86_64":
+        raise ValueError("trusted entropy test fixture currently requires x86_64")
+    if any("virtio-rng" in arg or "rng-random" in arg or "rng-egd" in arg
+           or "dunit-test-entropy" in arg for arg in extra_args):
+        raise ValueError("trusted entropy test contract owns its single RNG fixture")
+    return extra_args + ["-object", "rng-random,id=dunit-test-entropy,filename=/dev/urandom",
+                         "-device", "virtio-rng-pci,rng=dunit-test-entropy"]
+
+
 def network_peer_arguments(model: str, endpoints: tuple[str, ...]) -> list[str]:
     arguments = ["-nic", "none"]
     for index, endpoint in enumerate(endpoints):
@@ -949,6 +960,7 @@ def run(args: argparse.Namespace) -> RunResult:
     net_reno = bool(getattr(args, "net_reno", False) or run_defaults.get("net_reno"))
     net_reliability = bool(getattr(args, "net_reliability", False) or run_defaults.get("net_reliability"))
     net_link_recovery = bool(getattr(args, "net_link_recovery", False) or run_defaults.get("net_link_recovery"))
+    net_dhcp_link_recovery = bool(getattr(args, "net_dhcp_link_recovery", False) or run_defaults.get("net_dhcp_link_recovery"))
     net_http = bool(getattr(args, "net_http", False) or run_defaults.get("net_http"))
     net_https = bool(getattr(args, "net_https", False) or run_defaults.get("net_https"))
     net_ipv6 = bool(getattr(args, "net_ipv6", False) or run_defaults.get("net_ipv6"))
@@ -959,7 +971,7 @@ def run(args: argparse.Namespace) -> RunResult:
     viewer_identity = getattr(args, "net_browser_private_viewer_identity_sha256", None)
     if (worker_sha256 is not None or viewer_identity is not None) and not browser_private:
         raise ValueError("private fixture digests require --net-browser-private")
-    peers = sum((net_test, net_live, net_dhcp, net_dhcp_dns, net_static, net_socket, net_dns, net_probe, net_dns_posix, net_listen, net_listen_posix, net_reno, net_reliability, net_link_recovery, net_http, net_https, net_ipv6, net_acceptance, net_browser, bool(browser_private)))
+    peers = sum((net_test, net_live, net_dhcp, net_dhcp_dns, net_static, net_socket, net_dns, net_probe, net_dns_posix, net_listen, net_listen_posix, net_reno, net_reliability, net_link_recovery, net_dhcp_link_recovery, net_http, net_https, net_ipv6, net_acceptance, net_browser, bool(browser_private)))
     if peers > 1:
         raise ValueError("choose one network test peer")
     if peers and block_commands:
@@ -1016,6 +1028,17 @@ def run(args: argparse.Namespace) -> RunResult:
         args.initrd_overlay = REPO_ROOT / str(run_defaults["initrd_overlay"])
 
     arch = getattr(args, "arch", "x86_64")
+    # Positive entropy contracts must supply a real provider, not timing-only
+    # compatibility bytes. Ordinary and explicitly unavailable/throttle lanes
+    # are unchanged. TLS test peers exercise real crypto by definition.
+    entropy_contract = run_defaults.get("trusted_entropy", False)
+    if not isinstance(entropy_contract, bool):
+        raise ValueError("trusted_entropy must be a boolean")
+    if entropy_contract or net_https or net_ipv6 or net_acceptance or net_browser or bool(browser_private):
+        if witness_required:
+            raise ValueError("trusted entropy fixture cannot change a pinned KVM witness")
+        extra_args = trusted_entropy_arguments(extra_args, arch)
+        required.append(" trusted=ready source=")
     if arch == "aarch64":
         # Early EL1 only. Never silently reinterpret x86 hardware/session tests.
         if (not (args.disk or args.iso) or not args.uefi or args.accel == "kvm"
@@ -1113,6 +1136,9 @@ def run(args: argparse.Namespace) -> RunResult:
             elif net_http:
                 from net_http_transport import NetHttpPeer
                 peer = NetHttpPeer(workdir)
+            elif net_dhcp_link_recovery:
+                from net_dhcp_link_recovery_transport import NetDhcpLinkRecoveryPeer
+                peer = NetDhcpLinkRecoveryPeer(workdir)
             elif net_link_recovery:
                 from net_link_recovery_transport import NetLinkRecoveryPeer
                 peer = NetLinkRecoveryPeer(workdir)
@@ -1328,7 +1354,7 @@ def run(args: argparse.Namespace) -> RunResult:
                                 0, hard_deadline)
             if not peer.wait_complete(remaining()):
                 raise RuntimeError("private browser peer did not verify its expected wire exchange")
-        elif net_ipv6 or net_link_recovery:
+        elif net_ipv6 or net_link_recovery or net_dhcp_link_recovery:
             # Carrier recovery peers finish after actual QMP link actions.
             run_command_actions(qmp, serial, run_defaults.get("actions", []),
                                 0, hard_deadline)
@@ -1590,6 +1616,8 @@ def main() -> int:
                         help="verify application TCP listen/accept and UDP bind over isolated E1000")
     parser.add_argument("--net-listen-posix", action="store_true",
                         help="verify C POSIX bind/listen/accept over isolated E1000")
+    parser.add_argument("--net-dhcp-link-recovery", action="store_true",
+                        help="ordinary virtual carrier loss/reconnect, legitimate DHCP re-acquisition and DNS change")
     parser.add_argument("--net-link-recovery", action="store_true",
                         help="ordinary virtual carrier down/up, active sockets, static route/DNS rebind")
     parser.add_argument("--net-reliability", action="store_true",

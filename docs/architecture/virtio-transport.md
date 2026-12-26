@@ -111,7 +111,8 @@ quiesces inherited DMA before existing x86 BAR sizing, verifies reset/status,
 PFN/command publication and accepts no optional features. Actual positive
 used completions must name the outstanding descriptor and report
 1..requested bytes. The initial 64-byte read must complete before readiness;
-partial valid bytes may be mixed, but no synthetic bytes are returned.
+under strict [entropy readiness](entropy-readiness.md), an incomplete initial
+request is wiped and never establishes trusted seed readiness.
 
 Native QEMU x86 UEFI completed the 1024-entry queue and returned 64 bytes.
 A separate SeaBIOS boot with the same image and a device limited to one byte

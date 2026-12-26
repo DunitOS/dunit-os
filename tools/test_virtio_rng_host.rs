@@ -191,7 +191,8 @@ mod serial {
     }
 }
 mod entropy {
-    pub fn mix_hardware_bytes(v: &[u8]) {
+    pub const TRUSTED_SEED_BYTES: usize = 64;
+    pub fn accept_virtio_seed(v: &[u8; TRUSTED_SEED_BYTES]) {
         crate::state(|s| s.mixed.extend_from_slice(v));
     }
 }
@@ -594,7 +595,7 @@ mod rng {
             assert_eq!(out, [0x55; 8]);
             init(); // stale/unconfirmed startup can never be reclaimed by init
             state(|s| {
-                assert_eq!(s.mixed, [0xa5; 3]);
+                assert!(s.mixed.is_empty());
                 assert!(s.serial.contains("unavailable initial_bytes=3B"));
                 assert!(!s.serial.contains("ready queue_size="));
                 assert_eq!(s.freed(), 9);

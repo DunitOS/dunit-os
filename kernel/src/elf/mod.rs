@@ -232,7 +232,7 @@ fn prepare_initial_stack(
     env: &[impl AsRef<[u8]>],
 ) -> Result<InitialStack, ElfError> {
     let mut random = [0u8; 16];
-    crate::entropy::fill_bytes(&mut random);
+    let random_kind = crate::entropy::fill_bootstrap_bytes(&mut random);
     let result = (|| {
         let plan = initial_stack::plan(
             USER_STACK_TOP - USER_STACK_SIZE..USER_STACK_TOP,
@@ -245,7 +245,10 @@ fn prepare_initial_stack(
                 header_bytes: main.program_headers.bytes,
                 interpreter_base: interpreter.map(|plan| plan.base),
             },
-            argv, env, StackRandom::Trusted(&random),
+            argv, env, match random_kind {
+                crate::entropy::BootstrapRandom::Trusted => StackRandom::Trusted(&random),
+                crate::entropy::BootstrapRandom::CompatibilityOnly => StackRandom::BootstrapUntrusted(&random),
+            },
         ).map_err(|_| ElfError::InvalidProgramHeader)?;
         plan.write_to(
             &mut &*space,

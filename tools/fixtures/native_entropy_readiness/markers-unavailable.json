@@ -1,0 +1,21 @@
+{
+  "description": "Normal kernel boot and ordinary launch compatibility without a trusted entropy provider; strict crypto APIs fail closed",
+  "run": {
+    "cmd": ["exec /app/entropy_readiness unavailable", "exec /app/dufetch"],
+    "command_actions": {
+      "exec /app/entropy_readiness unavailable": [{"wait_marker": "[EXEC] /app/entropy_readiness returned code=0"}],
+      "exec /app/dufetch": [{"wait_marker": "[EXEC] /app/dufetch returned code=0"}]
+    }
+  },
+  "required": [
+    "trusted=not-ready source=none",
+    "[ENTROPY] AT_RANDOM compatibility-only; no trusted stack entropy",
+    "[ENTROPY-WITNESS] unready getrandom/getentropy EAGAIN, unchanged output PASS",
+    "[ENTROPY-WITNESS] both random devices EIO, blocking/nonblocking; supplemental writes do not enable crypto PASS",
+    "[ENTROPY-WITNESS] upstream Mbed TLS unavailable PSA RNG failed closed PASS",
+    "[ENTROPY-WITNESS] UNAVAILABLE PASS",
+    "[EXEC] /app/entropy_readiness returned code=0",
+    "[EXEC] /app/dufetch returned code=0"
+  ],
+  "forbidden": ["[PANIC]", "[USER-FAULT]", "[ENTROPY-WITNESS] FAIL", "trusted=ready source="]
+}

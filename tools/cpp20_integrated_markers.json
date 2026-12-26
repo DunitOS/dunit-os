@@ -2,19 +2,41 @@
   "description": "Current installed CMake SDK: inherited-FD denial, authenticated signal and descriptor transaction, C++ TLS, RTTI, exceptions, cleanup, clocks, threads and filesystem; PIE alone loads one versioned plugin.",
   "run": {
     "config": "limine_sdk_terminal.conf",
-    "cmd": ["exec /app/cpp20_integrated_static", "exec /app/cpp20_integrated_pie"],
+    "cmd": [
+      "exec /app/cpp20_integrated_static",
+      "exec /app/cpp20_integrated_pie"
+    ],
     "command_actions": {
       "exec /app/cpp20_integrated_static": [
-        {"wait_marker": "[SDK-INTEGRATED] static archive, TLS, POSIX and runtime passed", "timeout": 70},
-        {"wait_marker": "[EXEC] /app/cpp20_integrated_static returned code=0", "timeout": 20},
-        {"wait_marker": "[PROCESS-RUN] VFS handles clean", "timeout": 20}
+        {
+          "wait_marker": "[SDK-INTEGRATED] static archive, TLS, POSIX and runtime passed",
+          "timeout": 70
+        },
+        {
+          "wait_marker": "[EXEC] /app/cpp20_integrated_static returned code=0",
+          "timeout": 20
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean",
+          "timeout": 20
+        }
       ],
       "exec /app/cpp20_integrated_pie": [
-        {"wait_marker": "[SDK-INTEGRATED] PIE plugin, TLS, POSIX and runtime passed", "timeout": 70},
-        {"wait_marker": "[EXEC] /app/cpp20_integrated_pie returned code=0", "timeout": 20},
-        {"wait_marker": "[PROCESS-RUN] VFS handles clean", "timeout": 20}
+        {
+          "wait_marker": "[SDK-INTEGRATED] PIE plugin, TLS, POSIX and runtime passed",
+          "timeout": 70
+        },
+        {
+          "wait_marker": "[EXEC] /app/cpp20_integrated_pie returned code=0",
+          "timeout": 20
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean",
+          "timeout": 20
+        }
       ]
-    }
+    },
+    "trusted_entropy": true
   },
   "required": [
     "[TERM-007] Starting main loop",
@@ -27,6 +49,9 @@
     "[PANIC]",
     "[SDK-INTEGRATED] FAIL",
     "[PROCESS-RUN] VFS handles leaked",
-    {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}
+    {
+      "marker": "[USER-FAULT]",
+      "after": "[TERM-007] Starting main loop"
+    }
   ]
 }

@@ -2,7 +2,7 @@ name: Native cross-architecture bootstrap smoke
 
 on:
   push:
-    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services, review/runtime-platform, review/g3-recovery, review/runtime-owners, review/native-owner-scope, review/native-child-runtime, review/native-next-core, review/native-resource-owners, review/native-resource-runtime, ci/native-network-runtime]
+    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services, review/runtime-platform, review/g3-recovery, review/runtime-owners, review/native-owner-scope, review/native-child-runtime, review/native-next-core, review/native-resource-owners, review/native-resource-runtime, ci/native-network-runtime, ci/strict-entropy-network]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -50,7 +50,9 @@ jobs:
           rustc --edition 2021 --test -D warnings tools/test_virtio_gpu_host.rs -o /tmp/dunit-virtio-gpu-host
           /tmp/dunit-virtio-gpu-host
           rustc --edition 2021 --test -D warnings tools/test_virtio_rng_host.rs -o /tmp/dunit-virtio-rng-host
-          /tmp/dunit-virtio-rng-host --test-threads=1
+          /tmp/dunit-virtio-rng-host
+          rustc --edition 2021 --test -D warnings tools/test_entropy_readiness_host.rs -o /tmp/dunit-entropy-readiness-host
+          /tmp/dunit-entropy-readiness-host --test-threads=1
       - name: Build native Minimal payloads and boot one ISO in four native guest configurations
         run: |
           set -o pipefail

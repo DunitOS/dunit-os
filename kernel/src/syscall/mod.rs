@@ -1485,7 +1485,9 @@ fn sys_get_random(buf: *mut u8, len: usize, flags: u64) -> i64 {
         return error;
     }
     let mut tmp = alloc::vec![0u8; count];
-    crate::entropy::fill_bytes(&mut tmp);
+    if crate::entropy::try_fill_bytes(&mut tmp).is_err() {
+        return EAGAIN;
+    }
     let res = match copy_buffer_to_user(buf, &tmp) {
         Ok(()) => count as i64,
         Err(error) => error,

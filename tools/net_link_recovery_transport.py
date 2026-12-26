@@ -46,6 +46,12 @@ class Connection:
 
 
 class NetLinkRecoveryPeer(EthernetPeer):
+    addresses=(GUEST,GUEST)
+    dns_servers=(HOST,HOST)
+    dns_ttl=30
+    # Static mode advances only on a second real probe cycle; DHCP overrides
+    # this with a newly validated DISCOVER and DORA transaction.
+    probe_starts_epoch=True
     def __init__(self,workdir):
         super().__init__(workdir)
         self.done=threading.Event()
@@ -54,6 +60,7 @@ class NetLinkRecoveryPeer(EthernetPeer):
         self.announcements=[0,0]
         self.dns=[0,0]
         self.dns_answers=[]
+        self.dns_transactions=[]
         self.udp=[0,0]
         self.udp_bytes=[0,0]
         self.stream=None
@@ -65,9 +72,8 @@ class NetLinkRecoveryPeer(EthernetPeer):
         self.tcp_connections=0
         self.tcp_duplicate_bytes=0
 
-    @staticmethod
-    def identity(stream):
-        return {"source_port":stream.sport,"guest_initial_data_sequence":stream.guest_base,"peer_initial_data_sequence":stream.host_base,"guest_bytes":stream.received,"peer_echo_bytes_acked":stream.echo_acked,"guest_fin":stream.guest_fin,"peer_fin":stream.host_fin}
+    def identity(self,stream):
+        return {"source_ip":".".join(map(str,self.addresses[stream.phase])),"source_port":stream.sport,"guest_initial_data_sequence":stream.guest_base,"peer_initial_data_sequence":stream.host_base,"guest_bytes":stream.received,"peer_echo_bytes_acked":stream.echo_acked,"guest_fin":stream.guest_fin,"peer_fin":stream.host_fin}
 
     def _completed(self):
         return (not self.errors and self.phase==1 and self.probes==[3,3] and all(x>=1 for x in self.announcements) and self.dns==[1,1] and self.udp==[1,1] and self.udp_bytes==[48,96] and self.tcp_connections==2 and self.old is not None and self.fresh is not None and self.stream is None)
@@ -76,7 +82,7 @@ class NetLinkRecoveryPeer(EthernetPeer):
 
     def _finish_exchange(self):
         if not self._completed():self.errors.append(f"incomplete carrier exercise phase={self.phase} probes={self.probes} announcements={self.announcements} dns={self.dns} udp={self.udp} connections={self.tcp_connections}")
-        return {"protocols":["ARP","IPv4","TCP","UDP","DNS"],"phase_arp_probes":self.probes,"phase_arp_announcements":self.announcements,"same_name_a_queries":self.dns,"dns_answers":self.dns_answers,"phase_udp_echoes":self.udp,"phase_udp_bytes":self.udp_bytes,"tcp_connections":self.tcp_connections,"old_open_connection":self.old,"fresh_closed_connection":self.fresh,"tcp_duplicate_bytes":self.tcp_duplicate_bytes,"host_reprobe_seconds_from_peer_start":self.reprobed_at-self.started if self.reprobed_at is not None else None,"peer_elapsed_seconds":self.finished-self.started if self.finished is not None else None}
+        return {"protocols":["ARP","IPv4","TCP","UDP","DNS"],"phase_arp_probes":self.probes,"phase_arp_announcements":self.announcements,"same_name_a_queries":self.dns,"dns_answers":self.dns_answers,"dns_transactions":self.dns_transactions,"phase_udp_echoes":self.udp,"phase_udp_bytes":self.udp_bytes,"tcp_connections":self.tcp_connections,"old_open_connection":self.old,"fresh_closed_connection":self.fresh,"tcp_duplicate_bytes":self.tcp_duplicate_bytes,"host_reprobe_seconds_from_peer_start":self.reprobed_at-self.started if self.reprobed_at is not None else None,"peer_elapsed_seconds":self.finished-self.started if self.finished is not None else None}
 
     def _exchange(self,connection:socket.socket):
         try:
@@ -85,52 +91,77 @@ class NetLinkRecoveryPeer(EthernetPeer):
                 f=self._receive(connection)
                 if f[12:14]==ARP:self._arp(connection,f);continue
                 if f[12:14]!=IPV4:continue # unrelated stock IPv6 control is out of scope
-                if self.probes[self.phase]!=3 or not self.announcements[self.phase]:raise ValueError("IP traffic before actual static re-probe")
-                if f[23]==17:self._udp(connection,f)
-                elif f[23]==6:self._tcp(connection,f)
-                else:raise ValueError("unexpected IPv4 protocol")
+                self._ipv4(connection,f)
             if self._completed():self.finished=time.monotonic()
         finally:self.done.set()
         self._stop.wait()
 
+    def _ipv4(self,c,f):
+        if self.probes[self.phase]!=3 or not self.announcements[self.phase]:
+            raise ValueError("IP traffic before actual address probe and announcement")
+        if f[23]==17:self._udp(c,f)
+        elif f[23]==6:self._tcp(c,f)
+        else:raise ValueError("unexpected IPv4 protocol")
+
+    def _begin_next_epoch(self):
+        s=self.stream
+        if (self.phase!=0 or s is None or s.phase!=0 or not s.handshake
+                or s.received!=64 or s.echo_acked!=64 or s.guest_fin or s.host_fin
+                or self.dns[0]!=1 or self.udp[0]!=1 or self.probes[0]!=3
+                or not self.announcements[0]):
+            raise ValueError("new carrier epoch without verified pre-loss open connection")
+        self.old=self.identity(s); self.stream=None; self.phase=1
+
     def _arp(self,c,f):
-        if f==ethernet(BROADCAST_MAC,GUEST_MAC,ARP,arp(1,GUEST_MAC,bytes(4),bytes(6),GUEST)):
-            if self.phase==0 and self.probes[0]==3:
-                s=self.stream
-                if (s is None or s.phase!=0 or not s.handshake or s.received!=64 or s.echo_acked!=64 or s.guest_fin or s.host_fin or self.dns[0]!=1 or self.udp[0]!=1):
-                    raise ValueError("new probe without verified pre-loss open connection")
-                self.old=self.identity(s); self.stream=None; self.phase=1; self.reprobed_at=time.monotonic()
+        guest=self.addresses[self.phase]
+        if f==ethernet(BROADCAST_MAC,GUEST_MAC,ARP,arp(1,GUEST_MAC,bytes(4),bytes(6),guest)):
+            if self.phase==0 and self.probes[0]==3 and self.probe_starts_epoch:
+                self._begin_next_epoch()
             self.probes[self.phase]+=1
+            if self.phase==1 and self.probes[1]==1:self.reprobed_at=time.monotonic()
             if self.probes[self.phase]>3:raise ValueError("unexpected additional probe cycle")
-        elif f==ethernet(BROADCAST_MAC,GUEST_MAC,ARP,arp(1,GUEST_MAC,GUEST,bytes(6),GUEST)):
+        elif f==ethernet(BROADCAST_MAC,GUEST_MAC,ARP,arp(1,GUEST_MAC,guest,bytes(6),guest)):
             if self.probes[self.phase]!=3:raise ValueError("announcement before three probes")
             self.announcements[self.phase]+=1
-        elif f==ethernet(BROADCAST_MAC,GUEST_MAC,ARP,arp(1,GUEST_MAC,GUEST,bytes(6),HOST)):
-            self._send(c,ethernet(GUEST_MAC,HOST_MAC,ARP,arp(2,HOST_MAC,HOST,GUEST_MAC,GUEST)))
+        else:
+            for host in (HOST,self.dns_servers[self.phase]):
+                if f==ethernet(BROADCAST_MAC,GUEST_MAC,ARP,arp(1,GUEST_MAC,guest,bytes(6),host)):
+                    self._send(c,ethernet(GUEST_MAC,HOST_MAC,ARP,arp(2,HOST_MAC,host,GUEST_MAC,guest)))
+                    return True
+            return False
+        return True
 
     def _udp(self,c,f):
-        dst,sport,dport,data=parse_udp(f)
-        if dst!=HOST or sport<49152:raise ValueError("unexpected UDP endpoint")
+        guest=self.addresses[self.phase]
+        dst,sport,dport,data=parse_udp(f,guest=guest)
+        if sport<49152:raise ValueError("unexpected UDP endpoint")
         if dport==53:
+            if dst!=self.dns_servers[self.phase] or len(data)<12 or data[2:12]!=struct.pack("!5H",0x0100,1,0,0,0):
+                raise ValueError("wrong DNS endpoint or query header")
             q=data[12:];answer=10+self.phase
             if q==NAME+b"\0\1\0\1":
                 self.dns[self.phase]+=1
                 if self.dns[self.phase]>1:raise ValueError("cached DNS name queried twice on same carrier epoch")
                 self.dns_answers.append(f"192.0.2.{answer}")
-                result=dns_answer(data,q,answer,False)
+                self.dns_transactions.append({"client":".".join(map(str,guest)),
+                    "server":".".join(map(str,dst)),"answer":self.dns_answers[-1],
+                    "ttl_seconds":self.dns_ttl})
+                result=bytearray(dns_answer(data,q,answer,False))
+                struct.pack_into("!I",result,len(result)-10,self.dns_ttl)
             elif q==NAME+b"\0\x1c\0\1" and data[2:12]==struct.pack("!5H",0x0100,1,0,0,0):
                 result=data[:2]+struct.pack("!5H",0x8180,1,0,0,0)+q
             else:raise ValueError("unexpected DNS query")
-            self._send(c,host_udp(HOST,53,sport,result))
+            self._send(c,host_udp(dst,53,sport,result,guest=guest))
         elif dport==UDP_PORT:
             n=48 if self.phase==0 else 96
-            if data!=payload(self.phase+1,n) or self.udp[self.phase] or self.dns[self.phase]!=1:raise ValueError("wrong or stale UDP datagram")
+            if dst!=HOST or data!=payload(self.phase+1,n) or self.udp[self.phase] or self.dns[self.phase]!=1:raise ValueError("wrong or stale UDP datagram")
             self.udp[self.phase]+=1;self.udp_bytes[self.phase]+=n
-            self._send(c,host_udp(HOST,UDP_PORT,sport,bytes(x^0xa5 for x in data)))
+            self._send(c,host_udp(HOST,UDP_PORT,sport,bytes(x^0xa5 for x in data),guest=guest))
         else:raise ValueError("unexpected UDP port")
 
     def _tcp(self,c,f):
-        sport,seq,ack,flags,win,data=tcp_fields(f)
+        guest=self.addresses[self.phase]
+        sport,seq,ack,flags,win,data=tcp_fields(f,guest=guest)
         if flags&RST:raise ValueError("unexpected TCP reset during ordinary carrier cycle")
         if flags&SYN:
             if flags!=SYN or ack or data or self.dns[self.phase]!=1:raise ValueError("unexpected SYN")
@@ -142,7 +173,7 @@ class NetLinkRecoveryPeer(EthernetPeer):
                 self.tcp_connections+=1
             s=self.stream
             if s.sport!=sport or s.guest_base!=advance(seq,1) or s.handshake:raise ValueError("unexpected concurrent SYN")
-            self._send(c,host_tcp(sport,advance(s.host_base,-1),s.guest_base,SYN|ACK,window=4096));return
+            self._send(c,host_tcp(sport,advance(s.host_base,-1),s.guest_base,SYN|ACK,window=4096,guest=guest));return
         s=self.stream
         if s is None:
             if self.fresh is not None and flags==ACK and not data:return
@@ -171,7 +202,7 @@ class NetLinkRecoveryPeer(EthernetPeer):
         end=min(s.received,s.echo_acked+win)
         if end>s.echo_sent:
             echoed=bytes(x^0xa5 for x in payload(s.phase+1,s.total)[s.echo_sent:end])
-            self._send(c,host_tcp(s.sport,advance(s.host_base,s.echo_sent),s.guest_next(),ACK|PSH,echoed,window=4096));s.echo_sent=end;return
+            self._send(c,host_tcp(s.sport,advance(s.host_base,s.echo_sent),s.guest_next(),ACK|PSH,echoed,window=4096,guest=guest));s.echo_sent=end;return
         if s.guest_fin and s.echo_acked==s.total and not s.host_fin:
-            self._send(c,host_tcp(s.sport,s.host_next(),s.guest_next(),FIN|ACK,window=4096));s.host_fin=True;return
-        if data or flags&FIN:self._send(c,host_tcp(s.sport,s.host_next(),s.guest_next(),ACK,window=4096))
+            self._send(c,host_tcp(s.sport,s.host_next(),s.guest_next(),FIN|ACK,window=4096,guest=guest));s.host_fin=True;return
+        if data or flags&FIN:self._send(c,host_tcp(s.sport,s.host_next(),s.guest_next(),ACK,window=4096,guest=guest))
