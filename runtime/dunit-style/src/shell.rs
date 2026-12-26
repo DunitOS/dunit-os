@@ -15,8 +15,8 @@ fn integer(tokens: &Tokens, name: &str, min: i32, max: i32) -> Result<i32> {
     }
     Ok(n as i32)
 }
-/// New optics tokens are additive: an older complete shell profile without
-/// any of them still selects the old, non-refractive paint path.
+/// Additive shell tokens retain compatibility with older complete profiles.
+/// Explicit but invalid declarations still fail validation.
 fn optional_integer(tokens: &Tokens, name: &str, min: i32, max: i32, default: i32) -> Result<i32> {
     if tokens.get(name).is_some() { integer(tokens, name, min, max) } else { Ok(default) }
 }
@@ -109,12 +109,26 @@ impl GlassMaterial {
         }
     }
 }
-fn color(tokens: &Tokens, name: &str) -> Result<u32> {
+fn argb_color(tokens: &Tokens, name: &str) -> Result<u32> {
     let c = tokens.color(name).ok_or_else(|| invalid(name))?;
-    if c.a != 255 {
+    Ok((c.a as u32) << 24 | (c.r as u32) << 16 | (c.g as u32) << 8 | c.b as u32)
+}
+fn color(tokens: &Tokens, name: &str) -> Result<u32> {
+    let packed = argb_color(tokens, name)?;
+    if packed >> 24 != 255 {
         return Err(invalid(name));
     }
-    Ok((c.a as u32) << 24 | (c.r as u32) << 16 | (c.g as u32) << 8 | c.b as u32)
+    Ok(packed)
+}
+
+fn compatible_color(tokens: &Tokens, name: &str, fallback: u32, opaque: bool) -> Result<u32> {
+    if tokens.get(name).is_none() {
+        Ok(fallback)
+    } else if opaque {
+        color(tokens, name)
+    } else {
+        argb_color(tokens, name)
+    }
 }
 
 macro_rules! visuals {
@@ -130,6 +144,15 @@ macro_rules! visuals {
             pub cursor_fill: u32,
             pub toggle_knob: u32,
             pub shadow_color: u32,
+            pub command_menu_min_width: i32,
+            pub command_menu_min_row_height: i32,
+            pub command_selected_text: u32,
+            pub qs_track_color: u32,
+            pub widget_button_alpha: i32,
+            pub widget_button_hover_alpha: i32,
+            pub widget_track_alpha: i32,
+            pub widget_accent_text: u32,
+            pub widget_check_empty: u32,
         }
         impl Visuals {
             pub fn from_tokens(tokens: &Tokens) -> Result<Self> {
@@ -152,6 +175,30 @@ macro_rules! visuals {
                     cursor_fill: color(tokens, "shell-cursor-fill")?,
                     toggle_knob: color(tokens, "shell-toggle-knob")?,
                     shadow_color: color(tokens, "shell-shadow-color")?,
+                    // Older installed shell profiles may lack the additive
+                    // tokens; derive their values from that profile's existing,
+                    // validated shared palette and metrics, never private paint
+                    // constants. Current stock profiles define each explicitly.
+                    command_menu_min_width: optional_integer(tokens, "shell-command-menu-min-width", 1, 1024,
+                        integer(tokens, "shell-group-list-width", 1, 1024)?)?,
+                    command_menu_min_row_height: optional_integer(tokens, "shell-command-menu-min-row-height", 1, 1024,
+                        integer(tokens, "shell-group-row-height", 1, 1024)?)?,
+                    command_selected_text: compatible_color(tokens, "shell-command-selected-text",
+                        color(tokens, "shell-toggle-knob")?, true)?,
+                    qs_track_color: compatible_color(tokens, "shell-qs-track-color",
+                        (color(tokens, "shell-toggle-knob")? & 0x00ff_ffff)
+                            | ((integer(tokens, "shell-qs-shadow-alpha", 0, 255)? as u32) << 24), false)?,
+                    widget_button_alpha: optional_integer(tokens, "shell-widget-button-alpha", 0, 255,
+                        integer(tokens, "shell-effects-menu-alpha", 0, 255)?)?,
+                    widget_button_hover_alpha: optional_integer(tokens, "shell-widget-button-hover-alpha", 0, 255,
+                        integer(tokens, "shell-hover-alpha", 0, 255)?)?,
+                    widget_track_alpha: optional_integer(tokens, "shell-widget-track-alpha", 0, 255,
+                        integer(tokens, "shell-effects-panel-alpha", 0, 255)?)?,
+                    widget_accent_text: compatible_color(tokens, "shell-widget-accent-text",
+                        color(tokens, "shell-toggle-knob")?, true)?,
+                    widget_check_empty: compatible_color(tokens, "shell-widget-check-empty",
+                        (argb_color(tokens, "shell-taskbtn")? & 0x00ff_ffff)
+                            | ((integer(tokens, "shell-effects-menu-alpha", 0, 255)? as u32) << 24), false)?,
                 };
                 value.validate()?;
                 cursor_source(tokens)?;

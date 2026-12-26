@@ -89,3 +89,66 @@ fn shell_global_preset_is_optional_and_validated(){
     let layer=parse_with_tokens("$shell-liquid-glass: wrong;",&stock.tokens).unwrap();
     assert!(Visuals::from_tokens(&layer.tokens).is_err());
 }
+
+#[test]
+fn widget_and_command_paint_resolve_shared_tokens() {
+    let stock=base_shell(SHELL);
+    let skin=Visuals::from_tokens(&stock.tokens).unwrap();
+    // Stock rendering stays identical to the previous painter.
+    assert_eq!((skin.command_menu_min_width,skin.command_menu_min_row_height),(176,24));
+    assert_eq!(skin.command_selected_text,0xffffffff);
+    assert_eq!(skin.qs_track_color,0x55ffffff);
+    assert_eq!((skin.widget_button_alpha,skin.widget_button_hover_alpha,skin.widget_track_alpha),(128,224,144));
+    assert_eq!(skin.widget_accent_text,0xffffffff);
+    assert_eq!(skin.widget_check_empty,0xe0303441);
+    let layer=parse_with_tokens(
+        "$shell-command-menu-min-width: 240; $shell-command-menu-min-row-height: 31;
+         $shell-command-selected-text: #eeeecc; $shell-qs-track-color: #44556670;
+         $shell-widget-button-alpha: 23; $shell-widget-button-hover-alpha: 96;
+         $shell-widget-track-alpha: 178; $shell-widget-accent-text: #112233;
+         $shell-widget-check-empty: #12345678;",
+        &stock.tokens).unwrap();
+    let skin=Visuals::from_tokens(&layer.tokens).unwrap();
+    assert_eq!((skin.command_menu_min_width,skin.command_menu_min_row_height),(240,31));
+    assert_eq!(skin.command_selected_text,0xffeeeecc);
+    assert_eq!(skin.qs_track_color,0x70445566);
+    assert_eq!((skin.widget_button_alpha,skin.widget_button_hover_alpha,skin.widget_track_alpha),(23,96,178));
+    assert_eq!(skin.widget_accent_text,0xff112233);
+    assert_eq!(skin.widget_check_empty,0x78123456);
+    for declaration in [
+        "$shell-command-menu-min-width: 0;", "$shell-command-menu-min-row-height: 1025;",
+        "$shell-command-selected-text: #aabbcc00;", "$shell-qs-track-color: none;",
+        "$shell-widget-button-alpha: -1;", "$shell-widget-button-hover-alpha: 256;",
+        "$shell-widget-track-alpha: 2.5;", "$shell-widget-accent-text: #000000aa;",
+        "$shell-widget-check-empty: 17;",
+    ] {
+        let layer=parse_with_tokens(declaration,&stock.tokens).unwrap();
+        assert!(Visuals::from_tokens(&layer.tokens).is_err(),"{declaration}");
+    }
+}
+
+#[test]
+fn older_installed_shell_profiles_inherit_shared_palette_and_metrics() {
+    let new_tokens = [
+        "$shell-command-menu-min-width:", "$shell-command-menu-min-row-height:",
+        "$shell-command-selected-text:", "$shell-qs-track-color:",
+        "$shell-widget-button-alpha:", "$shell-widget-button-hover-alpha:",
+        "$shell-widget-track-alpha:", "$shell-widget-accent-text:", "$shell-widget-check-empty:",
+    ];
+    let legacy: String = SHELL.lines().filter(|l| !new_tokens.iter().any(|token| l.starts_with(token)))
+        .map(|l| format!("{l}\n")).collect();
+    let base=base_shell(&legacy);
+    let legacy=parse_with_tokens(
+        "$shell-group-list-width: 199; $shell-group-row-height: 37;
+         $shell-toggle-knob: #123456; $shell-taskbtn: #abcdef;
+         $shell-qs-shadow-alpha: 61; $shell-effects-menu-alpha: 99;
+         $shell-hover-alpha: 123; $shell-effects-panel-alpha: 153;",
+        &base.tokens).unwrap();
+    let skin=Visuals::from_tokens(&legacy.tokens).unwrap();
+    assert_eq!((skin.command_menu_min_width,skin.command_menu_min_row_height),(199,37));
+    assert_eq!(skin.command_selected_text,0xff123456);
+    assert_eq!(skin.qs_track_color,0x3d123456);
+    assert_eq!((skin.widget_button_alpha,skin.widget_button_hover_alpha,skin.widget_track_alpha),(99,123,153));
+    assert_eq!(skin.widget_accent_text,0xff123456);
+    assert_eq!(skin.widget_check_empty,0x63abcdef);
+}
