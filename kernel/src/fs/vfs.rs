@@ -2,13 +2,15 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 use alloc::sync::Arc;
-use crate::sync::{OnceCell, SpinLock};
+use crate::sync::SpinLock;
 pub type Backend = Arc<SpinLock<dyn FileSystem>>;
 use core::ops::{Deref, DerefMut};
-use core::fmt;
+#[cfg(target_arch = "x86_64")]
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use super::memfs::MemFs;
+#[cfg(target_arch = "x86_64")]
+use super::{memfs::MemFs, root};
+use super::root::ROOT_MEMFS;
 
 // Applications (/app/*), desktop assets (/assets/**) and the DWM system config
 // tree (/system/share/dwm/**) are NO LONGER embedded in the kernel via
@@ -17,265 +19,38 @@ use super::memfs::MemFs;
 // MemFS from `crate::initrd::get_initrd().entries()`, so the kernel knows no app
 // or asset name at compile time — every path comes from the archive at runtime.
 
-pub type FileDescriptor = u32;
-pub type FileHandle = usize;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OpenFlags {
-    bits: u32,
-}
-
-impl OpenFlags {
-    pub const READ: Self = Self { bits: 1 << 0 };
-    pub const WRITE: Self = Self { bits: 1 << 1 };
-    pub const CREATE: Self = Self { bits: 1 << 2 };
-    pub const TRUNC: Self = Self { bits: 1 << 3 };
-    pub const APPEND: Self = Self { bits: 1 << 4 };
-    /// Exclusive create: with CREATE, fail (AlreadyExists -> EEXIST) if the path
-    /// already exists. Backs POSIX O_EXCL (atomic create used by mkstemp/tcc).
-    pub const EXCL: Self = Self { bits: 1 << 5 };
-    pub const READ_WRITE: Self = Self {
-        bits: Self::READ.bits | Self::WRITE.bits,
-    };
-
-    const VALID_BITS: u32 = Self::READ.bits
-        | Self::WRITE.bits
-        | Self::CREATE.bits
-        | Self::TRUNC.bits
-        | Self::APPEND.bits
-        | Self::EXCL.bits;
-
-    pub const fn from_bits(bits: u32) -> Self {
-        Self { bits }
-    }
-
-    pub const fn bits(self) -> u32 {
-        self.bits
-    }
-
-    pub const fn contains(self, other: Self) -> bool {
-        (self.bits & other.bits) == other.bits
-    }
-
-    pub const fn can_read(self) -> bool {
-        self.contains(Self::READ)
-    }
-
-    pub const fn can_write(self) -> bool {
-        self.contains(Self::WRITE)
-    }
-
-    pub const fn create(self) -> bool {
-        self.contains(Self::CREATE)
-    }
-
-    pub const fn trunc(self) -> bool {
-        self.contains(Self::TRUNC)
-    }
-
-    pub const fn append(self) -> bool {
-        self.contains(Self::APPEND)
-    }
-
-    pub const fn is_exclusive(self) -> bool {
-        self.contains(Self::EXCL)
-    }
-
-    pub const fn is_valid(self) -> bool {
-        let has_unknown = (self.bits & !Self::VALID_BITS) != 0;
-        let has_access_mode = self.can_read() || self.can_write();
-        let write_only_modifiers_ok = (!self.trunc() && !self.append()) || self.can_write();
-        // EXCL is only meaningful together with CREATE; reject it alone rather
-        // than silently ignore it (M6.1: no quiet no-op).
-        let excl_needs_create = !self.is_exclusive() || self.create();
-
-        !has_unknown && has_access_mode && write_only_modifiers_ok && excl_needs_create
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FileType {
-    File,
-    Directory,
-    Device,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DirEntry {
-    name: [u8; Self::NAME_CAPACITY],
-    name_len: usize,
-    pub file_type: FileType,
-}
-
-impl DirEntry {
-    pub(crate) const NAME_CAPACITY: usize = 64;
-    pub const fn empty() -> Self {
-        Self {
-            name: [0; Self::NAME_CAPACITY],
-            name_len: 0,
-            file_type: FileType::File,
-        }
-    }
-
-    pub fn new(name: &str, file_type: FileType) -> Self {
-        let mut entry = Self {
-            name: [0; Self::NAME_CAPACITY],
-            name_len: 0,
-            file_type,
-        };
-        let bytes = name.as_bytes();
-        let len = bytes.len().min(entry.name.len());
-        let mut idx = 0;
-        while idx < len {
-            entry.name[idx] = bytes[idx];
-            idx += 1;
-        }
-        entry.name_len = len;
-        entry
-    }
-
-    pub fn name(&self) -> &str {
-        core::str::from_utf8(&self.name[..self.name_len]).unwrap_or("<invalid>")
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FileStat {
-    pub file_type: FileType,
-    pub size: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VfsError {
-    NotFound,
-    PermissionDenied,
-    InvalidDescriptor,
-    AlreadyExists,
-    NotADirectory,
-    IsADirectory,
-    InvalidPath,
-    Unsupported,
-    IoError,
-    OutOfMemory,
-    NoSpace,
-    DirectoryNotEmpty,
-    FileTooBig,
-    InvalidInput,
-    Busy,
-    WouldBlock,
-    BrokenPipe,
-}
-
-impl fmt::Display for VfsError {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self {
-            VfsError::NotFound => write!(f, "File not found"),
-            VfsError::PermissionDenied => write!(f, "Permission denied"),
-            VfsError::InvalidDescriptor => write!(f, "Invalid file descriptor"),
-            VfsError::AlreadyExists => write!(f, "File already exists"),
-            VfsError::NotADirectory => write!(f, "Not a directory"),
-            VfsError::IsADirectory => write!(f, "Is a directory"),
-            VfsError::InvalidPath => write!(f, "Invalid path"),
-            VfsError::Unsupported => write!(f, "Operation unsupported"),
-            VfsError::IoError => write!(f, "I/O error"),
-            VfsError::OutOfMemory => write!(f, "Out of memory"),
-            VfsError::NoSpace => write!(f, "No space left on device"),
-            VfsError::DirectoryNotEmpty => write!(f, "Directory not empty"),
-            VfsError::FileTooBig => write!(f, "File too large"),
-            VfsError::InvalidInput => write!(f, "Invalid input"),
-            VfsError::Busy => write!(f, "Device busy"),
-            VfsError::WouldBlock => write!(f, "Operation would block"),
-            VfsError::BrokenPipe => write!(f, "Broken pipe"),
-        }
-    }
-}
-
-pub type Result<T> = core::result::Result<T, VfsError>;
-
-pub trait FileSystem: Send {
-    /// Capability anchors are backend-owned open descriptions, including directories.
-    /// Unsupported backends must fail rather than resolving an ambient path later.
-    fn cap_relation(&mut self,_source:FileHandle,_destination:FileHandle)->Result<dunit_file_cap_abi::Relation>{Err(VfsError::Unsupported)}
-    fn cap_open(&mut self, _path: &str, _flags: OpenFlags) -> Result<FileHandle> { Err(VfsError::Unsupported) }
-    fn cap_child(&mut self, _parent: FileHandle, _path: &str, _flags: OpenFlags) -> Result<FileHandle> { Err(VfsError::Unsupported) }
-    fn cap_readdir(&mut self, _handle: FileHandle) -> Result<Vec<DirEntry>> { Err(VfsError::Unsupported) }
-    fn cap_remove(&mut self, _handle: FileHandle) -> Result<()> { Err(VfsError::Unsupported) }
-    fn cap_move_to(&mut self, _source: FileHandle, _destination: FileHandle, _leaf: &str) -> Result<()> { Err(VfsError::Unsupported) }
-    fn cap_create_child(&mut self, _parent: FileHandle, _leaf: &str, _kind: FileType, _flags: OpenFlags) -> Result<FileHandle> { Err(VfsError::Unsupported) }
-    fn open(&mut self, path: &str, flags: OpenFlags) -> Result<FileHandle>;
-    fn read(&mut self, handle: FileHandle, buf: &mut [u8]) -> Result<usize>;
-    fn write(&mut self, handle: FileHandle, buf: &[u8]) -> Result<usize>;
-    fn close(&mut self, handle: FileHandle) -> Result<()>;
-    fn readdir(&mut self, path: &str) -> Result<Vec<DirEntry>>;
-    fn readdir_into(&mut self, path: &str, entries: &mut [DirEntry]) -> Result<usize>;
-    fn create(&mut self, path: &str) -> Result<()>;
-    fn mkdir(&mut self, path: &str) -> Result<()>;
-    fn remove(&mut self, path: &str) -> Result<()>;
-    /// Remove an empty directory. Filesystems that cannot support it inherit the
-    /// default (Unsupported).
-    fn remove_dir(&mut self, _path: &str) -> Result<()> {
-        Err(VfsError::Unsupported)
-    }
-    fn truncate(&mut self, path: &str) -> Result<()>;
-    fn stat(&mut self, path: &str) -> Result<FileStat>;
-
-    /// Rename/move an entry within this filesystem. Filesystems that cannot
-    /// support it (device/proc/read-only backends) inherit this default.
-    fn rename(&mut self, _old: &str, _new: &str) -> Result<()> {
-        Err(VfsError::Unsupported)
-    }
-
-    /// Reposition the read/write offset of an open handle. `whence`: 0=SET,
-    /// 1=CUR, 2=END (POSIX lseek). Returns the resulting absolute offset.
-    /// Filesystems that cannot support it inherit the default (Unsupported).
-    fn seek(&mut self, _handle: FileHandle, _offset: i64, _whence: u32) -> Result<u64> {
-        Err(VfsError::Unsupported)
-    }
-
-    /// Stat an open handle (fstat). Filesystems that cannot support it inherit
-    /// the default (Unsupported).
-    fn stat_handle(&mut self, _handle: FileHandle) -> Result<FileStat> {
-        Err(VfsError::Unsupported)
-    }
-
-    /// Flush any buffered metadata/data for an open handle to stable storage.
-    /// In-memory and mechanism filesystems have nothing to flush and inherit
-    /// this no-op; persistent backends (DunitFS) override it to commit.
-    fn fsync(&mut self, _handle: FileHandle) -> Result<()> {
-        Ok(())
-    }
-
-    /// Set the length of an open handle's file to `len` (ftruncate): grow with
-    /// zero bytes or shrink, without moving the handle's read/write offset. The
-    /// handle must be writable. Filesystems that cannot support it inherit the
-    /// default (Unsupported).
-    fn ftruncate_handle(&mut self, _handle: FileHandle, _len: u64) -> Result<()> {
-        Err(VfsError::Unsupported)
-    }
-
-    /// Stable `(inode_or_node, mutation_version)` identity for shared page cache lookup.
-    fn cache_identity(&mut self, _handle: FileHandle) -> Option<u64> {
-        None
-    }
-}
+pub use super::types::*;
 
 pub(crate) struct OpenFile {
     fs: Backend,
     handle: FileHandle,
+    #[cfg(target_arch = "x86_64")]
     append: AtomicBool,
 }
 
 impl OpenFile {
     fn open(fs: Backend, path: &str, flags: OpenFlags) -> Result<Self> {
+        // ARM's admitted namespace is kernel-side read-only until the real
+        // mutation/cache/task owners are ported. Reject *before* backend open,
+        // otherwise CREATE/TRUNC could mutate despite having no write syscall.
+        #[cfg(target_arch = "aarch64")]
+        {
+            if !flags.is_valid() { return Err(VfsError::InvalidPath); }
+            if flags != OpenFlags::READ { return Err(VfsError::Unsupported); }
+        }
         let fs_flags = OpenFlags::from_bits(flags.bits() & !OpenFlags::APPEND.bits());
         let handle = fs.lock().open(path, fs_flags)?;
-        Ok(Self { fs, handle, append: AtomicBool::new(flags.append()) })
+        Ok(Self { fs, handle,
+            #[cfg(target_arch = "x86_64")]
+            append: AtomicBool::new(flags.append()),
+        })
     }
 
     pub fn read(&self, buf: &mut [u8]) -> Result<usize> {
         self.fs.lock().read(self.handle, buf)
     }
 
+    #[cfg(target_arch = "x86_64")]
     pub fn write(&self, buf: &[u8]) -> Result<usize> {
         let (old_id, written) = {
             let mut fs = self.fs.lock();
@@ -308,10 +83,12 @@ impl OpenFile {
         self.fs.lock().stat_handle(self.handle)
     }
 
+    #[cfg(target_arch = "x86_64")]
     pub fn fsync(&self) -> Result<()> {
         self.fs.lock().fsync(self.handle)
     }
 
+    #[cfg(target_arch = "x86_64")]
     pub fn ftruncate(&self, len: u64) -> Result<()> {
         let old_id = {
             let mut fs = self.fs.lock();
@@ -346,9 +123,11 @@ impl Drop for OpenFile {
 /// Authority to read the immutable System root of a published v1 session.
 /// This is not a namespace lookup: later aliases and unrelated mounts cannot
 /// change which backend these reads use.
+#[cfg(target_arch = "x86_64")]
 #[derive(Clone)]
 pub(crate) struct InstalledSystemOrigin(Backend);
 
+#[cfg(target_arch = "x86_64")]
 impl InstalledSystemOrigin {
     pub(crate) fn open_file(&self, relative_path: &str) -> Result<OpenFile> {
         OpenFile::open(self.0.clone(), relative_path, OpenFlags::READ)
@@ -357,6 +136,7 @@ impl InstalledSystemOrigin {
 
 pub struct VirtualFileSystem {
     root_fs: Option<Backend>,
+    #[cfg(target_arch = "x86_64")]
     installed_system: Option<InstalledSystemOrigin>,
     mounts: Vec<MountPoint>,
     open_files: BTreeMap<FileDescriptor, OpenFileEntry>,
@@ -375,6 +155,7 @@ enum MountPathMode {
     /// Resolve a top-level alias into its identically named backend directory.
     /// The caller's normalized path already has that prefix; no join or extra
     /// allocation is needed.
+    #[cfg(target_arch = "x86_64")]
     RetainTopLevel,
 }
 
@@ -385,6 +166,7 @@ struct MountPoint {
 }
 
 impl MountPoint {
+    #[cfg(target_arch = "x86_64")]
     fn try_new(path: &str, fs: Backend, path_mode: MountPathMode) -> Result<Self> {
         let mut name = String::new();
         name.try_reserve_exact(path.len()).map_err(|_| VfsError::OutOfMemory)?;
@@ -394,7 +176,7 @@ impl MountPoint {
 }
 
 impl VirtualFileSystem {
-    #[cfg(any(test, feature = "boot-smoke-tests"))]
+    #[cfg(all(target_arch = "x86_64", any(test, feature = "boot-smoke-tests")))]
     pub fn open_capability(&mut self, cwd: &str, path: &str, flags: OpenFlags) -> Result<alloc::sync::Arc<super::file_cap::FileCapability>> {
         let mut path_buffer = [0; 256];
         let (fs, relative) = self.resolve_path(path, cwd, &mut path_buffer)?;
@@ -403,6 +185,7 @@ impl VirtualFileSystem {
     pub fn new() -> Self {
         Self {
             root_fs: None,
+            #[cfg(target_arch = "x86_64")]
             installed_system: None,
             mounts: Vec::new(),
             open_files: BTreeMap::new(),
@@ -433,6 +216,7 @@ impl VirtualFileSystem {
     /// One BSP boot-time publication: both partitions were checked without
     /// the namespace lock. Keep /dev, and leave the archive pinned for kernel
     /// boot assets. No half-installed namespace on a recoverable failure.
+    #[cfg(target_arch = "x86_64")]
     pub(super) fn publish_installed_root(&mut self, system: Backend, data: Backend) -> Result<()> {
         if self.root_fs.is_none() || !self.open_files.is_empty() || self.pending_opens != 0
             || self.mounts.iter().any(|mount| mount.path != "/dev")
@@ -457,6 +241,7 @@ impl VirtualFileSystem {
     /// Publish the installed session in one operation after its disk Data
     /// anchors and its prepared, unprivileged init have both been validated.
     /// All persistent names share one backend; /run and /tmp are independent.
+    #[cfg(target_arch = "x86_64")]
     pub(super) fn publish_installed_session(&mut self, system: Backend, data: Backend) -> Result<()> {
         if self.root_fs.is_none() || self.installed_system.is_some()
             || !self.open_files.is_empty() || self.pending_opens != 0
@@ -485,6 +270,7 @@ impl VirtualFileSystem {
         Ok(())
     }
 
+    #[cfg(target_arch = "x86_64")]
     pub(crate) fn pin_installed_system(&self) -> Result<InstalledSystemOrigin> {
         self.installed_system.clone().ok_or(VfsError::NotFound)
     }
@@ -515,6 +301,7 @@ impl VirtualFileSystem {
         let (fs, relative) = if let Some(mount) = selected {
             let relative = match mount.path_mode {
                 MountPathMode::Relative => normalized[mount.path.len()..].trim_start_matches('/'),
+                #[cfg(target_arch = "x86_64")]
                 MountPathMode::RetainTopLevel => normalized.trim_start_matches('/'),
             };
             (mount.fs.clone(), relative)
@@ -564,6 +351,7 @@ impl VirtualFileSystem {
         self.file(fd)?.read(buf)
     }
 
+    #[cfg(target_arch = "x86_64")]
     pub fn write(&mut self, fd: FileDescriptor, buf: &[u8]) -> Result<usize> {
         self.file(fd)?.write(buf)
     }
@@ -589,6 +377,7 @@ impl VirtualFileSystem {
         Ok(if entry.refs == 0 { self.open_files.remove(&fd) } else { None })
     }
 
+    #[cfg(target_arch = "x86_64")]
     pub fn set_append(&mut self, fd: FileDescriptor, append: bool) -> Result<()> {
         self.file(fd)?.append.store(append, Ordering::Relaxed);
         Ok(())
@@ -614,30 +403,35 @@ impl VirtualFileSystem {
         { let result = fs.lock().readdir_into(relative_path, entries); result }
     }
 
+    #[cfg(target_arch = "x86_64")]
     pub fn create_at(&mut self, cwd: &str, path: &str) -> Result<()> {
         let mut path_buffer = [0; 256];
         let (fs, relative_path) = self.resolve_path(path, cwd, &mut path_buffer)?;
         { let result = fs.lock().create(relative_path); result }
     }
 
+    #[cfg(target_arch = "x86_64")]
     pub fn mkdir_at(&mut self, cwd: &str, path: &str) -> Result<()> {
         let mut path_buffer = [0; 256];
         let (fs, relative_path) = self.resolve_path(path, cwd, &mut path_buffer)?;
         { let result = fs.lock().mkdir(relative_path); result }
     }
 
+    #[cfg(target_arch = "x86_64")]
     pub fn remove_at(&mut self, cwd: &str, path: &str) -> Result<()> {
         let mut path_buffer = [0; 256];
         let (fs, relative_path) = self.resolve_path(path, cwd, &mut path_buffer)?;
         { let result = fs.lock().remove(relative_path); result }
     }
 
+    #[cfg(target_arch = "x86_64")]
     pub fn remove_dir_at(&mut self, cwd: &str, path: &str) -> Result<()> {
         let mut path_buffer = [0; 256];
         let (fs, relative_path) = self.resolve_path(path, cwd, &mut path_buffer)?;
         { let result = fs.lock().remove_dir(relative_path); result }
     }
 
+    #[cfg(target_arch = "x86_64")]
     pub fn rename_at(&mut self, cwd: &str, old: &str, new: &str) -> Result<()> {
         // Independent buffers keep both endpoint paths valid without allocation.
         let mut old_buffer = [0; 256];
@@ -650,6 +444,7 @@ impl VirtualFileSystem {
         { let result = old_fs.lock().rename(old_rel, new_rel); result }
     }
 
+    #[cfg(target_arch = "x86_64")]
     pub fn truncate_at(&mut self, cwd: &str, path: &str) -> Result<()> {
         let mut path_buffer = [0; 256];
         let (fs, relative_path) = self.resolve_path(path, cwd, &mut path_buffer)?;
@@ -755,74 +550,42 @@ impl DerefMut for VfsGuard {
     fn deref_mut(&mut self) -> &mut Self::Target { self.0.as_mut().expect("initialized VFS") }
 }
 
-static ROOT_MEMFS: OnceCell<Arc<SpinLock<MemFs>>> = OnceCell::new();
 
+#[cfg(target_arch = "x86_64")]
 fn serial_log(msg: &str) {
     crate::serial::serial_write(msg);
 }
 
-/// Create every intermediate directory for `path` (all components except the
-/// last) in the root MemFS, idempotently. MemFS `mkdir` is not recursive and
-/// rejects an existing or base directory with `AlreadyExists`, so each level is
-/// created top-down and errors are ignored. The archive ships files in
-/// path-sorted order, but this routine does not rely on that.
-fn ensure_parent_dirs(memfs: &mut MemFs, path: &str) {
-    let trimmed = path.trim_matches('/');
-    let mut parts = trimmed.split('/').peekable();
-    let mut prefix = String::new();
-    while let Some(part) = parts.next() {
-        if parts.peek().is_none() {
-            break; // the last component is the file itself, not a directory
-        }
-        prefix.push('/');
-        prefix.push_str(part);
-        let _ = memfs.mkdir(&prefix);
-    }
-}
-
 pub fn init() -> Result<()> {
+    #[cfg(target_arch = "x86_64")]
     serial_log("[VFS] init START\r\n");
     {
         let mut registry = VFS_INSTANCE.lock();
         if registry.is_some() { return Err(VfsError::AlreadyExists); }
         let mut vfs = VirtualFileSystem::new();
-        let root = Arc::new(SpinLock::new(MemFs::empty()));
-        let mut memfs = root.lock();
-
-        // Populate /app and /assets entirely from the Limine-loaded initrd
-        // archive (kernel/src/initrd.rs). The kernel embeds no application
-        // binaries or desktop assets; every path comes from the archive. Assets
-        // and trusted boot services reference the read-only module memory.
-        // Other files are copied into writable MemFS nodes.
-        match crate::initrd::get_initrd() {
-            Some(initrd) => {
-                for entry in initrd.entries() {
-                    ensure_parent_dirs(&mut memfs, &entry.name);
-                    if entry.name.starts_with("/assets/") || MemFs::boot_service_path(&entry.name) {
-                        memfs.add_static_file(&entry.name, entry.data);
-                    } else {
-                        memfs.add_file(&entry.name, entry.data.to_vec());
-                    }
-                }
+        #[cfg(target_arch = "x86_64")]
+        let root = {
+            let (root, has_archive) = root::prepare();
+            if !has_archive {
+                serial_log("[VFS] WARN: no initrd archive; /app and /assets are empty\r\n");
             }
-            None => serial_log("[VFS] WARN: no initrd archive; /app and /assets are empty\r\n"),
-        }
-
-        memfs.seal_boot_services();
-
-        // Kernel-seeded writable nodes that are not shipped in the archive.
-        let _ = memfs.mkdir("/persist");
-
-        drop(memfs);
+            root
+        };
+        // ARM has already populated, validated and published this backend.
+        // Reuse the Arc; never create a second root or a pretend /dev mount.
+        #[cfg(target_arch = "aarch64")]
+        let root = ROOT_MEMFS.get().cloned().ok_or(VfsError::NotFound)?;
         vfs.mount("/", root.clone())?;
-        vfs.mount("/dev", Arc::new(SpinLock::new(super::devfs::DevFs::new())))?;
-        ROOT_MEMFS.set(root).map_err(|_| VfsError::AlreadyExists)?;
-        serial_log("[MEMFS] mounted as /\r\n");
-        serial_log("[DEVFS] mounted as /dev\r\n");
-
+        #[cfg(target_arch = "x86_64")]
+        {
+            vfs.mount("/dev", Arc::new(SpinLock::new(super::devfs::DevFs::new())))?;
+            ROOT_MEMFS.set(root).map_err(|_| VfsError::AlreadyExists)?;
+            serial_log("[MEMFS] mounted as /\r\n");
+            serial_log("[DEVFS] mounted as /dev\r\n");
+        }
         *registry = Some(vfs);
     }
-
+    #[cfg(target_arch = "x86_64")]
     serial_log("[VFS] init OK\r\n");
     Ok(())
 }
@@ -863,7 +626,7 @@ pub(crate) fn open_path(cwd: &str, path: &str, flags: OpenFlags) -> Result<FileD
 }
 
 /// Use a normalized path on the mount selected under the namespace lock.
-pub(crate) fn on_path<T>(
+fn on_path_inner<T>(
     normalized: &str,
     operation: impl FnOnce(&mut dyn FileSystem, &str) -> Result<T>,
 ) -> Result<T> {
@@ -872,10 +635,19 @@ pub(crate) fn on_path<T>(
     result
 }
 
-pub(crate) fn stat_path(normalized: &str) -> Result<FileStat> {
-    on_path(normalized, |fs, path| fs.stat(path))
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn on_path<T>(
+    normalized: &str,
+    operation: impl FnOnce(&mut dyn FileSystem, &str) -> Result<T>,
+) -> Result<T> {
+    on_path_inner(normalized, operation)
 }
 
+pub(crate) fn stat_path(normalized: &str) -> Result<FileStat> {
+    on_path_inner(normalized, |fs, path| fs.stat(path))
+}
+
+#[cfg(target_arch = "x86_64")]
 pub(crate) fn rename_path(old: &str, new: &str) -> Result<()> {
     let (backend, old, new) = {
         let namespace = get_vfs().ok_or(VfsError::IoError)?;
@@ -891,6 +663,7 @@ pub(crate) fn rename_path(old: &str, new: &str) -> Result<()> {
 }
 
 /// Pin provenance while the namespace lock is held, not during file I/O.
+#[cfg(target_arch = "x86_64")]
 pub(crate) fn pin_installed_system() -> Result<InstalledSystemOrigin> {
     get_vfs().ok_or(VfsError::IoError)?.pin_installed_system()
 }
@@ -920,7 +693,10 @@ pub(crate) fn read_exec_image(
             FileType::Device => return Err(VfsError::PermissionDenied),
         }
     };
-    let file = OpenFile { fs: backend, handle, append: AtomicBool::new(false) };
+    let file = OpenFile { fs: backend, handle,
+        #[cfg(target_arch = "x86_64")]
+        append: AtomicBool::new(false),
+    };
     let first = file.stat()?;
     if first.file_type != FileType::File {
         return Err(VfsError::PermissionDenied);
@@ -952,6 +728,7 @@ pub(crate) fn read_exec_image(
     Ok((record_path, bytes))
 }
 
+#[cfg(target_arch = "x86_64")]
 pub fn open_capability(
     cwd: &str,
     path: &str,
@@ -969,6 +746,7 @@ pub fn static_file(path: &str) -> Option<&'static [u8]> {
     ROOT_MEMFS.get()?.lock().static_file(path)
 }
 
+#[cfg(target_arch = "x86_64")]
 pub fn register_device_node(path: &str) {
     if let Some(root) = ROOT_MEMFS.get() { root.lock().add_device(path); }
 }
@@ -982,7 +760,7 @@ pub fn root_memfs_stats() -> crate::fs::memfs::MemFsStats {
 /// subtree re-home), unlink, the error paths (AlreadyExists / NotFound /
 /// IsADirectory) and the read-only guard on `MemData::Static` asset entries.
 /// Returns true only if every step behaves as expected.
-#[cfg(feature = "boot-smoke-tests")]
+#[cfg(all(target_arch = "x86_64", feature = "boot-smoke-tests"))]
 pub fn run_fs_mutation_smoke() -> bool {
     fn expect(cond: bool, msg: &str) -> bool {
         if !cond {
@@ -1058,7 +836,7 @@ pub fn run_fs_mutation_smoke() -> bool {
 }
 
 /// Open descriptions must keep their backend alive after namespace destruction.
-#[cfg(feature = "boot-smoke-tests")]
+#[cfg(all(target_arch = "x86_64", feature = "boot-smoke-tests"))]
 fn run_backend_ownership_smoke() -> Result<()> {
     fn require_shared<T: Send + Sync>() {}
     require_shared::<super::file_cap::FileCapability>();

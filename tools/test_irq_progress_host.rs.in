@@ -1,6 +1,8 @@
 #![allow(dead_code)]
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 #[path = @MAILBOX@] mod mailbox;
+#[path = @TASK_CONTEXT@] mod task_context;
+#[path = @X86_CONTEXT@] mod user_context;
 mod cpu {
     use super::*;
     pub struct Runtime {
@@ -21,16 +23,12 @@ mod cpu {
 mod process {
     use super::*;
     #[derive(Clone,Copy,PartialEq,Debug)] pub enum ProcessState{Running,Ready}
-    #[derive(Clone,Copy,Default)] pub struct CpuContext {
-        pub rax:u64,pub rbx:u64,pub rcx:u64,pub rdx:u64,pub rsi:u64,pub rdi:u64,
-        pub rbp:u64,pub rsp:u64,pub r8:u64,pub r9:u64,pub r10:u64,pub r11:u64,
-        pub r12:u64,pub r13:u64,pub r14:u64,pub r15:u64,pub rip:u64,pub rflags:u64,
-    }
+    pub use crate::user_context::CpuContext;
     pub struct Process{pub state:ProcessState,pub is_kernel:bool,pub context:CpuContext}
     pub struct Record{pub state:ProcessState}
     #[derive(Debug)] pub enum ProcessError{NotRunnable}
     pub static TASK:std::sync::Mutex<(Process,Record)>=std::sync::Mutex::new((
-        Process{state:ProcessState::Running,is_kernel:false,context:CpuContext{rax:0,rbx:0,rcx:0,rdx:0,rsi:0,rdi:0,rbp:0,rsp:0,r8:0,r9:0,r10:0,r11:0,r12:0,r13:0,r14:0,r15:0,rip:0,rflags:0}},Record{state:ProcessState::Running}));
+        Process{state:ProcessState::Running,is_kernel:false,context:CpuContext::new()},Record{state:ProcessState::Running}));
     #[derive(Clone,Copy)] pub struct ProcessId(pub u64);
     pub struct InterruptGuard;
     impl InterruptGuard {pub fn new()->Self {Self}}
@@ -48,11 +46,7 @@ mod process {
 }
 mod interrupts {
     pub fn service_deferred() {}
-    #[derive(Default)] pub struct InterruptFrame{
-        pub cs:u64,pub rax:u64,pub rbx:u64,pub rcx:u64,pub rdx:u64,pub rsi:u64,pub rdi:u64,
-        pub rbp:u64,pub rsp:u64,pub r8:u64,pub r9:u64,pub r10:u64,pub r11:u64,
-        pub r12:u64,pub r13:u64,pub r14:u64,pub r15:u64,pub rip:u64,pub rflags:u64,
-    }
+    pub use crate::user_context::InterruptFrame;
 }
 mod hal {
     pub unsafe fn syscall_get_escape_active()->u64{1}
@@ -64,7 +58,7 @@ fn reset() {
     cpu::runtime().exit_requested.store(false,Ordering::SeqCst);
     cpu::runtime().yield_requested.store(false,Ordering::SeqCst);
     let mut task=process::TASK.lock().unwrap();task.0.state=process::ProcessState::Running;
-    task.1.state=process::ProcessState::Running;task.0.context=process::CpuContext::default();
+    task.1.state=process::ProcessState::Running;task.0.context=process::CpuContext::new();
 }
 fn boundary(result:i64)->i64 {
     process::boundary::syscall_return_boundary(result, process::boundary::syscall_pending_reschedule())

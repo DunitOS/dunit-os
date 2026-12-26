@@ -1,6 +1,7 @@
 //! Range edits walk and retire one leaf table at a time.
 use super::super::tlb;
 use super::*;
+use crate::user_vm::{ChangedPages, Invalidation, RangeRequirement, UserPageRange};
 
 const LEAF_ENTRIES: usize = 512;
 const LEAF_BYTES: usize = LEAF_ENTRIES * PAGE_SIZE;
@@ -79,11 +80,10 @@ fn next_boundary(page: usize, size: usize) -> usize {
     (page & !(size - 1)) + size
 }
 
-fn check_range(start: usize, end: usize) -> Result<(), AddressSpaceError> {
-    if !USER_LOOKUP.page_range(start, end) {
-        return Err(AddressSpaceError::InvalidUserAddress);
-    }
-    Ok(())
+fn check_range(start: usize, end: usize) -> Result<UserPageRange, AddressSpaceError> {
+    USER_LOOKUP
+        .checked_pages(start, end)
+        .ok_or(AddressSpaceError::InvalidUserAddress)
 }
 
 impl Leaf {
@@ -113,40 +113,85 @@ impl Leaf {
     }
 }
 
-#[derive(Default)]
-struct Changed {
-    first: usize,
-    count: usize,
-}
-
-impl Changed {
-    fn add(&mut self, addr: usize) {
-        if self.count == 0 {
-            self.first = addr;
+fn invalidate_changed(changed: ChangedPages, root: usize) {
+    match changed.invalidation() {
+        Invalidation::None => {}
+        Invalidation::Page(first) => {
+            unsafe {
+                invalidate_if_active(root, first);
+            }
+            tlb::invalidate(root, first);
         }
-        self.count += 1;
-    }
-
-    fn invalidate(self, root: usize) {
-        match self.count {
-            0 => {}
-            1 => {
-                unsafe {
-                    invalidate_if_active(root, self.first);
-                }
-                tlb::invalidate(root, self.first);
+        Invalidation::Root => {
+            unsafe {
+                invalidate_if_active(root, tlb::USER_ROOT_FLUSH);
             }
-            _ => {
-                unsafe {
-                    invalidate_if_active(root, tlb::USER_ROOT_FLUSH);
-                }
-                tlb::invalidate_user_root(root);
-            }
+            tlb::invalidate_user_root(root);
         }
     }
 }
 
 impl AddressSpace {
+    /// Populate a process-reserved eager range. The process owner validates
+    /// fixed/lazy/guard policy before this native mapping transaction.
+    pub(crate) fn map_owned_range(
+        &mut self,
+        start: usize,
+        end: usize,
+        mut protection: impl FnMut(usize) -> (PageFlags, bool),
+    ) -> Result<(), AddressSpaceError> {
+        let range = USER_MAP
+            .checked_pages(start, end)
+            .ok_or(AddressSpaceError::InvalidUserAddress)?;
+        range.populate(
+            self,
+            |space, page| {
+                let (flags, present) = protection(page);
+                space
+                    .map_user_page_with_presence(VirtualAddress(page), flags, present)
+                    .map(|_| ())
+            },
+            |space, prefix| {
+                // Preserve the established eager mmap rollback/retirement path.
+                let _ = space.unmap_mapped_in_range(prefix.start(), prefix.end(), None);
+            },
+        )
+    }
+
+    /// Frames are borrowed from a separately pinned shared-VM/cache owner.
+    /// Mapping success never transfers physical-frame ownership to this tree.
+    pub(crate) fn map_borrowed_range(
+        &mut self,
+        start: usize,
+        frames: &[PhysicalAddress],
+        flags: PageFlags,
+    ) -> Result<(), AddressSpaceError> {
+        let end = frames
+            .len()
+            .checked_mul(PAGE_SIZE)
+            .and_then(|len| start.checked_add(len))
+            .ok_or(AddressSpaceError::InvalidUserAddress)?;
+        let range = USER_MAP
+            .checked_pages(start, end)
+            .ok_or(AddressSpaceError::InvalidUserAddress)?;
+        range.populate(
+            self,
+            |space, page| {
+                let virt = VirtualAddress(page);
+                if space.translate_user_page(virt).ok().flatten().is_some() {
+                    return Err(AddressSpaceError::InvalidUserAddress);
+                }
+                space.map_user_frame(virt, frames[(page - start) / PAGE_SIZE], flags)
+            },
+            |space, prefix| {
+                // Preserve the prior single-page rollback and external pin owner.
+                for page in prefix.pages() {
+                    let _ = space.unmap_user_page(VirtualAddress(page));
+                }
+            },
+        )
+    }
+
     /// Swap in a prepared private frame while preserving the current protection.
     /// On success the address space takes ownership of the replacement.
     pub(crate) fn replace_borrowed_page(
@@ -164,7 +209,9 @@ impl AddressSpace {
         };
         let pte = leaf.table.get_entry(virt.p1_index());
         let old = pte.load();
-        if old == 0 || old & PTE_OWNED != 0 || old & PTE_ADDR_MASK != expected.as_usize() as u64 {
+        if leaf_state(old) != MappingState::Mapped(FrameOwnership::Borrowed)
+            || old & PTE_ADDR_MASK != expected.as_usize() as u64
+        {
             return Err(AddressSpaceError::InvalidUserAddress);
         }
 
@@ -219,7 +266,7 @@ impl AddressSpace {
         start: usize,
         end: usize,
     ) -> Result<Option<usize>, AddressSpaceError> {
-        self.first_page_with_mapping_state(start, end, true)
+        self.first_page_with_mapping_state(start, end, RangeRequirement::Vacant)
     }
 
     pub(crate) fn mapped_range_is_covered(
@@ -228,7 +275,7 @@ impl AddressSpace {
         end: usize,
     ) -> Result<bool, AddressSpaceError> {
         Ok(self
-            .first_page_with_mapping_state(start, end, false)?
+            .first_page_with_mapping_state(start, end, RangeRequirement::Mapped)?
             .is_none())
     }
 
@@ -236,20 +283,21 @@ impl AddressSpace {
         &self,
         start: usize,
         end: usize,
-        mapped: bool,
+        want: RangeRequirement,
     ) -> Result<Option<usize>, AddressSpaceError> {
-        check_range(start, end)?;
-        let mut page = start;
+        let range = check_range(start, end)?;
+        let mut page = range.start();
+        let end = range.end();
         while page < end {
             match self.walk_leaf(page)? {
-                Walk::Missing(_) if !mapped => return Ok(Some(page)),
+                Walk::Missing(_) if !want.accepts(MappingState::Vacant) => return Ok(Some(page)),
                 Walk::Missing(next) => page = next,
                 Walk::Leaf(leaf) => {
                     let next = next_boundary(page, LEAF_BYTES).min(end);
                     if let Some(index) = leaf
                         .entries(page, next)
                         .iter()
-                        .position(|pte| pte.is_unused() != mapped)
+                        .position(|pte| !want.accepts(leaf_state(pte.load())))
                     {
                         return Ok(Some(page + index * PAGE_SIZE));
                     }
@@ -266,10 +314,11 @@ impl AddressSpace {
         end: usize,
         mut deferred: Option<&mut RetiredUserFrames>,
     ) -> Result<(), AddressSpaceError> {
-        check_range(start, end)?;
+        let range = check_range(start, end)?;
         let pmm = get_pmm();
         let mut retired = [PhysicalAddress(0); LEAF_ENTRIES + 3];
-        let mut page = start;
+        let mut page = range.start();
+        let end = range.end();
         while page < end {
             let leaf = match self.walk_leaf(page)? {
                 Walk::Missing(next) => {
@@ -279,23 +328,24 @@ impl AddressSpace {
                 Walk::Leaf(leaf) => leaf,
             };
             let next = next_boundary(page, LEAF_BYTES).min(end);
-            let mut changed = Changed::default();
+            let mut changed = ChangedPages::default();
             let mut owned = 0;
             for (index, pte) in leaf.entries(page, next).iter().enumerate() {
                 let old = pte.load();
-                if old == 0 {
+                let state = leaf_state(old);
+                if state == MappingState::Vacant {
                     continue;
                 }
                 pte.set_unused();
                 changed.add(page + index * PAGE_SIZE);
-                if old & PTE_OWNED != 0 {
+                if state.owns_frame() {
                     retired[owned] = PhysicalAddress((old & PTE_ADDR_MASK) as usize);
                     owned += 1;
                 }
             }
-            if changed.count != 0 {
+            if !changed.is_empty() {
                 let tables = leaf.detach_empty(&mut retired[owned..]);
-                changed.invalidate(self.root_frame.as_usize());
+                invalidate_changed(changed, self.root_frame.as_usize());
                 self.owned_user_frames -= owned;
                 self.page_table_frames -= tables;
                 let frames = &retired[..owned + tables];
@@ -323,14 +373,15 @@ impl AddressSpace {
         flags: PageFlags,
         present: bool,
     ) -> Result<(), AddressSpaceError> {
-        check_range(start, end)?;
+        let range = check_range(start, end)?;
         if flags.contains(PageFlags::GLOBAL) {
             return Err(AddressSpaceError::InvalidUserAddress);
         }
         let mut flags = flags | PageFlags::USER;
         flags.set(PageFlags::PRESENT, present);
         let hardware_flags = (PageFlags::ACCESSED | PageFlags::DIRTY).bits();
-        let mut page = start;
+        let mut page = range.start();
+        let end = range.end();
         while page < end {
             let leaf = match self.walk_leaf(page)? {
                 Walk::Missing(next) => {
@@ -340,10 +391,11 @@ impl AddressSpace {
                 Walk::Leaf(leaf) => leaf,
             };
             let next = next_boundary(page, LEAF_BYTES).min(end);
-            let mut changed = Changed::default();
+            let mut changed = ChangedPages::default();
             for (index, pte) in leaf.entries(page, next).iter().enumerate() {
                 let old = pte.load();
-                if old == 0 {
+                let state = leaf_state(old);
+                if state == MappingState::Vacant {
                     continue;
                 }
                 let new = (old & (PTE_ADDR_MASK | PTE_OWNED)) | flags.bits();
@@ -354,7 +406,7 @@ impl AddressSpace {
                 pte.store(new);
                 changed.add(page + index * PAGE_SIZE);
             }
-            changed.invalidate(self.root_frame.as_usize());
+            invalidate_changed(changed, self.root_frame.as_usize());
             page = next;
         }
         Ok(())

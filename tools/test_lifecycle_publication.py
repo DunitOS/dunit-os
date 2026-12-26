@@ -10,7 +10,7 @@ from dunit_cli import ROOT
 
 if __name__ == '__main__':
     source = (ROOT / 'tools/test_lifecycle_publication_host.rs.in').read_text()
-    for name, path in [('ARCH', 'kernel/src/arch/mod.rs'),('SYNC', 'kernel/src/sync.rs'),
+    for name, path in [('ARCH', 'kernel/src/arch/mod.rs'),('ADMISSION', 'kernel/src/execution_admission.rs'),('SYNC', 'kernel/src/sync.rs'),
                        ('REGISTRY', 'kernel/src/process/registry.rs'),
                        ('EXECUTION', 'kernel/src/process/execution.rs'),
                        ('FINALIZATION', 'kernel/src/process/finalization.rs')]:

@@ -1,4 +1,9 @@
 extern crate alloc;
+#[path="../kernel/src/runnable_queue.rs"] mod runnable_queue;
+#[allow(dead_code)] #[path="../kernel/src/arch/mod.rs"] mod arch;
+#[no_mangle] extern "C" fn hal_mp_send_reschedule(_:u64)->i32 {
+    unreachable!("host queue test does not wake a CPU")
+}
 use std::sync::atomic::{AtomicU64,Ordering};
 #[derive(Clone,Copy,PartialEq,Eq,Debug)] pub struct ProcessId(pub u64);
 #[derive(Debug)] pub enum ProcessError {NotRunnable,SchedulerUnavailable}

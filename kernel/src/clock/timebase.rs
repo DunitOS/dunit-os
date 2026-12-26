@@ -44,6 +44,10 @@ impl Hertz {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DeadlinePoint(u64);
 impl DeadlinePoint {
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn at(absolute_ns: u64) -> Self {
+        Self(absolute_ns)
+    }
     /// Preserve existing Dunit semantics: zero milliseconds means one
     /// compatibility scheduling tick, not an already-expired deadline.
     pub(crate) fn after_ms(now: u64, ms: u64) -> Self {

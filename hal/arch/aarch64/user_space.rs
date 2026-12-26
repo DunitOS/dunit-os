@@ -4,7 +4,9 @@ use super::mmu::{Mmu, UserAccess};
 use crate::{
     elf_decoder::{StaticImagePlan, PF_R, PF_W, PF_X},
     pmm_pool::PhysicalMemoryManager,
-    user_vm::{UserBounds, UserOperation, PAGE_SIZE},
+    user_vm::{
+        ChangedPages, RangeRequirement, UserBounds, UserOperation, UserPageRange, PAGE_SIZE,
+    },
 };
 use core::{ops::Range, ptr};
 
@@ -38,6 +40,21 @@ impl<'a> UserAddressSpace<'a> {
         self.tree.user_page(va)
     }
 
+    fn checked_region(range: Range<usize>) -> Option<UserPageRange> {
+        let pages = USER_MAP.checked_pages(range.start, range.end)?;
+        if pages.len() == 0
+            || pages.len() > MAX_IMAGE_BYTES
+            || pages.start() < STACK_START && GUARD_START < pages.end()
+        {
+            return None;
+        }
+        Some(pages)
+    }
+
+    fn stack_permission(range: UserPageRange, access: UserAccess) -> bool {
+        !(range.start() < STACK_TOP && STACK_START < range.end()) || access == UserAccess::ReadWrite
+    }
+
     /// Map an entirely new bounded region. Initial bytes are copied through
     /// the trusted HHDM alias before activation, including RX/RO segments.
     /// No existing page may be replaced or written through this interface.
@@ -48,47 +65,89 @@ impl<'a> UserAddressSpace<'a> {
         initial_va: usize,
         bytes: &[u8],
     ) -> Option<()> {
-        let len = range.end.checked_sub(range.start)?;
-        if len == 0
-            || len > MAX_IMAGE_BYTES
-            || !USER_MAP.page_range(range.start, range.end)
-            || range.start < STACK_START && GUARD_START < range.end
-            || range.start < STACK_TOP && STACK_START < range.end && access != UserAccess::ReadWrite
-            || initial_va < range.start
-            || initial_va.checked_add(bytes.len())? > range.end
-            || (range.clone().step_by(PAGE_SIZE)).any(|page| self.page(page).is_some())
+        let pages = Self::checked_region(range)?;
+        if !Self::stack_permission(pages, access)
+            || initial_va < pages.start()
+            || initial_va.checked_add(bytes.len())? > pages.end()
+            || !self.tree.can_edit_user()
         {
             return None;
         }
-        let mut end = range.start;
-        while end < range.end {
-            if self.tree.map_user(end, access).is_none() {
-                self.rollback(range.start..end);
-                return None;
-            }
-            end += PAGE_SIZE;
-        }
+        pages.preflight(RangeRequirement::Vacant, |page| self.tree.user_state(page))?;
+        pages
+            .populate(
+                self,
+                |space, page| space.tree.map_user(page, access).map(|_| ()).ok_or(()),
+                |space, prefix| space.rollback(prefix),
+            )
+            .ok()?;
         let result = (|| {
             self.write_initial(initial_va, bytes)?;
             if access == UserAccess::ReadExecute {
-                for page in range.clone().step_by(PAGE_SIZE) {
+                for page in pages.pages() {
                     self.tree.sync_user_code(page)?;
                 }
             }
             Some(())
         })();
         if result.is_none() {
-            self.rollback(range);
+            self.rollback(pages);
         }
         result
     }
 
-    fn rollback(&mut self, range: Range<usize>) {
-        for page in range.step_by(PAGE_SIZE) {
+    fn rollback(&mut self, range: UserPageRange) {
+        for page in range.pages() {
             self.tree
                 .unmap_user(page)
                 .expect("owned user rollback page");
         }
+    }
+
+    /// Strict private user protection: all pages must have this root as
+    /// backing owner; mixed/vacant ranges and non-RW stack changes fail
+    /// before the first descriptor is touched. ARM PROT_NONE and borrowed
+    /// user mappings are still not admitted by this bootstrap profile.
+    pub(super) fn protect_region(
+        &mut self,
+        range: Range<usize>,
+        access: UserAccess,
+    ) -> Option<usize> {
+        let pages = Self::checked_region(range)?;
+        if !self.tree.can_edit_user() || !Self::stack_permission(pages, access) {
+            return None;
+        }
+        pages.preflight(RangeRequirement::Owned, |page| self.tree.user_state(page))?;
+        // RX cache maintenance is fallible; perform it for every target page
+        // before any mutation. The actual descriptor commit allocates nothing.
+        if access == UserAccess::ReadExecute {
+            for page in pages.pages() {
+                self.tree.prepare_user_exec(page)?;
+            }
+        }
+        let mut changed = ChangedPages::default();
+        for page in pages.pages() {
+            // All pages were preflighted and any RX cache synchronization
+            // completed before edits; sole ownership excludes concurrent walks.
+            if unsafe { self.tree.protect_user_page(page, access) }
+                .expect("preflighted inactive owned user leaf")
+            {
+                changed.add(page);
+            }
+        }
+        Some(changed.count())
+    }
+
+    /// Unmap only a complete owned region. The caller cannot accidentally
+    /// discard a prefix when a later page is absent or foreign.
+    pub(super) fn unmap_region(&mut self, range: Range<usize>) -> Option<usize> {
+        let pages = Self::checked_region(range)?;
+        if !self.tree.can_edit_user() {
+            return None;
+        }
+        pages.preflight(RangeRequirement::Owned, |page| self.tree.user_state(page))?;
+        self.rollback(pages);
+        Some(pages.len() / PAGE_SIZE)
     }
 
     pub(super) fn map_stack(&mut self) -> Option<()> {

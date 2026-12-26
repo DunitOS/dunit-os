@@ -1,15 +1,16 @@
-//! Native ECAM discovery at the single-CPU EL1 bootstrap boundary. Only the
-//! first 3 header dwords are read. Every function mapping is temporary,
-//! privileged read-only Device memory; no BARs, config writes or DMA.
+//! Native ECAM discovery at the single-CPU EL1 bootstrap boundary. Every
+//! function mapping is temporary, privileged read-only Device memory.
+//! Modern VirtIO capability metadata and BAR indicators are read selectively;
+//! no BAR sizing, indirect access, config writes, register mapping or DMA.
 use super::mmu::{translate, Mmu, Probe};
 use super::pci_dt::{self, Bdf, Device, Error, Host, Range};
-use crate::{boot_frames::PAGE_SIZE, pmm_pool::PhysicalMemoryManager};
+use crate::{boot_frames::PAGE_SIZE, pmm_pool::PhysicalMemoryManager, virtio_pci_caps as virtio};
 use core::{fmt::Write, ptr};
 use limine::memory_map::{Entry, EntryType};
 
 // The same 2 MiB page-table branch as the UART/GIC, but its own leaf.
 const ECAM_VA: usize = 0x30000;
-const VIRTIO_VENDOR: u16 = 0x1af4;
+const MAX_VIRTIO: usize = 32;
 
 fn permitted(host: &Host, entries: &[&Entry], dtb: Range, peripherals: &[usize]) -> bool {
     let mmio = |range: Range, allow_framebuffer: bool| {
@@ -40,25 +41,33 @@ fn permitted(host: &Host, entries: &[&Entry], dtb: Range, peripherals: &[usize])
     mmio(host.ecam, false) && host.windows().all(|w| mmio(w.cpu, true))
 }
 
-fn read_function(mmu: &mut Mmu<'_>, host: &Host, bdf: Bdf) -> Result<Option<Device>, ()> {
+// A checked DWORD reader restricted to conventional config space, reachable
+// only after the actual translation permissions have been proved.
+struct ReadOnlyConfig(*const u32);
+impl ReadOnlyConfig {
+    fn read(&self, offset: u16) -> Option<u32> {
+        if offset > 252 || offset & 3 != 0 {
+            return None;
+        }
+        Some(u32::from_le(unsafe {
+            ptr::read_volatile(self.0.add(usize::from(offset) / 4))
+        }))
+    }
+}
+
+fn with_config<T>(
+    mmu: &mut Mmu<'_>,
+    host: &Host,
+    bdf: Bdf,
+    read: impl FnOnce(&ReadOnlyConfig) -> Result<T, ()>,
+) -> Result<T, ()> {
     let phys = usize::try_from(host.function_page(bdf).ok_or(())?).map_err(|_| ())?;
     unsafe { mmu.map_device_read_only(ECAM_VA, phys).ok_or(())? };
-    // Prove the actual translation permissions before touching MMIO.
     let result = if translate(ECAM_VA, Probe::El1Read) == Some(phys)
         && translate(ECAM_VA, Probe::El1Write).is_none()
         && translate(ECAM_VA, Probe::El0Read).is_none()
     {
-        let header = ECAM_VA as *const u32;
-        // The entire function page is mapped; offsets 0, 8, 12 are aligned
-        // little-endian configuration dwords. Never read a BAR.
-        let id = u32::from_le(unsafe { ptr::read_volatile(header) });
-        if matches!(id as u16, 0 | 0xffff) {
-            Ok(None)
-        } else {
-            let class = u32::from_le(unsafe { ptr::read_volatile(header.add(2)) });
-            let kind = u32::from_le(unsafe { ptr::read_volatile(header.add(3)) });
-            Ok(Device::decode(bdf, id, class, kind))
-        }
+        read(&ReadOnlyConfig(ECAM_VA as *const u32))
     } else {
         Err(())
     };
@@ -67,6 +76,75 @@ fn read_function(mmu: &mut Mmu<'_>, host: &Host, bdf: Bdf) -> Result<Option<Devi
         return Err(());
     }
     result
+}
+
+fn read_function(mmu: &mut Mmu<'_>, host: &Host, bdf: Bdf) -> Result<Option<Device>, ()> {
+    with_config(mmu, host, bdf, |cfg| {
+        let id = cfg.read(0).ok_or(())?;
+        if matches!(id as u16, 0 | 0xffff) {
+            Ok(None)
+        } else {
+            Ok(Device::decode(
+                bdf,
+                id,
+                cfg.read(8).ok_or(())?,
+                cfg.read(12).ok_or(())?,
+            ))
+        }
+    })
+}
+
+fn inspect_modern(
+    mmu: &mut Mmu<'_>,
+    host: &Host,
+    dev: Device,
+    uart: &mut impl Write,
+) -> Option<bool> {
+    let caps = with_config(mmu, host, dev.bdf, |cfg| {
+        Ok(virtio::discover(|offset| cfg.read(offset)))
+    })
+    .ok()?;
+    match caps {
+        Ok(caps) => {
+            let mut candidates = 0;
+            let mut unsupported = 0;
+            for region in caps.regions() {
+                let windows = host.windows().map(|w| virtio::Window {
+                    io: w.space == pci_dt::Space::Io,
+                    pci_base: w.pci.base,
+                    cpu_base: w.cpu.base,
+                    length: w.cpu.length,
+                });
+                let placement = virtio::placement(region, windows);
+                if matches!(placement, virtio::Placement::Candidate { .. }) {
+                    candidates += 1;
+                } else {
+                    unsupported += 1;
+                }
+                // A zero BAR (or any unverified window) stays unsupported.
+                // Assigned candidates are metadata only: no BAR aperture size
+                // has been proved and no address is used or mapped.
+                writeln!(uart, "[Green Tea] VirtIO PCI cap {:04x} {:?} bar={} {:?} base={:#x} offset={:#x} length={:#x} multiplier={:?} placement={:?}",
+                    dev.device, region.kind, region.bar_index, region.bar.kind, region.bar.base,
+                    region.offset, region.length, region.notify_multiplier, placement).ok()?;
+            }
+            writeln!(
+                uart,
+                "[Green Tea] VirtIO PCI modern capset: device={:04x} common/notify/ISR found device_cfg={} candidates={} unsupported={} reserved_bar_skipped={}; BAR size unverified",
+                dev.device, caps.has(virtio::RegionKind::Device), candidates, unsupported, caps.ignored_reserved_bar
+            ).ok()?;
+            Some(true)
+        }
+        Err(error) => {
+            writeln!(
+                uart,
+                "[Green Tea] VirtIO PCI unsupported: device={:04x} reason={error:?}",
+                dev.device
+            )
+            .ok()?;
+            Some(false)
+        }
+    }
 }
 
 pub(super) fn prove(
@@ -116,13 +194,21 @@ pub(super) fn prove(
         .ok()?;
     }
     let baseline = pool.available_memory();
-    let mut virtio = 0usize;
+    let mut virtio_count = 0usize;
+    let mut virtio_devices = [None; MAX_VIRTIO];
+    let mut saved = 0usize;
     let mut reported = 0usize;
     let total = pci_dt::enumerate(
         &host,
         |bdf| read_function(mmu, &host, bdf),
         |d| {
-            if d.vendor == VIRTIO_VENDOR { virtio += 1; }
+            if d.vendor == virtio::VENDOR {
+                virtio_count += 1;
+                if let Some(slot) = virtio_devices.get_mut(saved) {
+                    *slot = Some(d);
+                    saved += 1;
+                }
+            }
             if reported < 64 {
                 writeln!(uart, "[Green Tea] PCI ECAM device {:02x}:{:02x}.{} vendor={:04x} device={:04x} class={:02x}{:02x} prog_if={:02x}",
                     d.bdf.bus, d.bdf.device, d.bdf.function, d.vendor, d.device,
@@ -132,9 +218,15 @@ pub(super) fn prove(
             Ok(())
         },
     ).ok()?;
+    let mut modern = 0usize;
+    for dev in virtio_devices.into_iter().flatten() {
+        modern += usize::from(inspect_modern(mmu, &host, dev, uart)?);
+    }
     if pool.available_memory() != baseline || translate(ECAM_VA, Probe::El1Read).is_some() {
         return None;
     }
     writeln!(uart, "[Green Tea] PCI ECAM read-only enumeration: devices={} virtio={} reported={}; mappings released; PMM unchanged",
-        total, virtio, reported).ok()
+        total, virtio_count, reported).ok()?;
+    writeln!(uart, "[Green Tea] VirtIO PCI read-only discovery: complete={} inspected={} total={}; no BAR sizing/config writes/DMA",
+        modern, saved, virtio_count).ok()
 }

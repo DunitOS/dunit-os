@@ -13,7 +13,9 @@ class IrqProgress(unittest.TestCase):
     def test_actual_mailbox_and_boundaries(self):
         source = (ROOT / 'tools/test_irq_progress_host.rs.in').read_text()
         for token, path in [('MAILBOX', 'kernel/src/reschedule_state.rs'),
-                            ('BOUNDARY', 'kernel/src/process/syscall_boundary.rs')]:
+                            ('BOUNDARY', 'kernel/src/process/syscall_boundary.rs'),
+                            ('TASK_CONTEXT', 'kernel/src/task_context.rs'),
+                            ('X86_CONTEXT', 'kernel/src/arch/x86_64/user_context.rs')]:
             source = source.replace('@' + token + '@', json.dumps(str(ROOT / path)))
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'irq.rs'

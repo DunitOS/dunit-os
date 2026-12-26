@@ -12,7 +12,7 @@ from dunit_cli import ROOT
 class ExecutionOwnership(unittest.TestCase):
     def compile_leases(self, send=False):
         source=(ROOT/'tools/test_execution_host.rs.in').read_text()
-        for name,path in [('ARCH','kernel/src/arch/mod.rs'),('SYNC','kernel/src/sync.rs'),('REGISTRY','kernel/src/process/registry.rs'),
+        for name,path in [('ARCH','kernel/src/arch/mod.rs'),('ADMISSION','kernel/src/execution_admission.rs'),('SYNC','kernel/src/sync.rs'),('REGISTRY','kernel/src/process/registry.rs'),
                           ('EXECUTION','kernel/src/process/execution.rs')]:
             source=source.replace('@'+name+'@',json.dumps(str(ROOT/path)))
         source=source.replace('@SEND@','std::thread::spawn(move||drop(lease));' if send else 'drop(lease);')
@@ -32,8 +32,57 @@ class ExecutionOwnership(unittest.TestCase):
         self.assertNotEqual(result.returncode,0)
         self.assertIn('cannot be sent between threads',result.stderr)
 
+    def test_shared_admission_without_process_lifecycle(self):
+        # The private ARM operator calls this exact no-allocator state. It has
+        # no synthetic PID, cancellation or registry record.
+        source = r'''
+#[path=@ADMISSION@] mod admission;
+use admission::Admission;
+fn main() {
+    let mut slot = Admission::new();
+    let stopped = slot.reserve(2).unwrap();
+    assert!(!slot.entered() && slot.active_cpu().is_none());
+    assert!(slot.release(stopped));
+    let next = slot.reserve(2).unwrap();
+    assert!(!slot.start(stopped, 2));
+    assert!(!slot.release(stopped));
+    assert!(!slot.start(next, 3));
+    assert!(slot.start(next, 2));
+    assert!(slot.entered() && slot.active_cpu() == Some(2));
+    assert!(slot.reserve(2).is_none());
+    assert!(!slot.release(next));
+    assert!(!slot.retire_returned(2));
+    assert!(!slot.begin_retirement(None));
+    slot.returned(next);
+    assert!(slot.entered() && slot.active_cpu().is_none());
+    assert!(slot.reserve(3).is_none());
+    assert!(!slot.retire_returned(3));
+    assert!(!slot.begin_retirement(None));
+    assert!(slot.retire_returned(2));
+    assert!(!slot.busy());
+    let revoked = slot.reserve(1).unwrap();
+    assert!(slot.begin_retirement(None));
+    assert!(!slot.start(revoked, 1));
+    assert!(!slot.release(revoked));
+    // Subsequent reentry cannot alias a retired or cancelled generation.
+    let resumed = slot.reserve(1).unwrap();
+    assert!(slot.start(resumed, 1));
+    slot.returned(resumed);
+    assert!(slot.begin_retirement(Some(1)));
+    assert!(slot.release(resumed));
+    assert!(!slot.busy());
+    println!("shared owner admission: abandon, reentry, active/returned exclusion, generation and CPU identity OK");
+}
+'''.replace('@ADMISSION@', json.dumps(str(ROOT/'kernel/src/execution_admission.rs')))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'admission.rs'
+            path.write_text(source)
+            subprocess.run([os.environ.get('RUSTC','rustc'),'--edition=2021',str(path),'-o',str(path.with_suffix(''))],check=True)
+            subprocess.run([str(path.with_suffix(''))],check=True,timeout=30)
+
     def test_exclusive_admission_handoff_and_stale_tickets(self):
         source = r'''
+#[path=@ADMISSION@] mod execution_admission;
 #[path=@STATE@] mod state;
 use state::State;
 use std::sync::{Arc,Mutex,Barrier,atomic::{AtomicUsize,Ordering}};
@@ -127,7 +176,7 @@ fn main() {
     assert_eq!(completed.load(Ordering::SeqCst),8000);assert!(!state.lock().unwrap().busy());
     println!("execution: 8000 exclusive entries, CPU/generation identity, wake-before-return and deferred retirement OK");
 }
-'''.replace('@STATE@',json.dumps(str(ROOT/'kernel/src/process/execution_state.rs')))
+'''.replace('@STATE@',json.dumps(str(ROOT/'kernel/src/process/execution_state.rs'))).replace('@ADMISSION@',json.dumps(str(ROOT/'kernel/src/execution_admission.rs')))
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'execution.rs';path.write_text(source)
             subprocess.run([os.environ.get('RUSTC','rustc'),'--edition=2021',str(path),'-o',str(path.with_suffix(''))],check=True)

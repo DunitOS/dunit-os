@@ -5,11 +5,16 @@
 #[cfg(target_arch = "aarch64")]
 #[path = "clock/arm.rs"]
 pub(crate) mod arm;
+#[cfg(target_arch = "aarch64")]
+#[path = "clock/arm_wait.rs"]
+pub(crate) mod arm_wait;
 #[cfg(target_arch = "x86_64")]
 #[path = "clock/hpet.rs"]
 mod hpet;
 #[path = "clock/timebase.rs"]
 pub(crate) mod timebase;
+#[path = "clock/wait_registry.rs"]
+pub(crate) mod wait_registry;
 #[cfg(target_arch = "x86_64")]
 use core::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 #[cfg(all(target_arch = "x86_64", feature = "boot-smoke-tests"))]
@@ -86,6 +91,10 @@ pub fn monotonic_ns() -> u64 {
 #[derive(Clone, Copy)]
 pub struct Deadline(timebase::DeadlinePoint);
 impl Deadline {
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn at(absolute_ns: u64) -> Self {
+        Self(timebase::DeadlinePoint::at(absolute_ns))
+    }
     pub fn after_ms(ms: u64) -> Self {
         Self(timebase::DeadlinePoint::after_ms(monotonic_ns(), ms))
     }

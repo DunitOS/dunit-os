@@ -1,10 +1,11 @@
 //! Legacy PCI VirtIO-RNG entropy source (`0x1AF4:0x1005` / `0x1044` I/O BAR0).
 use crate::drivers::pci::{self, PciBar, PciDevice};
 use crate::hal;
+use crate::virtio_split_ring::{before_notify, Layout, DESC_BYTES};
 use crate::memory::pmm::{get_pmm, PhysicalAddress};
 use crate::memory::vmm;
 use crate::sync::SpinLock;
-use core::sync::atomic::{compiler_fence, fence, Ordering};
+use core::sync::atomic::{compiler_fence, Ordering};
 
 const VIRTIO_VENDOR_ID: u16 = 0x1AF4;
 const VIRTIO_RNG_LEGACY_ID: u16 = 0x1005;
@@ -23,7 +24,6 @@ const STATUS_DRIVER_OK: u8 = 0x04;
 const STATUS_FAILED: u8 = 0x80;
 
 const VRING_DESC_F_WRITE: u16 = 2;
-const VRING_DESC_SIZE: usize = 16;
 const MAX_QUEUE_PAGES: usize = 8;
 const MAX_CHUNK_BYTES: usize = 256;
 const TIMEOUT_SPINS: usize = 2_000_000;
@@ -31,7 +31,7 @@ const TIMEOUT_SPINS: usize = 2_000_000;
 struct VirtioRngDevice {
     io_base: u16,
     queue_virt: usize,
-    queue_size: usize,
+    layout: Layout,
     buf_phys: usize,
     buf_virt: usize,
     avail_idx: u16,
@@ -71,7 +71,7 @@ pub fn init() {
         return;
     };
 
-    let queue_size = device.queue_size;
+    let queue_size = device.layout.size();
     *RNG0.lock() = Some(device);
 
     let mut initial = [0u8; 64];
@@ -125,12 +125,12 @@ fn init_device(io_base: u16) -> Option<VirtioRngDevice> {
     outw(io_base + REG_QUEUE_SELECT, 0);
 
     let queue_size = inw(io_base + REG_QUEUE_SIZE) as usize;
-    if queue_size == 0 || !queue_size.is_power_of_two() || queue_size > 256 {
+    let Some(layout) = Layout::new(queue_size).filter(|l| l.size() <= 256) else {
         fail_device(io_base);
         return None;
-    }
+    };
 
-    let queue_bytes = vring_bytes(queue_size);
+    let queue_bytes = layout.bytes();
     let (queue_phys, queue_virt) = match alloc_contiguous_queue(queue_bytes) {
         Some(q) => q,
         None => {
@@ -170,7 +170,7 @@ fn init_device(io_base: u16) -> Option<VirtioRngDevice> {
     Some(VirtioRngDevice {
         io_base,
         queue_virt,
-        queue_size,
+        layout,
         buf_phys,
         buf_virt,
         avail_idx: 0,
@@ -182,6 +182,11 @@ fn init_device(io_base: u16) -> Option<VirtioRngDevice> {
 fn read_chunk(dev: &mut VirtioRngDevice, out: &mut [u8]) -> usize {
     let req_len = out.len().min(MAX_CHUNK_BYTES);
     if req_len == 0 {
+        return 0;
+    }
+    if dev.failed { return 0; }
+    if dev.avail_idx != dev.used_idx {
+        offline(dev);
         return 0;
     }
 
@@ -196,34 +201,30 @@ fn read_chunk(dev: &mut VirtioRngDevice, out: &mut [u8]) -> usize {
             0,
         );
 
-        let avail = avail_offset(dev.queue_virt, dev.queue_size);
-        let ring_slot = (dev.avail_idx as usize) % dev.queue_size;
-        write_u16(avail + 4 + ring_slot * 2, 0);
-        dev.avail_idx = dev.avail_idx.wrapping_add(1);
-        fence(Ordering::Release);
-        write_u16(avail + 2, dev.avail_idx);
+        let Some(ring) = dev.layout.memory(dev.queue_virt, dev.layout.bytes()) else {
+            offline(dev);
+            return 0;
+        };
+        if ring.publish(&mut dev.avail_idx, dev.used_idx, 0).is_err() {
+            offline(dev);
+            return 0;
+        }
 
-        fence(Ordering::SeqCst);
+        before_notify();
         outw(dev.io_base + REG_QUEUE_NOTIFY, 0);
 
-        let used = used_offset(dev.queue_virt, dev.queue_size);
         let mut spins = 0usize;
-        while read_u16(used + 2) == dev.used_idx && spins < TIMEOUT_SPINS {
+        while ring.used_index() == dev.used_idx && spins < TIMEOUT_SPINS {
             core::hint::spin_loop();
             spins += 1;
         }
-        if read_u16(used + 2) == dev.used_idx {
-            offline(dev);
-            return 0;
-        }
-        fence(Ordering::Acquire);
-        let elem_addr = used + 4 + ((dev.used_idx as usize) % dev.queue_size) * 8;
-        let used_id = core::ptr::read_volatile(elem_addr as *const u32);
-        let used_len = core::ptr::read_volatile((elem_addr + 4) as *const u32);
-        if read_u16(used + 2) != dev.used_idx.wrapping_add(1) || used_id != 0 {
-            offline(dev);
-            return 0;
-        }
+        let used_len = match ring.completion(dev.used_idx, 1) {
+            Ok(Some(entry)) if entry.id == 0 => entry.length,
+            _ => {
+                offline(dev);
+                return 0;
+            }
+        };
         dev.used_idx = dev.used_idx.wrapping_add(1);
 
         let take = (used_len as usize).min(req_len);
@@ -240,18 +241,6 @@ fn zeroize(buf: &mut [u8]) {
         unsafe { core::ptr::write_volatile(b, 0) };
     }
     compiler_fence(Ordering::SeqCst);
-}
-
-fn avail_offset(base: usize, queue_size: usize) -> usize {
-    base + queue_size * VRING_DESC_SIZE
-}
-
-fn used_offset(base: usize, queue_size: usize) -> usize {
-    (base + queue_size * VRING_DESC_SIZE + 4 + queue_size * 2 + 2 + 4095) & !4095
-}
-
-fn vring_bytes(queue_size: usize) -> usize {
-    used_offset(0, queue_size) + 4 + queue_size * 8 + 2
 }
 
 fn alloc_contiguous_queue(bytes: usize) -> Option<(usize, usize)> {
@@ -304,19 +293,11 @@ fn fail_device(io_base: u16) {
 }
 
 unsafe fn write_desc(base: usize, index: usize, addr: u64, len: u32, flags: u16, next: u16) {
-    let ptr = base + index * VRING_DESC_SIZE;
+    let ptr = base + index * DESC_BYTES;
     core::ptr::write_volatile(ptr as *mut u64, addr);
     core::ptr::write_volatile((ptr + 8) as *mut u32, len);
     core::ptr::write_volatile((ptr + 12) as *mut u16, flags);
     core::ptr::write_volatile((ptr + 14) as *mut u16, next);
-}
-
-unsafe fn read_u16(addr: usize) -> u16 {
-    core::ptr::read_volatile(addr as *const u16)
-}
-
-unsafe fn write_u16(addr: usize, value: u16) {
-    core::ptr::write_volatile(addr as *mut u16, value);
 }
 
 fn inw(port: u16) -> u16 {

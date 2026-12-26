@@ -164,6 +164,7 @@ impl VirtioGpu {
         pages: &[PhysicalAddress],
         mut remaining: usize,
     ) -> Result<(), DisplayError> {
+        self.ensure_queues_idle()?;
         let mut entries: usize = 0;
         let max_entries = (BACKING_DMA_PAGES * 4096) / core::mem::size_of::<MemEntry>();
         let dst = self.backing_dma.virt as *mut MemEntry;
@@ -251,35 +252,10 @@ impl VirtioGpu {
                 0,
             );
 
-            let avail = q.avail_virt();
-            let ring_slot = (q.avail_idx as usize) % q.size;
-            core::ptr::write_volatile((avail + 4 + ring_slot * 2) as *mut u16, 0);
-            q.avail_idx = q.avail_idx.wrapping_add(1);
-            fence(Ordering::Release);
-            core::ptr::write_volatile((avail + 2) as *mut u16, q.avail_idx);
-            fence(Ordering::SeqCst);
-            self.notify.write_u16(q.notify_offset, q.index);
-
-            let used = q.used_virt();
-            let mut spins = 0usize;
-            while core::ptr::read_volatile((used + 2) as *const u16) == q.used_idx
-                && spins < TIMEOUT_SPINS
-            {
-                core::hint::spin_loop();
-                spins += 1;
-            }
-            if core::ptr::read_volatile((used + 2) as *const u16) == q.used_idx {
+            if q.submit_and_wait(&self.notify).is_err() {
+                self.quarantine();
                 return Err(DisplayError::DeviceLost);
             }
-            fence(Ordering::Acquire);
-            let elem_addr = used + 4 + ((q.used_idx as usize) % q.size) * 8;
-            let used_id = core::ptr::read_volatile(elem_addr as *const u32);
-            if core::ptr::read_volatile((used + 2) as *const u16) != q.used_idx.wrapping_add(1)
-                || used_id != 0
-            {
-                return Err(DisplayError::DeviceLost);
-            }
-            q.used_idx = q.used_idx.wrapping_add(1);
             let resp = core::ptr::read_volatile((self.cmd_dma.virt + resp_offset) as *const CtrlHdr);
             if resp.flags & VIRTIO_GPU_FLAG_FENCE == 0 || resp.fence_id != CONTROL_FENCE_ID {
                 return Err(DisplayError::DeviceLost);

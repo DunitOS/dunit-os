@@ -9,8 +9,10 @@ use super::{DisplayError, Framebuffer, Mode, SharedPins};
 use crate::drivers::pci::{self, PciBar, PciDevice};
 use crate::memory::pmm::{get_pmm, PhysicalAddress};
 use crate::memory::vmm;
+use crate::virtio_split_ring::{before_notify, Layout, DESC_BYTES};
 use core::sync::atomic::{fence, Ordering};
 
+#[path = "virtio_gpu/shared.rs"]
 mod shared;
 use shared::SharedSlot;
 
@@ -50,7 +52,6 @@ const STATUS_FAILED: u8 = 0x80;
 const VIRTIO_F_VERSION_1_HI: u32 = 1 << 0; // feature bit 32
 const VRING_DESC_F_NEXT: u16 = 1;
 const VRING_DESC_F_WRITE: u16 = 2;
-const VRING_DESC_SIZE: usize = 16;
 const MAX_QUEUE_SIZE: usize = 64;
 const QUEUE_PAGES: usize = 2;
 const TIMEOUT_SPINS: usize = 10_000_000;
@@ -355,7 +356,7 @@ impl Drop for DmaRegion {
 
 struct Virtq {
     index: u16,
-    size: usize,
+    layout: Layout,
     dma: DmaRegion,
     notify_offset: usize,
     avail_idx: u16,
@@ -367,24 +368,41 @@ impl Virtq {
         self.dma.virt
     }
 
-    fn avail_virt(&self) -> usize {
-        self.dma.virt + self.size * VRING_DESC_SIZE
-    }
-
-    fn used_virt(&self) -> usize {
-        self.dma.virt + 4096
-    }
-
     fn desc_phys(&self) -> u64 {
         self.dma.phys as u64
     }
 
     fn avail_phys(&self) -> u64 {
-        (self.dma.phys + self.size * VRING_DESC_SIZE) as u64
+        (self.dma.phys + self.layout.avail()) as u64
     }
 
     fn used_phys(&self) -> u64 {
-        (self.dma.phys + 4096) as u64
+        (self.dma.phys + self.layout.used()) as u64
+    }
+
+    /// One chain is outstanding per queue. All command/buffer writes precede
+    /// the shared release publication; consume only the expected head.
+    unsafe fn submit_and_wait(&mut self, notify: &MmioSlice) -> Result<(), DisplayError> {
+        let bytes = self.dma.pages.checked_mul(4096).ok_or(DisplayError::DeviceLost)?;
+        let ring = self.layout.memory(self.dma.virt, bytes).ok_or(DisplayError::DeviceLost)?;
+        if self.avail_idx != self.used_idx {
+            return Err(DisplayError::DeviceLost);
+        }
+        ring.publish(&mut self.avail_idx, self.used_idx, 0).map_err(|_| DisplayError::DeviceLost)?;
+        before_notify();
+        notify.write_u16(self.notify_offset, self.index);
+        let mut spins = 0usize;
+        while ring.used_index() == self.used_idx && spins < TIMEOUT_SPINS {
+            core::hint::spin_loop();
+            spins += 1;
+        }
+        match ring.completion(self.used_idx, 1) {
+            Ok(Some(entry)) if entry.id == 0 => {
+                self.used_idx = self.used_idx.wrapping_add(1);
+                Ok(())
+            }
+            _ => Err(DisplayError::DeviceLost),
+        }
     }
 
     fn publish(&mut self) {
@@ -831,9 +849,7 @@ impl VirtioGpu {
     }
 
     fn submit_cursor_cmd(&mut self, req: &CmdUpdateCursor) -> Result<(), DisplayError> {
-        if self.failed {
-            return Err(DisplayError::DeviceLost);
-        }
+        self.ensure_queues_idle()?;
         let req_size = core::mem::size_of::<CmdUpdateCursor>();
         let offset = 256usize;
         let virt = self.cmd_dma.virt + offset;
@@ -842,28 +858,10 @@ impl VirtioGpu {
             core::ptr::write_volatile(virt as *mut CmdUpdateCursor, *req);
             let q = &mut self.queues[1];
             write_desc(q.desc_virt(), 0, phys, req_size as u32, 0, 0);
-            let avail = q.avail_virt();
-            let ring_slot = (q.avail_idx as usize) % q.size;
-            core::ptr::write_volatile((avail + 4 + ring_slot * 2) as *mut u16, 0);
-            q.avail_idx = q.avail_idx.wrapping_add(1);
-            fence(Ordering::Release);
-            core::ptr::write_volatile((avail + 2) as *mut u16, q.avail_idx);
-            fence(Ordering::SeqCst);
-            self.notify.write_u16(q.notify_offset, q.index);
-
-            let used = q.used_virt();
-            let mut spins = 0usize;
-            while core::ptr::read_volatile((used + 2) as *const u16) == q.used_idx
-                && spins < TIMEOUT_SPINS
-            {
-                core::hint::spin_loop();
-                spins += 1;
-            }
-            if core::ptr::read_volatile((used + 2) as *const u16) == q.used_idx {
+            if q.submit_and_wait(&self.notify).is_err() {
+                self.quarantine();
                 return Err(DisplayError::DeviceLost);
             }
-            fence(Ordering::Acquire);
-            q.used_idx = q.used_idx.wrapping_add(1);
             Ok(())
         }
     }
@@ -981,9 +979,7 @@ impl VirtioGpu {
     }
 
     fn submit_cmd<Req: Copy, Resp: Copy>(&mut self, req: &Req) -> Result<Resp, DisplayError> {
-        if self.failed {
-            return Err(DisplayError::DeviceLost);
-        }
+        self.ensure_queues_idle()?;
         let req_size = core::mem::size_of::<Req>();
         let resp_size = core::mem::size_of::<Resp>();
         let resp_offset = (req_size + 15) & !15;
@@ -1004,39 +1000,21 @@ impl VirtioGpu {
             write_desc(q.desc_virt(), 0, req_phys, req_size as u32, VRING_DESC_F_NEXT, 1);
             write_desc(q.desc_virt(), 1, resp_phys, resp_size as u32, VRING_DESC_F_WRITE, 0);
 
-            let avail = q.avail_virt();
-            let ring_slot = (q.avail_idx as usize) % q.size;
-            core::ptr::write_volatile((avail + 4 + ring_slot * 2) as *mut u16, 0);
-            q.avail_idx = q.avail_idx.wrapping_add(1);
-            fence(Ordering::Release);
-            core::ptr::write_volatile((avail + 2) as *mut u16, q.avail_idx);
-
-            fence(Ordering::SeqCst);
-            self.notify.write_u16(q.notify_offset, q.index);
-
-            let used = q.used_virt();
-            let mut spins = 0usize;
-            while core::ptr::read_volatile((used + 2) as *const u16) == q.used_idx
-                && spins < TIMEOUT_SPINS
-            {
-                core::hint::spin_loop();
-                spins += 1;
-            }
-            if core::ptr::read_volatile((used + 2) as *const u16) == q.used_idx {
+            if q.submit_and_wait(&self.notify).is_err() {
+                self.quarantine();
                 return Err(DisplayError::DeviceLost);
             }
-            fence(Ordering::Acquire);
-            let elem_addr = used + 4 + ((q.used_idx as usize) % q.size) * 8;
-            let used_id = core::ptr::read_volatile(elem_addr as *const u32);
-            if core::ptr::read_volatile((used + 2) as *const u16) != q.used_idx.wrapping_add(1)
-                || used_id != 0
-            {
-                return Err(DisplayError::DeviceLost);
-            }
-            q.used_idx = q.used_idx.wrapping_add(1);
 
             Ok(core::ptr::read_volatile(resp_virt as *const Resp))
         }
+    }
+
+    fn ensure_queues_idle(&mut self) -> Result<(), DisplayError> {
+        if self.failed || self.queues.iter().any(|q| q.avail_idx != q.used_idx) {
+            self.quarantine();
+            return Err(DisplayError::DeviceLost);
+        }
+        Ok(())
     }
 
     fn quarantine(&mut self) {
@@ -1061,6 +1039,10 @@ fn setup_queue(
         return None;
     }
     let size = dev_size.min(MAX_QUEUE_SIZE);
+    let Some(layout) = Layout::new(size).filter(|l| l.bytes() <= QUEUE_PAGES * 4096) else {
+        fail_device(common);
+        return None;
+    };
     common.write_u16(COMMON_QUEUE_SIZE, size as u16);
 
     let dma = match DmaRegion::allocate(QUEUE_PAGES) {
@@ -1072,7 +1054,7 @@ fn setup_queue(
     };
     let mut vq = Virtq {
         index,
-        size,
+        layout,
         dma,
         notify_offset: 0,
         avail_idx: 0,
@@ -1183,7 +1165,7 @@ fn fail_device(common: &MmioSlice) {
 }
 
 unsafe fn write_desc(base: usize, index: usize, addr: u64, len: u32, flags: u16, next: u16) {
-    let ptr = base + index * VRING_DESC_SIZE;
+    let ptr = base + index * DESC_BYTES;
     core::ptr::write_volatile(ptr as *mut u64, addr);
     core::ptr::write_volatile((ptr + 8) as *mut u32, len);
     core::ptr::write_volatile((ptr + 12) as *mut u16, flags);

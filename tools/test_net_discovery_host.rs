@@ -1,5 +1,7 @@
 //! Production Ethernet discovery and legacy PIC route ownership.
 #![allow(dead_code)]
+#[path = "../kernel/src/drivers/virtio_split_ring.rs"]
+mod virtio_split_ring;
 use std::sync::{Mutex,atomic::{AtomicBool,AtomicU16,AtomicUsize,Ordering}};
 static COMMAND:AtomicU16=AtomicU16::new(0);
 static WRITES:Mutex<Vec<u16>>=Mutex::new(Vec::new());

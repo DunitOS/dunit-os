@@ -10,12 +10,20 @@ from dunit_cli import ROOT
 
 
 class WaitQueueTest(unittest.TestCase):
+    def test_common_registration_core(self):
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / 'wait-registry'
+            subprocess.run([os.environ.get('RUSTC', 'rustc'), '--edition=2021', '--test',
+                            str(ROOT / 'tools/test_wait_registry_host.rs'), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=30)
+
     def test_fifo_limits_cancellation_and_reentry(self):
         source = r'''
 extern crate alloc;
 #[allow(dead_code)] #[path=@ARCH@] mod arch;
 #[allow(dead_code)] #[path=@SYNC@] mod actual_sync;
 mod sync { pub use crate::actual_sync::SpinLock; }
+mod clock { #[path=@WAIT_CORE@] pub(crate) mod wait_registry; }
 mod process {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct ProcessId(pub u64);
     #[path=@WAIT@] mod wait_queue;
@@ -126,7 +134,7 @@ mod process {
     }
 }
 fn main() { process::run(); }
-'''.replace('@ARCH@', json.dumps(str(ROOT / 'kernel/src/arch/mod.rs'))).replace('@SYNC@', json.dumps(str(ROOT / 'kernel/src/sync.rs'))).replace('@WAIT@', json.dumps(str(ROOT / 'kernel/src/process/wait_queue.rs')))
+'''.replace('@ARCH@', json.dumps(str(ROOT / 'kernel/src/arch/mod.rs'))).replace('@SYNC@', json.dumps(str(ROOT / 'kernel/src/sync.rs'))).replace('@WAIT@', json.dumps(str(ROOT / 'kernel/src/process/wait_queue.rs'))).replace('@WAIT_CORE@', json.dumps(str(ROOT / 'kernel/src/clock/wait_registry.rs')))
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'wait.rs'
             binary = Path(folder) / 'wait'

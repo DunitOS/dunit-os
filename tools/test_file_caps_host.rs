@@ -2,6 +2,10 @@
 #![feature(allocator_ext)]
 extern crate alloc;
 #[allow(dead_code)]
+#[path = "../kernel/src/native_call.rs"] mod native_call;
+#[path = "../kernel/src/native_read.rs"] mod native_read;
+#[path = "../kernel/src/native_write.rs"] mod native_write;
+#[allow(dead_code)]
 #[path = "../kernel/src/arch/mod.rs"]
 mod arch;
 #[path = "../kernel/src/sync.rs"]
@@ -96,6 +100,10 @@ mod initrd {
         None
     }
 }
+#[path = "../kernel/src/fs/types.rs"]
+mod types;
+#[path = "../kernel/src/fs/root.rs"]
+mod root;
 #[path = "../kernel/src/fs/file_cap.rs"]
 pub mod file_cap;
 #[path = "../kernel/src/fs/memfs.rs"]

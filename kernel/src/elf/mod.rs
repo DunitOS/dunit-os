@@ -13,6 +13,7 @@ use interpreter::{read_installed_interpreter, installed_interpreter_path, MAX_IN
 use crate::memory::pmm::PhysicalAddress;
 use crate::memory::vmm::{AddressSpace, PageFlags, VirtualAddress};
 use crate::process::{Process, ProcessId};
+use crate::task_context::{UserControlContext, UserLocation};
 
 pub const USER_STACK_SIZE: usize = 0x10000;
 pub const USER_STACK_TOP: usize = 0x00007FFF_FFFFF000;
@@ -187,8 +188,10 @@ fn prepare_process_image(
                 }
             };
 
-        process.context.rip = interpreter.map_or(main.entry, |plan| plan.image.entry) as u64;
-        process.context.rsp = initial_stack.rsp as u64;
+        process.context.set_location(UserLocation::new(
+            interpreter.map_or(main.entry, |plan| plan.image.entry) as u64,
+            initial_stack.rsp as u64,
+        ));
         process.context.rflags = 0x202;
         process.context.rdi = initial_stack.argc as u64;
         process.context.rsi = initial_stack.argv as u64;

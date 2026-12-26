@@ -723,7 +723,7 @@ pub(super) fn deliver_before_run(
     fpu: &FpuState,
     wait_resume: Option<wait_context::WaitResume>,
 ) -> PreRunSignal {
-    let fpu_bytes = unsafe { *fpu.0.get() };
+    let fpu_bytes = unsafe { fpu.snapshot() };
     let prepared = {
         let mut retired_wait = None;
         let res = with_task_record(entity, |process, _| {
@@ -772,7 +772,7 @@ pub(super) fn deliver_before_run(
     });
     *frame_ctx = prepared.new_context;
     unsafe {
-        (*fpu.0.get()).copy_from_slice(&FpuState::new().0.get().read());
+        fpu.reset();
     }
     PreRunSignal::Delivered
 }
@@ -793,26 +793,7 @@ pub fn try_deliver_fault(
     let Some(entity) = current_entity_id() else {
         return false;
     };
-    let fault_ctx = CpuContext {
-        rax: frame.rax,
-        rbx: frame.rbx,
-        rcx: frame.rcx,
-        rdx: frame.rdx,
-        rsi: frame.rsi,
-        rdi: frame.rdi,
-        rbp: frame.rbp,
-        rsp: frame.rsp,
-        r8: frame.r8,
-        r9: frame.r9,
-        r10: frame.r10,
-        r11: frame.r11,
-        r12: frame.r12,
-        r13: frame.r13,
-        r14: frame.r14,
-        r15: frame.r15,
-        rip: frame.rip,
-        rflags: frame.rflags,
-    };
+    let fault_ctx = CpuContext::from_interrupt(frame);
     let (action, fpu_arc, on_stack, saved_mask, alt) = {
         let Ok(res) = with_task_record(entity, |process, record| {
             if record.state != ProcessState::Running || process.is_kernel {
@@ -854,7 +835,7 @@ pub fn try_deliver_fault(
         res
     };
 
-    let fpu_bytes = unsafe { *fpu_arc.0.get() };
+    let fpu_bytes = unsafe { fpu_arc.snapshot() };
     let sp = if (action.flags & SA_ONSTACK != 0)
         && alt.1 != SS_DISABLE
         && alt.2 >= MINSIGSTKSZ
@@ -919,7 +900,7 @@ pub fn try_deliver_fault(
         process.context = handler_ctx;
         process.signal_state.mask = new_mask;
         unsafe {
-            (*process.fpu_state.0.get()).copy_from_slice(&FpuState::new().0.get().read());
+            process.fpu_state.reset();
         }
         record.state = ProcessState::Ready;
         process.state = ProcessState::Ready;
@@ -996,7 +977,7 @@ pub fn sigreturn(user_rsp: u64) -> Result<(), ProcessError> {
         process.context = restored_ctx;
         process.signal_state.mask = restored_mask;
         unsafe {
-            (*process.fpu_state.0.get()).copy_from_slice(&restored_fpu);
+            process.fpu_state.replace(&restored_fpu);
         }
         record.state = ProcessState::Ready;
         process.state = ProcessState::Ready;

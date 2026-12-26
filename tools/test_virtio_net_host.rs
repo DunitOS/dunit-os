@@ -1,5 +1,8 @@
 //! Exercise the production legacy VirtIO-net descriptors and DMA lifetime.
 
+#[allow(dead_code)]
+#[path = "../kernel/src/drivers/virtio_split_ring.rs"]
+mod virtio_split_ring;
 #[path = "../kernel/src/drivers/dma.rs"]
 mod dma;
 #[path = "../kernel/src/drivers/net/receive.rs"]

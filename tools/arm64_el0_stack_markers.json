@@ -19,7 +19,10 @@
     "[Green Tea] ARM monotonic IRQ-off deadline elapsed_ns=",
     "[Green Tea] ARM monotonic deadline compare IRQ fired at/after absolute deadline",
     "[Green Tea] ARM periodic 100Hz deliveries=5 elapsed_periods=",
-    "[Green Tea] ARM clock/deadline/periodic proof complete; no scheduler"
+    "[Green Tea] ARM clock/deadline/periodic proof complete; no scheduler",
+    "[Green Tea] ARM bounded wait queue: 2 GIC deliveries, 3 completions, no early/cancelled wake; FIFO, checkpoint, generation, rearm OK; no scheduler",
+    "[Green Tea] ARM EL0 common runnable queue:",
+    "external fixtures; FIFO, stale generation rejected, retired; no scheduler"
   ],
   "forbidden": [
     "[PANIC]",

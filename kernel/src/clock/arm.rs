@@ -106,8 +106,12 @@ pub(crate) enum TimerAction {
 /// Start a bounded 100Hz proof interval. A future owner may program its own
 /// deadlines; no scheduler/IPC state is touched by this event mechanism.
 /// Caller owns the timer, IRQs masked, no competing watchdog.
+pub(crate) fn periodic_active() -> bool {
+    PERIODIC.lock().is_some()
+}
+
 pub(crate) fn start_periodic(limit: u32) -> Option<u64> {
-    if local_irq::enabled() || !(1..=1_000_000).contains(&limit) {
+    if local_irq::enabled() || super::arm_wait::active() || !(1..=1_000_000).contains(&limit) {
         return None;
     }
     let mut state = PERIODIC.lock();

@@ -7,10 +7,12 @@ edition = "2021"
 path = "src/entry.rs"
 crate-type = ["staticlib"]
 
+[dependencies]
+dunit_file_cap_abi = { path = "../abi/file-cap" }
+
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 dunit_socket_abi = { path = "../abi/socket" }
 dunit_packet_abi = { path = "../abi/packet" }
-dunit_file_cap_abi = { path = "../abi/file-cap" }
 dunit_pointer_abi = { path = "../abi/pointer-input" }
 dunit_wait_abi = { path = "../abi/wait-set" }
 bitflags = "2.11"

@@ -1,6 +1,7 @@
 //! Single-owner storage for one call-scoped wait and its kernel-issued resume.
 //! No allocator or user/CPU state is needed to validate these transitions.
 use core::num::NonZeroU64;
+use crate::native_call::{CallSite, NativeCall};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct WaitInvocationId(NonZeroU64);
@@ -38,10 +39,12 @@ pub(super) struct WaitSyscallFrame {
 
 impl WaitSyscallFrame {
     pub(super) fn restart_site(&self, native_wait_number: u64) -> Option<RestartSite> {
-        if self.rax != native_wait_number || self.rip.checked_add(2) != Some(self.rcx) {
+        let call = NativeCall::new(self.rax, self.args);
+        if call.number() != native_wait_number {
             return None;
         }
-        Some(RestartSite::new(self.rip, self.rsp, self.args))
+        let site = CallSite::x86_restart(call, self.rip, self.rcx, self.rsp)?;
+        Some(RestartSite::new(site.instruction_pc, site.stack, site.call.args()))
     }
 
     /// Only convert the exact pending asynchronous interruption to a completed

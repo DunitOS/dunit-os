@@ -3,13 +3,13 @@ use super::*;
 struct FakeDevice {
     registers: [u64; 8],
     ring: [u64; 1024],
-    command: [u64; 8],
+    command: [u64; 512],
     backing: [u64; 2],
 }
 
 impl FakeDevice {
     fn new() -> Self {
-        Self { registers: [0; 8], ring: [0; 1024], command: [0; 8], backing: [0; 2] }
+        Self { registers: [0; 8], ring: [0; 1024], command: [0; 512], backing: [0; 2] }
     }
 
     fn driver(&mut self) -> VirtioGpu {
@@ -20,8 +20,8 @@ impl FakeDevice {
         let mmio = || MmioSlice { base: registers, length: 64, published: true };
         let queue = |index| Virtq {
             index,
-            size: 4,
-            dma: dma(ring),
+            layout: Layout::new(4).unwrap(),
+            dma: DmaRegion { pages: 2, ..dma(ring) },
             notify_offset: 0,
             avail_idx: 0,
             used_idx: 0,
@@ -97,4 +97,17 @@ fn attach_rejects_completions_with_wrong_descriptor_identity() {
         Err(DisplayError::DeviceLost)
     );
     assert_eq!(gpu.queues[0].used_idx, 0);
+}
+
+
+#[test]
+fn cursor_bad_completion_quarantines_all_shared_scratch_before_retry() {
+    let mut device = FakeDevice::new();
+    device.ring[512] = (7 << 32) | (1 << 16);
+    let mut gpu = device.driver();
+    assert_eq!(gpu.move_cursor(1, 1, true), Err(DisplayError::DeviceLost));
+    assert!(gpu.failed);
+    assert_eq!(gpu.queues[1].used_idx, 0);
+    assert_eq!(gpu.move_cursor(2, 2, true), Err(DisplayError::DeviceLost));
+    assert_eq!(gpu.queues[1].avail_idx, 1);
 }

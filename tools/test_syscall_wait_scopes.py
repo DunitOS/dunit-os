@@ -26,6 +26,7 @@ class SyscallWaitScopes(unittest.TestCase):
         source = source.replace('@ATTACHED@', attached[attached.index('use super::*;'):attached.index(
             'const MAX_TRANSFER_FDS:')])
         source = source.replace('@ABI@', json.dumps(str(ROOT / 'abi/wait-set/src/lib.rs')))
+        source = source.replace('@NATIVE_CALL@', json.dumps(str(ROOT / 'kernel/src/native_call.rs')))
         source = source.replace('@WAIT_CALL@', json.dumps(str(ROOT / 'kernel/src/process/wait_call.rs')))
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'scopes.rs'

@@ -28,6 +28,49 @@ fn wait_for(pid: u32, faulted: bool) {
     fail("wait timeout");
 }
 
+// A shared mapping that succeeds on its first page and collides on the
+// second must retire only the newly installed borrowed prefix, never free
+// the shared object or disturb the preexisting private mapping.
+fn check_shared_partial_rollback(rw: usize, flags: usize) {
+    const PAGE: usize = 4096;
+    let base = libdunit::vm_map(0, 2 * PAGE, rw, flags);
+    if base <= 0 { fail("shared rollback reservation"); }
+    let base = base as usize;
+    if libdunit::vm_unmap(base, 2 * PAGE) != 0
+        || libdunit::vm_map(base + PAGE, PAGE, rw, flags) != (base + PAGE) as isize {
+        fail("shared rollback blocker");
+    }
+    unsafe { ((base + PAGE) as *mut u8).write_volatile(0xa7); }
+    let id = libdunit::shared_vm_create(2 * PAGE);
+    if id <= 0 { fail("shared rollback create"); }
+    let id = id as u64;
+    if libdunit::shared_vm_map(id, base, rw) >= 0
+        || libdunit::vm_map(base, PAGE, rw, flags) != base as isize {
+        fail("shared rollback prefix");
+    }
+    unsafe { (base as *mut u8).write_volatile(0x5c); }
+    let shared = libdunit::shared_vm_map(id, 0, rw);
+    if shared <= 0 { fail("shared rollback backing"); }
+    let shared = shared as usize;
+    if unsafe { (shared as *const u8).read_volatile() != 0
+        || ((shared + PAGE) as *const u8).read_volatile() != 0
+        || (base as *const u8).read_volatile() != 0x5c
+        || ((base + PAGE) as *const u8).read_volatile() != 0xa7 } {
+        fail("shared rollback ownership");
+    }
+    let mut before = libdunit::SystemStats::default();
+    let mut after = libdunit::SystemStats::default();
+    if libdunit::get_system_stats(&mut before) != 0
+        || libdunit::vm_unmap(shared, 2 * PAGE) != 0
+        || libdunit::shared_vm_close(id) != 0
+        || libdunit::get_system_stats(&mut after) != 0
+        || after.pmm_free_bytes < before.pmm_free_bytes + (2 * PAGE) as u64
+        || libdunit::vm_unmap(base, 2 * PAGE) != 0 {
+        fail("shared rollback reclaim");
+    }
+    libdunit::println("vm_test: borrowed prefix rollback and backing reclaim OK");
+}
+
 fn check_mixed_coverage(rw: usize, flags: usize) {
     const PAGE: usize = 4096;
     const LAZY: usize = 2 * 1024 * 1024;
@@ -154,6 +197,8 @@ pub extern "C" fn _start() -> ! {
         || after.pmm_free_bytes < before.pmm_free_bytes + 8192 {
         fail("second shared frame leak");
     }
+
+    check_shared_partial_rollback(rw, flags);
 
     const SHARED_BYTES: usize = 8 * 1024 * 1024;
     if libdunit::shared_vm_create(0) != libdunit::EINVAL

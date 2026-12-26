@@ -5,6 +5,7 @@ use crate::drivers::block::{
 };
 use crate::drivers::pci::{self, PciBar};
 use crate::hal;
+use crate::virtio_split_ring::{before_notify, Layout, Memory, DESC_BYTES};
 use crate::memory::pmm::{get_pmm, PhysicalAddress};
 use crate::memory::vmm;
 use crate::sync::SpinLock;
@@ -16,7 +17,6 @@ const VD0_NAME: &str = "vd0";
 const PAGE_SIZE: usize = 4096;
 const SECTOR_SIZE: usize = 512;
 const MAX_QUEUE_PAGES: usize = 16;
-const VRING_DESC_SIZE: usize = 16;
 const VRING_DESC_F_NEXT: u16 = 1;
 const VRING_DESC_F_WRITE: u16 = 2;
 const VIRTIO_BLK_T_IN: u32 = 0;
@@ -82,7 +82,7 @@ struct VirtioBlkDevice {
 struct VirtioBlkDma {
     queue_phys: usize,
     queue_virt: usize,
-    queue_size: usize,
+    layout: Layout,
     meta_phys: usize,
     meta_virt: usize,
     data_pages: [DmaPage; BLOCK_DMA_PAGES],
@@ -91,7 +91,7 @@ struct VirtioBlkDma {
 
 impl VirtioBlkDma {
     fn release_after_reset(self) {
-        free_queue(self.queue_phys, vring_bytes(self.queue_size).div_ceil(PAGE_SIZE));
+        free_queue(self.queue_phys, self.layout.bytes().div_ceil(PAGE_SIZE));
         free_dma_page(DmaPage { phys: self.meta_phys as u64, virt: self.meta_virt });
         for &page in &self.data_pages[..self.data_page_count] {
             free_dma_page(page);
@@ -195,16 +195,16 @@ fn init_device(dev: pci::PciDevice) -> Option<VirtioBlkDevice> {
     // Tear down any queue the firmware left programmed before sizing our own.
     outl(io_base + REG_QUEUE_PFN, 0);
     let queue_size = inw(io_base + REG_QUEUE_SIZE) as usize;
-    let queue_bytes = vring_bytes(queue_size);
-    if queue_size < 3 || !queue_size.is_power_of_two() || queue_bytes > MAX_QUEUE_PAGES * 4096 {
+    let Some(layout) = Layout::new(queue_size).filter(|l| {
+        queue_size >= 3 && l.bytes() <= MAX_QUEUE_PAGES * PAGE_SIZE
+    }) else {
         crate::serial_write("[VIRTIO-BLK] unsupported queue size=");
         write_dec(queue_size as u64);
-        crate::serial_write(" bytes=");
-        write_dec(queue_bytes as u64);
         crate::serial_write("\r\n");
         fail_device(io_base);
         return None;
-    }
+    };
+    let queue_bytes = layout.bytes();
 
     let capacity_low = inl(io_base + REG_CONFIG) as u64;
     let capacity_high = inl(io_base + REG_CONFIG + 4) as u64;
@@ -267,7 +267,7 @@ fn init_device(dev: pci::PciDevice) -> Option<VirtioBlkDevice> {
         dma: Some(VirtioBlkDma {
             queue_phys,
             queue_virt,
-            queue_size,
+            layout,
             meta_phys,
             meta_virt,
             data_pages,
@@ -347,6 +347,11 @@ unsafe fn submit(
     sector: u64,
     request: Request<'_>,
 ) -> Result<(), BlockError> {
+    if dev.failed { return Err(BlockError::Io); }
+    if dev.avail_idx != dev.used_idx {
+        offline(dev);
+        return Err(BlockError::Io);
+    }
     let dma = dev.dma.as_ref().ok_or(BlockError::Io)?;
     let header_ptr = dma.meta_virt as *mut VirtioBlkReq;
     (*header_ptr).request_type = match &request {
@@ -407,14 +412,15 @@ unsafe fn submit(
         0,
     );
 
-    let avail = avail_offset(dma.queue_virt, dma.queue_size);
-    let ring_slot = dev.avail_idx as usize % dma.queue_size;
-    write_u16(avail + 4 + ring_slot * 2, 0);
-    dev.avail_idx = dev.avail_idx.wrapping_add(1);
-    fence(Ordering::Release);
-    write_u16(avail + 2, dev.avail_idx);
-
-    fence(Ordering::SeqCst);
+    let Some(ring) = dma.layout.memory(dma.queue_virt, dma.layout.bytes()) else {
+        offline(dev);
+        return Err(BlockError::Io);
+    };
+    if ring.publish(&mut dev.avail_idx, dev.used_idx, 0).is_err() {
+        offline(dev);
+        return Err(BlockError::Io);
+    }
+    before_notify();
     #[cfg(feature = "boot-smoke-tests")]
     let started = clock::monotonic_ns();
     // Boot I/O can precede HPET initialization. Preserve the bounded spin
@@ -422,8 +428,7 @@ unsafe fn submit(
     let deadline = clock::is_high_resolution().then(|| Deadline::after_ms(COMPLETION_TIMEOUT_MS));
     outw(dev.io_base + REG_QUEUE_NOTIFY, 0);
 
-    let used = used_offset(dma.queue_virt, dma.queue_size);
-    let completed = wait_for_used(used + 2, dev.used_idx, deadline);
+    let completed = wait_for_used(ring, dev.used_idx, deadline);
     if completed == dev.used_idx {
         crate::serial_write("[VIRTIO-BLK] completion timeout\r\n");
         #[cfg(feature = "boot-smoke-tests")]
@@ -434,11 +439,9 @@ unsafe fn submit(
         offline(dev);
         return Err(BlockError::Io);
     }
-    fence(Ordering::Acquire);
-    let used_id = core::ptr::read_volatile(
-        (used + 4 + (dev.used_idx as usize % dma.queue_size) * 8) as *const u32,
-    );
-    if completed != dev.used_idx.wrapping_add(1) || used_id != 0 {
+    if completed != dev.used_idx.wrapping_add(1)
+        || !matches!(ring.completion(dev.used_idx, 1), Ok(Some(entry)) if entry.id == 0)
+    {
         crate::serial_write("[VIRTIO-BLK] invalid completion\r\n");
         offline(dev);
         return Err(BlockError::Io);
@@ -465,10 +468,10 @@ unsafe fn submit(
     Ok(())
 }
 
-unsafe fn wait_for_used(index: usize, previous: u16, deadline: Option<Deadline>) -> u16 {
+unsafe fn wait_for_used(ring: Memory, previous: u16, deadline: Option<Deadline>) -> u16 {
     let mut spins = 0usize;
     loop {
-        let observed = read_u16(index);
+        let observed = ring.used_index();
         if observed != previous {
             return observed;
         }
@@ -478,33 +481,20 @@ unsafe fn wait_for_used(index: usize, previous: u16, deadline: Option<Deadline>)
             None => spins == TIMEOUT_SPINS,
         };
         if expired {
-            return read_u16(index);
+            return ring.used_index();
         }
         core::hint::spin_loop();
     }
 }
 
 fn write_desc(base: usize, index: usize, addr: u64, len: u32, flags: u16, next: u16) {
-    let ptr = base + index * VRING_DESC_SIZE;
+    let ptr = base + index * DESC_BYTES;
     unsafe {
         write_u64(ptr, addr);
         write_u32(ptr + 8, len);
         write_u16(ptr + 12, flags);
         write_u16(ptr + 14, next);
     }
-}
-
-fn avail_offset(base: usize, queue_size: usize) -> usize {
-    base + queue_size * VRING_DESC_SIZE
-}
-
-fn used_offset(base: usize, queue_size: usize) -> usize {
-    (base + queue_size * VRING_DESC_SIZE + 4 + queue_size * 2 + 2 + 4095) & !4095
-}
-
-fn vring_bytes(queue_size: usize) -> usize {
-    let used = used_offset(0, queue_size);
-    used + 4 + queue_size * 8 + 2
 }
 
 fn alloc_contiguous_queue(bytes: usize) -> Option<(usize, usize)> {
@@ -599,10 +589,6 @@ fn outw(port: u16, value: u16) {
 
 fn outl(port: u16, value: u32) {
     unsafe { hal::hal_outl(port, value) }
-}
-
-unsafe fn read_u16(addr: usize) -> u16 {
-    core::ptr::read_volatile(addr as *const u16)
 }
 
 unsafe fn write_u16(addr: usize, value: u16) {

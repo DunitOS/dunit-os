@@ -1,5 +1,8 @@
 //! Run the real drivers with a bounded frame pool and simulated port I/O.
 #[allow(dead_code)]
+#[path = "../kernel/src/drivers/virtio_split_ring.rs"]
+mod virtio_split_ring;
+#[allow(dead_code)]
 #[path = "../kernel/src/arch/mod.rs"]
 mod arch;
 #[path = "../kernel/src/sync.rs"]
@@ -672,6 +675,10 @@ mod ahci {
 }
 mod virtio {
     include!("../kernel/src/drivers/virtio_blk.rs");
+    // Independent wire-offset oracle for the device fixture.
+    fn used_offset(base: usize, queue_size: usize) -> usize {
+        base + ((queue_size * 16 + 4 + queue_size * 2 + 2 + 4095) & !4095)
+    }
     fn device() -> VirtioBlkDevice {
         crate::HARDWARE.lock().unwrap().config.insert(0x80000010, 1);
         init_device(crate::pci_device(0)).unwrap()
@@ -693,7 +700,7 @@ mod virtio {
         let data_page = dma.data_pages[0].virt;
         let before = [meta, data_page].map(page_bytes);
         crate::HARDWARE.lock().unwrap().virtio_completion = Some(crate::VirtioCompletion {
-            used: used_offset(dma.queue_virt, dma.queue_size),
+            used: used_offset(dma.queue_virt, dma.layout.size()),
             data: data_page,
             len: 1024,
             status: meta + 64,
@@ -768,7 +775,7 @@ mod virtio {
             assert_eq!(h.virtio_writeback, 0);
             assert_eq!(h.virtio_writeback_writes, 1);
             h.virtio_completion = Some(crate::VirtioCompletion {
-                used: used_offset(queue, dma.queue_size), data, len: 0, status: meta + 64,
+                used: used_offset(queue, dma.layout.size()), data, len: 0, status: meta + 64,
             });
         }
         *VD0.lock() = Some(dev);
@@ -779,7 +786,7 @@ mod virtio {
         assert_eq!(&bytes[4..16], &[0; 12]);
         let descriptors = page_bytes(queue);
         let desc = |slot: usize| {
-            let bytes = &descriptors[slot * VRING_DESC_SIZE..(slot + 1) * VRING_DESC_SIZE];
+            let bytes = &descriptors[slot * 16..(slot + 1) * 16];
             (
                 u64::from_le_bytes(bytes[..8].try_into().unwrap()),
                 u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
@@ -816,7 +823,7 @@ mod virtio {
             hw.virtio_clock_step_ms = delay;
             hw.virtio_completion_at_ms = Some(delay);
             hw.virtio_completion = Some(crate::VirtioCompletion {
-                used: used_offset(dma.queue_virt, dma.queue_size),
+                used: used_offset(dma.queue_virt, dma.layout.size()),
                 data: dma.data_pages[0].virt,
                 len: 512,
                 status: dma.meta_virt + 64,

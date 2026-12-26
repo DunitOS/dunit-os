@@ -40,6 +40,11 @@ impl UserBounds {
             && page_aligned(end)
     }
 
+    pub fn checked_pages(self, start: usize, end: usize) -> Option<UserPageRange> {
+        self.page_range(start, end)
+            .then_some(UserPageRange { start, end })
+    }
+
     /// A process-owned user mapping may not be global. Physical alignment
     /// checks only geometry: backing ownership remains with the VM owner.
     pub const fn admits_leaf(self, va: usize, phys: usize, global: bool) -> bool {
@@ -52,6 +57,139 @@ impl UserBounds {
     pub fn span(self, start: usize, len: usize) -> Option<UserSpan> {
         let end = start.checked_add(len)?;
         (self.contains(start) && end <= USER_END).then_some(UserSpan { start, end })
+    }
+}
+
+/// A validated half-open aligned range. Mapping occupancy is distinct from
+/// hardware presence: x86 PROT_NONE mappings still own or borrow backing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UserPageRange {
+    start: usize,
+    end: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameOwnership {
+    Owned,
+    Borrowed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MappingState {
+    Vacant,
+    Mapped(FrameOwnership),
+}
+impl MappingState {
+    pub const fn owns_frame(self) -> bool {
+        matches!(self, Self::Mapped(FrameOwnership::Owned))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RangeRequirement {
+    Vacant,
+    Mapped,
+    Owned,
+}
+impl RangeRequirement {
+    pub const fn accepts(self, state: MappingState) -> bool {
+        match self {
+            Self::Vacant => matches!(state, MappingState::Vacant),
+            Self::Mapped => matches!(state, MappingState::Mapped(_)),
+            Self::Owned => state.owns_frame(),
+        }
+    }
+}
+
+impl UserPageRange {
+    pub const fn start(self) -> usize {
+        self.start
+    }
+    pub const fn end(self) -> usize {
+        self.end
+    }
+    /// Number of bytes in the half-open, page-aligned span.
+    pub const fn len(self) -> usize {
+        self.end - self.start
+    }
+    pub fn pages(self) -> impl Iterator<Item = usize> {
+        (self.start..self.end).step_by(PAGE_SIZE)
+    }
+    /// Reject malformed leaves and mixed coverage before any mutation.
+    /// Caller pins/exclusively owns the table for preflight and commit.
+    pub fn preflight(
+        self,
+        want: RangeRequirement,
+        mut state: impl FnMut(usize) -> Option<MappingState>,
+    ) -> Option<()> {
+        for page in self.pages() {
+            if !want.accepts(state(page)?) {
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    /// Populate a range one page at a time; on failure hand only the
+    /// successfully published prefix to the architecture-specific retirement
+    /// callback. No claim is made about locks, TLBs, or failed-page unwind.
+    /// A successful callback transfers one mapping's ownership, while a
+    /// failed callback must not publish that page.
+    pub fn populate<T, E>(
+        self,
+        owner: &mut T,
+        mut map: impl FnMut(&mut T, usize) -> Result<(), E>,
+        rollback: impl FnOnce(&mut T, UserPageRange),
+    ) -> Result<(), E> {
+        for page in self.pages() {
+            if let Err(error) = map(owner, page) {
+                rollback(
+                    owner,
+                    UserPageRange {
+                        start: self.start,
+                        end: page,
+                    },
+                );
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Shared checked change accounting. Architecture code decides how to
+/// deliver the indicated invalidation and retire frames only after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Invalidation {
+    None,
+    Page(usize),
+    Root,
+}
+#[derive(Default)]
+pub struct ChangedPages {
+    first: usize,
+    count: usize,
+}
+impl ChangedPages {
+    pub fn add(&mut self, page: usize) {
+        debug_assert!(page_aligned(page));
+        if self.count == 0 {
+            self.first = page;
+        }
+        self.count = self.count.checked_add(1).expect("user page count overflow");
+    }
+    pub const fn count(&self) -> usize {
+        self.count
+    }
+    pub const fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+    pub const fn invalidation(&self) -> Invalidation {
+        match self.count {
+            0 => Invalidation::None,
+            1 => Invalidation::Page(self.first),
+            _ => Invalidation::Root,
+        }
     }
 }
 
@@ -191,5 +329,81 @@ mod tests {
             assert_eq!(p.allows(UserOperation::Write), bits & 7 == 7);
             assert_eq!(p.allows(UserOperation::Execute), bits & 11 == 11);
         }
+    }
+    #[test]
+    fn coverage_distinguishes_borrowed_nonpresent_and_vacant() {
+        let span = UserBounds::new(0)
+            .checked_pages(PAGE_SIZE, 4 * PAGE_SIZE)
+            .unwrap();
+        let states = [
+            MappingState::Mapped(FrameOwnership::Owned),
+            MappingState::Mapped(FrameOwnership::Borrowed),
+            MappingState::Vacant,
+        ];
+        assert!(span
+            .preflight(RangeRequirement::Mapped, |page| Some(
+                states[page / PAGE_SIZE - 1]
+            ))
+            .is_none());
+        let mapped = UserBounds::new(0)
+            .checked_pages(PAGE_SIZE, 3 * PAGE_SIZE)
+            .unwrap();
+        assert_eq!(
+            mapped.preflight(RangeRequirement::Mapped, |page| Some(
+                states[page / PAGE_SIZE - 1]
+            )),
+            Some(())
+        );
+        assert!(mapped
+            .preflight(RangeRequirement::Owned, |page| Some(
+                states[page / PAGE_SIZE - 1]
+            ))
+            .is_none());
+        assert!(span.preflight(RangeRequirement::Vacant, |_| None).is_none());
+        assert!(!states[1].owns_frame());
+    }
+
+    #[test]
+    fn rollback_exact_prefix_and_checked_invalidation() {
+        let range = UserBounds::new(PAGE_SIZE)
+            .checked_pages(PAGE_SIZE, 5 * PAGE_SIZE)
+            .unwrap();
+        let mut states = [0u8; 4];
+        let result = range.populate(
+            &mut states,
+            |s, va| {
+                let index = va / PAGE_SIZE - 1;
+                if index == 2 {
+                    return Err(7);
+                }
+                s[index] = 1;
+                Ok(())
+            },
+            |s, prefix| {
+                assert_eq!(prefix.end(), 3 * PAGE_SIZE);
+                for va in prefix.pages() {
+                    s[va / PAGE_SIZE - 1] = 0;
+                }
+            },
+        );
+        assert_eq!(result, Err(7));
+        assert_eq!(states, [0; 4]);
+        let result = range.populate(
+            &mut states,
+            |s, va| {
+                s[va / PAGE_SIZE - 1] = 2;
+                Ok::<_, u8>(())
+            },
+            |_, _| panic!("unexpected rollback"),
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(states, [2; 4]);
+        let mut changes = ChangedPages::default();
+        assert_eq!(changes.invalidation(), Invalidation::None);
+        changes.add(PAGE_SIZE);
+        assert_eq!(changes.invalidation(), Invalidation::Page(PAGE_SIZE));
+        changes.add(3 * PAGE_SIZE);
+        assert_eq!(changes.invalidation(), Invalidation::Root);
+        assert_eq!(changes.count(), 2);
     }
 }

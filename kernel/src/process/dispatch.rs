@@ -110,7 +110,7 @@ impl DispatchFrame {
         process: &mut Process,
         address_space: &Arc<SpinLock<AddressSpace>>,
     ) -> Result<Self, ProcessError> {
-        if process.is_kernel || process.context.rip == 0 || process.context.rsp == 0 {
+        if process.is_kernel || !process.context.location().has_entry_and_stack() {
             return Err(ProcessError::InvalidUserContext);
         }
         let stack = process
@@ -157,7 +157,7 @@ impl DispatchFrame {
             }
         };
         crate::hal::syscall_set_kernel_stack_top(self.stack.top() as u64);
-        crate::hal::set_user_fpu_state(self.fpu.0.get().cast::<u8>());
+        crate::hal::set_user_fpu_state(self.fpu.as_mut_ptr());
         crate::hal::set_fs_base(self.fs_base);
         #[cfg(feature = "boot-smoke-tests")]
         let sample = scheduler_profile::RunSample::start(self.lease.as_ref().unwrap().sample);

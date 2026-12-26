@@ -1,6 +1,6 @@
 # Dunit OS technical roadmap
 
-Updated 22 November 2026. This is the canonical architecture, dependency and
+Updated 26 December 2026 (cross-architecture bootstrap). This is the canonical architecture, dependency and
 acceptance plan. Implemented foundations do not close an entire milestone:
 M4 persistence, M5 installed root, M6 release gates and M7 SDK completion remain
 open. The [pre-SMP source review](docs/architecture/current-state.md) records the
@@ -16,7 +16,7 @@ not close its unchecked release gates.
 
 ## Purpose and architecture
 
-Dunit is an independent x86_64 desktop OS: Green Tea Kernel, native Dunit ABI,
+Dunit is an independent desktop OS targeting x86_64 and AArch64: Green Tea Kernel, native Dunit ABI,
 userspace services/apps, DunitFS and a configurable DWM desktop. It is not a Linux
 ABI implementation. POSIX and the musl fork provide C source portability.
 
@@ -47,6 +47,42 @@ isolated ring-3 Rust/C apps, validated ELF/syscalls, memory protection, IPC/shar
 buffers, userspace composition, device interfaces and source portability.
 The current kernel includes drivers/VFS; it is not a completed microkernel with
 all drivers moved to userspace.
+
+## Green Tea cross-architecture qualification
+
+One kernel source tree produces two native ELF images and a single bootable
+Minimal ISO. The gate `tools/dual_arch_smoke.py` checks the same ISO bytes on
+x86 BIOS/UEFI and AArch64 UEFI GICv2/GICv3. The current qualified desktop
+session is x86_64; an ARM bootstrap is not yet a release desktop.
+
+- [x] Rust-owned HAL: x86 hardware entry/interrupt/syscall/context machinery
+  has no separate C/NASM objects; ARM has native exception vectors, MMU,
+  timer and interrupt handling. See [Rust HAL](docs/architecture/rust-hal.md).
+- [x] Common PMM/heap, immutable initrd, private user roots, checked copies and
+  range protect/unmap reclamation on both architectures. See
+  [VM ranges](docs/architecture/common-user-vm-ranges.md).
+- [x] ARM common MemFS root and read-only VFS namespace/open descriptions;
+  native gate reads the actual archive files and validates cursor, pin and
+  close behavior. This is not a general ARM process FD table yet.
+- [x] Common monotonic clock and wait deadline registration; actual ARM GIC
+  timer cancellation, FIFO completion and generation checks; x86 scheduling
+  and wake handling retain their existing policy.
+- [x] Opt-in ARM EL0 external SDK evidence: known/unknown unsupported calls,
+  real initial stack, ClockGetTime, owned Read and isolated MemFS Write,
+  fault/watchdog containment and queue generation checks on both GIC types.
+  The private job must show the exact eight fixture admissions and clean
+  teardown; ordinary builds reject execution of those same module bytes.
+- [ ] ARM native process lifecycle: normal ELF admission, task/FD ownership,
+  dispatch and exit/reap, context switching, scheduling, IPC and wait sets.
+  Private opt-in EL0 evidence is not a standard user session.
+- [ ] ARM production PCI BAR aperture authority, DMA ownership/recovery,
+  real block and display I/O, network, installed root and cross-platform
+  release/installer qualification. Read-only discovery is not a driver.
+- [ ] ARM SMP, demand-paging and dynamic runtime parity; native workloads,
+  power/firmware and hardware coverage on named physical machines.
+
+These items supplement the existing M/P/OP acceptance gates; they do not
+replace or close them. No public ABI, rights or disk formats changed.
 
 ## Current foundations and explicit gaps
 

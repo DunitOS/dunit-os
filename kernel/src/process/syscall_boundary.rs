@@ -102,13 +102,7 @@ pub(crate) fn reschedule_user_interrupt(
         if record.state != ProcessState::Running || process.is_kernel {
             return Err(ProcessError::NotRunnable);
         }
-        process.context = CpuContext {
-            rax:frame.rax, rbx:frame.rbx, rcx:frame.rcx, rdx:frame.rdx,
-            rsi:frame.rsi, rdi:frame.rdi, rbp:frame.rbp, rsp:frame.rsp,
-            r8:frame.r8, r9:frame.r9, r10:frame.r10, r11:frame.r11,
-            r12:frame.r12, r13:frame.r13, r14:frame.r14, r15:frame.r15,
-            rip:frame.rip, rflags:frame.rflags,
-        };
+        process.context = CpuContext::from_interrupt(frame);
         process.state = ProcessState::Ready;
         record.state = ProcessState::Ready;
         Ok(())

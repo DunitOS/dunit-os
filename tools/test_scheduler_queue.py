@@ -10,9 +10,17 @@ from dunit_cli import ROOT
 
 
 class Queue(unittest.TestCase):
+    def test_shared_queue_storage(self):
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / 'runnable-queue'
+            subprocess.run([os.environ.get('RUSTC', 'rustc'), '--edition=2021', '--test',
+                            str(ROOT / 'tools/test_runnable_queue_host.rs'), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=30)
+
     def test_queue_lock_order_generation_and_contention(self):
         source = r'''
 extern crate alloc;
+#[path=@RUNNABLE_QUEUE@] mod runnable_queue;
 #[allow(dead_code)] #[path=@ARCH@] mod arch;
 #[allow(dead_code)] #[path=@SYNC@] mod actual_sync;
 mod sync {
@@ -111,7 +119,7 @@ mod process {
     }
 }
 fn main() { process::run(); }
-'''.replace('@ARCH@', json.dumps(str(ROOT / 'kernel/src/arch/mod.rs'))).replace('@SYNC@', json.dumps(str(ROOT / 'kernel/src/sync.rs'))).replace('@QUEUE@', json.dumps(str(ROOT / 'kernel/src/process/scheduler.rs')))
+'''.replace('@ARCH@', json.dumps(str(ROOT / 'kernel/src/arch/mod.rs'))).replace('@SYNC@', json.dumps(str(ROOT / 'kernel/src/sync.rs'))).replace('@QUEUE@', json.dumps(str(ROOT / 'kernel/src/process/scheduler.rs'))).replace('@RUNNABLE_QUEUE@', json.dumps(str(ROOT / 'kernel/src/runnable_queue.rs')))
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'queue.rs'
             binary = Path(folder) / 'queue'

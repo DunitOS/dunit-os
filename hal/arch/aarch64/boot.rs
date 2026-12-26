@@ -16,6 +16,10 @@ mod early_uart;
 mod el0_smoke;
 #[path = "early_irq.rs"]
 mod early_irq;
+#[path = "memfs_smoke.rs"]
+mod memfs_smoke;
+#[path = "vfs_smoke.rs"]
+mod vfs_smoke;
 #[path = "heap_runtime.rs"]
 pub(crate) mod heap_runtime;
 #[path = "heap_smoke.rs"]
@@ -26,6 +30,8 @@ mod mmu;
 mod pci_dt;
 #[path = "early_pci.rs"]
 mod early_pci;
+#[path = "virtio_ring_smoke.rs"]
+mod virtio_ring_smoke;
 #[path = "mmu_smoke.rs"]
 mod mmu_smoke;
 #[path = "user_space.rs"]
@@ -303,12 +309,15 @@ fn bring_up() -> Option<()> {
     } else {
         writeln!(uart, "[Green Tea] no ARM archive; bootstrap only").ok()?;
     }
+    memfs_smoke::run(&mut uart)?;
+    vfs_smoke::run(&mut uart)?;
     user_space_smoke::run(pool, &mmu, hhdm, &mut uart)?;
     let mut pci_peripherals = [0; 5];
     pci_peripherals[0] = uart_phys;
     for (index, (_, phys)) in irq_config.pages().enumerate() {
         *pci_peripherals.get_mut(index + 1)? = phys;
     }
+    virtio_ring_smoke::run(&mut uart)?;
     early_pci::prove(
         pci_config, entries,
         pci_dt::Range { base: dtb_lo, length: dtb_hi.checked_sub(dtb_lo)? },
@@ -317,6 +326,7 @@ fn bring_up() -> Option<()> {
     writeln!(uart, "[Green Tea] early memory online; no EL0 session").ok()?;
     early_irq::prove(irq_config, &mut uart)?;
     early_irq::prove_clock(&mut uart)?;
+    early_irq::prove_deadline_queue(&mut uart)?;
     #[cfg(feature="arm-el0-probe")]
     {
         if el0_smoke::run(entries,pool,&mmu,hhdm,&mut uart).is_none(){

@@ -1,0 +1,144 @@
+"""Fail-closed host coverage for the opt-in ARM EL0 evidence orchestrator."""
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+import zipfile
+
+from arm64_el0_evidence import (ROOT, FIXTURES, boot_command, marker_spec,
+                                verify_result, verify_config, check_private_symbols,
+                                verify_root_archive, ROOT_FILE, ROOT_PAYLOAD, ARCHIVE_EXACT,
+                                PRIVATE_QUEUE_EXACT, run, zip_evidence)
+from pack_initrd import pack
+
+
+class ArmEl0Evidence(unittest.TestCase):
+    def test_exact_seven_external_fixtures_and_gic_contract(self):
+        self.assertEqual([x.slot for x in FIXTURES], ["probe", "fault", "timeout", "stack", "clock", "read", "write"])
+        for fixture in FIXTURES:
+            self.assertTrue(fixture.manifest(ROOT).is_file())
+        image = ROOT / "build/private.img"
+        for gic in (2, 3):
+            for enabled in (False, True):
+                spec = marker_spec(ROOT, enabled, gic)
+                self.assertIn(f"[Green Tea] ARM IRQ armed: GICv{gic}", spec["required"])
+                self.assertIn("[Green Tea] no ARM archive; bootstrap only", spec["forbidden"])
+                self.assertTrue(set(ARCHIVE_EXACT) <= set(spec["required"]))
+                self.assertIn("[ARM-EL0-FAIL]", spec["forbidden"])
+                if enabled:
+                    self.assertIn("[Green Tea] ARM EL0 defined AbiQuery remains unsupported: ENOSYS", spec["required"])
+                    self.assertTrue(any("Exit(44)" in marker for marker in spec["required"]))
+                    self.assertTrue(any("Exit(45)" in marker for marker in spec["required"]))
+                    self.assertIn("[Green Tea] ARM EL0 shared VFS Read: open descriptor and backing handle reclaimed", spec["required"])
+                    self.assertIn(PRIVATE_QUEUE_EXACT, spec["required"])
+                    self.assertTrue(any("Exit(46)" in marker for marker in spec["required"]))
+                    self.assertIn("[Green Tea] ARM EL0 shared Write: private handles closed; mounted root unchanged", spec["required"])
+                else:
+                    self.assertIn("[Green Tea] ARM EL0", spec["forbidden"])
+                    self.assertFalse(any(any(exit_marker in marker for exit_marker in ("Exit(44)", "Exit(45)", "Exit(46)")) for marker in spec["required"]))
+                    self.assertNotIn(PRIVATE_QUEUE_EXACT, spec["required"])
+                command = boot_command(ROOT, image, ROOT / "build/work", ROOT / "build/markers.json", gic)
+                self.assertEqual(command[command.index("--disk")+1], str(image))
+                self.assertNotIn("--iso", command)
+                self.assertEqual(command[command.index("--arch")+1], "aarch64")
+                self.assertIn("--uefi", command)
+                self.assertIn(f"--qemu-arg=gic-version={gic}", command)
+
+    def test_config_rejects_relabelled_reordered_or_missing_modules(self):
+        module_lines = [f"    module_path: boot():/boot/{x.slot}.elf\n    module_cmdline: {x.label}\n" for x in FIXTURES]
+        archive = "    module_path: boot():/boot/root-archive.bin\n    module_cmdline: dunit-root-archive\n"
+        cfg = ("timeout: 0\n/Green Tea EL0 private fixture\n    protocol: limine\n"
+               "    path: boot():/boot/kernel.elf\n" + "".join(module_lines[:-1]) + archive + module_lines[-1]).encode()
+        verify_config(cfg)
+        for bad in (cfg.replace(b"dunit-el0-fault", b"dunit-el0-probe"),
+                    cfg.replace(b"boot/clock.elf", b"boot/timeout.elf"),
+                    cfg + b"    module_cmdline: extra\n", cfg.split(b"    module_path: boot():/boot/clock.elf")[0],
+                    cfg.replace(b"root-archive.bin", b"root-fake.bin"),
+                    cfg.replace((archive + module_lines[-1]).encode(), (module_lines[-1] + archive).encode()),
+                    cfg.replace(module_lines[-1].encode(), b""),
+                    cfg.replace(b"kernel.elf", b"foreign.elf")):
+            with self.assertRaises(RuntimeError):
+                verify_config(bad)
+
+    def test_exact_real_root_archive_rejects_replaced_extra_or_malformed_data(self):
+        archive = pack([(ROOT_FILE, ROOT_PAYLOAD)])
+        verify_root_archive(archive)
+        for bad in (archive[:-1], archive + b"\0", pack([(ROOT_FILE, bytes(64))]),
+                    pack([("/assets/incorrect.bin", ROOT_PAYLOAD)]),
+                    pack([(ROOT_FILE, ROOT_PAYLOAD), ("/app/unexpected", b"ELF")])):
+            with self.assertRaises((ValueError, RuntimeError)):
+                verify_root_archive(bad)
+
+    def test_fail_closed_on_unverified_result_and_late_private_execution(self):
+        image = ROOT / "build/private.img"
+        report = {"ok": True, "booted": True, "iso": str(image), "markers_checked": True,
+                  "exit_code": 0, "missing_markers": [], "forbidden_hits": [], "commands": []}
+        spec = marker_spec(ROOT, False, 2)
+        serial = "\n".join(spec["required"])
+        verify_result(report, image, serial, spec)
+        for key, value in (("ok", False), ("booted", False), ("iso", str(image.with_suffix(".wrong"))),
+                           ("markers_checked", False), ("exit_code", False), ("exit_code", 1),
+                           ("missing_markers", ["missing"]), ("forbidden_hits", ["bad"]), ("commands", ["cmd"])):
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                verify_result({**report, key: value}, image, serial, spec)
+        with self.assertRaises(RuntimeError):
+            verify_result(report, image, serial + "\n[Green Tea] ARM EL0 Exit(42)", spec)
+        with self.assertRaises(RuntimeError):
+            verify_result(report, image, "\n".join(spec["required"][:-1]), spec)
+        for original in ARCHIVE_EXACT:
+            with self.assertRaises(RuntimeError):
+                verify_result(report, image, serial.replace(original, original + "0"), spec)
+
+    def test_exact_private_eight_job_queue_once_and_default_none(self):
+        image = ROOT / "build/private.img"
+        report = {"ok": True, "booted": True, "iso": str(image), "markers_checked": True,
+                  "exit_code": 0, "missing_markers": [], "forbidden_hits": [], "commands": []}
+        spec = marker_spec(ROOT, True, 3)
+        transcript = "\n".join(spec["required"])
+        verify_result(report, image, transcript, spec)
+        for bad in (transcript.replace(PRIVATE_QUEUE_EXACT, PRIVATE_QUEUE_EXACT.replace("8 external", "7 external")),
+                    transcript.replace(PRIVATE_QUEUE_EXACT, PRIVATE_QUEUE_EXACT.replace("8 external", "9 external")),
+                    transcript.replace(PRIVATE_QUEUE_EXACT, PRIVATE_QUEUE_EXACT + " extra"),
+                    transcript + "\n" + PRIVATE_QUEUE_EXACT):
+            with self.assertRaises(RuntimeError):
+                verify_result(report, image, bad, spec)
+        default = marker_spec(ROOT, False, 3)
+        late_execution = "\n".join(default["required"]) + "\n" + PRIVATE_QUEUE_EXACT
+        with self.assertRaises(RuntimeError):
+            verify_result(report, image, late_execution, default)
+
+    def test_private_entry_and_continuation_feature_must_match(self):
+        path = ROOT / "build/kernel.elf"
+        with patch("arm64_el0_evidence.subprocess.check_output", return_value="ffffffff80000000 T green_tea_arm_enter_el0\nffffffff80001000 B GREEN_TEA_ARM_ACTIVE\n"):
+            self.assertEqual(len(check_private_symbols(path, True)), 2)
+            with self.assertRaises(RuntimeError):
+                check_private_symbols(path, False)
+        with patch("arm64_el0_evidence.subprocess.check_output", return_value="ffffffff80000000 T _start\n"):
+            self.assertEqual(check_private_symbols(path, False), [])
+            with self.assertRaises(RuntimeError):
+                check_private_symbols(path, True)
+
+    def test_new_build_directory_only_and_evidence_zip(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with self.assertRaises(ValueError):
+                run(root, root / "elsewhere")
+            old = root / "build/existing"
+            old.mkdir(parents=True)
+            (old / "sentinel").write_text("preserve")
+            with self.assertRaises(FileExistsError):
+                run(root, old)
+            self.assertEqual((old / "sentinel").read_text(), "preserve")
+            ev = root / "evidence"
+            ev.mkdir()
+            (ev / "provenance.json").write_text("{}")
+            (ev / "private-gicv2").mkdir()
+            (ev / "private-gicv2/result.json").write_text("{}")
+            output = root / "archive.zip"
+            zip_evidence(ev, output)
+            with zipfile.ZipFile(output) as archive:
+                self.assertEqual(set(archive.namelist()), {"provenance.json", "private-gicv2/result.json"})
+
+
+if __name__ == "__main__":
+    unittest.main()

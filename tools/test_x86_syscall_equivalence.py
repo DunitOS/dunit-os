@@ -40,7 +40,7 @@ SMOKE_RELOCS = [(0x2c, "syscall_irq_probe_number"), (0x35, "syscall_irq_probe_co
 
 
 def fixture():
-    context = actual_struct("kernel/src/process/mod.rs", "CpuContext")
+    context = actual_struct("kernel/src/arch/x86_64/user_context.rs", "CpuContext")
     return f'''#![no_std]
 #![allow(dead_code)]
 mod process {{{context}}}

@@ -10,6 +10,9 @@ from dunit_cli import ROOT
 
 
 class Parking(unittest.TestCase):
+    def test_registration_core_and_fifo(self):
+        subprocess.run([os.environ.get('PYTHON', 'python3'), str(ROOT / 'tools/test_wait_queue.py')], check=True)
+
     def test_native_wait_ownership(self):
         with tempfile.TemporaryDirectory() as folder:
             binary = Path(folder) / 'wait-call'
@@ -20,8 +23,8 @@ class Parking(unittest.TestCase):
     def test_remote_gap_stale_callback_and_deadlines(self):
         source=(ROOT/'tools/test_parking_host.rs.in').read_text()
         for name,path in [('ARCH','kernel/src/arch/mod.rs'),('SYNC','kernel/src/sync.rs'),('REGISTRY','kernel/src/process/registry.rs'),
-                          ('WAIT','kernel/src/process/wait_queue.rs'),('PARKING','kernel/src/process/parking.rs'),
-                          ('WAIT_CALL','kernel/src/process/wait_call.rs')]:
+                          ('WAIT','kernel/src/process/wait_queue.rs'),('WAIT_CORE','kernel/src/clock/wait_registry.rs'),('PARKING','kernel/src/process/parking.rs'),
+                          ('WAIT_CALL','kernel/src/process/wait_call.rs'),('NATIVE_CALL','kernel/src/native_call.rs')]:
             source=source.replace('@'+name+'@',json.dumps(str(ROOT/path)))
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'parking.rs';path.write_text(source)

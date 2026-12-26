@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 extern crate alloc;
 #[allow(dead_code)] #[path=@ARCH@] mod arch;
+#[path=@ADMISSION@] mod execution_admission;
 #[path = @SYNC@] mod actual_sync;
 mod sync {
     pub use crate::actual_sync::SpinLock;

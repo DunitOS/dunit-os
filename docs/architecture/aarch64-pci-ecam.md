@@ -23,8 +23,7 @@ address. PMM accounting must be unchanged after enumeration.
 The QEMU virt integration identifies the host bridge and both VirtIO
 endpoints, including the display controller (vendor 1af4, device 1050,
 class 0380) and the storage controller (vendor 1af4, device 1004,
-class 0100). The early path neither enables PCI command bits nor reads/sizes
-BARs, programs bridges/interrupts, loads drivers, or performs DMA. It does
+class 0100). The later read-only [VirtIO metadata discovery](virtio-pci-discovery.md) reads BAR indicators for the detected VirtIO endpoints without sizing them. Neither path enables PCI command bits, programs bridges/interrupts, loads drivers, or performs DMA. It does
 not constitute physical platform qualification or a usable ARM GPU or
 storage driver.
 

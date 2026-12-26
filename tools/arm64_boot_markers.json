@@ -1,12 +1,14 @@
 {
   "run": {
-    "ready_marker": "[Green Tea] ARM clock/deadline/periodic proof complete; no scheduler"
+    "ready_marker": "[Green Tea] ARM bounded wait queue: 2 GIC deliveries, 3 completions, no early/cancelled wake; FIFO, checkpoint, generation, rearm OK; no scheduler"
   },
   "required": [
     "[Green Tea] AArch64 Limine UEFI: EL=1",
     "[Green Tea] shared PMM: map=",
     "[Green Tea] AArch64 MMU: root=",
     "RO/EL0 denied; unmap TLB and reclamation OK",
+    "[Green Tea] AArch64 range protect: root=",
+    "RW->RO->RX->RW; mixed preflight, TLB/unmap and reclaim OK",
     "[Green Tea] AArch64 user roots: root-a=",
     "W^X, guard, checked copy, isolation, destroy OK; OOM rollback OK",
     "[Green Tea] early memory online; no EL0 session",
@@ -26,7 +28,11 @@
     "[Green Tea] ARM monotonic IRQ-off deadline elapsed_ns=",
     "[Green Tea] ARM monotonic deadline compare IRQ fired at/after absolute deadline",
     "[Green Tea] ARM periodic 100Hz deliveries=5 elapsed_periods=",
-    "[Green Tea] ARM clock/deadline/periodic proof complete; no scheduler"
+    "[Green Tea] ARM clock/deadline/periodic proof complete; no scheduler",
+    "[Green Tea] VirtIO PCI read-only discovery:",
+    "no BAR sizing/config writes/DMA",
+    "[ARM-VIRTQ] shared split-ring CPU RAM: wrap, volatile readback, invalid index/head and guards PASS; no DMA",
+    "[Green Tea] ARM bounded wait queue: 2 GIC deliveries, 3 completions, no early/cancelled wake; FIFO, checkpoint, generation, rearm OK; no scheduler"
   ],
   "forbidden": [
     "[PANIC]",

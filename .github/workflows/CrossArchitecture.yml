@@ -2,9 +2,15 @@ name: Native cross-architecture bootstrap smoke
 
 on:
   push:
-    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration]
+    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration]
   pull_request:
   workflow_dispatch:
+    inputs:
+      arm_el0_evidence:
+        description: Run the private ARM EL0 mechanism evidence (not a release)
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -32,6 +38,12 @@ jobs:
           python3 tools/test_dual_arch_smoke.py
           rustc --edition 2021 --test tools/test_arm64_pci_host.rs -o /tmp/dunit-arm-pci-host
           /tmp/dunit-arm-pci-host
+          rustc --edition 2021 --test -D warnings tools/test_virtio_pci_caps_host.rs -o /tmp/dunit-virtio-pci-host
+          /tmp/dunit-virtio-pci-host
+          rustc --edition 2021 --test -D warnings tools/test_virtio_split_ring.rs -o /tmp/dunit-virtio-split-ring-host
+          /tmp/dunit-virtio-split-ring-host
+          rustc --edition 2021 --test -D warnings tools/test_virtio_gpu_host.rs -o /tmp/dunit-virtio-gpu-host
+          /tmp/dunit-virtio-gpu-host
       - name: Build native Minimal payloads and boot one ISO in four native guest configurations
         run: |
           set -o pipefail
@@ -48,5 +60,38 @@ jobs:
             build/dual-arch-smoke/evidence/*/result.json
             build/dual-arch-smoke/evidence/*/harness.log
             build/dual-arch-smoke/evidence/*/qemu-serial.full.log
+          if-no-files-found: warn
+          retention-days: 7
+
+  private-arm-el0-evidence:
+    # The normal bootstrap job remains independent, including push/PR checks.
+    # This explicit developer dispatch never produces a release image.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.arm_el0_evidence }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install host build and ARM firmware dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc binutils lld mtools qemu-system-arm qemu-efi-aarch64
+      - name: Rust nightly with source
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src, llvm-tools-preview
+      - name: Check ABI/orchestration, rebuild private external native ELFs and replay both GIC variants with default regression
+        run: |
+          set -o pipefail
+          mkdir -p build
+          python3 tools/arm64_el0_evidence.py 2>&1 | tee build/arm64-el0-evidence.log
+      - name: Preserve private mechanism evidence (not a release)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm64-private-el0-mechanism-evidence
+          path: |
+            build/arm64-el0-evidence.log
+            build/arm64-el0-evidence/arm64-el0-private-evidence.zip
+            build/arm64-el0-evidence/evidence/**
           if-no-files-found: warn
           retention-days: 7

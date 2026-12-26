@@ -1,0 +1,101 @@
+# Modern VirtIO PCI transport boundary
+
+The bootstrap now discovers modern VirtIO PCI capabilities without claiming a
+device. PCI config-space BAR values establish a base and type, but do not
+establish aperture size; a host bridge `ranges` property describes the bridge,
+not a device's individual BAR. The read-only ARM64 ECAM path therefore reports
+*window candidates*, not mappable registers. No PCI command, BAR, device status,
+queue or feature register is written by discovery.
+
+The QEMU virt FDTs used for the native GICv2 and GICv3 qualification include a
+`pci-host-ecam-generic` host with `reg`, `ranges` and `bus-range`, no PCI
+endpoint children and no `assigned-addresses` property. The existing x86
+`pci::read_bar_info` is not a read-only query: it disables decoding, writes
+ones to BAR registers to discover their mask, then restores them and the
+command register. The x86 GPU already uses that established claim path.
+The ARM path cannot safely infer a length from a capability extent, an adjacent
+BAR, the bridge window end or an apparent gap. There is no verified read-only
+firmware aperture source for those ARM QEMU devices.
+
+## Preconditions for a real transport
+
+The next device-owner implementation must establish these stages in order:
+
+1. Acquire exclusive ownership of the exact PCI function and a trusted,
+   checked resource description; verify current identity, BAR type/base and
+   firmware resource length. A future endpoint resource description
+   (`assigned-addresses` with validated PCI BDF/BAR register identity,
+   address space and translation, or an equivalent platform resource
+   interface) must be checked against ECAM and the host window. Otherwise
+   fail closed, or obtain authorization for standard quiesced BAR sizing
+   under an exclusive PCI claim. Do not query arbitrary physical addresses
+   or treat `PCI_CFG` capability data as harmless metadata.
+2. Validate every selected common, notify, ISR and optional device config
+   range against the actual BAR aperture, checked physical arithmetic and
+   reserved/MMIO ownership. Validate naturally aligned register widths, no
+   aliasing with RAM, ECAM, firmware, other live devices or framebuffer.
+   Reserve and map only approved pages as kernel-only Device memory.
+3. Establish reset and DMA ownership. Disable unsafe interrupt delivery and
+   bus mastering as required by the owning platform. Reset with a bounded
+   poll for status zero. Write ACKNOWLEDGE then DRIVER; read feature banks,
+   require VERSION_1, select only explicitly implemented feature bits
+   supported by the device; write both accepted feature banks,
+   set FEATURES_OK and read it back. Reject NEEDS_RESET, FAILED,
+   all-ones or refused feature acknowledgement. Do not silently downgrade
+   modern or negotiate packed queues, EVENT_IDX, notification data,
+   ACCESS_PLATFORM or indirect descriptors without their implementation.
+4. For each required queue, verify index against the reported queue count,
+   select a nonzero power-of-two size within driver cap, verify reset/disabled
+   state, allocate private zeroed DMA memory with exact checked address
+   ranges, verify the platform DMA address translation and coherency/cache
+   contract. Use the shared split-ring layout (descriptors, available, used).
+   Device notification is bounded by the validated notify range, including
+   checked `queue_notify_off * notify_off_multiplier` plus the negotiated
+   notification width. Set addresses and queue enable only after ownership
+   and visibility are established. Set DRIVER_OK only after every required
+   queue is ready. Platform DMA synchronization cannot be inferred from
+   CPU atomics or a QEMU success.
+5. The driver owns descriptor chains, buffer lengths and the local counter
+   state. Check completion progress against outstanding chains, the returned
+   head against allocated/posted ownership and length against writable
+   buffers before reading anything. Apply device/transport publication
+   barriers and cache maintenance per platform. Never unmap/release a
+   published buffer until a verified reset and DMA-quiescence contract
+   permits it; quarantine on uncertain ownership.
+
+These are gates for a future transport driver, not a feature-negotiation
+implementation and not evidence of working ARM VirtIO GPU/storage.
+
+## Shared split rings available now
+
+`kernel/src/drivers/virtio_split_ring.rs` validates the split-ring allocation
+and 16-bit wrapping indices; it retains the existing legacy 4 KiB used-ring
+padding (also permitted for modern queues), including the reserved EVENT_IDX
+fields. It checks CPU-address extent, descriptor head, queue fullness and used
+progress before accesses. Volatile little-endian writes, release publication,
+acquire completion and a separate notification barrier replace duplicated
+arithmetic in the x86 VirtIO block, entropy, network and GPU queues. Device
+ownership, reset/quarantine, descriptor/buffer bounds and actual notifications
+stay with their existing drivers. No new DMA or configuration access has been
+added to ARM.
+
+The native ARM witness runs the production helper in ordinary owned heap RAM,
+with CPU-written used entries. It exercises counter wrap, invalid progress and
+head rejection, and untouched descriptor/guard bytes. This witnesses the same
+Rust implementation on AArch64, not DMA coherency or a functional device.
+The standalone host test checks the legacy layout for every supported
+power-of-two queue size, invalid extents, full/wrapping indices and negative
+completions; existing driver fixtures exercise the refactored ownership paths.
+
+Protocol references: [OASIS VirtIO 1.2](https://docs.oasis-open.org/virtio/virtio/v1.2/cs01/virtio-v1.2-cs01.html)
+§2.1, §2.7 and §4.1.
+
+## Verification scope
+
+A QEMU TCG dual-image run exercised the ARM CPU-memory witness and both
+read-only modern PCI capability sets. The x86 UEFI guest selected its existing
+VirtIO GPU scanout backend and read the exact payload from a read-only legacy
+VirtIO block fixture with unchanged backing-image SHA-256. The existing
+legacy RNG startup was not qualified: the same transitional RNG attachment
+on the pre-refactor baseline also reported initialization failure. Do not
+interpret the ring migration or CPU-memory test as a fix to that RNG issue.

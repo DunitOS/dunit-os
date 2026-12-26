@@ -36,8 +36,8 @@ def actual_struct(path, name):
 
 
 def fixture():
-    context = actual_struct("kernel/src/process/mod.rs", "CpuContext")
-    frame = actual_struct("kernel/src/interrupts.rs", "InterruptFrame")
+    context = actual_struct("kernel/src/arch/x86_64/user_context.rs", "CpuContext")
+    frame = actual_struct("kernel/src/arch/x86_64/user_context.rs", "InterruptFrame")
     # Use the actual production constant expression and generated record, not
     # a fabricated test offset. Both kernel structs' real fields are compiled.
     source = (ARCH / "cpu_local.rs").read_text()

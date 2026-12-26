@@ -1,5 +1,7 @@
 //! Pure ownership invariants for the production call-scoped wait slot.
 use std::cell::Cell;
+#[allow(dead_code)]
+#[path = "../kernel/src/native_call.rs"] mod native_call;
 
 #[path = "../kernel/src/process/wait_call.rs"]
 mod wait_call;

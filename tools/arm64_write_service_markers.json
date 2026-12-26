@@ -1,0 +1,36 @@
+{
+  "run": {
+    "ready_marker": "[Green Tea] ARM EL0 fixture proof:"
+  },
+  "required": [
+    "[Green Tea] AArch64 Limine UEFI: EL=1",
+    "[Green Tea] AArch64 MMU: root=",
+    "[Green Tea] ARM IRQ online: 3 ACK/EOI",
+    "[Green Tea] ARM EL0 SVC #0: x8=0xffffffffffffffff six args exact; ENOSYS",
+    "[Green Tea] ARM EL0 Exit(42) captured; preserved SVC continuation",
+    "[Green Tea] ARM EL0 protected device fault contained:",
+    "[Green Tea] ARM EL0 watchdog IRQ caught; kernel root restored",
+    "[Green Tea] ARM EL0 fixture proof: SVC/resume/fault/timeout/reentry/reclaim; no scheduler",
+    "[ARM-HEAP] shared allocator Box/Vec readback PASS",
+    "[ARM-HEAP] PMM growth",
+    "[ARM-HEAP] freed block reused; no extra PMM frames; OOM rollback PASS",
+    "[Green Tea] ARM EL0 initial stack: libdunit argc/argv/envp/auxv/PHDR readback Exit(43); AAPCS64 SP aligned",
+    "[Green Tea] ARM EL0 defined AbiQuery remains unsupported: ENOSYS",
+    "[Green Tea] ARM EL0 shared ClockGetTime: monotonic progress; EINVAL, UTC EOPNOTSUPP, four EFAULT; guest readback and no partial copy Exit(44)",
+    "[Green Tea] ARM EL0 shared VFS Read: actual open description, owned grant, cursor/EOF/short read, EBADF/EINVAL/EFAULT and no partial copy Exit(45)",
+    "[Green Tea] ARM EL0 shared VFS Read: open descriptor and backing handle reclaimed",
+    "[Green Tea] DUNITRD1 archive validated; files=1",
+    "[ARM-INITRD] shared immutable store: files=1 payload=64 bytes",
+    "[ARM-VFS] shared read-only namespace: files=1 payload=64 bytes; root identity+relative paths+exact readback OK",
+    "[ARM-VFS] independent cursors, read_at, retained/pinned descriptions, failed mutation+no leaks; bounded ELF files=0 PASS",
+    "[Green Tea] ARM EL0 shared Write: unmounted MemFS actual committed bytes/cursor, EBADF/EACCES/EINVAL/EFAULT and no partial mutation Exit(46)",
+    "[Green Tea] ARM EL0 shared Write: private handles closed; mounted root unchanged",
+    "[Green Tea] ARM EL0 common runnable queue: 8 external fixtures; FIFO, stale generation rejected, retired; no scheduler"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[ARM-EXCEPTION]",
+    "[ARM-IRQ-FAIL]",
+    "[ARM-EL0-FAIL]"
+  ]
+}

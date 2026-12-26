@@ -100,11 +100,4 @@ impl Drop for FileCapability {
         let _ = self.fs.lock().close(self.handle);
     }
 }
-pub(super) fn relative(path: &str) -> bool {
-    !path.is_empty()
-        && path.len() <= 255
-        && !path.as_bytes().contains(&0)
-        && !path
-            .split('/')
-            .any(|part| part.is_empty() || part == "." || part == "..")
-}
+pub(super) use super::types::relative;

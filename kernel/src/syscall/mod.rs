@@ -25,287 +25,10 @@ use core::sync::atomic::AtomicBool;
 #[cfg(feature = "boot-smoke-tests")]
 use core::sync::atomic::Ordering;
 
-#[repr(u64)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Syscall {
-    Exit = 0,
-    Fork = 1,
-    Exec = 2,
-    Read = 3,
-    Write = 4,
-    Open = 5,
-    Close = 6,
-    Mmap = 7,
-    SendMessage = 8,
-    ReceiveMessage = 9,
-    GetFramebuffer = 10,
-    DrawPixel = 11,
-    DrawRect = 12,
-    GetKey = 13,
-    GetMousePos = 14,
-    SpawnProcess = 15,
-    WaitProcess = 16,
-    GetPid = 17,
-    KillProcess = 18,
-    Sleep = 19,
-    DebugLog = 20,
-    #[cfg(feature = "boot-smoke-tests")]
-    SmokeDone = 21,
-    GetCwd = 22,
-    Chdir = 23,
-    Yield = 24,
-    GetTerminalCursor = 25,
-    GetSystemStats = 26,
-    Readdir = 27,
-    Stat = 28,
-    ThreadCreate = 29,
-    ThreadJoin = 30,
-    ThreadExit = 31,
-    GetTid = 32,
-    WaitEvent = 33,
-    Munmap = 34,
-    Mprotect = 35,
-    SharedVmCreate = 36,
-    SharedVmMap = 37,
-    SharedVmClose = 38,
-    SetThreadPointer = 39,
-    GetThreadPointer = 40,
-    FutexWait = 41,
-    FutexWake = 42,
-    HandleCreateMemory = 43,
-    HandleCreateEndpoint = 44,
-    HandleRead = 45,
-    HandleWrite = 46,
-    HandleMap = 47,
-    HandleDup = 48,
-    HandleRights = 49,
-    HandleClose = 50,
-    HandleSignal = 51,
-    HandleTakeSignals = 52,
-    HandleDisplayAcquire = 53,
-    HandleTransfer = 54,
-    HandleInputAcquire = 55,
-    HandleCreateShared = 56,
-    FbPresent = 57,
-    HandleSharedLen = 58,
-    ReceiveMessageFrom = 59,
-    GetMouseState = 60,
-    PtyCreate = 61,
-    PtySpawn = 62,
-    PtyRead = 63,
-    PtyWrite = 64,
-    PtyClose = 65,
-    GetChar = 66,
-    GetKeyEvent = 67,
-    Unlink = 68,
-    Rename = 69,
-    Mkdir = 70,
-    SetVideoMode = 71,
-    Fsync = 72,
-    Fsck = 73,
-    AbiQuery = 74,
-    SetTidAddress = 75,
-    ClockGetTime = 76,
-    Rmdir = 77,
-    TerminalDiag = 78,
-    SpawnArgs = 79,
-    Seek = 80,
-    Fstat = 81,
-    Dup = 82,
-    Pipe = 83,
-    Truncate = 84,
-    Fcntl = 86,
-    Poll = 87,
-    Ioctl = 88,
-    WaitSetWait = 89,
-    ReadPointerEvent = 90,
-    FileCapOpen = 91,
-    FileCapOp = 92,
-    IpcSendHandle = 93,
-    IpcReceiveHandle = 94,
-    NetDeviceGrant = 95,
-    NetQueueOpen = 96,
-    NetServiceRegister = 97,
-    NetConnectGrant = 98,
-    NetSocketOpen = 99,
-    NetSocketOp = 100,
-    GetRandom = 101,
-    SigAction = 102,
-    SigProcMask = 103,
-    SigReturn = 104,
-    SigKill = 105,
-    SigThreadKill = 106,
-    SigAltStack = 107,
-    SigPending = 108,
-    SigSuspend = 109,
-    IpcSendFd = 110,
-    IpcReceiveFd = 111,
-    WaitSetCreate = 112,
-    WaitSetCtl = 113,
-    WaitSetPoll = 114,
-    DisplaySetCursor = 115,
-    DisplayMoveCursor = 116,
-    DisplayPresentShared = 117,
-    Execve = 118,
-}
-
-impl Syscall {
-    pub fn from_u64(value: u64) -> Option<Self> {
-        match value {
-            0 => Some(Syscall::Exit),
-            1 => Some(Syscall::Fork),
-            2 => Some(Syscall::Exec),
-            3 => Some(Syscall::Read),
-            4 => Some(Syscall::Write),
-            5 => Some(Syscall::Open),
-            6 => Some(Syscall::Close),
-            7 => Some(Syscall::Mmap),
-            8 => Some(Syscall::SendMessage),
-            9 => Some(Syscall::ReceiveMessage),
-            10 => Some(Syscall::GetFramebuffer),
-            11 => Some(Syscall::DrawPixel),
-            12 => Some(Syscall::DrawRect),
-            13 => Some(Syscall::GetKey),
-            14 => Some(Syscall::GetMousePos),
-            15 => Some(Syscall::SpawnProcess),
-            16 => Some(Syscall::WaitProcess),
-            17 => Some(Syscall::GetPid),
-            18 => Some(Syscall::KillProcess),
-            19 => Some(Syscall::Sleep),
-            20 => Some(Syscall::DebugLog),
-            #[cfg(feature = "boot-smoke-tests")]
-            21 => Some(Syscall::SmokeDone),
-            22 => Some(Syscall::GetCwd),
-            23 => Some(Syscall::Chdir),
-            24 => Some(Syscall::Yield),
-            25 => Some(Syscall::GetTerminalCursor),
-            26 => Some(Syscall::GetSystemStats),
-            27 => Some(Syscall::Readdir),
-            28 => Some(Syscall::Stat),
-            29 => Some(Syscall::ThreadCreate),
-            30 => Some(Syscall::ThreadJoin),
-            31 => Some(Syscall::ThreadExit),
-            32 => Some(Syscall::GetTid),
-            33 => Some(Syscall::WaitEvent),
-            34 => Some(Syscall::Munmap),
-            35 => Some(Syscall::Mprotect),
-            36 => Some(Syscall::SharedVmCreate),
-            37 => Some(Syscall::SharedVmMap),
-            38 => Some(Syscall::SharedVmClose),
-            39 => Some(Syscall::SetThreadPointer),
-            40 => Some(Syscall::GetThreadPointer),
-            41 => Some(Syscall::FutexWait),
-            42 => Some(Syscall::FutexWake),
-            43 => Some(Syscall::HandleCreateMemory),
-            44 => Some(Syscall::HandleCreateEndpoint),
-            45 => Some(Syscall::HandleRead),
-            46 => Some(Syscall::HandleWrite),
-            47 => Some(Syscall::HandleMap),
-            48 => Some(Syscall::HandleDup),
-            49 => Some(Syscall::HandleRights),
-            50 => Some(Syscall::HandleClose),
-            51 => Some(Syscall::HandleSignal),
-            52 => Some(Syscall::HandleTakeSignals),
-            53 => Some(Syscall::HandleDisplayAcquire),
-            54 => Some(Syscall::HandleTransfer),
-            55 => Some(Syscall::HandleInputAcquire),
-            56 => Some(Syscall::HandleCreateShared),
-            57 => Some(Syscall::FbPresent),
-            58 => Some(Syscall::HandleSharedLen),
-            59 => Some(Syscall::ReceiveMessageFrom),
-            60 => Some(Syscall::GetMouseState),
-            61 => Some(Syscall::PtyCreate),
-            62 => Some(Syscall::PtySpawn),
-            63 => Some(Syscall::PtyRead),
-            64 => Some(Syscall::PtyWrite),
-            65 => Some(Syscall::PtyClose),
-            66 => Some(Syscall::GetChar),
-            67 => Some(Syscall::GetKeyEvent),
-            68 => Some(Syscall::Unlink),
-            69 => Some(Syscall::Rename),
-            70 => Some(Syscall::Mkdir),
-            71 => Some(Syscall::SetVideoMode),
-            72 => Some(Syscall::Fsync),
-            73 => Some(Syscall::Fsck),
-            74 => Some(Syscall::AbiQuery),
-            75 => Some(Syscall::SetTidAddress),
-            76 => Some(Syscall::ClockGetTime),
-            77 => Some(Syscall::Rmdir),
-            78 => Some(Syscall::TerminalDiag),
-            79 => Some(Syscall::SpawnArgs),
-            80 => Some(Syscall::Seek),
-            81 => Some(Syscall::Fstat),
-            82 => Some(Syscall::Dup),
-            83 => Some(Syscall::Pipe),
-            84 => Some(Syscall::Truncate),
-            86 => Some(Syscall::Fcntl),
-            87 => Some(Syscall::Poll),
-            88 => Some(Syscall::Ioctl),
-            89 => Some(Syscall::WaitSetWait),
-            90 => Some(Syscall::ReadPointerEvent),
-            91 => Some(Syscall::FileCapOpen),
-            92 => Some(Syscall::FileCapOp),
-            93 => Some(Syscall::IpcSendHandle),
-            94 => Some(Syscall::IpcReceiveHandle),
-            95 => Some(Syscall::NetDeviceGrant),
-            96 => Some(Syscall::NetQueueOpen),
-            97 => Some(Syscall::NetServiceRegister),
-            98 => Some(Syscall::NetConnectGrant),
-            99 => Some(Syscall::NetSocketOpen),
-            100 => Some(Syscall::NetSocketOp),
-            101 => Some(Syscall::GetRandom),
-            102 => Some(Syscall::SigAction),
-            103 => Some(Syscall::SigProcMask),
-            104 => Some(Syscall::SigReturn),
-            105 => Some(Syscall::SigKill),
-            106 => Some(Syscall::SigThreadKill),
-            107 => Some(Syscall::SigAltStack),
-            108 => Some(Syscall::SigPending),
-            109 => Some(Syscall::SigSuspend),
-            110 => Some(Syscall::IpcSendFd),
-            111 => Some(Syscall::IpcReceiveFd),
-            112 => Some(Syscall::WaitSetCreate),
-            113 => Some(Syscall::WaitSetCtl),
-            114 => Some(Syscall::WaitSetPoll),
-            115 => Some(Syscall::DisplaySetCursor),
-            116 => Some(Syscall::DisplayMoveCursor),
-            117 => Some(Syscall::DisplayPresentShared),
-            118 => Some(Syscall::Execve),
-            _ => None,
-        }
-    }
-}
-
-pub const E2BIG: i64 = -7;
-pub const ENOEXEC: i64 = -8;
-pub const EFAULT: i64 = -14;
-pub const EINVAL: i64 = -22;
-pub const EBADF: i64 = -9;
-pub const ESRCH: i64 = -3;
-pub const ENOSYS: i64 = -38;
-pub const ENOTEMPTY: i64 = -39;
-pub const EFBIG: i64 = -27;
-pub const ESPIPE: i64 = -29;
-pub const ENAMETOOLONG: i64 = -36;
-pub const ENOENT: i64 = -2;
-pub const EACCES: i64 = -13;
-pub const EEXIST: i64 = -17;
-pub const ENOTDIR: i64 = -20;
-pub const EISDIR: i64 = -21;
-pub const EIO: i64 = -5;
-pub const ENFILE: i64 = -23;
-pub const EOPNOTSUPP: i64 = -95;
-pub const ECHILD: i64 = -10;
-pub const EAGAIN: i64 = -11;
-pub const ENOMEM: i64 = -12;
-pub const ENOSPC: i64 = -28;
-pub const EINTR: i64 = -4;
-pub const EMSGSIZE: i64 = -90;
-pub const ENOBUFS: i64 = -105;
-pub const EPERM: i64 = -1;
-pub const EBUSY: i64 = -16;
-pub const EPIPE: i64 = -32;
-
+// The authoritative IDs and negative errno constants are generated from the
+// existing ABI manifest and reexported here for all production service users.
+pub use crate::native_call::numbers::*;
+use crate::native_call::NativeCall;
 
 #[repr(C)]
 pub struct TerminalCursorInfo {
@@ -393,7 +116,7 @@ const USER_SPACE_START: u64 = 0x0000_0000_0000_0000;
 // byte at `base` is rejected iff `base > USER_SPACE_END` iff `base >= 0x8000_...`.
 pub(crate) const USER_SPACE_END: u64 = 0x0000_7FFF_FFFF_FFFF;
 const MAX_FD: u32 = 1024;
-const MAX_USER_COPY: usize = 64 * 1024;
+use crate::native_read::{self, ReadRequest, MAX_USER_COPY, vfs_error_to_errno};
 const MAX_USER_PATH: usize = 256;
 // Upper bound on how many directory entries one readdir() call may request. The
 // kernel-side scratch is heap-allocated to exactly the requested capacity, so
@@ -542,6 +265,14 @@ pub extern "C" fn syscall_handler(
     arg4: u64,
     arg5: u64,
 ) -> i64 {
+    dispatch_native_call(NativeCall::new(syscall_num, [arg0, arg1, arg2, arg3, arg4, arg5]))
+}
+
+/// Architecture entry code normalizes registers; this remains the existing
+/// single syscall policy. Wait ownership and seat checks precede dispatch.
+fn dispatch_native_call(call: NativeCall) -> i64 {
+    let syscall_num = call.number();
+    let [arg0, arg1, arg2, arg3, arg4, arg5] = call.args();
     #[cfg(feature = "boot-smoke-tests")]
     {
         crate::hal::assert_kernel_direction_flag();
@@ -555,7 +286,7 @@ pub extern "C" fn syscall_handler(
             crate::process::abandon_current_wait(id);
         }
     }
-    let syscall = match Syscall::from_u64(syscall_num) {
+    let syscall = match call.decode() {
         Some(s) => s,
         None => {
             syscall_log!("[SYSCALL] invalid syscall number: {}\r\n", syscall_num);
@@ -980,9 +711,10 @@ fn sys_read(fd: u32, buf: *mut u8, count: usize) -> i64 {
         return 0;
     }
 
-    if let Err(error) = validate_user_range(buf as u64, count) {
-        return error;
-    }
+    let request = match ReadRequest::validate(buf as u64, count, validate_user_range) {
+        Ok(request) => request,
+        Err(error) => return error,
+    };
 
     let entry = match crate::process::get_fd(fd) {
         Some(entry) => entry,
@@ -1040,21 +772,10 @@ fn sys_read(fd: u32, buf: *mut u8, count: usize) -> i64 {
         crate::process::FdTarget::Vfs(vfs_fd) => vfs_fd,
     };
 
-    let mut kernel_buf = Vec::new();
-    kernel_buf.resize(count, 0);
-
-    let bytes_read = match crate::fs::vfs::pin_file(vfs_fd)
-        .and_then(|file| file.read(&mut kernel_buf)).map_err(vfs_error_to_errno)
-    {
-        Ok(bytes_read) => bytes_read,
-        Err(error) => return error,
-    };
-
-    if let Err(error) = copy_buffer_to_user(buf, &kernel_buf[..bytes_read]) {
-        return error;
-    }
-
-    bytes_read as i64
+    native_read::read_open_file(
+        request, || crate::fs::vfs::pin_file(vfs_fd),
+        |address, bytes| copy_buffer_to_user(address as *mut u8, bytes),
+    )
 }
 
 fn sys_pipe(fds: *mut u32, flags: u32) -> i64 {
@@ -1250,10 +971,13 @@ fn sys_write(fd: u32, buf: *const u8, count: usize) -> i64 {
         _ => {}
     }
 
-    let data = match copy_buffer_from_user(buf, count) {
-        Ok(data) => data,
+    let request = match crate::native_write::WriteRequest::from_user(
+        buf as u64, count, |address, count| copy_buffer_from_user(address as *const u8, count),
+    ) {
+        Ok(request) => request,
         Err(error) => return error,
     };
+    let data = request.bytes();
 
     let entry = match entry {
         Some(entry) => entry,
@@ -1262,17 +986,17 @@ fn sys_write(fd: u32, buf: *const u8, count: usize) -> i64 {
     let vfs_fd = match entry.target {
         crate::process::FdTarget::Stdout | crate::process::FdTarget::Stderr => {
             let tag = if matches!(entry.target, crate::process::FdTarget::Stderr) { "STDERR" } else { "STDOUT" };
-            let routed = entry.terminal.as_ref().and_then(|endpoint| crate::pty::slave_write_stdout(endpoint, &data));
+            let routed = entry.terminal.as_ref().and_then(|endpoint| crate::pty::slave_write_stdout(endpoint, data));
             match routed {
                 Some(Ok(0)) => return EAGAIN,
                 Some(Ok(count)) => { write_stdio(tag, &data[..count]); return count as i64; }
                 Some(Err(())) => return EPIPE,
-                None => { write_stdio(tag, &data); write_terminal_foreground(&data); return data.len() as i64; }
+                None => { write_stdio(tag, data); write_terminal_foreground(data); return data.len() as i64; }
             }
         }
         crate::process::FdTarget::Stdin => return EBADF,
         crate::process::FdTarget::Pipe { id, write: true } => {
-            return sys_pipe_write(id, &data, entry.status() & 64 != 0);
+            return sys_pipe_write(id, data, entry.status() & 64 != 0);
         }
         crate::process::FdTarget::Pipe { .. } => return EBADF, // write on read end
         FdTarget::Packet { .. }
@@ -1286,12 +1010,9 @@ fn sys_write(fd: u32, buf: *const u8, count: usize) -> i64 {
         crate::process::FdTarget::Vfs(vfs_fd) => vfs_fd,
     };
 
-    match crate::fs::vfs::pin_file(vfs_fd)
-        .and_then(|file| file.write(&data)).map_err(vfs_error_to_errno)
-    {
-        Ok(bytes_written) => bytes_written as i64,
-        Err(error) => error,
-    }
+    crate::native_write::write_owned(&request, |bytes| {
+        crate::fs::vfs::pin_file(vfs_fd).and_then(|file| file.write(bytes))
+    })
 }
 
 fn sys_open(path: *const u8, path_len: usize, flags: u32) -> i64 {
@@ -1846,23 +1567,10 @@ fn sys_set_tid_address(addr: u64) -> i64 {
 /// CLOCK_REALTIME uses bootloader UTC, CLOCK_MONOTONIC uses the selected monotonic source.
 /// Missing wall-clock metadata returns an explicit error.
 fn sys_clock_gettime(clock_id: u64, out: *mut u64) -> i64 {
-    if clock_id > 1 {
-        return EINVAL;
-    }
-    if let Err(error) = validate_user_range(out as u64, 2 * core::mem::size_of::<u64>()) {
-        return error;
-    }
-    let ns = crate::clock::monotonic_ns();
-    let ts: [u64; 2] = if clock_id == 0 {
-        match crate::clock::realtime() { Some((sec, nsec)) => [sec, nsec], None => return EOPNOTSUPP }
-    } else { [ns / 1_000_000_000, ns % 1_000_000_000] };
-    let bytes = unsafe {
-        core::slice::from_raw_parts(ts.as_ptr() as *const u8, core::mem::size_of_val(&ts))
-    };
-    match copy_buffer_to_user(out as *mut u8, bytes) {
-        Ok(()) => 0,
-        Err(error) => error,
-    }
+    crate::native_services::clock_gettime(
+        clock_id, out as u64, validate_user_range,
+        |address, bytes| copy_buffer_to_user(address as *mut u8, bytes),
+    )
 }
 
 fn sys_get_random(buf: *mut u8, len: usize, flags: u64) -> i64 {
@@ -1920,27 +1628,6 @@ fn process_error_to_errno(error: crate::process::ProcessError) -> i64 {
     }
 }
 
-fn vfs_error_to_errno(error: crate::fs::vfs::VfsError) -> i64 {
-    match error {
-        crate::fs::vfs::VfsError::NotFound => ENOENT,
-        crate::fs::vfs::VfsError::PermissionDenied => EACCES,
-        crate::fs::vfs::VfsError::InvalidDescriptor => EBADF,
-        crate::fs::vfs::VfsError::AlreadyExists => EEXIST,
-        crate::fs::vfs::VfsError::NotADirectory => ENOTDIR,
-        crate::fs::vfs::VfsError::IsADirectory => EISDIR,
-        crate::fs::vfs::VfsError::DirectoryNotEmpty => ENOTEMPTY,
-        crate::fs::vfs::VfsError::FileTooBig => EFBIG,
-        crate::fs::vfs::VfsError::InvalidPath => EINVAL,
-        crate::fs::vfs::VfsError::Unsupported => EOPNOTSUPP,
-        crate::fs::vfs::VfsError::IoError => EIO,
-        crate::fs::vfs::VfsError::OutOfMemory => ENOMEM,
-        crate::fs::vfs::VfsError::NoSpace => ENOSPC,
-        crate::fs::vfs::VfsError::InvalidInput => EINVAL,
-        crate::fs::vfs::VfsError::Busy => EBUSY,
-        crate::fs::vfs::VfsError::WouldBlock => EAGAIN,
-        crate::fs::vfs::VfsError::BrokenPipe => EPIPE,
-    }
-}
 
 fn ipc_error_to_errno(error: crate::ipc::IpcError) -> i64 {
     match error {

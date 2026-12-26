@@ -53,7 +53,7 @@ unsafe fn barrier() {
 
 // A single raw register boundary supplies both clocksource and clockevent.
 use crate::arch::timer::{counter, disable as stop_timer, frequency, program_compare as arm_timer};
-use crate::clock::{self, arm as arm_clock, timebase};
+use crate::clock::{self, arm as arm_clock, arm_wait, timebase};
 fn wait_clear(mut condition: impl FnMut() -> bool) -> bool {
     let start = counter();
     let budget = frequency().max(1);
@@ -266,7 +266,7 @@ extern "C" fn green_tea_arm_irq_dispatch(frame: &mut ExceptionFrame) {
     }
     if valid {
         let arrived = counter();
-        match arm_clock::on_timer_event(arrived) {
+        match arm_wait::on_event().unwrap_or_else(|| arm_clock::on_timer_event(arrived)) {
             arm_clock::TimerAction::Stop => {}
             arm_clock::TimerAction::Rearm(next) => unsafe {
                 arm_timer(next);
@@ -426,7 +426,12 @@ pub(super) struct Watchdog {
 impl Watchdog {
     pub(super) fn arm() -> Option<Self> {
         let ctl = CONTROLLER.load(Ordering::Acquire);
-        if local_irq::enabled() || !matches!(ctl, 2 | 3) || ERROR.load(Ordering::Acquire) != NONE {
+        if local_irq::enabled()
+            || arm_wait::active()
+            || arm_clock::periodic_active()
+            || !matches!(ctl, 2 | 3)
+            || ERROR.load(Ordering::Acquire) != NONE
+        {
             return None;
         }
         let freq = frequency();
@@ -617,4 +622,160 @@ pub(super) fn prove_clock(uart: &mut impl Write) -> Option<()> {
         "[Green Tea] ARM clock/deadline/periodic proof complete; no scheduler"
     )
     .ok()
+}
+
+struct DeadlineProbeGuard;
+impl Drop for DeadlineProbeGuard {
+    fn drop(&mut self) {
+        unsafe {
+            local_irq::disable();
+        }
+        quiesce_timer();
+        let _ = arm_wait::retire();
+    }
+}
+
+fn program_wait_queue() -> Option<u64> {
+    // IRQ masked, boot translation root, no other timer owner.
+    quiesce_timer();
+    let arm_clock::TimerAction::Rearm(compare) = arm_wait::rearm()? else {
+        return None;
+    };
+    unsafe {
+        arm_timer(compare);
+    }
+    (crate::arch::timer::compare() == compare).then_some(compare)
+}
+
+fn register_wait(token: u64, deadline_ns: u64) -> Option<u64> {
+    let arm_wait::Admission::Registered(generation) = arm_wait::register(
+        arm_wait::Wait { token, deadline_ns },
+        arm_wait::checkpoint()?,
+    )?
+    else {
+        return None;
+    };
+    Some(generation)
+}
+
+fn observe_ready(token: u64, generation: u64, deadline_ns: u64) -> Option<()> {
+    let event = arm_wait::take_ready()?;
+    (event.entry.token == token
+        && event.generation == generation
+        && event.entry.deadline_ns == deadline_ns
+        && clock::monotonic_ns() >= deadline_ns)
+        .then_some(())
+}
+
+/// Native scheduler-independent registration/clockevent owner qualification.
+/// A real GIC delivery is required for every completed batch; no Process or
+/// idle scheduler is synthesized. The two equal deadlines preserve FIFO,
+/// a cancelled earliest deadline cannot complete, and an older notification
+/// checkpoint cannot park. All proof storage is bounded and pre-reserved.
+pub(super) fn prove_deadline_queue(uart: &mut impl Write) -> Option<()> {
+    if local_irq::enabled() || ERROR.load(Ordering::Acquire) != NONE {
+        return None;
+    }
+    arm_wait::begin()?;
+    let _retire = DeadlineProbeGuard;
+    let base_count = COUNT.load(Ordering::Acquire);
+    let begun = clock::monotonic_ns();
+    let earlier = begun.checked_add(50_000_000)?;
+    let first = begun.checked_add(160_000_000)?;
+    let last = begun.checked_add(400_000_000)?;
+
+    let checkpoint = arm_wait::checkpoint()?;
+    arm_wait::notify()?;
+    if arm_wait::register(
+        arm_wait::Wait {
+            token: 99,
+            deadline_ns: last,
+        },
+        checkpoint,
+    )? != arm_wait::Admission::Retry
+        || arm_wait::register(
+            arm_wait::Wait {
+                token: 99,
+                deadline_ns: begun,
+            },
+            arm_wait::checkpoint()?,
+        )? != arm_wait::Admission::Retry
+    {
+        return None;
+    }
+
+    // Program a later deadline first; introducing a closer deadline must
+    // move the genuine hardware compare earlier. Cancellation then moves
+    // it back to the earliest *live* deadline.
+    let g_last = register_wait(3, last)?;
+    let original_compare = program_wait_queue()?;
+    let g_first = register_wait(1, first)?;
+    let g_equal = register_wait(2, first)?;
+    let g_cancel = register_wait(1, earlier)?; // same token, distinct generation
+    let cancelled_compare = program_wait_queue()?;
+    if cancelled_compare >= original_compare {
+        return None;
+    }
+
+    // Force the earliest compare to expire while IRQs remain masked. Its
+    // level source may already be pending in the GIC. Cancelling by exact
+    // generation and quiescing before reprogramming must retire that expiry,
+    // not deliver a stale wake to the identically named replacement.
+    for _ in 0..100_000_000 {
+        if crate::arch::timer::expired() {
+            break;
+        }
+        local_irq::relax();
+    }
+    let crossed = clock::monotonic_ns();
+    if crossed < earlier
+        || crossed >= first
+        || !crate::arch::timer::expired()
+        || arm_wait::take_ready().is_some()
+        || COUNT.load(Ordering::Acquire) != base_count
+        || !arm_wait::cancel(g_cancel)?
+        || arm_wait::cancel(g_cancel)?
+    {
+        return None;
+    }
+    let first_compare = program_wait_queue()?;
+    if first_compare <= cancelled_compare || first_compare >= original_compare {
+        return None;
+    }
+    let timeout = timebase::checked_compare(counter(), frequency())?;
+    if !unsafe { vectors::wait_probe(&COUNT, base_count, timeout) }
+        || ERROR.load(Ordering::Acquire) != NONE
+        || COUNT.load(Ordering::Acquire) != base_count.checked_add(1)?
+        || LAST_TICK.load(Ordering::Acquire) < first_compare
+    {
+        return None;
+    }
+    observe_ready(1, g_first, first)?;
+    observe_ready(2, g_equal, first)?;
+    if arm_wait::take_ready().is_some() {
+        return None;
+    }
+    let final_compare = crate::arch::timer::compare();
+    if final_compare <= first_compare || arm_wait::cancel(g_first)? {
+        return None;
+    }
+    if !unsafe { vectors::wait_probe(&COUNT, base_count.checked_add(1)?, timeout) }
+        || ERROR.load(Ordering::Acquire) != NONE
+        || COUNT.load(Ordering::Acquire) != base_count.checked_add(2)?
+        || LAST_TICK.load(Ordering::Acquire) < final_compare
+    {
+        return None;
+    }
+    observe_ready(3, g_last, last)?;
+    if arm_wait::take_ready().is_some()
+        || !matches!(arm_wait::rearm()?, arm_clock::TimerAction::Stop)
+    {
+        return None;
+    }
+    quiesce_timer();
+    if !arm_wait::retire()? {
+        return None;
+    }
+    // A retired owner must not break the next private EL0 watchdog.
+    writeln!(uart, "[Green Tea] ARM bounded wait queue: 2 GIC deliveries, 3 completions, no early/cancelled wake; FIFO, checkpoint, generation, rearm OK; no scheduler; masked expired compare cancelled").ok()
 }

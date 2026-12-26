@@ -26,7 +26,7 @@ pub(super) fn interrupt_async_wait(
     let mut frame = syscall_frame(context);
     let call = frame.interrupt(slot, resume, NATIVE_WAIT_NUMBER, crate::syscall::EINTR as u64)?;
     context.rip = frame.rip;
-    context.rax = frame.rax;
+    context.set_result_bits(frame.rax);
     Some(call)
 }
 

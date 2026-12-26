@@ -6,7 +6,7 @@
 use crate::{
     boot_frames::PAGE_SIZE,
     pmm_pool::{PendingMappingFrame, PhysicalAddress, PhysicalMemoryManager},
-    user_vm::LeafPermissions,
+    user_vm::{FrameOwnership, LeafPermissions, MappingState},
 };
 use core::{arch::asm, marker::PhantomData, ptr};
 
@@ -255,16 +255,73 @@ impl<'a> Mmu<'a> {
         self.pa_valid(pa).then_some((pa, permission))
     }
 
-    fn leaf(&self, va: usize) -> Option<u64> {
+    /// Distinguish an absent path from a corrupt descriptor. Some(None)
+    /// is an ordinary unmapped leaf; None means the path cannot be walked.
+    fn leaf_slot(&self, va: usize) -> Option<Option<*mut u64>> {
         let page = va & !(PAGE_SIZE - 1);
         if !Self::va_valid(page) {
             return None;
         }
         let mut table = self.root;
         for i in 0..3 {
-            table = self.child(unsafe { self.slot(table, page, i)?.read_volatile() })?;
+            let entry = unsafe { self.slot(table, page, i)?.read_volatile() };
+            if entry == 0 {
+                return Some(None);
+            }
+            table = self.child(entry)?;
         }
-        Some(unsafe { self.slot(table, page, 3)?.read_volatile() })
+        Some(Some(self.slot(table, page, 3)?))
+    }
+
+    fn leaf(&self, va: usize) -> Option<u64> {
+        Some(match self.leaf_slot(va)? {
+            Some(slot) => unsafe { slot.read_volatile() },
+            None => 0,
+        })
+    }
+
+    pub(super) fn user_state(&self, va: usize) -> Option<MappingState> {
+        let value = self.leaf(va)?;
+        if value == 0 {
+            return Some(MappingState::Vacant);
+        }
+        // User roots currently accept exclusively allocated normal RAM.
+        // Foreign/MMIO/unknown descriptors are rejected, not borrowed data.
+        self.user_leaf(value)?;
+        Some(MappingState::Mapped(FrameOwnership::Owned))
+    }
+
+    pub(super) fn can_edit_user(&self) -> bool {
+        !self.active && current_root() != self.root
+    }
+
+    /// Retain the same owned output PA, change only authorized user
+    /// permissions. Caller preflights the entire range and executable cache
+    /// aliases first. Walk/commit are exclusive and the root is inactive.
+    pub(super) unsafe fn protect_user_page(
+        &mut self,
+        va: usize,
+        access: UserAccess,
+    ) -> Option<bool> {
+        if !self.can_edit_user() || !Self::va_valid(va) {
+            return None;
+        }
+        let slot = self.leaf_slot(va)??;
+        let old = unsafe { slot.read_volatile() };
+        let (phys, previous) = self.user_leaf(old)?;
+        if previous == access {
+            return Some(false);
+        }
+        let descriptor = phys as u64 | self.normal | SH_INNER | TABLE | AF | NG | access.flags();
+        // Conservative break-before-make even for a permissions-only edit.
+        // All previous root selections were retired before this commit.
+        unsafe {
+            slot.write_volatile(0);
+            invalidate_va(va);
+            slot.write_volatile(descriptor);
+            asm!("dsb sy", "isb", options(nostack));
+        }
+        Some(true)
     }
 
     pub(super) fn user_page(&self, va: usize) -> Option<(usize, UserAccess)> {
@@ -346,6 +403,20 @@ impl<'a> Mmu<'a> {
         if access != UserAccess::ReadExecute || self.active || current_root() == self.root {
             return None;
         }
+        self.clean_code_frame(phys)
+    }
+
+    /// Prepare an inactive owned page for RX before publishing its new
+    /// permissions. Cleaning through HHDM changes no user leaf flags.
+    pub(super) fn prepare_user_exec(&self, page: usize) -> Option<()> {
+        if !self.can_edit_user() {
+            return None;
+        }
+        let (phys, _) = self.user_page(page)?;
+        self.clean_code_frame(phys)
+    }
+
+    fn clean_code_frame(&self, phys: usize) -> Option<()> {
         let ctr: u64;
         unsafe {
             asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack));
@@ -433,8 +504,7 @@ impl<'a> Mmu<'a> {
 
     unsafe fn invalidate_page(&self, va: usize) {
         if self.active {
-            asm!("dsb sy", "tlbi vaae1is, {}", "dsb sy", "isb",
-                in(reg) va >> 12, options(nostack));
+            invalidate_va(va);
         }
     }
 
@@ -470,6 +540,11 @@ impl Drop for RestoreRoot {
     fn drop(&mut self) {
         unsafe { select_root(self.0) };
     }
+}
+
+unsafe fn invalidate_va(va: usize) {
+    asm!("dsb sy", "tlbi vaae1is, {}", "dsb sy", "isb",
+        in(reg) va >> 12, options(nostack));
 }
 
 unsafe fn invalidate_all() {

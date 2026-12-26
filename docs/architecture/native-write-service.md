@@ -1,0 +1,67 @@
+# Shared native Write service
+
+The common bounded WriteRequest in `kernel/src/native_write.rs` owns the
+complete kernel-buffer copy returned by the existing authenticated user-memory
+copy routine. The 64 KiB copy limit is shared with Read; incomplete input
+is rejected before any backend write. No temporary user pointer, mapping
+guard, process identity or ambient descriptor authority is held by the
+request. The owner callback supplies the genuine write operation; its actual
+short count and VFS errno are returned, never invented.
+
+The existing x86 `sys_write` retains FD-number and zero-count handling,
+the existing Process FD lookup, network/packet/wait/display branches,
+and PTY/stdio/pipe routing. It uses the same checked user-copy function,
+with the same page-pin and permission semantics. Its VFS branch passes
+the vetted request to the original `pin_file(vfs_fd)` and
+`OpenFile::write` operation, retaining actual backend locking, append
+cursor, and page-cache invalidation. Unsupported/unauthorized FD targets
+still use their old policy; no new native ID, errno or rights were added.
+
+Existing host VFS/DunitFS tests include actual short/failed ownership
+and input checks, real read-only denial, and real append write after
+seeking the open description backwards. Existing pinned user-memory
+copy tests remain independent.
+
+## Private ARM qualification, not writable root
+
+ARM's mounted VFS remains deliberately read-only. The opt-in external
+Write fixture instead receives two **real backend handle identifiers**
+in an exclusively owned, fresh, unmounted MemFS instance. One handle
+was opened WRITE-only, the other READ-only on its private file. The
+test dispatch accepts only those exact two handles; neither identifies
+a global VFS entry or a production Process FD. The WriteRequest input
+is copied with the existing checked UserAddressSpace readback
+from the actual inactive owned root. Only the private owner's actual
+MemFS::write may consume the copied bytes. No fake terminal/stdout
+service, OpenFile analogue, alternate user process, or root permission
+bypass is introduced.
+
+The native ELF checks three successful real writes (18 bytes), EBADF
+on an ungranted handle, EACCES from the actual read-only backend
+handle, EINVAL for oversized input, EFAULT for null and a source crossing
+an unmapped page, and zero count. Kernel readback through the genuine
+read-only handle verifies that the file's actual data equals all
+successfully committed guest bytes in order, both actual file cursors
+are correct, no rejected write changed the file, and both private handles
+close. The mounted namespace descriptor count and root MemFS file,
+directory, byte and handle counts remain unchanged. The earlier ELF,
+SVC, clock, Read, watchdog and exact PMM reclaim probes remain mandatory.
+
+Build the real external libdunit ELF:
+
+    CARGO_TARGET_DIR=build/write-fixture-target cargo rustc --locked --release \
+      --manifest-path tools/fixtures/arm64_write_service/Cargo.toml \
+      --target aarch64-unknown-none-softfloat -Z build-std=core,alloc \
+      -Z build-std-features=compiler-builtins-mem -- \
+      -C link-arg=-z -C link-arg=max-page-size=0x1000 \
+      -C link-arg=-z -C link-arg=noexecstack
+
+Add its optional `--write` module to the existing private ELF probe
+image alongside native call, fault, timeout, stack, clock, Read and
+the real Read data archive. Use `tools/arm64_write_service_markers.json`
+to require Exit(46), actual private handle closure, unchanged mounted
+root, and all eight external fixture jobs retired through the shared
+runnable observation queue. A normal kernel never executes these supplied private modules.
+This is native EL0 QEMU qualification of the common bounded copy/write
+contract, not production ARM task admission, a writable ARM VFS, complete
+native syscall availability, or physical-hardware support.

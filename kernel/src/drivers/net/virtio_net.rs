@@ -5,6 +5,7 @@ use super::packet::{Hardware, StartError};
 use super::receive::RxQueue;
 use super::rings::{Counters, Error};
 use crate::clock::monotonic_ns;
+use crate::virtio_split_ring::{before_notify, Layout, Memory, DESC_BYTES};
 use crate::drivers::pci::{self, PciBar, PciDevice};
 use crate::hal::{hal_inb, hal_inl, hal_inw, hal_outb, hal_outl, hal_outw};
 use core::ptr::{copy_nonoverlapping, read_volatile, write_bytes, write_volatile};
@@ -182,7 +183,7 @@ impl Ports {
     }
 
     fn notify(&self, index: u16) {
-        fence(Ordering::SeqCst);
+        before_notify();
         self.write16(QUEUE_NOTIFY, index);
     }
 }
@@ -237,34 +238,23 @@ struct Descriptor {
     next: u16,
 }
 
-#[repr(C)]
-struct Used {
-    id: u32,
-    length: u32,
-}
+const _: () = assert!(size_of::<Descriptor>() == DESC_BYTES);
 
 struct RingLayout {
-    avail: usize,
-    used: usize,
+    ring: Layout,
     buffers: usize,
     slots: usize,
 }
 
 impl RingLayout {
     fn new(size: usize) -> Option<Self> {
-        if !(2..=MAX_RING_SIZE).contains(&size) || !size.is_power_of_two() {
+        if !(2..=MAX_RING_SIZE).contains(&size) {
             return None;
         }
-        let avail = size * size_of::<Descriptor>();
-        let used = (avail + 4 + size * 2 + 2).next_multiple_of(PAGE_SIZE);
-        let buffers = (used + 4 + size * size_of::<Used>() + 2).next_multiple_of(16);
+        let ring = Layout::new(size)?;
+        let buffers = ring.bytes().checked_next_multiple_of(16)?;
         let slots = (size / 2).min(MAX_RECORDS);
-        Some(Self {
-            avail,
-            used,
-            buffers,
-            slots,
-        })
+        Some(Self { ring, buffers, slots })
     }
 }
 
@@ -272,7 +262,7 @@ struct Queue {
     dma: DmaRegion,
     pfn: u32,
     layout: RingLayout,
-    size: usize,
+    ring: Memory,
     avail_idx: u16,
     used_idx: u16,
     posted: [bool; MAX_RECORDS],
@@ -282,15 +272,16 @@ struct Queue {
 impl Queue {
     fn allocate(size: usize) -> Result<Self, StartError> {
         let layout = RingLayout::new(size).ok_or(StartError::Device)?;
-        let bytes = layout.buffers + layout.slots * BUFFER_BYTES;
+        let bytes = layout.buffers.checked_add(layout.slots.checked_mul(BUFFER_BYTES).ok_or(StartError::Device)?).ok_or(StartError::Device)?;
         let dma = DmaRegion::allocate_below(bytes, 1usize << 32).ok_or(StartError::NoMemory)?;
+        let ring = layout.ring.memory(dma.virtual_address(), bytes).ok_or(StartError::Device)?;
         let pfn = (dma.physical() / PAGE_SIZE) as u32;
         if pfn == 0 {
             return Err(StartError::NoMemory);
         }
         unsafe {
             write_volatile(
-                (dma.virtual_address() + layout.avail) as *mut u16,
+                (dma.virtual_address() + layout.ring.avail()) as *mut u16,
                 AVAIL_NO_INTERRUPT,
             )
         };
@@ -298,7 +289,7 @@ impl Queue {
             dma,
             pfn,
             layout,
-            size,
+            ring,
             avail_idx: 0,
             used_idx: 0,
             posted: [false; MAX_RECORDS],
@@ -320,17 +311,17 @@ impl Queue {
         self.dma.virtual_address() + self.buffer_offset(slot)
     }
 
-    fn post(&mut self, slot: usize, length: usize, receive: bool) {
-        debug_assert!(slot < self.layout.slots && !self.posted[slot] && length <= MAX_FRAME_LEN);
+    fn post(&mut self, slot: usize, length: usize, receive: bool) -> Result<(), Error> {
+        if slot >= self.layout.slots || self.posted[slot] || length > MAX_FRAME_LEN
+            || self.layout.ring.pending(self.avail_idx, self.used_idx, self.in_flight) != Ok(self.in_flight)
+        {
+            return Err(Error::Completion);
+        }
         let head = slot * 2;
         let address = (self.dma.physical() + self.buffer_offset(slot)) as u64;
         let flags = if receive { DESC_WRITE } else { 0 };
         let base = self.dma.virtual_address();
         let desc = base as *mut Descriptor;
-        let avail = base + self.layout.avail;
-        let ring_slot = usize::from(self.avail_idx) % self.size;
-        self.posted[slot] = true;
-        self.in_flight += 1;
         unsafe {
             write_volatile(
                 desc.add(head),
@@ -350,27 +341,19 @@ impl Queue {
                     next: 0,
                 },
             );
-            write_volatile((avail + 4 + ring_slot * 2) as *mut u16, head as u16);
-            self.avail_idx = self.avail_idx.wrapping_add(1);
-            fence(Ordering::Release);
-            write_volatile((avail + 2) as *mut u16, self.avail_idx);
+            self.ring.publish(&mut self.avail_idx, self.used_idx, head as u16)
+                .map_err(|_| Error::Completion)?;
         }
+        self.posted[slot] = true;
+        self.in_flight += 1;
+        Ok(())
     }
 
     fn complete(&mut self) -> Result<Option<(usize, usize)>, Error> {
-        let used = self.dma.virtual_address() + self.layout.used;
-        let observed = unsafe { read_volatile((used + 2) as *const u16) };
-        let ready = usize::from(observed.wrapping_sub(self.used_idx));
-        if ready == 0 {
+        let Some(completion) = (unsafe { self.ring.completion(self.used_idx, self.in_flight) })
+            .map_err(|_| Error::Completion)? else {
             return Ok(None);
-        }
-        if ready > self.in_flight {
-            return Err(Error::Completion);
-        }
-        fence(Ordering::Acquire);
-        let entry = usize::from(self.used_idx) % self.size;
-        let completion =
-            unsafe { read_volatile((used + 4 + entry * size_of::<Used>()) as *const Used) };
+        };
         let slot = completion.id as usize / 2;
         if completion.id & 1 != 0 || slot >= self.layout.slots || !self.posted[slot] {
             return Err(Error::Completion);
@@ -423,7 +406,7 @@ impl Controller {
         let mut tx = Queue::allocate(ports.queue_size(TX_QUEUE))?;
         let pending = RxQueue::allocate(MAX_RECORDS).ok_or(StartError::NoMemory)?;
         for slot in 0..rx.layout.slots {
-            rx.post(slot, MAX_FRAME_LEN, true);
+            rx.post(slot, MAX_FRAME_LEN, true).map_err(|_| StartError::Device)?;
         }
 
         rx.dma.publish();
@@ -510,7 +493,7 @@ impl Controller {
         // Keep completed slots unposted while checking the visible used ring.
         // A repeated head then fails the ownership check in Queue::complete.
         for &slot in &completed[..completed_count] {
-            self.rx.post(slot, MAX_FRAME_LEN, true);
+            self.rx.post(slot, MAX_FRAME_LEN, true)?;
         }
         if completed_count != 0 {
             self.ports.notify(RX_QUEUE);
@@ -597,7 +580,12 @@ impl Hardware for Controller {
         if self.tx.in_flight == 0 {
             self.tx_deadline = monotonic_ns().saturating_add(TX_TIMEOUT_NS);
         }
-        self.tx.post(slot, frame.len(), false);
+        if self.tx.post(slot, frame.len(), false).is_err() {
+            self.failed = true;
+            self.tx_errors += 1;
+            let _ = self.ports.bus_master(false);
+            return Err(Error::Completion);
+        }
         self.ports.notify(TX_QUEUE);
         self.counters.tx_packets += 1;
         self.counters.tx_bytes += frame.len() as u64;

@@ -121,6 +121,7 @@ pub(super) fn run(
     if pool.available_memory() != baseline {
         return None;
     }
+    range_protection(pool, kernel, hhdm, uart)?;
     rollback_oom(pool, hhdm)?;
     if pool.available_memory() != baseline {
         return None;
@@ -128,6 +129,127 @@ pub(super) fn run(
     writeln!(uart,
         "[Green Tea] AArch64 user roots: root-a={:#x} root-b={:#x} distinct PA={:#x}/{:#x}; W^X, guard, checked copy, isolation, destroy OK; OOM rollback OK",
         roots.0,roots.1,pa,pb).ok()
+}
+
+/// Native range permission changes on an inactive user root. Root selection
+/// before/after each edit exercises the actual architectural TLB and page
+/// permissions, not execution through a simulated mapping table.
+fn range_protection(
+    pool: &PhysicalMemoryManager,
+    kernel: &Mmu<'_>,
+    hhdm: usize,
+    uart: &mut impl Write,
+) -> Option<()> {
+    const A: usize = USER_START + 0x400000;
+    const B: usize = A + PAGE_SIZE;
+    const END: usize = B + PAGE_SIZE;
+    let baseline = pool.available_memory();
+    let mut space = unsafe { UserAddressSpace::new(pool, hhdm)? };
+    space.map_region(A..END, UserAccess::ReadWrite, A, b"first")?;
+    space.copy_to_user(B, b"second")?;
+    let pa = space.page(A)?.0;
+    let pb = space.page(B)?.0;
+    let writable = unsafe {
+        space.selected(kernel, || {
+            translate(A, Probe::El0Write) == Some(pa) && translate(B, Probe::El0Write) == Some(pb)
+        })?
+    };
+    if !writable {
+        return None;
+    }
+    let mapped_free = pool.available_memory();
+    if space.protect_region(A..END, UserAccess::ReadOnly)? != 2 {
+        return None;
+    }
+    let readonly = unsafe {
+        space.selected(kernel, || {
+            translate(A, Probe::El0Read) == Some(pa)
+                && translate(B, Probe::El0Read) == Some(pb)
+                && translate(A, Probe::El0Write).is_none()
+                && translate(B, Probe::El0Write).is_none()
+        })?
+    };
+    if !readonly
+        || space
+            .protect_region(A..END + PAGE_SIZE, UserAccess::ReadWrite)
+            .is_some()
+        || space.unmap_region(A..END + PAGE_SIZE).is_some()
+        || space.page(A)? != (pa, UserAccess::ReadOnly)
+        || space.page(B)? != (pb, UserAccess::ReadOnly)
+        || pool.available_memory() != mapped_free
+    {
+        return None;
+    }
+    if !unsafe {
+        space.selected(kernel, || {
+            translate(A, Probe::El0Write).is_none()
+                && translate(B, Probe::El0Write).is_none()
+                && translate(A, Probe::El0Read) == Some(pa)
+                && translate(B, Probe::El0Read) == Some(pb)
+        })?
+    } {
+        return None;
+    }
+    if space.protect_region(A..END, UserAccess::ReadExecute)? != 2
+        || space.protect_region(A..END, UserAccess::ReadExecute)? != 0
+        || space
+            .protect_region(GUARD_START..STACK_START, UserAccess::ReadWrite)
+            .is_some()
+        || space.page(A)? != (pa, UserAccess::ReadExecute)
+        || space.page(B)? != (pb, UserAccess::ReadExecute)
+    {
+        return None;
+    }
+    let rx = unsafe {
+        space.selected(kernel, || {
+            translate(A, Probe::El0Read) == Some(pa)
+                && translate(B, Probe::El0Read) == Some(pb)
+                && translate(A, Probe::El0Write).is_none()
+                && translate(B, Probe::El0Write).is_none()
+        })?
+    };
+    let mut data = [0; 6];
+    space.copy_from_user(B, &mut data)?;
+    if !rx
+        || &data != b"second"
+        || space.protect_region(A..B, UserAccess::ReadWrite)? != 1
+        || space.copy_to_user(B - 2, b"denied").is_some()
+    {
+        return None;
+    }
+    let restored = unsafe {
+        space.selected(kernel, || {
+            translate(A, Probe::El0Write) == Some(pa) && translate(B, Probe::El0Write).is_none()
+        })?
+    };
+    space.copy_from_user(B, &mut data)?;
+    let mut prefix = [0xff; 2];
+    space.copy_from_user(B - 2, &mut prefix)?;
+    if prefix != [0, 0] {
+        return None;
+    }
+    if !restored
+        || &data != b"second"
+        || pool.available_memory() != mapped_free
+        || space.unmap_region(A..END)? != 2
+        || space.unmap_region(A..END).is_some()
+    {
+        return None;
+    }
+    let gone = unsafe {
+        space.selected(kernel, || {
+            translate(A, Probe::El0Read).is_none() && translate(B, Probe::El0Read).is_none()
+        })?
+    };
+    if !gone {
+        return None;
+    }
+    let root = space.root();
+    drop(space);
+    if pool.available_memory() != baseline {
+        return None;
+    }
+    writeln!(uart,"[Green Tea] AArch64 range protect: root={:#x} RW->RO->RX->RW; mixed preflight, TLB/unmap and reclaim OK",root).ok()
 }
 
 /// Force two genuine allocator failures using an exclusively reserved six-page

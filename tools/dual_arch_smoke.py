@@ -92,8 +92,14 @@ class BootCase:
             command += ["--markers-file", str(root / "tools/arm64_boot_markers.json"),
                         "--require-marker", f"[Green Tea] DUNITRD1 archive validated; files={count}",
                         "--require-marker", f"[ARM-INITRD] shared immutable store: files={count} payload=",
+                        "--require-marker", f"[ARM-MEMFS] common root backend: files={count} payload=",
+                        "--require-marker", "[ARM-MEMFS] real create/write/exclusive/rename/unlink/open-description readback PASS",
+                        "--require-marker", f"[ARM-VFS] shared read-only namespace: files={count} payload=",
+                        "--require-marker", f"[ARM-VFS] independent cursors, read_at, retained/pinned descriptions, failed mutation+no leaks; bounded ELF files={images} PASS",
                         "--require-marker", f"[Green Tea] AArch64 archive ELF map/copy/permissions/destroy: images={images}",
                         "--require-marker", f"[Green Tea] ARM IRQ armed: GICv{self.gic_version}",
+                        "--require-marker", "[Green Tea] VirtIO PCI read-only discovery: complete=2 inspected=2 total=2",
+                        "--forbid-marker", "[Green Tea] VirtIO PCI unsupported:",
                         "--qemu-arg=-machine", f"--qemu-arg=gic-version={self.gic_version}"]
         else:
             command += ["--markers-file", str(root / "tools/minimal_markers.json"),

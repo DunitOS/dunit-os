@@ -4,37 +4,15 @@
 //! continuation. Ordinary task admission and scheduling remain separate.
 use core::{
     arch::{asm, global_asm},
-    mem::offset_of,
     sync::atomic::AtomicU32,
 };
 
-#[repr(C, align(16))]
-pub(crate) struct ExceptionFrame {
-    pub(crate) x: [u64; 31],
-    pub(crate) sp_el0: u64,
-    pub(crate) elr: u64,
-    pub(crate) spsr: u64,
-    pub(crate) esr: u64,
-    pub(crate) far: u64,
-    fpcr: u64,
-    fpsr: u64,
-    simd: [[u64; 2]; 32],
-    tpidr_el0: u64,
-    tpidrro_el0: u64,
-}
-const _: () = {
-    assert!(core::mem::size_of::<ExceptionFrame>() == 832);
-    assert!(offset_of!(ExceptionFrame, sp_el0) == 248);
-    assert!(offset_of!(ExceptionFrame, elr) == 256);
-    assert!(offset_of!(ExceptionFrame, spsr) == 264);
-    assert!(offset_of!(ExceptionFrame, esr) == 272);
-    assert!(offset_of!(ExceptionFrame, far) == 280);
-    assert!(offset_of!(ExceptionFrame, fpcr) == 288);
-    assert!(offset_of!(ExceptionFrame, fpsr) == 296);
-    assert!(offset_of!(ExceptionFrame, simd) == 304);
-    assert!(offset_of!(ExceptionFrame, tpidr_el0) == 816);
-    assert!(offset_of!(ExceptionFrame, tpidrro_el0) == 824);
-};
+#[cfg(feature = "arm-el0-probe")]
+use core::mem::offset_of;
+
+pub(crate) use super::user_context::ExceptionFrame;
+#[cfg(feature = "arm-el0-probe")]
+use crate::task_context::UserControlContext;
 
 global_asm!(
     r#"
@@ -461,6 +439,13 @@ const _: () = {
 static GREEN_TEA_ARM_ACTIVE: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
 
+// The stack pointer above is the assembly continuation, not a task lease.
+// This common admission guards one private BSP execution owner independently;
+// control state is locked only while reserving/starting/returning the slice.
+#[cfg(feature = "arm-el0-probe")]
+static PROBE_ADMISSION: crate::sync::SpinLock<crate::execution_admission::Admission> =
+    crate::sync::SpinLock::new(crate::execution_admission::Admission::new());
+
 #[cfg(feature = "arm-el0-probe")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TrapKind {
@@ -479,28 +464,6 @@ extern "C" {
     ) -> u32;
 }
 
-#[cfg(feature = "arm-el0-probe")]
-impl ExceptionFrame {
-    /// Start with zeroed architectural registers, no leaked kernel pointers.
-    /// The caller validates page mappings and the exact ELF entry/stack.
-    pub(crate) fn new_user(entry: usize, stack: usize, args: [u64; 6]) -> Self {
-        let mut x = [0; 31];
-        x[..6].copy_from_slice(&args);
-        Self {
-            x,
-            sp_el0: stack as u64,
-            elr: entry as u64,
-            spsr: 0x340,
-            esr: 0,
-            far: 0,
-            fpcr: 0,
-            fpsr: 0,
-            simd: [[0; 2]; 32],
-            tpidr_el0: 0,
-            tpidrro_el0: 0,
-        }
-    }
-}
 
 /// Enter one bounded *private* user execution slice. ERET returns through the
 /// lower-AArch64 vectors to the exact saved EL1 continuation. No general
@@ -529,7 +492,9 @@ pub(crate) unsafe fn run_el0(
     let valid_root = |pa: usize| pa != 0 && pa < 1usize << 48 && pa & 0xfff == 0;
     let start = 0x200000u64;
     let end = 0x0000_8000_0000_0000u64;
-    if !valid_root(user_root)
+    let location = frame.location();
+    if !location.has_entry_and_stack()
+        || !valid_root(user_root)
         || !valid_root(boot_root)
         || user_root == boot_root
         || active_root != boot_root
@@ -537,15 +502,19 @@ pub(crate) unsafe fn run_el0(
         || vbar != core::ptr::addr_of!(green_tea_arm_vectors) as usize
         || mask & 0x3c0 != 0x3c0
         || GREEN_TEA_ARM_ACTIVE.load(Ordering::Acquire) != 0
-        || frame.elr < start
-        || frame.elr >= end
-        || frame.elr & 3 != 0
-        || frame.sp_el0 < start
-        || frame.sp_el0 > end
-        || frame.sp_el0 & 15 != 0
+        || location.pc < start
+        || location.pc >= end
+        || location.pc & 3 != 0
+        || location.sp < start
+        || location.sp > end
+        || location.sp & 15 != 0
     {
         return None;
     }
+    // The existing heap adapter checks actual MPIDR against the admitted BSP
+    // before returning logical slot zero. No synthetic AP or process record.
+    let cpu = crate::bootstrap::heap_runtime::cpu_index();
+    let ticket = PROBE_ADMISSION.try_lock()?.reserve(cpu)?;
     // Only EL0t. Preserve arithmetic flags for SVC resume; IRQ deliberately
     // unmasked so the already-armed watchdog can preempt a looping fixture.
     frame.spsr = (frame.spsr & 0xf000_0000) | 0x340;
@@ -567,7 +536,13 @@ pub(crate) unsafe fn run_el0(
     if observed_timer & EL0_TIMER_ACCESS != 0 || observed_control & USER_MASK_ACCESS != 0 {
         asm!("msr CNTKCTL_EL1, {timer}","msr SCTLR_EL1, {control}","isb",
               timer=in(reg)cntkctl,control=in(reg)sctlr,options(nostack));
+        assert!(PROBE_ADMISSION.try_lock().expect("EL0 reservation lock").release(ticket));
         return None;
+    }
+    {
+        let mut admission = PROBE_ADMISSION.try_lock().expect("EL0 admission lock");
+        assert!(admission.start(ticket, crate::bootstrap::heap_runtime::cpu_index()));
+        assert!(admission.entered() && admission.active_cpu() == Some(cpu));
     }
     let outcome = green_tea_arm_enter_el0(frame, user_root, boot_root);
     // Exact kernel continuation restored with IRQs masked. Recover original
@@ -578,6 +553,15 @@ pub(crate) unsafe fn run_el0(
     asm!("mrs {}, TTBR0_EL1",out(reg)actual,options(nomem,nostack));
     assert_eq!(actual, boot_root);
     assert_eq!(GREEN_TEA_ARM_ACTIVE.load(Ordering::Acquire), 0);
+    // Never make this backing available until both the architectural root and
+    // the assembly continuation have been restored, even on an unknown trap.
+    assert_eq!(crate::bootstrap::heap_runtime::cpu_index(), cpu);
+    {
+        let mut admission = PROBE_ADMISSION.try_lock().expect("EL0 return lock");
+        admission.returned(ticket);
+        assert!(admission.retire_returned(cpu));
+        assert!(!admission.busy());
+    }
     Some(match outcome {
         1 => TrapKind::Sync,
         2 => TrapKind::Irq,

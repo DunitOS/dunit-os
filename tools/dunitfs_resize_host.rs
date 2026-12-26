@@ -418,3 +418,96 @@ fn short_first_superblock_write_preserves_the_backup() {
     vfs::close_fd(fd).unwrap();
     remove(path);
 }
+
+#[test]
+fn shared_native_read_preserves_open_description_cursor_and_checked_sink() {
+    use crate::native_call::numbers::{EBADF,EFAULT,EINVAL};
+    use crate::native_read::{read_open_file,ReadRequest,MAX_USER_COPY};
+    let _up = crate::KERNEL.lock().unwrap();
+    mount_disk();
+    let path="/persist/native-read-service";
+    let (fd, file)=open(path);
+    let payload:Vec<u8>=(1..=64).collect();
+    assert_eq!(file.write(&payload),Ok(payload.len()));
+    file.seek(0,0).unwrap();
+    let mut dst=[0xa5;64];
+    let request=|count|ReadRequest::validate(0x20_1000,count,|a,n|{assert_eq!(a,0x20_1000);assert_eq!(n,count);Ok(())}).unwrap();
+    assert_eq!(read_open_file(request(8),||vfs::pin_file(fd),|a,b|{
+        assert_eq!(a,0x20_1000);dst[..b.len()].copy_from_slice(b);Ok(())
+    }),8);
+    assert_eq!(&dst[..8],&payload[..8]);assert!(dst[8..].iter().all(|&b|b==0xa5));
+    assert_eq!(file.seek(0,1),Ok(8));
+    // A numeric rejected request has no file owner lookup or cursor effect.
+    assert_eq!(ReadRequest::validate(0,1,|_,_|Err(EFAULT)).err(),Some(EFAULT));
+    assert_eq!(ReadRequest::validate(0,MAX_USER_COPY+1,|_,_|panic!("oversize entered validator")).err(),Some(EINVAL));
+    assert_eq!(file.seek(0,1),Ok(8));
+    assert_eq!(read_open_file(request(0),||panic!("zero read pinned file"),|_,_|panic!("zero read copied")),0);
+    // Permission failure in an authenticated mapped sink is returned. The
+    // existing shared file cursor intentionally advances on a completed
+    // backend read; this helper does not rewind across concurrent consumers.
+    assert_eq!(read_open_file(request(16),||vfs::pin_file(fd),|_,b|{
+        assert_eq!(b,&payload[8..24]);Err(EFAULT)
+    }),EFAULT);
+    assert_eq!(file.seek(0,1),Ok(24));
+    // A legitimate pin outlives removal of the numeric namespace descriptor.
+    vfs::close_fd(fd).unwrap();
+    assert!(matches!(vfs::pin_file(fd),Err(VfsError::InvalidDescriptor)));
+    assert_eq!(read_open_file(request(1),||vfs::pin_file(fd),|_,_|panic!("stale fd copied")),EBADF);
+    dst.fill(0xa5);
+    assert_eq!(read_open_file(request(64),||Ok(file.clone()),|_,b|{
+        dst[..b.len()].copy_from_slice(b);Ok(())
+    }),40);
+    assert_eq!(&dst[..40],&payload[24..]);
+    assert!(dst[40..].iter().all(|&b|b==0xa5));
+    assert_eq!(read_open_file(request(1),||Ok(file.clone()),|_,_|panic!("EOF copied")),0);
+    assert_eq!(file.seek(0,1),Ok(64));
+    drop(file);
+    remove(path);
+    assert_eq!(vfs::get_vfs().unwrap().open_file_count(),0);
+}
+
+#[test]
+fn shared_native_write_preserves_actual_open_file_rights_append_and_complete_input() {
+    use crate::native_call::numbers::{EACCES,EFAULT,EINVAL,EIO};
+    use crate::native_read::MAX_USER_COPY;
+    use crate::native_write::{write_owned,WriteRequest};
+    let _up = crate::KERNEL.lock().unwrap();
+    mount_disk();
+    let path="/persist/native-write-service";
+    let (fd, file)=open(path);
+    let from = |bytes:&[u8]| WriteRequest::from_user(0x20_1001,bytes.len(),|address,count|{
+        assert_eq!(address,0x20_1001);assert_eq!(count,bytes.len());Ok(bytes.to_vec())
+    }).unwrap();
+    assert_eq!(write_owned(&from(b"abc"),|bytes|vfs::pin_file(fd)?.write(bytes)),3);
+    assert_eq!(file.seek(0,1),Ok(3));
+
+    // Invalid/partial input never produces a request or advances the file.
+    assert_eq!(WriteRequest::from_user(0,1,|_,_|Err(EFAULT)).err(),Some(EFAULT));
+    assert_eq!(WriteRequest::from_user(0,MAX_USER_COPY+1,|_,_|panic!("oversized copy")).err(),Some(EINVAL));
+    assert_eq!(WriteRequest::from_user(0x20_1000,4,|_,_|Ok(vec![1,2])).err(),Some(EFAULT));
+    let zero=WriteRequest::from_user(0,0,|_,_|panic!("zero copy")).unwrap();
+    assert_eq!(write_owned(&zero,|_|panic!("zero write")),0);
+    assert_eq!(file.seek(0,1),Ok(3));
+
+    let read_fd=vfs::open_path("/",path,OpenFlags::READ).unwrap();
+    let read=vfs::pin_file(read_fd).unwrap();
+    assert_eq!(write_owned(&from(b"x"),|bytes|read.write(bytes)),EACCES);
+    assert_eq!(read.seek(0,1),Ok(0));
+    // Actual OpenFile::write retains its append positioning and invalidation
+    // policy; seek the append description backwards before using the helper.
+    let flags=OpenFlags::from_bits(OpenFlags::WRITE.bits()|OpenFlags::APPEND.bits());
+    let append_fd=vfs::open_path("/",path,flags).unwrap();
+    let append=vfs::pin_file(append_fd).unwrap();
+    assert_eq!(append.seek(0,0),Ok(0));
+    assert_eq!(write_owned(&from(b"def"),|bytes|append.write(bytes)),3);
+    assert_eq!(append.seek(0,1),Ok(6));
+    let mut actual=[0;6];
+    assert_eq!(read.read(&mut actual),Ok(6));assert_eq!(&actual,b"abcdef");
+    // Shared helper must not invent full-length success on short backend write.
+    assert_eq!(write_owned(&from(b"1234"),|_|Ok(2)),2);
+    assert_eq!(write_owned(&from(b"12"),|_|Ok(3)),EIO);
+    drop(append);drop(read);drop(file);
+    for fd in [append_fd,read_fd,fd] {vfs::close_fd(fd).unwrap();}
+    remove(path);
+    assert_eq!(vfs::get_vfs().unwrap().open_file_count(),0);
+}

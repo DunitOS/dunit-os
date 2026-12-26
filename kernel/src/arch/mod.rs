@@ -75,3 +75,10 @@ mod syscall_entry;
 #[cfg(target_arch="aarch64")]
 #[path="aarch64/timer.rs"]
 pub(crate) mod timer;
+
+#[cfg(all(target_arch="x86_64",target_os="none"))]
+#[path="x86_64/user_context.rs"]
+pub(crate) mod user_context;
+#[cfg(target_arch="aarch64")]
+#[path="aarch64/user_context.rs"]
+pub(crate) mod user_context;

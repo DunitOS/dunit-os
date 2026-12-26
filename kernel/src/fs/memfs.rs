@@ -1,4 +1,4 @@
-use super::vfs::{
+use super::types::{
     DirEntry, FileHandle, FileStat, FileSystem, FileType, OpenFlags, Result, VfsError,
 };
 use alloc::collections::BTreeMap;
@@ -105,6 +105,7 @@ impl MemFs {
         Self::with_dirs(&BASE_DIRS)
     }
 
+    #[cfg(target_arch = "x86_64")]
     pub(super) const fn without_base_dirs() -> Self {
         Self::with_dirs(&[])
     }
@@ -370,7 +371,7 @@ impl FileSystem for MemFs {
         Ok(self.open_handle(node_id, 0, flags))
     }
     fn cap_child(&mut self, parent: FileHandle, path: &str, flags: OpenFlags) -> Result<FileHandle> {
-        if !super::file_cap::relative(path) { return Err(VfsError::InvalidPath); }
+        if !super::types::relative(path) { return Err(VfsError::InvalidPath); }
         let base = self.capability_path(parent)?;
         if self.stat_handle(parent)?.file_type != FileType::Directory { return Err(VfsError::NotADirectory); }
         let mut child=base; child.push('/'); child.push_str(path);
@@ -396,7 +397,7 @@ impl FileSystem for MemFs {
         }
     }
     fn cap_move_to(&mut self, source: FileHandle, destination: FileHandle, leaf: &str) -> Result<()> {
-        if !super::file_cap::relative(leaf) || leaf.contains('/') { return Err(VfsError::InvalidPath); }
+        if !super::types::relative(leaf) || leaf.contains('/') { return Err(VfsError::InvalidPath); }
         for h in [source,destination] {
             if !self.handle(h)?.flags.can_write() { return Err(VfsError::PermissionDenied); }
         }
@@ -407,7 +408,7 @@ impl FileSystem for MemFs {
         self.rename(&old,&new)
     }
     fn cap_create_child(&mut self,parent:FileHandle,leaf:&str,kind:FileType,flags:OpenFlags)->Result<FileHandle> {
-        if !super::file_cap::relative(leaf)||leaf.contains('/'){return Err(VfsError::InvalidPath);}
+        if !super::types::relative(leaf)||leaf.contains('/'){return Err(VfsError::InvalidPath);}
         if !self.handle(parent)?.flags.can_write(){return Err(VfsError::PermissionDenied);}
         if self.stat_handle(parent)?.file_type!=FileType::Directory{return Err(VfsError::NotADirectory);}
         let mut path=self.capability_path(parent)?;path.push('/');path.push_str(leaf);

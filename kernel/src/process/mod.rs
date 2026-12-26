@@ -89,6 +89,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::cell::UnsafeCell;
+use crate::task_context::{UserControlContext, UserLocation};
 
 use crate::handle::{
     Handle, HandleError, HandleObject, RIGHT_DISPLAY_MASTER, RIGHT_INPUT_MASTER, RIGHT_MAP,
@@ -221,73 +222,7 @@ pub struct WaitRecord {
     pub code: i32,
 }
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct CpuContext {
-    pub rax: u64,
-    pub rbx: u64,
-    pub rcx: u64,
-    pub rdx: u64,
-    pub rsi: u64,
-    pub rdi: u64,
-    pub rbp: u64,
-    pub rsp: u64,
-    pub r8: u64,
-    pub r9: u64,
-    pub r10: u64,
-    pub r11: u64,
-    pub r12: u64,
-    pub r13: u64,
-    pub r14: u64,
-    pub r15: u64,
-    pub rip: u64,
-    pub rflags: u64,
-}
-
-impl CpuContext {
-    pub const fn new() -> Self {
-        Self {
-            rax: 0,
-            rbx: 0,
-            rcx: 0,
-            rdx: 0,
-            rsi: 0,
-            rdi: 0,
-            rbp: 0,
-            rsp: 0,
-            r8: 0,
-            r9: 0,
-            r10: 0,
-            r11: 0,
-            r12: 0,
-            r13: 0,
-            r14: 0,
-            r15: 0,
-            rip: 0,
-            rflags: 0,
-        }
-    }
-}
-
-#[repr(C, align(16))]
-pub struct FpuState(UnsafeCell<[u8; 512]>);
-
-// On this UP kernel, the selected process alone owns its FPU buffer while
-// user mode runs. IRQs disable nesting before saving to the same buffer.
-unsafe impl Sync for FpuState {}
-
-impl FpuState {
-    pub const fn new() -> Self {
-        let mut bytes = [0; 512];
-        // FINIT defaults: x87 control word and MXCSR. The remaining registers
-        // start cleared, so each new process receives an independent state.
-        bytes[0] = 0x7f;
-        bytes[1] = 0x03;
-        bytes[24] = 0x80;
-        bytes[25] = 0x1f;
-        Self(UnsafeCell::new(bytes))
-    }
-}
+pub use crate::arch::user_context::{CpuContext, FpuState};
 
 pub struct Process {
     pub pid: ProcessId,
@@ -487,8 +422,7 @@ impl Process {
         let mut thread = Self::new_without_address_space(ProcessId(tid.0), false);
         thread.kernel_stack = Some(Arc::new(KernelStack::new()));
         thread.fd_table.clear(); // Owned by the process, shared by its threads.
-        thread.context.rip = entry;
-        thread.context.rsp = stack_top;
+        thread.context.set_location(UserLocation::new(entry, stack_top));
         thread.context.rdi = arg;
         thread.context.rflags = 0x202;
         thread
@@ -757,18 +691,14 @@ impl Process {
             .as_ref()
             .ok_or(ProcessError::NoAddressSpace)?
             .lock();
-        let mut mapped_end = start;
-        while mapped_end < end {
-            let vaddr = crate::memory::vmm::VirtualAddress::from_usize(mapped_end);
-            let guard = guarded && (mapped_end == start || mapped_end == end - USER_PAGE_SIZE);
-            let present = accessible && !guard;
-            let flags = if present { page_flags } else { PageFlags::NO_EXECUTE };
-            if address_space.map_user_page_with_presence(vaddr, flags, present).is_err() {
-                let _ = address_space.unmap_mapped_in_range(start, mapped_end, None);
-                return Err(ProcessError::OutOfMemory);
-            }
-            mapped_end += USER_PAGE_SIZE;
-        }
+        address_space
+            .map_owned_range(start, end, |page| {
+                let guard = guarded && (page == start || page == end - USER_PAGE_SIZE);
+                let present = accessible && !guard;
+                let flags = if present { page_flags } else { PageFlags::NO_EXECUTE };
+                (flags, present)
+            })
+            .map_err(|_| ProcessError::OutOfMemory)?;
 
         drop(address_space);
         if !fixed && requested_addr == 0 {
@@ -814,23 +744,11 @@ impl Process {
             self.retire_shared_vm(id, frames.len());
             return Err(ProcessError::NoAddressSpace);
         };
-        let mut mapped = 0;
-        for (index, frame) in frames.iter().copied().enumerate() {
-            let page = start + index * USER_PAGE_SIZE;
-            if address_space.translate_user_page(VirtualAddress(page)).ok().flatten().is_some()
-                || address_space.map_user_frame(
-                    VirtualAddress(page), frame,
-                    PageFlags::NO_EXECUTE | if writable { PageFlags::WRITABLE } else { PageFlags::empty() },
-                ).is_err()
-            {
-                for rollback in 0..mapped {
-                    let _ = address_space.unmap_user_page(VirtualAddress(start + rollback * USER_PAGE_SIZE));
-                }
-                drop(address_space);
-                self.retire_shared_vm(id, frames.len());
-                return Err(ProcessError::AddressInUse);
-            }
-            mapped += 1;
+        let flags = PageFlags::NO_EXECUTE | if writable { PageFlags::WRITABLE } else { PageFlags::empty() };
+        if address_space.map_borrowed_range(start, frames, flags).is_err() {
+            drop(address_space);
+            self.retire_shared_vm(id, frames.len());
+            return Err(ProcessError::AddressInUse);
         }
         drop(address_space);
         for index in 0..frames.len() {

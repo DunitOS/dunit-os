@@ -1,15 +1,6 @@
 //! Execution-ticket state, always protected by the registry lock.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Ticket {
-    generation: u64,
-    cpu: usize,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Phase {
-    Reserved,
-    Active,
-    Returned,
-}
+use crate::execution_admission::Admission;
+pub(crate) use crate::execution_admission::Ticket;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GroupCleanup {
@@ -21,51 +12,28 @@ enum GroupCleanup {
 /// Ready/Blocked can be published while the previous CPU still owns HAL/FPU.
 #[derive(Default)]
 pub(crate) struct State {
-    generation: u64,
-    held: Option<(Ticket, Phase)>,
+    admission: Admission,
     finalizing: bool,
     group_cleanup: Option<GroupCleanup>,
     pending_cancel: Option<i32>,
 }
 impl State {
     pub(crate) fn reserve(&mut self, cpu: usize) -> Option<Ticket> {
-        if self.busy() {
+        if self.finalizing {
             return None;
         }
-        self.generation = self
-            .generation
-            .checked_add(1)
-            .expect("execution generation exhausted");
-        let ticket = Ticket {
-            generation: self.generation,
-            cpu,
-        };
-        self.held = Some((ticket, Phase::Reserved));
-        Some(ticket)
+        self.admission.reserve(cpu)
     }
     pub(crate) fn start(&mut self, ticket: Ticket, cpu: usize) -> bool {
-        if self.finalizing || ticket.cpu != cpu || self.held != Some((ticket, Phase::Reserved)) {
-            return false;
-        }
-        self.held = Some((ticket, Phase::Active));
-        true
+        !self.finalizing && self.admission.start(ticket, cpu)
     }
     pub(crate) fn returned(&mut self, ticket: Ticket) {
-        assert_eq!(
-            self.held,
-            Some((ticket, Phase::Active)),
-            "invalid HAL return owner"
-        );
-        self.held = Some((ticket, Phase::Returned));
+        self.admission.returned(ticket);
     }
     /// Local thread teardown has finished after HAL returned. Permit detaching
     /// its object/status atomically; a still-active CPU must never pass here.
     pub(crate) fn retire_returned(&mut self, cpu: usize) -> bool {
-        if !matches!(self.held, Some((ticket, Phase::Returned)) if ticket.cpu == cpu) {
-            return false;
-        }
-        self.held = None;
-        true
+        self.admission.retire_returned(cpu)
     }
     /// Thread cancelled prior to HAL return: `begin_finalization(None)` already
     /// cleared any Reserved admission, so require finalizing with no entered CPU.
@@ -73,16 +41,10 @@ impl State {
         self.finalizing && !self.entered()
     }
     pub(crate) fn release(&mut self, ticket: Ticket) -> bool {
-        if self.held.map(|held| held.0) != Some(ticket)
-            || self.held == Some((ticket, Phase::Active))
-        {
-            return false;
-        }
-        self.held = None;
-        true
+        self.admission.release(ticket)
     }
     pub(crate) fn busy(&self) -> bool {
-        self.held.is_some() || self.finalizing
+        self.admission.busy() || self.finalizing
     }
     pub(crate) fn finalizing(&self) -> bool {
         self.finalizing
@@ -95,7 +57,7 @@ impl State {
         self.group_cleanup.is_some()
     }
     pub(crate) fn release_group_dispatch(&mut self) {
-        assert!(self.group_cleanup == Some(GroupCleanup::Unwinding) && self.held.is_none());
+        assert!(self.group_cleanup == Some(GroupCleanup::Unwinding) && !self.admission.busy());
         self.group_cleanup = Some(GroupCleanup::Waiting);
     }
     pub(crate) fn claim_group_cleanup(&mut self) -> bool {
@@ -111,12 +73,8 @@ impl State {
         if self.finalizing {
             return false;
         }
-        match (returned_cpu, self.held) {
-            (Some(cpu), Some((ticket, Phase::Returned))) if ticket.cpu == cpu => {}
-            (None, None | Some((_, Phase::Reserved))) => {
-                self.held = None;
-            }
-            _ => return false,
+        if !self.admission.begin_retirement(returned_cpu) {
+            return false;
         }
         self.finalizing = true;
         self.pending_cancel = None;
@@ -125,7 +83,7 @@ impl State {
     /// Publishing a waitable result requires all dispatch backing to have been
     /// released. Lease drop clears held, but cannot clear the cleanup fence.
     pub(crate) fn complete_finalization(&mut self) -> bool {
-        if !self.finalizing || self.held.is_some() || self.group_cleanup_pending() {
+        if !self.finalizing || self.admission.busy() || self.group_cleanup_pending() {
             return false;
         }
         self.finalizing = false;
@@ -137,7 +95,7 @@ impl State {
     /// Reserved frames may be revoked by retirement; entered frames must finish
     /// their HAL return and dispatcher bookkeeping before external retirement.
     pub(crate) fn entered(&self) -> bool {
-        matches!(self.held, Some((_, Phase::Active | Phase::Returned)))
+        self.admission.entered()
     }
     /// Sticky cancellation signal for tasks/groups currently held inside HAL.
     pub(crate) fn request_cancel(&mut self, code: i32) {
@@ -147,9 +105,6 @@ impl State {
         self.pending_cancel
     }
     pub(crate) fn active_cpu(&self) -> Option<usize> {
-        match self.held {
-            Some((ticket, Phase::Active)) => Some(ticket.cpu),
-            _ => None,
-        }
+        self.admission.active_cpu()
     }
 }

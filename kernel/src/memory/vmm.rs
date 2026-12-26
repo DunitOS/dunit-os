@@ -1,5 +1,5 @@
 use super::pmm::{get_pmm, PhysicalAddress, PendingMappingFrame};
-use crate::user_vm::UserBounds;
+use crate::user_vm::{UserBounds, MappingState, FrameOwnership};
 #[cfg(feature = "boot-smoke-tests")]
 use crate::user_vm::page_aligned;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -22,6 +22,13 @@ const MAX_MMIO_RANGES: usize = 128;
 const PTE_ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 // Available software bit 9 marks leaf frames owned by `AddressSpace` (not shared/page-cache).
 const PTE_OWNED: u64 = 1 << 9;
+
+fn leaf_state(raw: u64) -> MappingState {
+    if raw == 0 { MappingState::Vacant }
+    else if raw & PTE_OWNED != 0 { MappingState::Mapped(FrameOwnership::Owned) }
+    else { MappingState::Mapped(FrameOwnership::Borrowed) }
+}
+
 
 #[derive(Clone, Copy)]
 struct MmioRange {
@@ -335,7 +342,7 @@ impl AddressSpace {
         super::tlb::invalidate(self.root_frame.as_usize(), virt_addr);
 
         let pmm = get_pmm();
-        if (old_raw & PTE_OWNED) != 0 {
+        if leaf_state(old_raw).owns_frame() {
             self.owned_user_frames = self.owned_user_frames.saturating_sub(1);
             if let Some(pmm) = pmm {
                 pmm.free_frame(PhysicalAddress((old_raw & PTE_ADDR_MASK) as usize));
@@ -689,7 +696,7 @@ impl Drop for AddressSpace {
                         let p1_table = page_table_from_phys(p1_phys);
                         for i1 in 0..512 {
                             let raw = p1_table.get_entry(i1).load();
-                            if (raw & PTE_OWNED) != 0 {
+                            if leaf_state(raw).owns_frame() {
                                 pmm.free_frame(PhysicalAddress((raw & PTE_ADDR_MASK) as usize));
                             }
                         }

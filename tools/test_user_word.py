@@ -17,6 +17,7 @@ mod sync {
     pub use crate::actual_sync::{SpinLock, SpinLockGuard};
 }
 mod clock {
+    #[path=@WAIT_CORE@] pub(crate) mod wait_registry;
     pub const NOW_NS: u64 = 5_000_000;
 
     pub fn monotonic_ns() -> u64 {
@@ -221,7 +222,7 @@ fn main() { process::run(); }
 class UserWordTest(unittest.TestCase):
     def compile_run(self, extra='', expect_ok=True):
         source = SOURCE
-        for key, path in {'ARCH':'kernel/src/arch/mod.rs','SYNC':'kernel/src/sync.rs', 'WAIT':'kernel/src/process/wait_queue.rs',
+        for key, path in {'ARCH':'kernel/src/arch/mod.rs','SYNC':'kernel/src/sync.rs', 'WAIT':'kernel/src/process/wait_queue.rs','WAIT_CORE':'kernel/src/clock/wait_registry.rs',
                           'REGISTRY':'kernel/src/process/registry.rs', 'WORD':'kernel/src/process/user_word.rs', 'FUTEX':'kernel/src/process/futex.rs'}.items():
             source = source.replace('@'+key+'@', json.dumps(str(ROOT/path)))
         source = source.replace('@EXTRA@',extra)

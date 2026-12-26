@@ -31,6 +31,7 @@ pub(crate) enum StackError {
     InvalidBounds,
     InvalidArgument,
     InvalidHeaders,
+    #[cfg(any(test, target_arch = "aarch64"))]
     MissingEntropy,
     Exhausted,
 }
@@ -50,7 +51,11 @@ pub(crate) struct StackImage<'a> {
 /// kernel entropy source. Explicit early static Rust/probe startup can omit
 /// AT_RANDOM if entropy has not been brought up; it must not start libc.
 pub(crate) enum StackRandom<'a> {
+    // The early ARM runner lacks a qualified entropy backend; retain the
+    // real entropy input for the shared serializer once that backend exists.
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
     Trusted(&'a [u8; 16]),
+    #[cfg(any(test, target_arch = "aarch64"))]
     EarlyStaticNoLibc,
 }
 
@@ -131,11 +136,13 @@ pub(crate) fn plan<'a, A: AsRef<[u8]>, E: AsRef<[u8]>>(
     }
     let entropy_bytes = match random {
         StackRandom::Trusted(bytes) => Some(bytes),
+        #[cfg(any(test, target_arch = "aarch64"))]
         StackRandom::EarlyStaticNoLibc
             if abi == StackAbi::Aarch64 && image.interpreter_base.is_none() =>
         {
             None
         }
+        #[cfg(any(test, target_arch = "aarch64"))]
         StackRandom::EarlyStaticNoLibc => return Err(StackError::MissingEntropy),
     };
 

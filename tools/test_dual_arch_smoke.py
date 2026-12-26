@@ -19,10 +19,12 @@ class DualArchSmoke(unittest.TestCase):
                     self.assertIn(str(ROOT / "tools/arm64_boot_markers.json"), command)
                     self.assertIn("[Green Tea] DUNITRD1 archive validated; files=6", command)
                     self.assertIn("[ARM-INITRD] shared immutable store: files=6 payload=", command)
+                    self.assertIn("[ARM-MEMFS] common root backend: files=6 payload=", command)
                     self.assertIn("[Green Tea] AArch64 archive ELF map/copy/permissions/destroy: images=4", command)
                     self.assertNotIn(str(ROOT / "tools/minimal_markers.json"), command)
                     self.assertIn(f"--qemu-arg=gic-version={case.gic_version}", command)
                     self.assertIn(f"[Green Tea] ARM IRQ armed: GICv{case.gic_version}", command)
+                    self.assertIn("[Green Tea] VirtIO PCI read-only discovery: complete=2 inspected=2 total=2", command)
                 else:
                     self.assertIn(str(ROOT / "tools/minimal_markers.json"), command)
                     self.assertIn(f"[BOOT] firmware={case.firmware}", command)

@@ -658,7 +658,7 @@ pub(super) fn runnable_preference(pid: ProcessId) -> Option<scheduler::ReadyPref
     };
     let (context_ready, own_space, preference) = {
         let process = task.lock();
-        (!process.is_kernel && process.context.rip != 0 && process.context.rsp != 0
+        (!process.is_kernel && process.context.location().has_entry_and_stack()
             && process.kernel_stack_top().is_some(), process.address_space.is_some(), process.ready_preference)
     };
     if !context_ready { return None; }
