@@ -228,3 +228,52 @@ fn transfer_lengths_use_residual_and_reject_invalid_events() {
     assert_eq!(transfer_length(13, 8, 9), None);
     assert_eq!(transfer_length(6, 8, 0), None);
 }
+
+#[test]
+fn command_completion_requires_exact_outstanding_trb_pointer() {
+    use super::{
+        trb_type, DmaPage, EventConsumer, Trb, XhciError, TRB_CYCLE,
+        TRB_TYPE_COMMAND_COMPLETION_EVENT,
+    };
+    let mut events = [Trb {
+        parameter: 0,
+        status: 0,
+        control: 0,
+    }; 2];
+    let mut runtime = [0u64; 8];
+    let mut consumer = EventConsumer {
+        page: DmaPage {
+            phys: 0x100000,
+            virt: events.as_mut_ptr() as usize,
+        },
+        interrupter: runtime.as_mut_ptr() as usize,
+        index: 0,
+        cycle: 1,
+    };
+    unsafe {
+        core::ptr::write_volatile(
+            events.as_mut_ptr(),
+            Trb {
+                parameter: 0x3000,
+                status: 1 << 24,
+                control: TRB_CYCLE | trb_type(TRB_TYPE_COMMAND_COMPLETION_EVENT) | (1 << 24),
+            },
+        );
+    }
+    assert!(matches!(
+        consumer.wait_command(0x2000),
+        Err(XhciError::InvalidCompletion)
+    ));
+    unsafe {
+        core::ptr::write_volatile(
+            events.as_mut_ptr().add(1),
+            Trb {
+                parameter: 0x4000,
+                status: 1 << 24,
+                control: TRB_CYCLE | trb_type(TRB_TYPE_COMMAND_COMPLETION_EVENT) | (2 << 24),
+            },
+        );
+    }
+    assert!(matches!(consumer.wait_command(0x4000), Ok((2, 1))));
+    assert_eq!(consumer.index, 2);
+}

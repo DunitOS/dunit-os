@@ -3,13 +3,15 @@
 //! HID interfaces of one device. Hub traversal, alternate interfaces, and
 //! hotplug enumeration are unsupported.
 
+mod dma_owner;
 mod hid_descriptor;
 mod hid_device;
+mod ownership;
 
+use self::dma_owner::Arena;
 use self::hid_device::configure_hid_on_port;
 use super::hid_keyboard::BootKeyboard;
 use crate::drivers::pci::{self, PciBar, PciDevice};
-use crate::memory::pmm::{get_pmm, PhysicalAddress};
 use crate::memory::vmm;
 use crate::serial::write_hex;
 use crate::serial_write;
@@ -51,7 +53,10 @@ const MAX_HID_POINTERS: usize = 4;
 const MAX_HID_ENDPOINTS: usize = MAX_HID_POINTERS + 1;
 const MAX_HID_REPORT_BYTES: usize = 64;
 const TIMEOUT_SPINS: usize = 25_000_000;
-const XHCI_MMIO_MAP_SIZE: usize = 0x10000;
+const MAX_MMIO_BYTES: usize = 1 << 20;
+const PCI_MEMORY: u16 = 1 << 1;
+const PCI_MASTER: u16 = 1 << 2;
+const PCI_INTX_DISABLE: u16 = 1 << 10;
 const PAGE_SIZE: usize = 4096;
 const TRB_SIZE: usize = 16;
 const TRBS_PER_PAGE: usize = PAGE_SIZE / TRB_SIZE;
@@ -201,6 +206,7 @@ struct XhciController {
     pci: PciDevice,
     mmio_phys: u64,
     mmio_virt: usize,
+    mmio_len: usize,
     cap_length: usize,
     max_slots: u8,
     max_ports: u8,
@@ -285,11 +291,15 @@ struct EventConsumer {
 
 impl EventConsumer {
     fn pop(&mut self) -> Option<Trb> {
-        let ev = read_event_trb(self.page, self.index);
-        if (ev.control & TRB_CYCLE) != self.cycle {
+        let control = read32(self.page.virt, self.index * TRB_SIZE + 12);
+        if control & TRB_CYCLE != self.cycle {
             return None;
         }
         core::sync::atomic::fence(Ordering::Acquire);
+        let ev = read_event_trb(self.page, self.index);
+        if ev.control & TRB_CYCLE != self.cycle {
+            return None;
+        }
         self.index += 1;
         if self.index >= EVENT_RING_TRBS {
             self.index = 0;
@@ -300,12 +310,16 @@ impl EventConsumer {
         Some(ev)
     }
 
-    fn wait_command(&mut self) -> Result<(u8, u8), XhciError> {
+    fn wait_command(&mut self, expected: u64) -> Result<(u8, u8), XhciError> {
         let mut spins = 0usize;
         while spins < TIMEOUT_SPINS {
+            spins += 1;
             if let Some(ev) = self.pop() {
                 let ev_type = (ev.control >> 10) & 0x3F;
                 if ev_type == TRB_TYPE_COMMAND_COMPLETION_EVENT {
+                    if ev.parameter != expected {
+                        return Err(XhciError::InvalidCompletion);
+                    }
                     let code = ((ev.status >> 24) & 0xFF) as u8;
                     let slot = ((ev.control >> 24) & 0xFF) as u8;
                     if code == 1 {
@@ -318,7 +332,6 @@ impl EventConsumer {
             unsafe {
                 core::arch::asm!("pause", options(nomem, nostack, preserves_flags));
             }
-            spins += 1;
         }
         Err(XhciError::CommandTimeout)
     }
@@ -333,6 +346,7 @@ impl EventConsumer {
         let mut received = requested;
         let mut spins = 0usize;
         while spins < TIMEOUT_SPINS {
+            spins += 1;
             if let Some(ev) = self.pop() {
                 let ev_type = (ev.control >> 10) & 0x3F;
                 let ev_slot = ((ev.control >> 24) & 0xFF) as u8;
@@ -358,30 +372,35 @@ impl EventConsumer {
             unsafe {
                 core::arch::asm!("pause", options(nomem, nostack, preserves_flags));
             }
-            spins += 1;
         }
         Err(XhciError::CommandTimeout)
     }
 }
 
-fn recover_halted_ep0(doorbells: usize, rings: &mut XhciRings, slot_id: u8, ep0: &RingProducer) {
+fn recover_halted_ep0(
+    doorbells: usize,
+    rings: &mut XhciRings,
+    slot_id: u8,
+    ep0: &RingProducer,
+) -> Result<(), XhciError> {
     let slot = u32::from(slot_id) << 24;
     let dci1 = 1u32 << 16;
-    let _ = send_command(
+    send_command(
         doorbells,
         rings,
         0,
         0,
         trb_type(TRB_TYPE_RESET_ENDPOINT_COMMAND) | slot | dci1,
-    );
+    )?;
     let deq = ep0.current_dequeue_phys() | u64::from(ep0.cycle);
-    let _ = send_command(
+    send_command(
         doorbells,
         rings,
         deq,
         0,
         trb_type(TRB_TYPE_SET_TR_DEQUEUE_POINTER_COMMAND) | slot | dci1,
-    );
+    )?;
+    Ok(())
 }
 
 enum HidKind {
@@ -475,6 +494,7 @@ fn transfer_length(code: u8, requested: usize, residual: usize) -> Option<usize>
 }
 
 struct XhciActive {
+    dma: Arena,
     ports_base: usize,
     doorbells: usize,
     events: EventConsumer,
@@ -608,18 +628,10 @@ pub fn init() {
                             write_dec(keyboards);
                             serial_write("\r\n");
                         } else {
-                            let op = controller.mmio_virt + controller.cap_length;
-                            let _ = halt_controller(op);
-                            let _ =
-                                vmm::unmap_mmio_region(controller.mmio_virt, XHCI_MMIO_MAP_SIZE);
+                            stop_and_retire(controller, &mut active.dma);
                         }
                     }
-                    Ok(None) => {
-                        // Halt idle xHCI so QEMU keeps routing relative input to PS/2.
-                        let op = controller.mmio_virt + controller.cap_length;
-                        let _ = halt_controller(op);
-                        let _ = vmm::unmap_mmio_region(controller.mmio_virt, XHCI_MMIO_MAP_SIZE);
-                    }
+                    Ok(None) => {} // setup halted/retired the idle controller.
                     Err(error) => {
                         XHCI_COMMAND_ERROR.store(error.code(), Ordering::Relaxed);
                         diag_str("  enum ERR ");
@@ -628,9 +640,6 @@ pub fn init() {
                         serial_write("[USB:xHCI] command path failed: ");
                         serial_write(error.as_str());
                         serial_write("\r\n");
-                        let op = controller.mmio_virt + controller.cap_length;
-                        let _ = halt_controller(op);
-                        let _ = vmm::unmap_mmio_region(controller.mmio_virt, XHCI_MMIO_MAP_SIZE);
                     }
                 }
             }
@@ -738,29 +747,69 @@ fn record_mouse_pkt(packet: &[u8]) {
     XHCI_LAST_MOUSE_LEN.store(packet.len(), Ordering::Relaxed);
 }
 
+fn pci_command_matches(dev: PciDevice, set: u16, clear: u16) -> bool {
+    let c = pci::command(dev);
+    c != u16::MAX && c & set == set && c & clear == 0
+}
+
+fn set_pci_master(dev: PciDevice, enable: bool) -> bool {
+    let c = pci::command(dev);
+    if c == u16::MAX {
+        return false;
+    }
+    let master = if enable { PCI_MASTER } else { 0 };
+    pci::set_command(dev, (c & !PCI_MASTER) | master | PCI_INTX_DISABLE);
+    pci_command_matches(
+        dev,
+        PCI_INTX_DISABLE | master | if enable { PCI_MEMORY } else { 0 },
+        PCI_MASTER & !master,
+    )
+}
+
 fn bring_up_controller(dev: PciDevice) -> Result<XhciController, XhciError> {
-    pci::enable_mmio_bus_master(dev);
-
-    let mmio_phys = find_xhci_mmio_bar(dev)?;
-
-    let mmio_virt =
-        vmm::map_mmio_region(mmio_phys as usize, XHCI_MMIO_MAP_SIZE).ok_or(XhciError::MmioMap)?;
+    if dev.header_type & 0x7f != 0 || !pci::message_interrupts_disabled(dev) {
+        return Err(XhciError::PciOwnership);
+    }
+    // No firmware/inherited bus mastering before the existing x86 PCI
+    // resource owner probes the assigned memory BAR. Never restore an
+    // inherited DMA enable; only the ring owner may enable it later.
+    if !set_pci_master(dev, false) {
+        return Err(XhciError::PciOwnership);
+    }
+    let (mmio_phys, mmio_len) = find_xhci_mmio_bar(dev)?;
+    let c = pci::command(dev);
+    if c == u16::MAX {
+        return Err(XhciError::PciOwnership);
+    }
+    pci::set_command(dev, (c & !PCI_MASTER) | PCI_MEMORY | PCI_INTX_DISABLE);
+    if !pci_command_matches(dev, PCI_MEMORY | PCI_INTX_DISABLE, PCI_MASTER) {
+        return Err(XhciError::PciOwnership);
+    }
+    let mmio_virt = vmm::map_mmio_region(mmio_phys as usize, mmio_len).ok_or(XhciError::MmioMap)?;
     let result = (|| {
         let cap_length = read8(mmio_virt, CAP_CAPLENGTH) as usize;
-        if cap_length < 0x20 || cap_length > 0x100 {
+        if cap_length < 0x20 || cap_length > 0xff {
             return Err(XhciError::BadCapabilityLength);
         }
 
         let raw_version = read16(mmio_virt, CAP_HCIVERSION);
         let version = normalize_hci_version(raw_version);
+        if raw_version == u16::MAX {
+            return Err(XhciError::UnsupportedVersion);
+        }
         let hcsparams1 = read32(mmio_virt, CAP_HCSPARAMS1);
         let hcsparams2 = read32(mmio_virt, CAP_HCSPARAMS2);
         let hccparams1 = read32(mmio_virt, CAP_HCCPARAMS1);
         let max_slots = (hcsparams1 & 0xFF) as u8;
         let max_ports = ((hcsparams1 >> 24) & 0xFF) as u8;
-        let scratchpad_buffers = ((((hcsparams2 >> 21) & 0x1F) << 5)
-            | ((hcsparams2 >> 27) & 0x1F)) as usize;
+        let scratchpad_buffers =
+            ((((hcsparams2 >> 21) & 0x1F) << 5) | ((hcsparams2 >> 27) & 0x1F)) as usize;
         let context_size = if (hccparams1 & (1 << 2)) != 0 { 64 } else { 32 };
+        if [hcsparams1, hcsparams2, hccparams1].contains(&u32::MAX)
+            || scratchpad_buffers > PAGE_SIZE / 8
+        {
+            return Err(XhciError::RegisterExtent);
+        }
         if version < 0x0090 && !hcsparams_look_valid(hcsparams1) {
             serial_write("[USB:xHCI] unsupported version raw=");
             write_hex(raw_version as u64, 4);
@@ -777,6 +826,15 @@ fn bring_up_controller(dev: PciDevice) -> Result<XhciController, XhciError> {
 
         let doorbell_offset = read32(mmio_virt, CAP_DBOFF) & !0x3;
         let runtime_offset = read32(mmio_virt, CAP_RTSOFF) & !0x1F;
+        let layout = ownership::Layout::new(
+            mmio_len,
+            cap_length,
+            usize::from(max_slots),
+            usize::from(max_ports),
+            doorbell_offset as usize,
+            runtime_offset as usize,
+        )
+        .map_err(|_| XhciError::RegisterExtent)?;
 
         serial_write("[USB:xHCI] version=");
         write_hex(version as u64, 4);
@@ -793,9 +851,25 @@ fn bring_up_controller(dev: PciDevice) -> Result<XhciController, XhciError> {
         serial_write("\r\n");
 
         let op = mmio_virt + cap_length;
-        claim_bios_ownership(mmio_virt, hccparams1);
+        claim_bios_ownership(mmio_virt, &layout, hccparams1)?;
+        // Firmware cannot leave a bus-master enable behind the ownership
+        // change. Keep the controller halted and unprogrammed until the
+        // private ring owner has published its own memory.
+        if !set_pci_master(dev, false)
+            || !pci_command_matches(dev, PCI_MEMORY | PCI_INTX_DISABLE, PCI_MASTER)
+        {
+            return Err(XhciError::PciOwnership);
+        }
         halt_controller(op)?;
         reset_controller(op)?;
+        let runtime = mmio_virt + runtime_offset as usize;
+        if !reset_addresses_empty(op, runtime) {
+            return Err(XhciError::ResetTimeout);
+        }
+        let pagesize = read32(op, OP_PAGESIZE);
+        if pagesize & 1 == 0 || pagesize == u32::MAX {
+            return Err(XhciError::UnsupportedPageSize);
+        }
 
         if max_slots != 0 {
             write32(op, OP_CONFIG, max_slots as u32);
@@ -805,6 +879,7 @@ fn bring_up_controller(dev: PciDevice) -> Result<XhciController, XhciError> {
             pci: dev,
             mmio_phys,
             mmio_virt,
+            mmio_len,
             cap_length,
             max_slots,
             max_ports,
@@ -815,82 +890,42 @@ fn bring_up_controller(dev: PciDevice) -> Result<XhciController, XhciError> {
         })
     })();
     if result.is_err() {
-        let _ = vmm::unmap_mmio_region(mmio_virt, XHCI_MMIO_MAP_SIZE);
+        // This path has not published any driver DMA addresses.
+        let _ = set_pci_master(dev, false);
+        let _ = vmm::unmap_mmio_region(mmio_virt, mmio_len);
     }
     result
 }
 
-fn find_xhci_mmio_bar(dev: PciDevice) -> Result<u64, XhciError> {
-    let mut index = 0u8;
-    while index < 6 {
-        let raw = pci::read_bar(dev.bus, dev.device, dev.function, index);
-        let decoded = pci::read_bar_decoded(dev, index);
-        serial_write("[USB:xHCI] BAR");
-        write_dec(index as usize);
-        serial_write(" raw=");
-        write_hex(raw as u64, 8);
-        serial_write(" ");
-
-        match decoded {
-            PciBar::Memory64(addr) if addr != 0 => {
-                serial_write("mem64=");
-                write_hex(addr, 16);
-                serial_write("\r\n");
-                if mmio_bar_looks_like_xhci(addr) {
-                    return Ok(addr);
-                }
-                index += 2;
-                continue;
-            }
-            PciBar::Memory32(addr) if addr != 0 => {
-                serial_write("mem32=");
-                write_hex(addr as u64, 8);
-                serial_write("\r\n");
-                if mmio_bar_looks_like_xhci(addr as u64) {
-                    return Ok(addr as u64);
-                }
-            }
-            PciBar::Io(addr) => {
-                serial_write("io=");
-                write_hex(addr as u64, 8);
-                serial_write("\r\n");
-            }
-            PciBar::None | PciBar::Memory32(_) | PciBar::Memory64(_) => {
-                serial_write("none\r\n");
-            }
-        }
-
-        index += 1;
+fn find_xhci_mmio_bar(dev: PciDevice) -> Result<(u64, usize), XhciError> {
+    // xHCI PCI register space is BAR0 (BAR0+1 if 64-bit). Do not probe
+    // arbitrary BARs looking for a plausible controller register value.
+    let raw = pci::read_bar(dev.bus, dev.device, dev.function, 0);
+    if raw == 0 || raw == u32::MAX || raw & 1 != 0 || !matches!(raw & 6, 0 | 4) {
+        return Err(XhciError::NoMmioBar);
     }
-
-    Err(XhciError::NoMmioBar)
-}
-
-fn mmio_bar_looks_like_xhci(phys: u64) -> bool {
-    let Some(virt) = vmm::map_mmio_region(phys as usize, 0x1000) else {
-        return false;
+    let info = pci::read_bar_info(dev, 0);
+    let base = match info.bar {
+        PciBar::Memory32(p) => u64::from(p),
+        PciBar::Memory64(p) => p,
+        _ => return Err(XhciError::NoMmioBar),
     };
-    let cap_length = read8(virt, CAP_CAPLENGTH);
-    let raw_version = read16(virt, CAP_HCIVERSION);
-    let version = normalize_hci_version(raw_version);
-    serial_write("[USB:xHCI] BAR probe cap=");
-    write_hex(cap_length as u64, 2);
-    serial_write(" version=");
-    write_hex(raw_version as u64, 4);
-    if raw_version != version {
-        serial_write(" normalized=");
-        write_hex(version as u64, 4);
+    let len = usize::try_from(info.size).map_err(|_| XhciError::RegisterExtent)?;
+    if base == 0
+        || !len.is_power_of_two()
+        || !(PAGE_SIZE..=MAX_MMIO_BYTES).contains(&len)
+        || base % len as u64 != 0
+        || usize::try_from(base)
+            .ok()
+            .and_then(|b| b.checked_add(len))
+            .is_none()
+    {
+        return Err(XhciError::RegisterExtent);
     }
-    let hcsparams1 = read32(virt, CAP_HCSPARAMS1);
-    serial_write(" hcs1=");
-    write_hex(hcsparams1 as u64, 8);
+    serial_write("[USB:xHCI] BAR0 checked bytes=");
+    write_dec(len);
     serial_write("\r\n");
-
-    let valid = (cap_length as usize) >= 0x20
-        && (cap_length as usize) <= 0x100
-        && (version >= 0x0090 || hcsparams_look_valid(hcsparams1));
-    let _ = vmm::unmap_mmio_region(virt, 0x1000);
-    valid
+    Ok((base, len))
 }
 
 fn hcsparams_look_valid(hcsparams1: u32) -> bool {
@@ -911,28 +946,87 @@ fn normalize_hci_version(raw: u16) -> u16 {
 
 fn halt_controller(op: usize) -> Result<(), XhciError> {
     let command = read32(op, OP_USBCMD);
-    if (command & USBCMD_RUN_STOP) != 0 {
+    if command == u32::MAX {
+        return Err(XhciError::HaltTimeout);
+    }
+    if command & USBCMD_RUN_STOP != 0 {
         write32(op, OP_USBCMD, command & !USBCMD_RUN_STOP);
     }
-
     wait_until(
-        || (read32(op, OP_USBSTS) & USBSTS_HOST_CONTROLLER_HALTED) != 0,
+        || {
+            let v = read32(op, OP_USBSTS);
+            v != u32::MAX && v & USBSTS_HOST_CONTROLLER_HALTED != 0
+        },
         XhciError::HaltTimeout,
     )
 }
 
 fn reset_controller(op: usize) -> Result<(), XhciError> {
     let command = read32(op, OP_USBCMD);
+    let status = read32(op, OP_USBSTS);
+    if command == u32::MAX || status == u32::MAX || status & USBSTS_HOST_CONTROLLER_HALTED == 0 {
+        return Err(XhciError::ResetTimeout);
+    }
     write32(op, OP_USBCMD, command | USBCMD_HOST_CONTROLLER_RESET);
-
     wait_until(
-        || (read32(op, OP_USBCMD) & USBCMD_HOST_CONTROLLER_RESET) == 0,
+        || {
+            let v = read32(op, OP_USBCMD);
+            v != u32::MAX && v & USBCMD_HOST_CONTROLLER_RESET == 0
+        },
         XhciError::ResetTimeout,
     )?;
     wait_until(
-        || (read32(op, OP_USBSTS) & USBSTS_CONTROLLER_NOT_READY) == 0,
+        || {
+            let v = read32(op, OP_USBSTS);
+            v != u32::MAX
+                && v & USBSTS_CONTROLLER_NOT_READY == 0
+                && v & USBSTS_HOST_CONTROLLER_HALTED != 0
+        },
         XhciError::NotReadyTimeout,
     )
+}
+
+fn reset_addresses_empty(op: usize, runtime: usize) -> bool {
+    let intr = runtime + 0x20;
+    read32(op, OP_DCBAAP) == 0
+        && read32(op, OP_DCBAAP + 4) == 0
+        && read32(op, OP_CRCR) & !0x3f == 0
+        && read32(op, OP_CRCR + 4) == 0
+        && read32(intr, 0x08) == 0
+        && read32(intr, 0x10) == 0
+        && read32(intr, 0x14) == 0
+}
+
+/// The owned arena is retired only after checked halt/reset and disabled
+/// PCI bus mastering. No mapping or published page is reclaimed on uncertainty.
+fn stop_and_retire(controller: XhciController, dma: &mut Arena) {
+    let op = controller.mmio_virt + controller.cap_length;
+    let halted = halt_controller(op).is_ok();
+    let reset = halted
+        && reset_controller(op).is_ok()
+        && reset_addresses_empty(
+            op,
+            controller.mmio_virt + controller.runtime_offset as usize,
+        );
+    let stopped = set_pci_master(controller.pci, false);
+    let pages = dma.count();
+    if reset && stopped {
+        unsafe {
+            dma.retire_after_stop();
+        }
+        let _ = vmm::unmap_mmio_region(controller.mmio_virt, controller.mmio_len);
+        serial_write("[USB:xHCI] controller stopped; DMA retired pages=");
+    } else {
+        // Arena drops published DmaRegions without freeing them, and keeps
+        // the MMIO mapping rather than silently pretending reset succeeded.
+        serial_write(if dma.is_published() {
+            "[USB:xHCI] controller stop uncertain; DMA quarantined pages="
+        } else {
+            "[USB:xHCI] controller stop uncertain; DMA never published pages="
+        });
+    }
+    write_dec(pages);
+    serial_write("\r\n");
 }
 
 fn log_controller(controller: XhciController) {
@@ -941,6 +1035,8 @@ fn log_controller(controller: XhciController) {
     write_pci_addr(controller.pci);
     serial_write(" mmio=");
     write_hex(controller.mmio_phys, 16);
+    serial_write(" bytes=");
+    write_dec(controller.mmio_len);
     serial_write(" cap=");
     write_dec(controller.cap_length);
     serial_write(" slots=");
@@ -966,6 +1062,9 @@ fn log_ports(controller: XhciController) -> usize {
     while port_index < ports {
         let portsc_offset = OP_PORTS_BASE + port_index * OP_PORT_STRIDE;
         let mut portsc = read32(op, portsc_offset);
+        if portsc == u32::MAX {
+            break;
+        }
 
         if (portsc & PORTSC_PORT_POWER) == 0 {
             write32(
@@ -1047,27 +1146,78 @@ fn setup_and_enumerate(
     controller: XhciController,
     allow_keyboard: bool,
 ) -> Result<Option<XhciActive>, XhciError> {
+    let mut dma = Arena::new();
+    let result = prepare_endpoints(controller, allow_keyboard, &mut dma);
+    match result {
+        Ok(Some((ports_base, doorbells, events, endpoints))) => Ok(Some(XhciActive {
+            dma,
+            ports_base,
+            doorbells,
+            events,
+            endpoints,
+        })),
+        Ok(None) => {
+            stop_and_retire(controller, &mut dma);
+            Ok(None)
+        }
+        Err(e) => {
+            stop_and_retire(controller, &mut dma);
+            Err(e)
+        }
+    }
+}
+
+type PreparedEndpoints = (
+    usize,
+    usize,
+    EventConsumer,
+    [Option<HidEndpoint>; MAX_HID_ENDPOINTS],
+);
+
+fn prepare_endpoints(
+    controller: XhciController,
+    allow_keyboard: bool,
+    dma: &mut Arena,
+) -> Result<Option<PreparedEndpoints>, XhciError> {
     let op = controller.mmio_virt + controller.cap_length;
     let runtime = controller.mmio_virt + controller.runtime_offset as usize;
     let doorbells = controller.mmio_virt + controller.doorbell_offset as usize;
     let interrupter = runtime + 0x20;
 
-    let mut rings = allocate_rings(interrupter)?;
+    let mut rings = allocate_rings(interrupter, dma)?;
     initialize_rings(&rings);
-    setup_scratchpads(&rings, controller.scratchpad_buffers)?;
-
+    setup_scratchpads(&rings, controller.scratchpad_buffers, dma)?;
+    dma.publish();
+    if !reset_addresses_empty(op, runtime) || !set_pci_master(controller.pci, true) {
+        return Err(XhciError::PciOwnership);
+    }
+    // A controller may fetch the ERST as soon as its address register is
+    // programmed (QEMU does): DMA must be enabled only now, with reset
+    // old pointers and published private memory, even while still halted.
     write64(op, OP_DCBAAP, rings.dcbaa.phys);
     write64(op, OP_CRCR, rings.cmd.page.phys | 1);
 
-    write32(interrupter, 0x00, read32(interrupter, 0x00) | 0x3);
+    // Polled event ring: acknowledge pending (W1C), never enable IMAN.IE.
+    write32(interrupter, 0x00, (read32(interrupter, 0x00) & !0x3) | 1);
     write32(interrupter, 0x08, 1);
     write64(interrupter, 0x10, rings.erst.phys);
     write64(interrupter, 0x18, rings.events.page.phys | (1 << 3));
 
     let command = read32(op, OP_USBCMD);
-    write32(op, OP_USBCMD, command | USBCMD_RUN_STOP);
+    if command == u32::MAX {
+        return Err(XhciError::RunTimeout);
+    }
+    // Keep host-system-error and event interrupt enables off.
+    write32(
+        op,
+        OP_USBCMD,
+        (command & !((1 << 2) | (1 << 3) | (1 << 10))) | USBCMD_RUN_STOP,
+    );
     wait_until(
-        || (read32(op, OP_USBSTS) & USBSTS_HOST_CONTROLLER_HALTED) == 0,
+        || {
+            let v = read32(op, OP_USBSTS);
+            v != u32::MAX && v & USBSTS_HOST_CONTROLLER_HALTED == 0
+        },
         XhciError::RunTimeout,
     )?;
 
@@ -1079,6 +1229,9 @@ fn setup_and_enumerate(
     for port_idx in 0..ports {
         let portsc_off = OP_PORTS_BASE + port_idx * OP_PORT_STRIDE;
         let portsc = read32(op, portsc_off);
+        if portsc == u32::MAX {
+            return Err(XhciError::RegisterExtent);
+        }
         if (portsc & PORTSC_CURRENT_CONNECT_STATUS) == 0 {
             continue;
         }
@@ -1102,13 +1255,14 @@ fn setup_and_enumerate(
             controller,
             doorbells,
             &mut rings,
+            dma,
             port_idx as u8 + 1,
             speed,
             allow_keyboard && keyboard_count == 0,
             pointer_count < MAX_HID_POINTERS,
         ) {
             Ok(endpoints) => endpoints,
-            Err(XhciError::CommandTimeout) => return Err(XhciError::CommandTimeout),
+            Err(e @ (XhciError::CommandTimeout | XhciError::InvalidCompletion)) => return Err(e),
             Err(err) => {
                 diag_str("  port ");
                 diag_dec(port_idx + 1);
@@ -1161,16 +1315,19 @@ fn setup_and_enumerate(
         return Ok(None);
     }
 
-    Ok(Some(XhciActive {
-        ports_base: op + OP_PORTS_BASE,
+    Ok(Some((
+        op + OP_PORTS_BASE,
         doorbells,
-        events: rings.events,
+        rings.events,
         endpoints,
-    }))
+    )))
 }
 
 fn reset_port(op: usize, portsc_off: usize) -> Result<u8, XhciError> {
     let cur = read32(op, portsc_off);
+    if cur == u32::MAX {
+        return Err(XhciError::RegisterExtent);
+    }
     write32(
         op,
         portsc_off,
@@ -1179,11 +1336,14 @@ fn reset_port(op: usize, portsc_off: usize) -> Result<u8, XhciError> {
     wait_until(
         || {
             let v = read32(op, portsc_off);
-            (v & PORTSC_PORT_RESET) == 0 && (v & PORTSC_PORT_ENABLED) != 0
+            v != u32::MAX && (v & PORTSC_PORT_RESET) == 0 && (v & PORTSC_PORT_ENABLED) != 0
         },
         XhciError::ResetTimeout,
     )?;
     let post = read32(op, portsc_off);
+    if post == u32::MAX {
+        return Err(XhciError::RegisterExtent);
+    }
     write32(
         op,
         portsc_off,
@@ -1204,10 +1364,10 @@ fn send_command(
     status: u32,
     control_flags: u32,
 ) -> Result<u8, XhciError> {
-    rings.cmd.enqueue(parameter, status, control_flags);
+    let expected = rings.cmd.enqueue(parameter, status, control_flags);
     core::sync::atomic::fence(Ordering::Release);
     ring_doorbell(doorbells, 0, 0);
-    let (slot, _) = rings.events.wait_command()?;
+    let (slot, _) = rings.events.wait_command(expected)?;
     Ok(slot)
 }
 
@@ -1225,18 +1385,18 @@ fn compute_xhci_interval(speed: u8, b_interval: u8) -> u8 {
     exp
 }
 
-fn allocate_rings(interrupter: usize) -> Result<XhciRings, XhciError> {
-    let event_page = alloc_dma_page()?;
+fn allocate_rings(interrupter: usize, dma: &mut Arena) -> Result<XhciRings, XhciError> {
+    let event_page = dma.allocate()?;
     Ok(XhciRings {
-        dcbaa: alloc_dma_page()?,
-        cmd: RingProducer::new(alloc_dma_page()?),
+        dcbaa: dma.allocate()?,
+        cmd: RingProducer::new(dma.allocate()?),
         events: EventConsumer {
             page: event_page,
             interrupter,
             index: 0,
             cycle: 1,
         },
-        erst: alloc_dma_page()?,
+        erst: dma.allocate()?,
     })
 }
 
@@ -1250,30 +1410,20 @@ fn initialize_rings(rings: &XhciRings) {
     write32(rings.erst.virt, 12, 0);
 }
 
-fn setup_scratchpads(rings: &XhciRings, count: usize) -> Result<(), XhciError> {
+fn setup_scratchpads(rings: &XhciRings, count: usize, dma: &mut Arena) -> Result<(), XhciError> {
     if count == 0 {
         return Ok(());
     }
-    let bounded = count.min(PAGE_SIZE / 8);
-    let array = alloc_dma_page()?;
-    for idx in 0..bounded {
-        let buf = alloc_dma_page()?;
+    if count > PAGE_SIZE / 8 {
+        return Err(XhciError::DmaAlloc);
+    }
+    let array = dma.allocate()?;
+    for idx in 0..count {
+        let buf = dma.allocate()?;
         write64(array.virt, idx * 8, buf.phys);
     }
     write64(rings.dcbaa.virt, 0, array.phys);
     Ok(())
-}
-
-fn alloc_dma_page() -> Result<DmaPage, XhciError> {
-    let pmm = get_pmm().ok_or(XhciError::DmaAlloc)?;
-    let PhysicalAddress(phys) = pmm.alloc_frame().ok_or(XhciError::DmaAlloc)?;
-    let virt = vmm::phys_to_virt(phys);
-    let page = DmaPage {
-        phys: phys as u64,
-        virt,
-    };
-    zero_page(page);
-    Ok(page)
 }
 
 fn zero_page(page: DmaPage) {
@@ -1310,32 +1460,44 @@ fn spin_pause(spins: usize) {
     }
 }
 
-fn claim_bios_ownership(mmio_virt: usize, hccparams1: u32) {
-    let mut offset = ((hccparams1 >> 16) as usize) * 4;
-    for _ in 0..64 {
-        if offset == 0 || offset + 8 > XHCI_MMIO_MAP_SIZE {
-            break;
-        }
-        let cap = read32(mmio_virt, offset);
-        if (cap & 0xFF) == 1 {
-            if (cap & (1 << 16)) != 0 {
-                write32(mmio_virt, offset, cap | (1 << 24));
-                let _ = wait_until(
-                    || (read32(mmio_virt, offset) & (1 << 16)) == 0,
-                    XhciError::HaltTimeout,
-                );
-                serial_write("[USB:xHCI] BIOS handoff complete\r\n");
-            }
-            // Clear SMI enables and RW1C status flags in USBLEGCTLSTS.
-            write32(mmio_virt, offset + 4, 0xE000_0000);
-            break;
-        }
-        let next = ((cap >> 8) & 0xFF) as usize * 4;
-        if next == 0 {
-            break;
-        }
-        offset = offset.saturating_add(next);
+struct LegacyMmio(usize);
+impl ownership::Access for LegacyMmio {
+    fn read32(&mut self, offset: usize) -> u32 {
+        read32(self.0, offset)
     }
+    fn write_os_byte(&mut self, offset: usize, value: u8) {
+        unsafe {
+            core::ptr::write_volatile((self.0 + offset) as *mut u8, value);
+        }
+    }
+    fn write32(&mut self, offset: usize, value: u32) {
+        write32(self.0, offset, value);
+    }
+    fn pause(&mut self) {
+        core::hint::spin_loop();
+    }
+}
+fn claim_bios_ownership(
+    mmio_virt: usize,
+    layout: &ownership::Layout,
+    hccparams1: u32,
+) -> Result<(), XhciError> {
+    match ownership::claim(
+        &mut LegacyMmio(mmio_virt),
+        layout,
+        hccparams1,
+        TIMEOUT_SPINS,
+    ) {
+        Ok(ownership::Handoff::NotRequired) => {
+            serial_write("[USB:xHCI] BIOS handoff not required\r\n")
+        }
+        Ok(ownership::Handoff::Claimed) => serial_write("[USB:xHCI] BIOS handoff verified\r\n"),
+        Err(ownership::Error::RegisterExtent) => return Err(XhciError::RegisterExtent),
+        Err(ownership::Error::ExtendedCapability) => return Err(XhciError::ExtendedCapability),
+        Err(ownership::Error::OwnershipTimeout) => return Err(XhciError::BiosHandoffTimeout),
+        Err(ownership::Error::LegacySmi) => return Err(XhciError::LegacySmi),
+    }
+    Ok(())
 }
 
 fn wait_until<F: Fn() -> bool>(condition: F, timeout_error: XhciError) -> Result<(), XhciError> {
@@ -1402,6 +1564,13 @@ pub enum XhciError {
     RunTimeout,
     CommandTimeout,
     CommandFailed,
+    PciOwnership,
+    RegisterExtent,
+    ExtendedCapability,
+    BiosHandoffTimeout,
+    LegacySmi,
+    UnsupportedPageSize,
+    InvalidCompletion,
 }
 
 impl XhciError {
@@ -1418,6 +1587,13 @@ impl XhciError {
             XhciError::RunTimeout => "run timeout",
             XhciError::CommandTimeout => "command timeout",
             XhciError::CommandFailed => "command failed",
+            XhciError::PciOwnership => "PCI ownership refused",
+            XhciError::RegisterExtent => "invalid MMIO extent",
+            XhciError::ExtendedCapability => "invalid extended capability chain",
+            XhciError::BiosHandoffTimeout => "BIOS ownership timeout",
+            XhciError::LegacySmi => "legacy SMI disable refused",
+            XhciError::UnsupportedPageSize => "4KiB pages unsupported",
+            XhciError::InvalidCompletion => "invalid command completion",
         }
     }
 
@@ -1434,6 +1610,13 @@ impl XhciError {
             XhciError::RunTimeout => 9,
             XhciError::CommandTimeout => 10,
             XhciError::CommandFailed => 11,
+            XhciError::PciOwnership => 12,
+            XhciError::RegisterExtent => 13,
+            XhciError::ExtendedCapability => 14,
+            XhciError::BiosHandoffTimeout => 15,
+            XhciError::LegacySmi => 16,
+            XhciError::UnsupportedPageSize => 17,
+            XhciError::InvalidCompletion => 18,
         }
     }
 
@@ -1450,6 +1633,13 @@ impl XhciError {
             9 => Some(XhciError::RunTimeout),
             10 => Some(XhciError::CommandTimeout),
             11 => Some(XhciError::CommandFailed),
+            12 => Some(XhciError::PciOwnership),
+            13 => Some(XhciError::RegisterExtent),
+            14 => Some(XhciError::ExtendedCapability),
+            15 => Some(XhciError::BiosHandoffTimeout),
+            16 => Some(XhciError::LegacySmi),
+            17 => Some(XhciError::UnsupportedPageSize),
+            18 => Some(XhciError::InvalidCompletion),
             _ => None,
         }
     }

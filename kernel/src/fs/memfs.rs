@@ -56,6 +56,11 @@ impl MemData {
     fn resize(&mut self, len: usize) -> Result<()> {
         match self {
             Self::Owned(data) => {
+                // Reserve before mutating bytes: a file-size cap alone cannot
+                // guarantee the kernel heap has backing for this growth.
+                if len > data.len() {
+                    data.try_reserve(len - data.len()).map_err(|_| VfsError::OutOfMemory)?;
+                }
                 data.resize(len, 0);
                 Ok(())
             }
@@ -505,7 +510,7 @@ impl FileSystem for MemFs {
         } else {
             handle.offset
         };
-        let end = offset + buf.len();
+        let end = offset.checked_add(buf.len()).ok_or(VfsError::FileTooBig)?;
         // Cap a single RAM file so a runaway writer cannot grow it until the
         // kernel heap is exhausted (an unbounded write used to OOM-abort the
         // whole kernel). Honest error (EFBIG) instead of taking the system down.
@@ -580,7 +585,7 @@ impl FileSystem for MemFs {
         if node.file_type != FileType::File {
             return Err(VfsError::IsADirectory);
         }
-        let len = len as usize;
+        let len = usize::try_from(len).map_err(|_| VfsError::FileTooBig)?;
         if len > MAX_MEMFS_FILE_SIZE {
             return Err(VfsError::FileTooBig);
         }

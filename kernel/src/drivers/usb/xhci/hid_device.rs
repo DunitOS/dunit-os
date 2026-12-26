@@ -4,19 +4,19 @@ use super::super::hid_keyboard::{BootKeyboard, BOOT_KEYBOARD_REPORT_LEN};
 use super::super::hid_mouse;
 use super::hid_descriptor::{parse_hid_endpoints, HidEndpointInfo, HidEndpoints, HidInterface};
 use super::{
-    alloc_dma_page, compute_xhci_interval, diag_dec, diag_hex, diag_str, read16, read32, read8,
-    recover_halted_ep0, ring_doorbell, send_command, trb_type, write32, write64, write_dec,
-    zero_page, DmaPage, HidEndpoint, HidKind, RingProducer, XhciController, XhciError, XhciRings,
-    MAX_HID_REPORT_BYTES, PAGE_SIZE, TRB_DIR_IN, TRB_IDT, TRB_IOC, TRB_ISP,
-    TRB_TYPE_ADDRESS_DEVICE_COMMAND, TRB_TYPE_CONFIGURE_ENDPOINT_COMMAND, TRB_TYPE_DATA_STAGE,
-    TRB_TYPE_ENABLE_SLOT_COMMAND, TRB_TYPE_EVALUATE_CONTEXT_COMMAND, TRB_TYPE_SETUP_STAGE,
-    TRB_TYPE_STATUS_STAGE,
+    compute_xhci_interval, diag_dec, diag_hex, diag_str, read16, read32, read8, recover_halted_ep0,
+    ring_doorbell, send_command, trb_type, write32, write64, write_dec, zero_page, Arena, DmaPage,
+    HidEndpoint, HidKind, RingProducer, XhciController, XhciError, XhciRings, MAX_HID_REPORT_BYTES,
+    PAGE_SIZE, TRB_DIR_IN, TRB_IDT, TRB_IOC, TRB_ISP, TRB_TYPE_ADDRESS_DEVICE_COMMAND,
+    TRB_TYPE_CONFIGURE_ENDPOINT_COMMAND, TRB_TYPE_DATA_STAGE, TRB_TYPE_ENABLE_SLOT_COMMAND,
+    TRB_TYPE_EVALUATE_CONTEXT_COMMAND, TRB_TYPE_SETUP_STAGE, TRB_TYPE_STATUS_STAGE,
 };
 use crate::serial_write;
 use core::sync::atomic::{fence, Ordering};
 
 struct HidDevice<'a> {
     rings: &'a mut XhciRings,
+    dma: &'a mut Arena,
     doorbells: usize,
     port_num: u8,
     speed: u8,
@@ -33,6 +33,7 @@ impl<'a> HidDevice<'a> {
         controller: XhciController,
         doorbells: usize,
         rings: &'a mut XhciRings,
+        dma: &'a mut Arena,
         port_num: u8,
         speed: u8,
     ) -> Result<Option<Self>, XhciError> {
@@ -50,17 +51,22 @@ impl<'a> HidDevice<'a> {
         write_dec(slot_id as usize);
         serial_write("\r\n");
 
+        let output_context = dma.allocate()?;
+        let input_context = dma.allocate()?;
+        let ep0 = RingProducer::new(dma.allocate()?);
+        let data = dma.allocate()?;
         let mut device = Self {
             rings,
+            dma,
             doorbells,
             port_num,
             speed,
             slot_id,
             context_size: controller.context_size,
-            output_context: alloc_dma_page()?,
-            input_context: alloc_dma_page()?,
-            ep0: RingProducer::new(alloc_dma_page()?),
-            data: alloc_dma_page()?,
+            output_context,
+            input_context,
+            ep0,
+            data,
         };
         write64(
             device.rings.dcbaa.virt,
@@ -165,11 +171,14 @@ impl<'a> HidDevice<'a> {
                 .enqueue(0, 0, trb_type(TRB_TYPE_STATUS_STAGE) | TRB_IOC | status_dir);
         fence(Ordering::Release);
         ring_doorbell(self.doorbells, self.slot_id as usize, 1);
-        let result = self.rings
-            .events
-            .wait_control(self.slot_id, data_trb, status_trb, usize::from(requested))?;
+        let result = self.rings.events.wait_control(
+            self.slot_id,
+            data_trb,
+            status_trb,
+            usize::from(requested),
+        )?;
         if result.is_none() {
-            recover_halted_ep0(self.doorbells, self.rings, self.slot_id, &self.ep0);
+            recover_halted_ep0(self.doorbells, self.rings, self.slot_id, &self.ep0)?;
         }
         Ok(result)
     }
@@ -213,7 +222,7 @@ impl<'a> HidDevice<'a> {
                 Ok((received == Some(0)).then(|| HidKind::Keyboard(BootKeyboard::new())))
             }
             HidInterface::BootMouse => {
-                let _ = self.control([0x21, 0x0B, 0, 0, iface, 0, 0, 0], 0);
+                let _ = self.control([0x21, 0x0B, 0, 0, iface, 0, 0, 0], 0)?;
                 diag_str("  if=");
                 diag_dec(iface as usize);
                 diag_str(" boot_mouse\n");
@@ -249,7 +258,7 @@ impl<'a> HidDevice<'a> {
     }
 
     fn add_endpoint(
-        &self,
+        &mut self,
         candidate: HidEndpointInfo,
         kind: HidKind,
     ) -> Result<HidEndpoint, XhciError> {
@@ -260,8 +269,8 @@ impl<'a> HidDevice<'a> {
         } else {
             (mps as usize).min(MAX_HID_REPORT_BYTES)
         };
-        let ring = RingProducer::new(alloc_dma_page()?);
-        let buf = alloc_dma_page()?;
+        let ring = RingProducer::new(self.dma.allocate()?);
+        let buf = self.dma.allocate()?;
         let interval = compute_xhci_interval(self.speed, candidate.ep_interval);
         let ep = self.input_context.virt + (1 + usize::from(dci)) * self.context_size;
         write32(ep, 0, u32::from(interval) << 16);
@@ -284,13 +293,15 @@ pub(super) fn configure_hid_on_port(
     controller: XhciController,
     doorbells: usize,
     rings: &mut XhciRings,
+    dma: &mut Arena,
     port_num: u8,
     speed: u8,
     allow_keyboard: bool,
     allow_pointer: bool,
 ) -> Result<[Option<HidEndpoint>; 2], XhciError> {
     let mut endpoints = [None, None];
-    let Some(mut device) = HidDevice::open(controller, doorbells, rings, port_num, speed)? else {
+    let Some(mut device) = HidDevice::open(controller, doorbells, rings, dma, port_num, speed)?
+    else {
         return Ok(endpoints);
     };
     let Some(selected) = device.read_configuration(allow_keyboard, allow_pointer)? else {
@@ -316,14 +327,14 @@ pub(super) fn configure_hid_on_port(
 
     for candidate in pointer_candidates.into_iter().flatten() {
         if let Some(kind) = device.interface_kind(candidate)? {
-            let _ = device.control([0x21, 0x0A, 0, 0, candidate.iface_num, 0, 0, 0], 0);
+            let _ = device.control([0x21, 0x0A, 0, 0, candidate.iface_num, 0, 0, 0], 0)?;
             endpoints[1] = Some(device.add_endpoint(candidate, kind)?);
             break;
         }
     }
     if let Some(candidate) = selected.keyboard {
         if let Some(kind) = device.interface_kind(candidate)? {
-            let _ = device.control([0x21, 0x0A, 0, 0, candidate.iface_num, 0, 0, 0], 0);
+            let _ = device.control([0x21, 0x0A, 0, 0, candidate.iface_num, 0, 0, 0], 0)?;
             endpoints[0] = Some(device.add_endpoint(candidate, kind)?);
         }
     }

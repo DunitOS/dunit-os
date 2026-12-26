@@ -2,7 +2,7 @@ name: Build Dunit OS
 
 on:
   push:
-    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services]
+    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services, review/runtime-platform]
   workflow_dispatch:
 
 permissions:
@@ -140,6 +140,9 @@ jobs:
           python3 tools/test_clock.py
           python3 tools/test_parking.py
           python3 tools/test_scheduler_queue.py
+          python3 tools/test_arm_lazy_fault.py
+          rustc --edition=2021 --test tools/test_arm_switch_host.rs -o /tmp/dunit-arm-switch-host
+          /tmp/dunit-arm-switch-host
           python3 tools/test_xhci_host.py
           python3 tools/test_i2c_hid_host.py
           python3 tools/test_net.py
@@ -358,6 +361,9 @@ jobs:
             --qemu-arg=-device --qemu-arg=qemu-xhci,id=xhci \
             --qemu-arg=-device --qemu-arg=usb-kbd,bus=xhci.0 \
             --boot-timeout 180 --timeout 250 --linger 2
+
+      - name: Verify AHCI completion and permanent offline behavior on disposable media
+        run: python3 tools/test_ahci_completion.py --iso build/dunit_minimal.iso
 
       - name: Verify NVMe block I/O in the Minimal release
         run: python3 tools/test_nvme.py --reuse-image

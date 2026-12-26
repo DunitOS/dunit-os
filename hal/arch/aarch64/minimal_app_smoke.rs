@@ -14,6 +14,7 @@ use crate::{
     initial_stack::{self, StackAbi, StackImage, StackRandom},
     native_call::{numbers::{Syscall, EBADF, EFAULT, EINVAL, ENOMEM, ENOSYS}, CallSite},
     native_mmap::MmapRequest,
+    native_fsck::{self, FsckRequest},
     native_read::{self, ReadRequest},
     native_write::{self, WriteRequest},
     pmm_pool::PhysicalMemoryManager,
@@ -198,7 +199,7 @@ fn print_capture(uart: &mut impl Write, name: &str, bytes: &[u8]) -> Option<()> 
 }
 
 fn run_selected(
-    image_path: &str, input_path: &str, pool: &PhysicalMemoryManager,
+    image_path: &str, input_path: &str, fsck_volume: Option<&[u8]>, pool: &PhysicalMemoryManager,
     kernel: &Mmu<'_>, hhdm: usize, uart: &mut impl Write,
 ) -> Option<()> {
     // Must outlive ALL address-space/stream/vector resources, including
@@ -217,8 +218,11 @@ fn run_selected(
         }
     }
     // Snapshot allocation and stream setup are kernel heap ownership.
-    // Measure PMM reclamation around the actual private user root.
+    // The single-BSP probe may grow the shared kernel heap while running.
+    // Committed heap backing stays in the allocator for reuse; measure
+    // private address-space reclamation net of that exact page-aligned growth.
     let before = pool.available_memory();
+    let heap_before = crate::allocator::heap_stats().total_bytes;
     let mut space = unsafe { UserAddressSpace::load_static(pool, hhdm, &plan)? };
     let args = [canonical.as_bytes()];
     let stack = initial_stack::plan(
@@ -246,6 +250,8 @@ fn run_selected(
     let mut reads = 0;
     let mut writes = 0;
     let mut unsupported = 0;
+    let mut fsck_report = None;
+    let mut fsck_calls = 0;
     let mut exit = None;
     let watchdog = Watchdog::arm()?;
     let mut execution = lifecycle.scope();
@@ -269,6 +275,27 @@ fn run_selected(
             Some(Syscall::Write) => { writes += 1; stream_write(&space, &mut streams, args) }
             Some(Syscall::Mmap) => MmapRequest::validate(args[0] as usize,args[1] as usize,args[2] as u32,args[3] as u32)
                 .and_then(|r| arena.map(&mut space,r)).unwrap_or_else(|e| e),
+            Some(Syscall::Fsck) if fsck_volume.is_some() => {
+                let request = FsckRequest::validate(args[0], |address, count| {
+                    let span = UserBounds::new(USER_START).span(address as usize, count).ok_or(EFAULT)?;
+                    if span.pages().any(|page| space.page(page).map(|p| p.1) != Some(UserAccess::ReadWrite)) {
+                        return Err(EFAULT);
+                    }
+                    Ok(())
+                });
+                match request.and_then(|request| request.report(
+                    || crate::fs::dunitfs::check_partition_snapshot(fsck_volume.unwrap())
+                        .map_err(native_fsck::checker_errno),
+                    |address, bytes| space.copy_to_user(address as usize, bytes).ok_or(EFAULT),
+                )) {
+                    Ok(report) => {
+                        fsck_calls += 1;
+                        fsck_report = Some(report);
+                        0
+                    }
+                    Err(error) => error,
+                }
+            }
             _ => { unsupported += 1; ENOSYS }
         };
         frame.set_result_bits(result as u64);
@@ -278,10 +305,16 @@ fn run_selected(
     drop(execution);
     drop(watchdog);
     drop(space);
-    if pool.available_memory() != before {
-        writeln!(uart,"[ARM-APP-FAIL] PMM actual root cleanup before={} after={}",before,pool.available_memory()).ok()?;
+    let after = pool.available_memory();
+    let heap_after = crate::allocator::heap_stats().total_bytes;
+    let growth = heap_after.checked_sub(heap_before).and_then(|bytes| usize::try_from(bytes).ok());
+    if growth.filter(|bytes| bytes % PAGE_SIZE == 0)
+        .and_then(|bytes| before.checked_sub(bytes)) != Some(after)
+    {
+        writeln!(uart,"[ARM-APP-FAIL] PMM actual root cleanup before={} after={} heap_before={} heap_after={}",before,after,heap_before,heap_after).ok()?;
         return None;
     }
+    writeln!(uart,"[ARM-APP-PMM] root frames reclaimed; committed heap growth={} bytes",growth?).ok()?;
     let out = streams.output(0)?;
     let err = streams.output(1)?;
     streams.close()?;
@@ -294,9 +327,21 @@ fn run_selected(
     let code = exit?;
     print_capture(uart,"stdout",&out)?;
     print_capture(uart,"stderr",&err)?;
-    if code != 0 || unsupported != 0 || arena.mappings == 0 || reads == 0 || writes == 0 {
+    // A selected read-only diagnostics job may legitimately return degraded
+    // or unrecoverable; require its actual delivered report to agree with exit.
+    // The usual static program still needs actual stdin and a normal exit.
+    let verified_workload = if let Some(report) = fsck_report {
+        fsck_volume.is_some() && fsck_calls == 1 && code == report.verdict.code() as i32
+    } else {
+        fsck_volume.is_none() && code == 0 && reads != 0
+    };
+    if !verified_workload || unsupported != 0 || arena.mappings == 0 || writes == 0 {
         writeln!(uart,"[ARM-APP-FAIL] incomplete runtime behavior: Exit({}) unsupported={} maps={} reads={} writes={}",code,unsupported,arena.mappings,reads,writes).ok()?;
         return None;
+    }
+    if let Some(report) = fsck_report {
+        writeln!(uart,"[Green Tea] ARM private read-only Fsck: volume_bytes={} verdict={} generation={} nodes={}/{} corrupt={} bitmap_errors={}; actual report delivered; no mounted disk or writes",
+            fsck_volume?.len(), report.verdict.code(), report.generation, report.nodes_ok, report.nodes_total, report.nodes_corrupt, report.bitmap_errors).ok()?;
     }
     writeln!(uart,"[Green Tea] ARM private VFS static application: image={} bytes={} argc={} mapped_heap={} bytes={} reads={} writes={} unsupported={} Exit({}); actual root and streams reclaimed; returns={} resumes={}",
         canonical,image.len(),regs.argc,arena.mappings,arena.next-HEAP_BASE,reads,writes,unsupported,code,report.returns,report.resumes).ok()?;
@@ -315,7 +360,12 @@ pub(super) fn run(
     let selector = archive_handoff::probe_module(b"dunit-private-static-app", entries, hhdm, |va,pa,len| {
         mmu::translated(va,pa,len,Probe::El1Read)
     }).ok()?;
-    let Some(selector) = selector else { return Some(()); };
+    // A real immutable partition snapshot is an explicit additional grant,
+    // carried by checked external module bytes. Never lookup any mounted disk.
+    let volume = archive_handoff::probe_module(b"dunit-private-fsck-volume", entries, hhdm, |va,pa,len| {
+        mmu::translated(va,pa,len,Probe::El1Read)
+    }).ok()?;
+    let Some(selector) = selector else { return volume.is_none().then_some(()); };
     let (image,input) = selected_paths(selector)?;
-    run_selected(image,input,pool,kernel,hhdm,uart)
+    run_selected(image,input,volume,pool,kernel,hhdm,uart)
 }

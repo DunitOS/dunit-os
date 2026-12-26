@@ -78,6 +78,17 @@ session is x86_64; an ARM bootstrap is not yet a release desktop.
   four real Minimal ELFs; the same bytes with the feature disabled never
   execute a private app. This qualifies one bounded workload, not normal
   Process admission, dsh, dufetch or desktop support.
+- [x] Private sparse and mixed user ranges: demand-zero translation fault
+  resolution, real EL0 permission faults, frame-less reservation across 32 MiB,
+  bounded OOM rollback and borrowed backing lifetime. Both GIC variants and
+  the existing x86 VM suite qualify the mechanism, not production ARM mmap.
+- [x] Two separately rooted native ARM64 SDK ELF fixtures yield and alternate
+  on real GIC timer IRQs, preserve integer/SIMD/TLS/RAM state and reclaim
+  both address spaces; verified alongside the actual calc workload.
+- [x] The unchanged `fsck_dunit` package uses common read-only recovery
+  decoding against actual immutable installer-formatted V2/V3 snapshots,
+  checking clean/degraded/unrecoverable cases with exact CLI output and
+  unchanged volume bytes. No mounted ARM disk, write path or generic Process.
 - [ ] ARM native process lifecycle: normal ELF admission, task/FD ownership,
   dispatch and exit/reap, context switching, scheduling, IPC and wait sets.
   Private opt-in EL0 evidence is not a standard user session.

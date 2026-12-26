@@ -425,6 +425,26 @@ pub(super) struct Watchdog {
 #[cfg(feature = "arm-el0-probe")]
 impl Watchdog {
     pub(super) fn arm() -> Option<Self> {
+        let freq = frequency();
+        if freq < 4 {
+            return None;
+        }
+        let when = timebase::checked_compare(counter(), freq / 4)?;
+        Self::arm_at(when)
+    }
+
+    /// Exclusive short private execution slice, converted from the same
+    /// monotonic absolute deadline as other ARM clockevents. A real GIC ACK
+    /// is still necessary before treating the slice as preempted.
+    pub(super) fn arm_slice(ms: u64) -> Option<Self> {
+        if !(1..=250).contains(&ms) {
+            return None;
+        }
+        let when = arm_clock::deadline_compare(clock::Deadline::after_ms(ms))?;
+        Self::arm_at(when)
+    }
+
+    fn arm_at(when: u64) -> Option<Self> {
         let ctl = CONTROLLER.load(Ordering::Acquire);
         if local_irq::enabled()
             || arm_wait::active()
@@ -434,11 +454,6 @@ impl Watchdog {
         {
             return None;
         }
-        let freq = frequency();
-        if freq < 4 {
-            return None;
-        }
-        let when = timebase::checked_compare(counter(), freq / 4)?;
         let before = COUNT.load(Ordering::Acquire);
         unsafe {
             arm_timer(when);

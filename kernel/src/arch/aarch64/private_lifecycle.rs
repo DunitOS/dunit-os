@@ -14,6 +14,35 @@ use core::{
 
 static OWNER: AtomicBool = AtomicBool::new(false);
 
+/// One admitted boot CPU may host a single fixture or a finite session.
+/// Per-task fences are separate: an owner is not itself a task ticket.
+struct CpuGate {
+    cpu: usize,
+    _cpu_bound: PhantomData<*mut ()>,
+}
+impl CpuGate {
+    fn acquire() -> Option<Self> {
+        if local_irq::enabled() {
+            return None;
+        }
+        let cpu = crate::bootstrap::heap_runtime::cpu_index();
+        OWNER
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()?;
+        Some(Self {
+            cpu,
+            _cpu_bound: PhantomData,
+        })
+    }
+}
+impl Drop for CpuGate {
+    fn drop(&mut self) {
+        assert!(!local_irq::enabled());
+        assert_eq!(crate::bootstrap::heap_runtime::cpu_index(), self.cpu);
+        assert!(OWNER.swap(false, Ordering::Release));
+    }
+}
+
 pub(crate) struct PrivateExecution {
     fence: ExecutionFence,
     state: TaskState,
@@ -21,6 +50,9 @@ pub(crate) struct PrivateExecution {
     cpu: usize,
     returns: u32,
     resumes: u32,
+    // Standalone fixture owns its gate. Session-local task entries are
+    // private to SwitchSession, which holds a single gate until all retire.
+    _gate: Option<CpuGate>,
     _cpu_bound: PhantomData<*mut ()>,
 }
 
@@ -30,23 +62,22 @@ pub(crate) struct LifecycleReport {
 }
 
 impl PrivateExecution {
-    pub(crate) fn acquire() -> Option<Self> {
-        if local_irq::enabled() {
-            return None;
-        }
-        let cpu = crate::bootstrap::heap_runtime::cpu_index();
-        OWNER
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .ok()?;
-        Some(Self {
+    fn new(cpu: usize, gate: Option<CpuGate>) -> Self {
+        Self {
             fence: ExecutionFence::new(),
             state: TaskState::Ready,
             returned: None,
             cpu,
             returns: 0,
             resumes: 0,
+            _gate: gate,
             _cpu_bound: PhantomData,
-        })
+        }
+    }
+
+    pub(crate) fn acquire() -> Option<Self> {
+        let gate = CpuGate::acquire()?;
+        Some(Self::new(gate.cpu, Some(gate)))
     }
 
     /// Declare after actual fixture resources. On any early return the
@@ -59,6 +90,7 @@ impl PrivateExecution {
 
     fn assert_cpu(&self) {
         assert!(!local_irq::enabled());
+        assert!(OWNER.load(Ordering::Acquire));
         assert_eq!(crate::bootstrap::heap_runtime::cpu_index(), self.cpu);
     }
 
@@ -156,7 +188,6 @@ impl Drop for PrivateExecution {
         }
         assert!(!self.fence.busy() && self.returned.is_none());
         assert!(matches!(self.state, TaskState::Ready | TaskState::Reaped));
-        assert!(OWNER.swap(false, Ordering::Release));
     }
 }
 
@@ -169,5 +200,119 @@ impl TrialScope<'_> {
 impl Drop for TrialScope<'_> {
     fn drop(&mut self) {
         self.0.close();
+    }
+}
+
+/// Two real isolated user contexts may share this one BSP owner. Each task
+/// has its own lifecycle/fence. The session serializes selected hardware
+/// admission; the caller must publish Ready or fully retire the selected
+/// Returned task before selecting another. No task/Process scheduler policy.
+pub(crate) struct SwitchSession {
+    tasks: [PrivateExecution; 2],
+    selected: Option<usize>,
+    // Drop task cleanup fences before releasing the CPU gate.
+    _gate: CpuGate,
+}
+impl SwitchSession {
+    pub(crate) fn acquire() -> Option<Self> {
+        let gate = CpuGate::acquire()?;
+        Some(Self {
+            tasks: [
+                PrivateExecution::new(gate.cpu, None),
+                PrivateExecution::new(gate.cpu, None),
+            ],
+            selected: None,
+            _gate: gate,
+        })
+    }
+
+    /// As for a single fixture, declare the scope *after* actual address
+    /// spaces and resources, so cancellation closes admission before drop.
+    pub(crate) fn scope(&mut self) -> SwitchScope<'_> {
+        assert!(self.selected.is_none());
+        assert!(self
+            .tasks
+            .iter()
+            .all(|t| t.state == TaskState::Ready && !t.fence.busy()));
+        SwitchScope(self)
+    }
+}
+
+pub(crate) struct SwitchScope<'a>(&'a mut SwitchSession);
+impl SwitchScope<'_> {
+    pub(crate) fn ready(&self, slot: usize) -> bool {
+        self.0.selected.is_none()
+            && self
+                .0
+                .tasks
+                .get(slot)
+                .is_some_and(|t| t.state == TaskState::Ready && !t.fence.busy())
+    }
+
+    pub(super) fn entry_owner(&mut self, slot: usize) -> Option<&mut PrivateExecution> {
+        if !self.ready(slot) || self.0.tasks.iter().any(|t| t.fence.entered()) {
+            return None;
+        }
+        self.0.selected = Some(slot);
+        self.0.tasks.get_mut(slot)
+    }
+
+    /// Trusted dispatcher selected a real Yield or preemption. Release only
+    /// that task's Returned ticket, which makes the next queue publication
+    /// and hardware selection possible. No other task can be selected first.
+    pub(crate) fn publish_ready(&mut self, slot: usize) -> Option<()> {
+        if self.0.selected != Some(slot) {
+            return None;
+        }
+        let t = self.0.tasks.get_mut(slot)?;
+        if t.returned.is_none() || t.state != TaskState::Running {
+            return None;
+        }
+        t.resume_ready()?;
+        self.0.selected = None;
+        Some(())
+    }
+
+    /// Trusted terminal trap. Retain the Returned pin through that task's
+    /// actual backing destruction; do not admit the next task beforehand.
+    pub(crate) fn close_selected(&mut self, slot: usize) -> Option<()> {
+        if self.0.selected != Some(slot) {
+            return None;
+        }
+        let t = self.0.tasks.get_mut(slot)?;
+        if t.returned.is_none() || t.state != TaskState::Running {
+            return None;
+        }
+        t.close();
+        Some(())
+    }
+
+    pub(crate) fn finish_retirement(&mut self, slot: usize) -> Option<LifecycleReport> {
+        if self.0.selected != Some(slot) {
+            return None;
+        }
+        let report = self.0.tasks.get_mut(slot)?.finish_cleanup()?;
+        self.0.selected = None;
+        Some(report)
+    }
+
+    pub(crate) fn retired(&self) -> bool {
+        self.0.selected.is_none()
+            && self
+                .0
+                .tasks
+                .iter()
+                .all(|t| t.state == TaskState::Reaped && !t.fence.busy())
+    }
+}
+impl Drop for SwitchScope<'_> {
+    fn drop(&mut self) {
+        for t in &mut self.0.tasks {
+            if !matches!(t.state, TaskState::Dead | TaskState::Reaped) {
+                t.close();
+            }
+        }
+        // On failure the actual backing destructor runs next, then the
+        // session's per-task Drop completes pending terminal fences.
     }
 }

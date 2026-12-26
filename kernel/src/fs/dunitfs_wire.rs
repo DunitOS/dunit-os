@@ -3,7 +3,9 @@
 use alloc::string::String;
 
 use super::{crc32, DunitFsError, FileType, Node, BLOCK_SIZE, FIRST_SLOT_START,
-    MAX_EXTENTS, NODE_CRC_OFFSET, NODE_SIZE, PATH_SIZE, SB_CRC_OFFSET};
+    MAX_EXTENTS, NODE_SIZE, PATH_SIZE, SB_CRC_OFFSET};
+#[cfg(target_arch = "x86_64")]
+use super::NODE_CRC_OFFSET;
 
 const V3_MAX_BLOCKS: u64 = 8 * 1024 * 1024 * 1024 / BLOCK_SIZE as u64;
 
@@ -106,6 +108,7 @@ impl SuperBlock {
             && self.slot_crc == other.slot_crc
     }
 
+    #[cfg(target_arch = "x86_64")]
     pub(super) fn encode(&self, block: &mut [u8; BLOCK_SIZE]) {
         block.fill(0);
         block[..8].copy_from_slice(self.geom.version.magic());
@@ -164,6 +167,7 @@ impl SuperBlock {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
 pub(super) fn encode_node(entry: &mut [u8], node: &Node) {
     entry.fill(0);
     entry[0] = 1;
@@ -265,14 +269,17 @@ fn get_u64(data: &[u8], offset: usize) -> u64 {
     u64::from_le_bytes(data[offset..offset + 8].try_into().unwrap())
 }
 
+#[cfg(target_arch = "x86_64")]
 fn put_u16(data: &mut [u8], offset: usize, value: u16) {
     data[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
 }
 
+#[cfg(target_arch = "x86_64")]
 fn put_u32(data: &mut [u8], offset: usize, value: u32) {
     data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }
 
+#[cfg(target_arch = "x86_64")]
 fn put_u64(data: &mut [u8], offset: usize, value: u64) {
     data[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
 }

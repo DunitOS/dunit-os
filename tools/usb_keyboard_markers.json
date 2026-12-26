@@ -29,6 +29,8 @@
   },
   "required": [
     {"marker": "[TERM-007] Starting main loop", "claim": "Minimal reached the kernel terminal", "source": "kernel/src/lib.rs"},
+    {"marker": "[USB:xHCI] BAR0 checked bytes=", "claim": "actual checked resource extent before mapping", "source": "kernel/src/drivers/usb/xhci.rs"},
+    {"marker": "[USB:xHCI] BIOS handoff ", "claim": "verified release or absence of legacy capability before operational access", "source": "kernel/src/drivers/usb/xhci/ownership.rs"},
     {"marker": "[USB:xHCI] HID keyboard bound port=", "claim": "The kernel bound the xHCI HID boot keyboard", "source": "kernel/src/drivers/usb/xhci.rs"},
     {"marker": "[STDOUT] 222", "claim": "Backspace removed the trailing x and Shift produced + in foreground stdin", "source": "userspace/system_apps/calc/src/main.rs"},
     {"marker": "[STDOUT] 143", "claim": "Shift produced * and released before the next digit", "source": "userspace/system_apps/calc/src/main.rs"},
@@ -36,5 +38,5 @@
     {"marker": "[EXEC] /app/calc returned code=0", "claim": "Both calculator sessions exited successfully", "source": "kernel/src/command.rs"},
     {"marker": "[PROCESS-RUN] VFS handles clean", "claim": "Both calculator sessions released their VFS handles", "source": "kernel/src/command.rs"}
   ],
-  "forbidden": ["[PANIC]", "[USER-FAULT]", "[PROCESS-RUN] VFS handles leaked", "calc: expected", "[GUI] launching /app/init"]
+  "forbidden": ["[PANIC]", "[USER-FAULT]", "[PROCESS-RUN] VFS handles leaked", "calc: expected", "[GUI] launching /app/init", "[USB:xHCI] init failed", "[USB:xHCI] command path failed", "[USB:xHCI] controller stop uncertain"]
 }

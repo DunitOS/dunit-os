@@ -70,7 +70,12 @@ mod storage {
 }
 #[path = "../kernel/src/fs/dunitfs.rs"]
 mod dunitfs;
+#[path = "../kernel/src/fs/dunitfs_readonly.rs"]
+mod dunitfs_readonly;
+#[path = "../kernel/src/native_fsck.rs"]
+mod native_fsck;
 mod dunitfs_metadata_host;
+mod memfs_growth_host;
 mod dunitfs_resize_host;
 mod dunitfs_v3_host;
 mod dunitfs_recovery_device;
@@ -124,6 +129,7 @@ mod page_cache {
 }
 mod fs {
     pub use crate::{memfs, vfs};
+    pub(crate) use crate::dunitfs;
 }
 use vfs::{FileSystem, FileType, OpenFlags as F, VfsError as E};
 // The real kernel is UP; its VFS resolve scratch buffer is shared.

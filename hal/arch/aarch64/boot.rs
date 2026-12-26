@@ -15,6 +15,9 @@ mod early_uart;
 #[path="el0_smoke.rs"]
 mod el0_smoke;
 #[cfg(feature="arm-el0-probe")]
+#[path="switch_smoke.rs"]
+mod switch_smoke;
+#[cfg(feature="arm-el0-probe")]
 #[path="minimal_app_smoke.rs"]
 mod minimal_app_smoke;
 #[path = "early_irq.rs"]
@@ -43,6 +46,12 @@ mod user_space;
 mod user_space_smoke;
 #[path = "user_pins_smoke.rs"]
 mod user_pins_smoke;
+#[path = "lazy_fault.rs"]
+mod lazy_fault;
+#[path = "user_lazy_smoke.rs"]
+mod user_lazy_smoke;
+#[path = "user_lazy_range_smoke.rs"]
+mod user_lazy_range_smoke;
 #[cfg(feature = "arm-el0-probe")]
 #[path = "user_vm_fault_smoke.rs"]
 mod user_vm_fault_smoke;
@@ -321,6 +330,8 @@ fn bring_up() -> Option<()> {
     vfs_smoke::run(&mut uart)?;
     user_space_smoke::run(pool, &mmu, hhdm, &mut uart)?;
     user_pins_smoke::run(pool, &mmu, hhdm, &mut uart)?;
+    user_lazy_smoke::run_native(pool, &mmu, hhdm, &mut uart)?;
+    user_lazy_range_smoke::run(pool, &mmu, hhdm, &mut uart)?;
     let mut pci_peripherals = [0; 5];
     pci_peripherals[0] = uart_phys;
     for (index, (_, phys)) in irq_config.pages().enumerate() {
@@ -352,9 +363,23 @@ fn bring_up() -> Option<()> {
                 writeln!(uart,"[ARM-EL0-FAIL] private VM fault/pin qualification").ok()?;
                 return None;
             }
+            // Reuse the exact external native byte load/store ELF, now
+            // permitting only verified demand-zero fault continuation.
+            if user_lazy_smoke::run_el0(data,pool,&mmu,hhdm,&mut uart).is_none() {
+                writeln!(uart,"[ARM-EL0-FAIL] private demand-zero qualification").ok()?;
+                return None;
+            }
+            if user_lazy_smoke::run_range_el0(data,pool,&mmu,hhdm,&mut uart).is_none() {
+                writeln!(uart,"[ARM-EL0-FAIL] private lazy range protection qualification").ok()?;
+                return None;
+            }
         }
         if minimal_app_smoke::run(entries,pool,&mmu,hhdm,&mut uart).is_none(){
             writeln!(uart,"[ARM-APP-FAIL] private VFS static application qualification").ok()?;
+            return None;
+        }
+        if switch_smoke::run(entries,pool,&mmu,hhdm,&mut uart).is_none(){
+            writeln!(uart,"[ARM-EL0-FAIL] private two-root switch qualification").ok()?;
             return None;
         }
     }

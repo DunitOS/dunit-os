@@ -5,14 +5,17 @@ pub(super) fn bit_get(bitmap: &[u8], index: u64) -> bool {
     byte < bitmap.len() && (bitmap[byte] >> (index % 8)) & 1 == 1
 }
 
+#[cfg(target_arch = "x86_64")]
 pub(super) fn mark_used(bitmap: &mut [u8], start: u64, len: u64) {
     update_range(bitmap, start, len, true);
 }
 
+#[cfg(target_arch = "x86_64")]
 pub(super) fn mark_free(bitmap: &mut [u8], start: u64, len: u64) {
     update_range(bitmap, start, len, false);
 }
 
+#[cfg(target_arch = "x86_64")]
 fn update_range(bitmap: &mut [u8], start: u64, len: u64, used: bool) {
     let update = |byte: &mut u8, mask| {
         if used {

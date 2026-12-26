@@ -32,6 +32,8 @@ mod native_file_meta;
 mod native_write;
 #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", feature = "arm-el0-probe")))]
 mod native_mmap;
+#[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", feature = "arm-el0-probe")))]
+mod native_fsck;
 #[path = "memory/user_vm.rs"]
 pub mod user_vm;
 #[cfg(target_arch = "aarch64")]

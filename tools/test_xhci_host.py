@@ -12,7 +12,7 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         binary = Path(directory) / "xhci"
         subprocess.run(
-            [os.environ.get("RUSTC", "rustc"), "--edition=2021", "--test",
+            [os.environ.get("RUSTC", "rustc"), "--edition=2021", "--test", "-D", "warnings",
              str(source), "-o", str(binary)],
             check=True,
         )

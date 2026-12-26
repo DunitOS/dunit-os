@@ -62,9 +62,11 @@ const PXCMD_POD: u32 = 1 << 2;
 const PXCMD_FRE: u32 = 1 << 4;
 const PXCMD_FR: u32 = 1 << 14;
 const PXCMD_CR: u32 = 1 << 15;
-const PXIS_TFES: u32 = 1 << 30;
+// Unrecoverable host-bus/interface/overflow and task-file errors.
+const PXIS_COMMAND_ERRORS: u32 = (1 << 24) | (1 << 27) | (1 << 28) | (1 << 29) | (1 << 30);
 const TFD_ERR: u32 = 1 << 0;
 const TFD_DRQ: u32 = 1 << 3;
+const TFD_DF: u32 = 1 << 5;
 const TFD_BSY: u32 = 1 << 7;
 const SATA_SIG_ATA: u32 = 0x0000_0101;
 
@@ -75,6 +77,7 @@ const ATA_CMD_WRITE_DMA_EXT: u8 = 0x35;
 const ATA_CMD_FLUSH_CACHE_EXT: u8 = 0xea;
 
 const COMMAND_HEADER_SIZE: usize = 32;
+const COMMAND_HEADER_PRDBC: usize = 4;
 const COMMAND_TABLE_CFIS: usize = 0;
 const COMMAND_TABLE_PRDT: usize = 128;
 
@@ -105,6 +108,8 @@ pub enum AhciError {
     UnsupportedDevice,
     UnsupportedLba48,
     CapacityExceedsLba48,
+    PortNotIdle,
+    TransferLength,
 }
 
 impl AhciError {
@@ -126,6 +131,8 @@ impl AhciError {
             Self::UnsupportedDevice => "non-ATA device",
             Self::UnsupportedLba48 => "LBA48 is not supported",
             Self::CapacityExceedsLba48 => "disk capacity exceeds the LBA48 address range",
+            Self::PortNotIdle => "unexpected active slot or stopped command engine",
+            Self::TransferLength => "DMA transfer byte count mismatch",
         }
     }
 
@@ -151,6 +158,8 @@ impl AhciError {
             14 => Some(Self::UnsupportedDevice),
             15 => Some(Self::UnsupportedLba48),
             16 => Some(Self::CapacityExceedsLba48),
+            17 => Some(Self::PortNotIdle),
+            18 => Some(Self::TransferLength),
             _ => None,
         }
     }
@@ -335,6 +344,10 @@ fn sata_disk_present(port: usize, _port_number: u8) -> bool {
 
 fn setup_disk(port: usize, port_number: u8, supports_64bit: bool) -> Result<AhciDisk, AhciError> {
     stop_port(port)?;
+    // PxCI/PxSACT are set-bit registers, not reset controls.
+    if read32(port, PX_CI) != 0 || read32(port, PX_SACT) != 0 {
+        return Err(AhciError::PortNotIdle);
+    }
     let command_list = alloc_dma_page(supports_64bit)?;
     let received_fis = match alloc_dma_page(supports_64bit) {
         Ok(page) => page,
@@ -366,8 +379,7 @@ fn setup_disk(port: usize, port_number: u8, supports_64bit: bool) -> Result<Ahci
     write32(port, PX_IE, 0);
     write32(port, PX_IS, u32::MAX);
     write32(port, PX_SERR, u32::MAX);
-    write32(port, PX_SACT, 0);
-    write32(port, PX_CI, 0);
+    fence(Ordering::SeqCst);
 
     let command = read32(port, PX_CMD) | PXCMD_FRE | PXCMD_POD | PXCMD_SUD;
     write32(port, PX_CMD, command);
@@ -420,28 +432,41 @@ fn retire_dma(disk: &mut AhciDisk) {
     write_address(disk.port, PX_CLB, PX_CLBU, 0);
     write_address(disk.port, PX_FB, PX_FBU, 0);
     fence(Ordering::SeqCst);
+    // MMIO readback is required before the physical pages can be reused.
+    // A vanished controller (all ones) or stuck address keeps all backing.
+    if !port_stopped(disk.port)
+        || [PX_CLB, PX_CLBU, PX_FB, PX_FBU].iter().any(|&offset| read32(disk.port, offset) != 0)
+    {
+        serial_write("[AHCI] port DMA pointer clear unconfirmed; DMA pages quarantined\r\n");
+        return;
+    }
     let dma = disk.dma.take().unwrap();
     free_dma_page(dma.command_list);
     free_dma_page(dma.received_fis);
     free_dma_page(dma.command_table);
     free_dma_pages(dma.data);
+    serial_write("[AHCI] port stopped; DMA retired\r\n");
+}
+
+fn port_stopped(port: usize) -> bool {
+    read32(port, PX_CMD) & (PXCMD_ST | PXCMD_CR | PXCMD_FRE | PXCMD_FR) == 0
 }
 
 fn stop_port(port: usize) -> Result<(), AhciError> {
     write32(port, PX_CMD, read32(port, PX_CMD) & !PXCMD_ST);
     wait_until(
-        || (read32(port, PX_CMD) & PXCMD_CR) == 0,
+        || (read32(port, PX_CMD) & (PXCMD_ST | PXCMD_CR)) == 0,
         AhciError::PortStopTimeout,
     )?;
     write32(port, PX_CMD, read32(port, PX_CMD) & !PXCMD_FRE);
     wait_until(
-        || (read32(port, PX_CMD) & PXCMD_FR) == 0,
+        || port_stopped(port),
         AhciError::PortStopTimeout,
     )
 }
 
 fn identify(disk: &mut AhciDisk) -> Result<(), AhciError> {
-    issue_data(disk, ATA_CMD_IDENTIFY, 0, false, 0).map_err(|_| AhciError::IdentifyFailed)?;
+    issue_data(disk, ATA_CMD_IDENTIFY, 0, None, 0).map_err(|_| AhciError::IdentifyFailed)?;
     let dma = disk.dma.as_ref().expect("successful IDENTIFY retains DMA");
     let data = unsafe { core::slice::from_raw_parts(dma.data[0].virt as *const u8, SECTOR_SIZE) };
     let word106 = identify_word(data, 106);
@@ -512,9 +537,11 @@ unsafe fn transfer(
             while done < length {
                 let bytes = (length - done).min(DATA_BUFFER_SIZE);
                 let count = (bytes / SECTOR_SIZE) as u16;
-                if write {
-                    copy_to_dma_pages(&disk.dma.as_ref().unwrap().data, buffer.add(done), bytes);
-                }
+                let write_data = if write {
+                    Some(core::slice::from_raw_parts(buffer.add(done), bytes))
+                } else {
+                    None
+                };
                 if issue_data(
                     disk,
                     if write {
@@ -523,7 +550,7 @@ unsafe fn transfer(
                         ATA_CMD_READ_DMA_EXT
                     },
                     lba + (done / SECTOR_SIZE) as u64,
-                    write,
+                    write_data,
                     count,
                 )
                 .is_err()
@@ -549,18 +576,50 @@ fn issue_data(
     disk: &mut AhciDisk,
     command: u8,
     lba: u64,
-    write: bool,
+    write_data: Option<&[u8]>,
     sector_count: u16,
 ) -> Result<(), AhciError> {
-    if disk.failed { return Err(AhciError::CommandTimeout); }
-    prepare_command(disk, command, lba, write, true, sector_count);
-    issue_slot(disk)
+    let bytes = if sector_count == 0 { SECTOR_SIZE } else { sector_count as usize * SECTOR_SIZE };
+    if bytes > DATA_BUFFER_SIZE || write_data.is_some_and(|data| data.len() != bytes) {
+        return Err(AhciError::TransferLength);
+    }
+    submit_command(disk, command, lba, sector_count, bytes, write_data)
 }
 
 fn issue_nodata(disk: &mut AhciDisk, command: u8) -> Result<(), AhciError> {
-    if disk.failed { return Err(AhciError::CommandTimeout); }
-    prepare_command(disk, command, 0, false, false, 0);
-    issue_slot(disk)
+    submit_command(disk, command, 0, 0, 0, None)
+}
+
+fn submit_command(
+    disk: &mut AhciDisk,
+    command: u8,
+    lba: u64,
+    sector_count: u16,
+    expected_bytes: usize,
+    write_data: Option<&[u8]>,
+) -> Result<(), AhciError> {
+    if disk.failed || disk.dma.is_none() {
+        return Err(AhciError::CommandTimeout);
+    }
+    // Never overwrite a command table or bounce buffer while the previous
+    // command could still reach it. This driver is serialized, non-NCQ, slot 0 only.
+    let result = admit_slot(disk.port).and_then(|_| {
+        let dma = disk.dma.as_ref().unwrap();
+        if let Some(data) = write_data {
+            unsafe { copy_to_dma_pages(&dma.data, data.as_ptr(), data.len()) };
+        }
+        prepare_command(disk, command, lba, write_data.is_some(), expected_bytes != 0, sector_count);
+        poll_slot(disk.port, dma.command_list.virt, expected_bytes)
+    });
+    if let Err(error) = result {
+        disk.failed = true;
+        AHCI_LAST_ERROR.store(error.code(), Ordering::Release);
+        serial_write("[AHCI] disk offline after ");
+        serial_write(error.as_str());
+        serial_write("\r\n");
+        retire_dma(disk);
+    }
+    result
 }
 
 fn prepare_command(
@@ -620,44 +679,58 @@ fn prepare_command(
     fence(Ordering::SeqCst);
 }
 
-fn issue_slot(disk: &mut AhciDisk) -> Result<(), AhciError> {
-    let result = poll_slot(disk.port);
-    if let Err(error) = result {
-        disk.failed = true;
-        AHCI_LAST_ERROR.store(error.code(), Ordering::Release);
-        serial_write("[AHCI] disk offline after ");
-        serial_write(error.as_str());
-        serial_write("\r\n");
-        retire_dma(disk);
+fn admit_slot(port: usize) -> Result<(), AhciError> {
+    // Do not wait on a stale active slot. Its prior owner is unknown, and
+    // touching any of its DMA storage could race the HBA.
+    if read32(port, PX_CI) != 0 || read32(port, PX_SACT) != 0 {
+        return Err(AhciError::PortNotIdle);
     }
-    result
-}
-
-fn poll_slot(port: usize) -> Result<(), AhciError> {
     wait_until(
         || (read32(port, PX_TFD) & (TFD_BSY | TFD_DRQ)) == 0,
         AhciError::DeviceBusy,
     )?;
-    write32(port, PX_IS, u32::MAX);
-    fence(Ordering::SeqCst);
-    write32(port, PX_CI, read32(port, PX_CI) | 1);
-
-    let mut spins = 0usize;
-    while (read32(port, PX_CI) & 1) != 0 && spins < TIMEOUT_SPINS {
-        if (read32(port, PX_IS) & PXIS_TFES) != 0 {
-            return Err(AhciError::TaskFile);
-        }
-        core::hint::spin_loop();
-        spins += 1;
-    }
-    fence(Ordering::SeqCst);
-    if (read32(port, PX_CI) & 1) != 0 {
-        return Err(AhciError::CommandTimeout);
-    }
-    if (read32(port, PX_IS) & PXIS_TFES) != 0 || (read32(port, PX_TFD) & TFD_ERR) != 0 {
-        return Err(AhciError::TaskFile);
+    let cmd = read32(port, PX_CMD);
+    if cmd == u32::MAX || cmd & (PXCMD_ST | PXCMD_FRE) != PXCMD_ST | PXCMD_FRE
+        || read32(port, PX_CI) != 0 || read32(port, PX_SACT) != 0
+    {
+        return Err(AhciError::PortNotIdle);
     }
     Ok(())
+}
+
+fn poll_slot(port: usize, command_list: usize, expected_bytes: usize) -> Result<(), AhciError> {
+    write32(port, PX_IS, u32::MAX);
+    fence(Ordering::SeqCst);
+    write32(port, PX_CI, 1);
+
+    for _ in 0..TIMEOUT_SPINS {
+        let active = read32(port, PX_CI);
+        if active & !1 != 0 || read32(port, PX_SACT) != 0 {
+            return Err(AhciError::PortNotIdle);
+        }
+        if read32(port, PX_IS) & PXIS_COMMAND_ERRORS != 0 {
+            return Err(AhciError::TaskFile);
+        }
+        if active == 0 {
+            // PxCI clearing alone does NOT prove a full data transfer.
+            // PRDBC is written by the HBA; consume it only after completion.
+            fence(Ordering::SeqCst);
+            if read32(port, PX_IS) & PXIS_COMMAND_ERRORS != 0
+                || read32(port, PX_TFD) & (TFD_ERR | TFD_DF | TFD_BSY | TFD_DRQ) != 0
+            {
+                return Err(AhciError::TaskFile);
+            }
+            let transferred = unsafe {
+                core::ptr::read_volatile((command_list + COMMAND_HEADER_PRDBC) as *const u32)
+            };
+            if transferred as usize != expected_bytes {
+                return Err(AhciError::TransferLength);
+            }
+            return Ok(());
+        }
+        core::hint::spin_loop();
+    }
+    Err(AhciError::CommandTimeout)
 }
 
 fn register_disks() {

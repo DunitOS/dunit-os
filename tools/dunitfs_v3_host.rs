@@ -522,3 +522,32 @@ fn installed_session_aliases_share_the_pinned_data_backend() {
     assert_eq!(vfs.stat_at("/", "/tmp/only-run").err(), Some(E::NotFound));
     assert_eq!(vfs.stat_at("/", "/persist/only-run").err(), Some(E::NotFound));
 }
+
+#[test]
+fn shared_snapshot_checker_preserves_v3_torn_publication_and_readonly_verdicts() {
+    let _kernel = crate::KERNEL.lock().unwrap();
+    let mut clean = empty();
+    node(&mut clean, 0, FileType::Directory, "root", &[]);
+    node(&mut clean, 1, FileType::File, "root/a", &[(DATA,1)]);
+    for case in 0..4 {
+        init(&clean, if case == 0 { None } else { Some((9,&clean)) });
+        if case == 2 {
+            let at = (PART_START+2)*SECTOR;
+            DISK.lock().unwrap().bytes[at] ^= 1;
+        }
+        if case == 3 {
+            let mut disk = DISK.lock().unwrap();
+            disk.bytes[PART_START*SECTOR] ^= 1;
+            disk.bytes[(PART_START+1)*SECTOR] ^= 1;
+        }
+        let before = DISK.lock().unwrap().bytes.clone();
+        let actual = dunitfs::fsck(DEVICE, PART_START as u64, SECTORS as u64).unwrap();
+        let readonly = crate::dunitfs_readonly::check_partition_snapshot(&before[PART_START*SECTOR..]).unwrap();
+        assert_eq!((actual.primary_ok,actual.backup_ok,actual.slot_crc_ok,actual.generation,actual.nodes_total,actual.nodes_ok,actual.nodes_corrupt,actual.duplicate_paths,actual.extent_errors,actual.bitmap_errors,actual.verdict.code()),
+            (readonly.primary_ok,readonly.backup_ok,readonly.slot_crc_ok,readonly.generation,readonly.nodes_total,readonly.nodes_ok,readonly.nodes_corrupt,readonly.duplicate_paths,readonly.extent_errors,readonly.bitmap_errors,readonly.verdict.code()));
+        assert_eq!(actual.verdict.code(), [0,1,1,2][case]);
+        let disk = DISK.lock().unwrap();
+        assert_eq!(disk.bytes,before);
+        assert!(disk.writes.is_empty());
+    }
+}

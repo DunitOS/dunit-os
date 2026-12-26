@@ -29,6 +29,32 @@ struct AhciPort {
     remaining: Option<usize>,
     task_error: bool,
     issued: usize,
+    completed_bytes: Option<(usize, u32)>,
+    stuck_pointer: bool,
+    completion_status: u32,
+}
+impl AhciPort {
+    // Independent wire-layout device model: PRDBC is written by the HBA,
+    // derived from the descriptors actually supplied by the production driver.
+    fn complete_slot(&mut self) {
+        let clb = u64::from(self.registers[0]) | (u64::from(self.registers[1]) << 32);
+        assert_ne!(clb, 0, "active AHCI slot must retain its command list");
+        let header = pool() + clb as usize;
+        let bytes = unsafe {
+            let count = core::ptr::read_volatile((header + 2) as *const u16) as usize;
+            let table = pool() + core::ptr::read_volatile((header + 8) as *const u64) as usize;
+            assert!(count <= 16);
+            let mut total = 0;
+            for i in 0..count {
+                let desc = table + 128 + i * 16;
+                total += (core::ptr::read_volatile((desc + 12) as *const u32) & 0x3f_ffff) + 1;
+            }
+            self.completed_bytes.filter(|(command, _)| *command == self.issued).map_or(total, |(_, bytes)| bytes)
+        };
+        unsafe { core::ptr::write_volatile((header + 4) as *mut u32, bytes) };
+        self.registers[0x38 / 4] &= !1;
+        self.registers[0x10 / 4] |= self.completion_status;
+    }
 }
 struct VirtioCompletion {
     used: usize,
@@ -211,7 +237,7 @@ mod hal {
             {
                 if offset == 0x38 && port.registers[0x38 / 4] & 1 != 0 {
                     match port.remaining {
-                        Some(0) => port.registers[0x38 / 4] &= !1,
+                        Some(0) => port.complete_slot(),
                         Some(n) => port.remaining = Some(n - 1),
                         None => {}
                     }
@@ -233,7 +259,7 @@ mod hal {
             {
                 if matches!(offset, 0x10 | 0x30) {
                     port.registers[offset / 4] &= !value; // W1C status/error registers
-                } else {
+                } else if !(port.stuck_pointer && offset < 16 && value == 0) {
                     port.registers[offset / 4] = value;
                     if offset == 0x38 && value & 1 != 0 {
                         port.remaining = port.delay;
@@ -374,17 +400,16 @@ fn pci_device(device: u8) -> drivers::pci::PciDevice {
 mod ahci {
     include!("../kernel/src/drivers/ahci.rs");
     fn disk(port: usize) -> AhciDisk {
-        AhciDisk {
-            port,
-            failed: false,
-            capacity_sectors: 1024,
-            dma: Some(AhciDma {
-                command_list: alloc_dma_page(true).unwrap(),
-                received_fis: alloc_dma_page(true).unwrap(),
-                command_table: alloc_dma_page(true).unwrap(),
-                data: alloc_dma_pages(true).unwrap(),
-            }),
-        }
+        let dma = AhciDma {
+            command_list: alloc_dma_page(true).unwrap(),
+            received_fis: alloc_dma_page(true).unwrap(),
+            command_table: alloc_dma_page(true).unwrap(),
+            data: alloc_dma_pages(true).unwrap(),
+        };
+        write_address(port, PX_CLB, PX_CLBU, dma.command_list.phys);
+        write_address(port, PX_FB, PX_FBU, dma.received_fis.phys);
+        write32(port, PX_CMD, read32(port, PX_CMD) | PXCMD_ST | PXCMD_FRE);
+        AhciDisk { port, failed: false, capacity_sectors: 1024, dma: Some(dma) }
     }
     fn modeled_port(delay: Option<usize>, task_error: bool) -> usize {
         let base = 0x10000;
@@ -397,6 +422,9 @@ mod ahci {
             remaining: None,
             task_error,
             issued: 0,
+            completed_bytes: None,
+            stuck_pointer: false,
+            completion_status: 0,
         });
         base
     }
@@ -558,11 +586,15 @@ mod ahci {
             .unwrap()
             .remaining = Some(0);
         assert_eq!(read32(port, PX_CI), 0); // the device completes after the caller timed out
+        let after_late_dma = backing(DISKS.lock()[0].as_ref().unwrap());
+        let mut expected = before;
+        expected[4..8].copy_from_slice(&512u32.to_le_bytes());
+        assert_eq!(after_late_dma, expected); // only the HBA's PRDBC store was permitted
         assert_eq!(transfer_write(0, 8, &[0xaa; 512]), Err(BlockError::Io));
         let mut read = [0xcc; 512];
         assert_eq!(transfer_read(0, 7, &mut read), Err(BlockError::Io));
         assert_eq!(read, [0xcc; 512]);
-        assert_eq!(backing(DISKS.lock()[0].as_ref().unwrap()), before);
+        assert_eq!(backing(DISKS.lock()[0].as_ref().unwrap()), after_late_dma);
         let h = crate::HARDWARE.lock().unwrap();
         assert_eq!(h.ahci.as_ref().unwrap().issued, 1);
         assert!(h.freed.is_empty());
@@ -583,7 +615,7 @@ mod ahci {
             .registers[PX_CMD / 4] |= PXCMD_CR | PXCMD_FR;
         let mut disk = disk(port);
         assert_eq!(
-            issue_data(&mut disk, ATA_CMD_READ_DMA_EXT, 0, false, 1),
+            issue_data(&mut disk, ATA_CMD_READ_DMA_EXT, 0, None, 1),
             Err(AhciError::TaskFile)
         );
         assert!(disk.failed);
@@ -610,7 +642,7 @@ mod ahci {
         write32(port, PX_CMD, PXCMD_CR);
         let mut disk = disk(port);
         assert_eq!(
-            issue_data(&mut disk, ATA_CMD_WRITE_DMA_EXT, 0, true, 1),
+            issue_data(&mut disk, ATA_CMD_WRITE_DMA_EXT, 0, Some(&[0x55; 512]), 1),
             Err(AhciError::DeviceBusy)
         );
         assert!(disk.failed);
@@ -661,6 +693,101 @@ mod ahci {
             retire_disk(disk(registers.as_mut_ptr() as usize));
             assert!(crate::HARDWARE.lock().unwrap().freed.is_empty());
         }
+    }
+    #[test]
+    fn short_or_overlong_successful_completion_never_exposes_dma_data() {
+        let _test = crate::TEST_LOCK.lock().unwrap();
+        for count in [0, 511, 513, u32::MAX] {
+            crate::reset();
+            let port = modeled_port(Some(0), false);
+            crate::HARDWARE.lock().unwrap().ahci.as_mut().unwrap().completed_bytes = Some((1, count));
+            DISKS.lock()[0] = Some(disk(port));
+            let mut read = [0xcc; SECTOR_SIZE];
+            assert_eq!(transfer_read(0, 3, &mut read), Err(BlockError::Io));
+            assert_eq!(read, [0xcc; SECTOR_SIZE]);
+            assert_eq!(AHCI_LAST_ERROR.load(Ordering::Acquire), AhciError::TransferLength.code());
+            assert_eq!(transfer_write(0, 5, &[0x55; SECTOR_SIZE]), Err(BlockError::Io));
+            retire_disk(DISKS.lock()[0].take().unwrap());
+            let h = crate::HARDWARE.lock().unwrap();
+            assert_eq!(h.ahci.as_ref().unwrap().issued, 1);
+            assert_eq!(h.freed.len(), DATA_PAGES + 3);
+        }
+    }
+    #[test]
+    fn short_write_is_never_acknowledged_and_never_issues_flush() {
+        let _test = crate::TEST_LOCK.lock().unwrap();
+        crate::reset();
+        let port = modeled_port(Some(0), false);
+        crate::HARDWARE.lock().unwrap().ahci.as_mut().unwrap().completed_bytes = Some((1, 512));
+        DISKS.lock()[0] = Some(disk(port));
+        assert_eq!(transfer_write(0, 7, &[0x55; 1024]), Err(BlockError::Io));
+        assert_eq!(AHCI_LAST_ERROR.load(Ordering::Acquire), AhciError::TransferLength.code());
+        assert_eq!(crate::HARDWARE.lock().unwrap().ahci.as_ref().unwrap().issued, 1);
+        retire_disk(DISKS.lock()[0].take().unwrap());
+    }
+    #[test]
+    fn erroneous_flush_and_host_bus_error_are_not_acknowledged() {
+        let _test = crate::TEST_LOCK.lock().unwrap();
+        for (error_flags, count, issued, expected) in [(0, Some((2, 1)), 2, AhciError::TransferLength),
+            (1 << 29, None, 1, AhciError::TaskFile)] {
+            crate::reset();
+            let port = modeled_port(Some(0), false);
+            {
+                let mut h = crate::HARDWARE.lock().unwrap();
+                let p = h.ahci.as_mut().unwrap();
+                p.completed_bytes = count;
+                p.completion_status = error_flags;
+            }
+            DISKS.lock()[0] = Some(disk(port));
+            assert_eq!(transfer_write(0, 7, &[0x55; 512]), Err(BlockError::Io));
+            assert_eq!(AHCI_LAST_ERROR.load(Ordering::Acquire), expected.code());
+            assert_eq!(crate::HARDWARE.lock().unwrap().ahci.as_ref().unwrap().issued, issued);
+            retire_disk(DISKS.lock()[0].take().unwrap());
+        }
+    }
+    #[test]
+    fn stale_slot_and_ncq_activity_are_rejected_before_bounce_or_header_mutation() {
+        let _test = crate::TEST_LOCK.lock().unwrap();
+        for offset in [PX_CI, PX_SACT] {
+            crate::reset();
+            let port = modeled_port(None, false);
+            let dev = disk(port);
+            let before = backing(&dev);
+            {
+                let mut h = crate::HARDWARE.lock().unwrap();
+                let p = h.ahci.as_mut().unwrap();
+                p.registers[offset / 4] = 2;
+                p.registers[PX_CMD / 4] |= PXCMD_CR;
+            }
+            DISKS.lock()[0] = Some(dev);
+            assert_eq!(transfer_write(0, 5, &[0xaa; 512]), Err(BlockError::Io));
+            assert_eq!(AHCI_LAST_ERROR.load(Ordering::Acquire), AhciError::PortNotIdle.code());
+            assert_eq!(backing(DISKS.lock()[0].as_ref().unwrap()), before);
+            let h = crate::HARDWARE.lock().unwrap();
+            assert_eq!(h.ahci.as_ref().unwrap().issued, 0);
+            assert!(h.freed.is_empty());
+            drop(h);
+            DISKS.lock()[0] = None;
+        }
+    }
+    #[test]
+    fn stopped_port_with_uncleared_dma_address_quarantines_all_backing() {
+        let _test = crate::TEST_LOCK.lock().unwrap();
+        crate::reset();
+        let port = modeled_port(None, false);
+        let mut dev = disk(port);
+        crate::HARDWARE.lock().unwrap().ahci.as_mut().unwrap().stuck_pointer = true;
+        let before = backing(&dev);
+        retire_dma(&mut dev);
+        assert!(port_stopped(port));
+        assert_ne!(read32(port, PX_CLB), 0);
+        assert_eq!(backing(&dev), before);
+        assert!(crate::HARDWARE.lock().unwrap().freed.is_empty());
+        crate::HARDWARE.lock().unwrap().ahci.as_mut().unwrap().stuck_pointer = false;
+        retire_dma(&mut dev);
+        retire_dma(&mut dev);
+        assert!(dev.dma.is_none());
+        assert_eq!(crate::HARDWARE.lock().unwrap().freed.len(), DATA_PAGES + 3);
     }
     #[test]
     fn stopped_port_releases_each_page_once() {

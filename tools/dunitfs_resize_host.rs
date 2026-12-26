@@ -578,3 +578,43 @@ fn shared_owner_ledger_retires_actual_vfs_descriptions() {
     assert_eq!(crate::owner_refs::check_owner_lifecycle("/", path, data), Some(()));
     remove(path);
 }
+
+#[test]
+fn shared_snapshot_checker_matches_real_v2_and_existing_fsck_wire() {
+    use crate::native_call::numbers::EFAULT;
+    use crate::native_fsck::{FsckRequest, report_bytes};
+    let _kernel = crate::KERNEL.lock().unwrap();
+    mount_disk();
+    let path = "/persist/snapshot-check";
+    let (fd, file) = open(path);
+    file.write(b"actual on-disk file").unwrap();
+    file.fsync().unwrap();
+    drop(file);
+    vfs::close_fd(fd).unwrap();
+    take_io();
+    let before = disk_bytes(PART_START, PART_BLOCKS as usize * BLOCK);
+    let native = dunitfs::fsck(DEVICE, PART_START, PART_BLOCKS).unwrap();
+    let readonly = crate::dunitfs_readonly::check_partition_snapshot(&before).unwrap();
+    assert_eq!(native.verdict.code(), 0);
+    assert_eq!((native.primary_ok,native.backup_ok,native.slot_crc_ok,native.generation,native.nodes_total,native.nodes_ok,native.nodes_corrupt,native.duplicate_paths,native.extent_errors,native.bitmap_errors,native.verdict.code()),
+        (readonly.primary_ok,readonly.backup_ok,readonly.slot_crc_ok,readonly.generation,readonly.nodes_total,readonly.nodes_ok,readonly.nodes_corrupt,readonly.duplicate_paths,readonly.extent_errors,readonly.bitmap_errors,readonly.verdict.code()));
+    assert_eq!(disk_bytes(PART_START, PART_BLOCKS as usize * BLOCK), before);
+    assert!(take_io().1.is_empty());
+    let bytes = report_bytes(native);
+    assert_eq!(&bytes[12..16], &[0;4]);
+    assert_eq!(&bytes[52..56], &[0;4]);
+    assert_eq!(&bytes[16..24], &native.generation.to_le_bytes());
+    assert_eq!(&bytes[24..28], &native.nodes_total.to_le_bytes());
+    let request = FsckRequest::validate(0x20_1001, |a,n| {
+        assert_eq!((a,n), (0x20_1001,56));Ok(())
+    }).unwrap();
+    assert!(matches!(FsckRequest::validate(0, |_,_|Err(EFAULT)), Err(EFAULT)));
+    assert!(matches!(request.report(|| Ok(native), |_,_| Err(EFAULT)), Err(EFAULT)));
+    assert_eq!(request.report(|| Ok(native), |a,b| {
+        assert_eq!(a, 0x20_1001);assert_eq!(b, bytes);Ok(())
+    }).unwrap().verdict.code(), 0);
+    // An undersized or partial sector extent is not interpreted as good data.
+    assert!(crate::dunitfs_readonly::check_partition_snapshot(&before[..513]).is_err());
+    assert_eq!(crate::dunitfs_readonly::check_partition_snapshot(&before[..512]).unwrap().verdict.code(),2);
+    remove(path);
+}

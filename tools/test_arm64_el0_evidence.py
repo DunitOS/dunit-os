@@ -8,7 +8,7 @@ import zipfile
 from arm64_el0_evidence import (ROOT, FIXTURES, boot_command, marker_spec,
                                 verify_result, verify_config, check_private_symbols,
                                 verify_root_archive, ROOT_FILE, ROOT_PAYLOAD, ARCHIVE_EXACT,
-                                PRIVATE_QUEUE_EXACT, STATIC_SELECTED, STATIC_QUEUE_EXACT, run, zip_evidence)
+                                PRIVATE_QUEUE_EXACT, STATIC_SELECTED, STATIC_QUEUE_EXACT, FSCK_SELECTED, run, zip_evidence)
 from pack_initrd import pack
 
 
@@ -66,7 +66,7 @@ class ArmEl0Evidence(unittest.TestCase):
         modules = [f"    module_path: boot():/boot/{x.slot}.elf\n    module_cmdline: {x.label}\n" for x in STATIC_SELECTED]
         arc = "    module_path: boot():/boot/root-archive.bin\n    module_cmdline: dunit-root-archive\n"
         selector = "    module_path: boot():/boot/static-app-selector.txt\n    module_cmdline: dunit-private-static-app\n"
-        config = ("timeout: 0\n/Green Tea EL0 private fixture\n    protocol: limine\n    path: boot():/boot/kernel.elf\n" + "".join(modules[:4]) + arc + modules[-1] + selector).encode()
+        config = ("timeout: 0\n/Green Tea EL0 private fixture\n    protocol: limine\n    path: boot():/boot/kernel.elf\n" + "".join(modules[:4]) + arc + modules[4] + selector + "".join(modules[5:])).encode()
         verify_config(config, STATIC_SELECTED, static_app=True)
         for bad in (config.replace(selector.encode(), b""), config.replace(b"dunit-private-static-app", b"dunit-el0-probe"), config + selector.encode()):
             with self.assertRaises(RuntimeError):
@@ -83,6 +83,20 @@ class ArmEl0Evidence(unittest.TestCase):
         for bad in (serial.replace(capture, capture + "00"), serial + "\n" + capture, serial.replace(empty, empty + "ab")):
             with self.assertRaises(RuntimeError):
                 verify_result(report, image, bad, spec, archive_exact=exact, queue_exact=STATIC_QUEUE_EXACT)
+        switch_prefix = "[Green Tea] ARM two-root native switches: yields=2/2 timer IRQs="
+        witness = switch_prefix + "5/4 post-yield=5/4 register-witness=5/4 handoffs=14 returns=8/7; GPR/SIMD/TLS/RAM Exit(51/52), PMM reclaimed; no scheduler"
+        switch_spec = {**spec, "required": spec["required"] + [switch_prefix]}
+        verify_result(report, image, serial + "\n" + witness, switch_spec, archive_exact=exact, queue_exact=STATIC_QUEUE_EXACT)
+        for bad in (witness.replace("register-witness=5/4", "register-witness=5/0"), witness.replace("timer IRQs=5/4", "timer IRQs=0/4"), witness + "\n" + witness):
+            with self.assertRaises(RuntimeError):
+                verify_result(report, image, serial + "\n" + bad, switch_spec, archive_exact=exact, queue_exact=STATIC_QUEUE_EXACT)
+        fs_modules = [f"    module_path: boot():/boot/{x.slot}.elf\n    module_cmdline: {x.label}\n" for x in FSCK_SELECTED]
+        volume = "    module_path: boot():/boot/fsck-volume.bin\n    module_cmdline: dunit-private-fsck-volume\n"
+        fs_config = ("timeout: 0\n/Green Tea EL0 private fixture\n    protocol: limine\n    path: boot():/boot/kernel.elf\n" + "".join(fs_modules) + arc + selector + volume).encode()
+        verify_config(fs_config, FSCK_SELECTED, static_app=True, fsck_volume=True)
+        for bad in (fs_config.replace(volume.encode(), b""), fs_config.replace(b"dunit-private-fsck-volume", b"dunit-root-archive"), fs_config + volume.encode()):
+            with self.assertRaises(RuntimeError):
+                verify_config(bad, FSCK_SELECTED, static_app=True, fsck_volume=True)
 
     def test_exact_real_root_archive_rejects_replaced_extra_or_malformed_data(self):
         archive = pack([(ROOT_FILE, ROOT_PAYLOAD)])

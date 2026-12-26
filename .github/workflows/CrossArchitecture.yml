@@ -2,7 +2,7 @@ name: Native cross-architecture bootstrap smoke
 
 on:
   push:
-    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services]
+    branches: [main, review/dunitwm-split, review/native-files-dolphin-v2, review/native-settings-mac, review/desktop-integration, review/rust-hal-arm64, review/platform-integration, review/runtime-integration, review/runtime-services, review/runtime-platform]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -70,6 +70,15 @@ jobs:
             --markers-file tools/virtio_rng_throttle_markers.json --workdir build/dual-arch-smoke/evidence/x86-rng-throttle \
             --post-boot-delay 0 --boot-timeout 120 --timeout 150 --json \
             2>&1 | tee build/dual-arch-smoke/evidence/x86-rng-throttle-run.json
+      - name: Verify native x86 xHCI idle DMA owner
+        run: |
+          set -o pipefail
+          python3 tools/test_xhci_host.py
+          python3 tools/qemu_test.py --iso build/dual-arch-smoke/dual-bootstrap.iso --uefi --accel tcg \
+            --qmp-transport stdio --qemu-arg=-device --qemu-arg=qemu-xhci,id=xhci \
+            --markers-file tools/xhci_idle_markers.json --workdir build/dual-arch-smoke/evidence/x86-xhci-idle \
+            --post-boot-delay 0 --boot-timeout 120 --timeout 150 --json \
+            2>&1 | tee build/dual-arch-smoke/evidence/x86-xhci-idle-run.json
       - name: Preserve boot evidence (not a release)
         if: always()
         uses: actions/upload-artifact@v4
@@ -82,6 +91,7 @@ jobs:
             build/dual-arch-smoke/evidence/*/harness.log
             build/dual-arch-smoke/evidence/*/qemu-serial.full.log
             build/dual-arch-smoke/evidence/x86-rng*-run.json
+            build/dual-arch-smoke/evidence/x86-xhci-idle-run.json
           if-no-files-found: warn
           retention-days: 7
 

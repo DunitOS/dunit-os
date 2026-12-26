@@ -79,6 +79,8 @@ pub enum FrameOwnership {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MappingState {
     Vacant,
+    /// A frame-less demand reservation, not backed PROT_NONE or a hole.
+    Reserved,
     Mapped(FrameOwnership),
 }
 impl MappingState {
@@ -90,7 +92,10 @@ impl MappingState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RangeRequirement {
     Vacant,
+    /// Excludes frame-less reservations; existing x86 behavior is unchanged.
     Mapped,
+    /// Includes frame-less reservations; used for explicit retirement only.
+    Occupied,
     Owned,
 }
 impl RangeRequirement {
@@ -98,6 +103,7 @@ impl RangeRequirement {
         match self {
             Self::Vacant => matches!(state, MappingState::Vacant),
             Self::Mapped => matches!(state, MappingState::Mapped(_)),
+            Self::Occupied => !matches!(state, MappingState::Vacant),
             Self::Owned => state.owns_frame(),
         }
     }
@@ -363,6 +369,19 @@ mod tests {
             .is_none());
         assert!(span.preflight(RangeRequirement::Vacant, |_| None).is_none());
         assert!(!states[1].owns_frame());
+    }
+
+    #[test]
+    fn frame_less_reservation_is_occupied_but_not_backed() {
+        let reserved = MappingState::Reserved;
+        assert!(!reserved.owns_frame());
+        assert!(!RangeRequirement::Vacant.accepts(reserved));
+        assert!(!RangeRequirement::Mapped.accepts(reserved));
+        assert!(!RangeRequirement::Owned.accepts(reserved));
+        assert!(RangeRequirement::Occupied.accepts(reserved));
+        assert!(!RangeRequirement::Occupied.accepts(MappingState::Vacant));
+        assert!(RangeRequirement::Occupied.accepts(MappingState::Mapped(FrameOwnership::Owned)));
+        assert!(RangeRequirement::Occupied.accepts(MappingState::Mapped(FrameOwnership::Borrowed)));
     }
 
     #[test]

@@ -1,0 +1,20 @@
+{
+  "description": "Native x86 QEMU idle xHCI (no HID), checked BAR resource/ownership and verified reset plus disabled PCI DMA before actual private DMA page retirement.",
+  "run": {
+    "ready_marker": "[TERM-007] Starting main loop"
+  },
+  "required": [
+    {"marker": "[USB:xHCI] BAR0 checked bytes=", "claim": "assigned resource sized by the quiesced x86 PCI owner before MMIO mapping", "source": "kernel/src/drivers/usb/xhci.rs"},
+    {"marker": "[USB:xHCI] BIOS handoff ", "claim": "ownership released or legacy capability absent before host controller operations", "source": "kernel/src/drivers/usb/xhci/ownership.rs"},
+    {"marker": "[USB:xHCI] controller stopped; DMA retired pages=4", "claim": "halt, reset, empty DMA addresses and PCI master-disabled readback before four private ring pages reclaimed", "source": "kernel/src/drivers/usb/xhci/dma_owner.rs"},
+    "[TERM-007] Starting main loop"
+  ],
+  "forbidden": [
+    "[USB:xHCI] init failed",
+    "[USB:xHCI] command path failed",
+    "[USB:xHCI] controller stop uncertain",
+    "[USB:xHCI] polling active",
+    "[PANIC]",
+    "[USER-FAULT]"
+  ]
+}

@@ -110,6 +110,9 @@ pub struct UserFsckReport {
     pub bitmap_errors: u32,
     pub verdict: u32,
 }
+const _: () = assert!(core::mem::size_of::<UserFsckReport>() == crate::native_fsck::FSCK_REPORT_BYTES);
+const _: () = assert!(core::mem::offset_of!(UserFsckReport, generation) == 16);
+const _: () = assert!(core::mem::offset_of!(UserFsckReport, verdict) == 48);
 
 const USER_SPACE_START: u64 = 0x0000_0000_0000_0000;
 // Inclusive top of the canonical lower half: highest byte a user pointer may
@@ -1252,48 +1255,26 @@ fn sys_fsync(fd: u32) -> i64 {
 /// in-kernel `dunitfs::fsck`; `fsck_dunit` — лишь CLI поверх этого. Серийный
 /// вывод оставлен за CLI (здесь не эмитим), чтобы не задваивать строки.
 fn sys_fsck(out: *mut UserFsckReport) -> i64 {
-    if let Err(error) = validate_user_mapping(out as u64, core::mem::size_of::<UserFsckReport>(), true) {
-        return error;
-    }
-    let target = match crate::hal::installed_root_mode() {
-        crate::hal::InstalledRootMode::Default => crate::fs::dunitfs::locate_dunit_partition(),
-        crate::hal::InstalledRootMode::Installed | crate::hal::InstalledRootMode::SessionV1
-        | crate::hal::InstalledRootMode::DwmV1 => {
-            crate::fs::dunitfs::installed_data_partition()
-        },
-        crate::hal::InstalledRootMode::Recovery => None,
+    use crate::native_fsck::{self, FsckRequest};
+    let request = match FsckRequest::validate(out as u64, |address, count| {
+        validate_user_mapping(address, count, true)
+    }) {
+        Ok(request) => request,
+        Err(error) => return error,
     };
-    let Some((device, start, blocks)) = target else {
-        return ENOENT;
-    };
-    let report = match crate::fs::dunitfs::fsck(device, start, blocks) {
-        Ok(report) => report,
-        Err(crate::fs::dunitfs::DunitFsError::OutOfMemory) => return ENOMEM,
-        Err(_) => return EIO,
-    };
-    let user = UserFsckReport {
-        primary_ok: report.primary_ok as u32,
-        backup_ok: report.backup_ok as u32,
-        slot_crc_ok: report.slot_crc_ok as u32,
-        generation: report.generation,
-        nodes_total: report.nodes_total,
-        nodes_ok: report.nodes_ok,
-        nodes_corrupt: report.nodes_corrupt,
-        duplicate_paths: report.duplicate_paths,
-        extent_errors: report.extent_errors,
-        bitmap_errors: report.bitmap_errors,
-        verdict: report.verdict.code(),
-    };
-    let bytes = unsafe {
-        core::slice::from_raw_parts(
-            &user as *const UserFsckReport as *const u8,
-            core::mem::size_of::<UserFsckReport>(),
-        )
-    };
-    if let Err(error) = copy_buffer_to_user(out as *mut u8, bytes) {
-        return error;
-    }
-    0
+    request.report(|| {
+        let target = match crate::hal::installed_root_mode() {
+            crate::hal::InstalledRootMode::Default => crate::fs::dunitfs::locate_dunit_partition(),
+            crate::hal::InstalledRootMode::Installed | crate::hal::InstalledRootMode::SessionV1
+            | crate::hal::InstalledRootMode::DwmV1 => {
+                crate::fs::dunitfs::installed_data_partition()
+            },
+            crate::hal::InstalledRootMode::Recovery => None,
+        };
+        let (device, start, blocks) = target.ok_or(ENOENT)?;
+        crate::fs::dunitfs::fsck(device, start, blocks).map_err(native_fsck::checker_errno)
+    }, |address, bytes| copy_buffer_to_user(address as *mut u8, bytes))
+        .map(|_| 0).unwrap_or_else(|error| error)
 }
 
 fn user_direntry_bytes(entry: &crate::fs::vfs::DirEntry) -> [u8; core::mem::size_of::<UserDirEntry>()] {

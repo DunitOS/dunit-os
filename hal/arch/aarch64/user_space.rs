@@ -1,6 +1,6 @@
 //! Private AArch64 address spaces with retained owned/borrowed backing. Kernel MMIO lives only in the boot
 //! root. The user root is never active while its tables are mutated or freed.
-use super::mmu::{Mmu, UserAccess};
+use super::{lazy_fault::{lower_translation_fault, FaultAccess}, mmu::{Mmu, UserAccess}};
 use crate::{
     elf_decoder::{StaticImagePlan, PF_R, PF_W, PF_X},
     pmm_pool::{PhysicalMemoryManager, SharedBacking},
@@ -67,7 +67,9 @@ impl<'a> UserAddressSpace<'a> {
 
     fn pin_index(&self, va: usize) -> Option<usize> {
         let page = va & !(PAGE_SIZE - 1);
-        self.borrowed.iter().position(|pin| pin.va == page)
+        // Sorted VA index: read-only range preflight never performs a
+        // linear scan for each page, even with many retained pins.
+        self.borrowed.binary_search_by_key(&page, |pin| pin.va).ok()
     }
 
     /// Check hardware descriptor ownership against the actual retained
@@ -76,7 +78,7 @@ impl<'a> UserAddressSpace<'a> {
     fn state(&self, va: usize) -> Option<MappingState> {
         let state = self.tree.user_state(va)?;
         match state {
-            MappingState::Vacant | MappingState::Mapped(FrameOwnership::Owned) => {
+            MappingState::Vacant | MappingState::Reserved | MappingState::Mapped(FrameOwnership::Owned) => {
                 if self.pin_index(va).is_some() {
                     return None;
                 }
@@ -127,6 +129,7 @@ impl<'a> UserAddressSpace<'a> {
         }
         range.preflight(RangeRequirement::Vacant, |page| self.state(page))?;
         let frame = backing.frames().get(frame_index)?.as_usize();
+        let position = self.borrowed.binary_search_by_key(&va, |pin| pin.va).err()?;
         self.borrowed.try_reserve(1).ok()?;
         let pin = BorrowedPage {
             va,
@@ -137,7 +140,7 @@ impl<'a> UserAddressSpace<'a> {
         unsafe {
             self.tree.map_borrowed_user(va, frame, access)?;
         }
-        self.borrowed.push(pin);
+        self.borrowed.insert(position, pin);
         Some(())
     }
 
@@ -154,6 +157,53 @@ impl<'a> UserAddressSpace<'a> {
 
     fn stack_permission(range: UserPageRange, access: UserAccess) -> bool {
         !(range.start() < STACK_TOP && STACK_START < range.end()) || access == UserAccess::ReadWrite
+    }
+
+    /// Frame-less lazy reservations admit only data (RO or RW/NX), outside
+    /// the fixed stack/guard. No public mmap policy is implied. Reserve all
+    /// intermediate tables transactionally; a fault, not this call, owns RAM.
+    pub(super) fn reserve_lazy_region(&mut self, range: Range<usize>, access: UserAccess) -> Option<()> {
+        let pages = Self::checked_region(range)?;
+        if pages.start() < STACK_TOP && STACK_START < pages.end()
+            || !self.tree.can_edit_user()
+            || !matches!(access, UserAccess::ReadOnly | UserAccess::ReadWrite)
+        {
+            return None;
+        }
+        pages.preflight(RangeRequirement::Vacant, |page| self.state(page))?;
+        pages.populate(
+            self,
+            |space, page| space.tree.reserve_lazy(page, access).ok_or(()),
+            |space, prefix| {
+                for page in prefix.pages() {
+                    assert_eq!(space.state(page), Some(MappingState::Reserved));
+                    space.tree.unmap_user(page).expect("owned reservation rollback");
+                }
+            },
+        ).ok()
+    }
+
+    pub(super) fn reservation_access(&self, va: usize) -> Option<UserAccess> {
+        if !USER_MAP.contains(va) || self.state(va)? != MappingState::Reserved {
+            return None;
+        }
+        self.tree.reservation_access(va)
+    }
+
+    /// Resolve only a genuine lower-EL data translation fault on a private,
+    /// frame-less reservation. The caller owns the returned, inactive root,
+    /// trusted exception registers and bounded continuation. No permission,
+    /// execute, guard, retained PROT_NONE or foreign-root fault is repaired.
+    /// Returning None must never authorize retry of the faulting instruction.
+    pub(super) fn resolve_lazy_fault(&mut self, esr: u64, spsr: u64, far: u64) -> Option<usize> {
+        let (va, operation) = lower_translation_fault(esr, spsr, far)?;
+        let access = self.reservation_access(va)?;
+        if !matches!(access, UserAccess::ReadOnly | UserAccess::ReadWrite)
+            || operation == FaultAccess::Write && access != UserAccess::ReadWrite {
+            return None;
+        }
+        let page = va & !(PAGE_SIZE - 1);
+        self.tree.resolve_lazy(page, access)
     }
 
     /// Map an entirely new bounded region. Initial bytes are copied through
@@ -210,9 +260,10 @@ impl<'a> UserAddressSpace<'a> {
         }
     }
 
-    /// Full mapped range protection, including retained nonpresent backing
-    /// (PROT_NONE semantics). Mixed holes/foreign leaves and borrowed maximum
-    /// permission escalation fail before the first PTE is touched.
+    /// Full occupied range protection: owned, borrowed, retained PROT_NONE
+    /// and frame-less lazy leaves. Guard/hole/foreign, forbidden lazy RX or
+    /// borrowed maximum permission escalation fail before the first PTE.
+    /// A frame-less page stays frame-less, including inaccessible protection.
     pub(super) fn protect_region(
         &mut self,
         range: Range<usize>,
@@ -222,8 +273,11 @@ impl<'a> UserAddressSpace<'a> {
         if !self.tree.can_edit_user() || !Self::stack_permission(pages, access) {
             return None;
         }
-        pages.preflight(RangeRequirement::Mapped, |page| self.state(page))?;
+        pages.preflight(RangeRequirement::Occupied, |page| self.state(page))?;
         for page in pages.pages() {
+            if self.reservation_access(page).is_some() && access == UserAccess::ReadExecute {
+                return None;
+            }
             if let Some(index) = self.pin_index(page) {
                 if !self.borrowed[index].permits(access) {
                     return None;
@@ -248,23 +302,24 @@ impl<'a> UserAddressSpace<'a> {
         Some(changed.count())
     }
 
-    /// Unmap only a complete mapped region. A borrowed page's pin is released
+    /// Unmap only a complete occupied region, including frame-less reservations.
+    /// A borrowed page's pin is released
     /// only after its leaf/translation and intermediate tables are retired.
     pub(super) fn unmap_region(&mut self, range: Range<usize>) -> Option<usize> {
         let pages = Self::checked_region(range)?;
         if !self.tree.can_edit_user() {
             return None;
         }
-        pages.preflight(RangeRequirement::Mapped, |page| self.state(page))?;
+        pages.preflight(RangeRequirement::Occupied, |page| self.state(page))?;
         for page in pages.pages() {
-            let pin = self.pin_index(page);
             self.tree
                 .unmap_user(page)
                 .expect("preflighted inactive user unmap");
-            if let Some(index) = pin {
-                self.borrowed.swap_remove(index);
-            }
         }
+        // Every leaf and translation in this range is retired before any
+        // corresponding external frame pin drops. One stable compaction
+        // retains unrelated pins and avoids repeated shifting/removal.
+        self.borrowed.retain(|pin| pin.va < pages.start() || pin.va >= pages.end());
         Some(pages.len() / PAGE_SIZE)
     }
 

@@ -26,6 +26,10 @@ const SH_OUTER: u64 = 2 << 8;
 // ownership marker there, not a valid or executable descriptor.
 const SW_BORROWED: u64 = 1 << 55;
 const SW_NONPRESENT: u64 = 1 << 56;
+// A different invalid software leaf: demand-zero reservation, never a PA.
+// Permissions are intended for the eventual normal-RAM user leaf only.
+const SW_LAZY: u64 = 1 << 57;
+const SW_LAZY_WRITABLE: u64 = 1 << 58;
 
 #[derive(Clone, Copy)]
 pub(super) enum Access {
@@ -68,6 +72,7 @@ enum LeafBacking {
     OwnedRam,
     BorrowedDevice,
     BorrowedUser,
+    Reserved,
 }
 
 pub(super) struct Mmu<'a> {
@@ -311,6 +316,65 @@ impl<'a> Mmu<'a> {
         )
     }
 
+    fn lazy_descriptor(access: UserAccess) -> Option<u64> {
+        match access {
+            UserAccess::ReadOnly => Some(SW_LAZY),
+            UserAccess::ReadWrite => Some(SW_LAZY | SW_LAZY_WRITABLE),
+            // Protection can keep an occupied reservation inaccessible
+            // without materializing RAM. SW_NONPRESENT alone with a PA is
+            // backed PROT_NONE; the combination here has no PA.
+            UserAccess::NoAccess => Some(SW_LAZY | SW_NONPRESENT),
+            UserAccess::ReadExecute => None,
+        }
+    }
+
+    fn lazy_access(value: u64) -> Option<UserAccess> {
+        [UserAccess::NoAccess, UserAccess::ReadOnly, UserAccess::ReadWrite]
+            .into_iter().find(|access| Self::lazy_descriptor(*access) == Some(value))
+    }
+
+    pub(super) fn reserve_lazy(&mut self, va: usize, access: UserAccess) -> Option<()> {
+        if !self.can_edit_user() || !matches!(access, UserAccess::ReadOnly | UserAccess::ReadWrite) {
+            return None;
+        }
+        // Invalid descriptor contains no physical address; only newly
+        // allocated intermediate page-table frames are published.
+        unsafe { self.map_descriptor(va, 0, Self::lazy_descriptor(access)?) }
+    }
+
+    pub(super) fn reservation_access(&self, va: usize) -> Option<UserAccess> {
+        Self::lazy_access(self.leaf(va)?)
+    }
+
+    /// Allocate a zeroed frame only after identifying the exact inactive
+    /// frame-less reservation. The caller has validated the fault direction.
+    /// Any failed allocation leaves the old reservation unchanged.
+    pub(super) fn resolve_lazy(&mut self, va: usize, access: UserAccess) -> Option<usize> {
+        if !self.can_edit_user() || !Self::va_valid(va)
+            || !matches!(access, UserAccess::ReadOnly | UserAccess::ReadWrite) {
+            return None;
+        }
+        let slot = self.leaf_slot(va)??;
+        let prior = unsafe { slot.read_volatile() };
+        if Self::lazy_access(prior)? != access {
+            return None;
+        }
+        let flags = self.user_flags(access, FrameOwnership::Owned)?;
+        let frame = self.allocate_backing_frame()?;
+        let phys = frame.address().as_usize();
+        // Root is exclusively owned/inactive. Publish the exact normal
+        // mapping for this reservation, then retire stale invalid walks
+        // before any later return/resume into the private root.
+        unsafe {
+            if slot.read_volatile() != prior {
+                return None;
+            }
+            slot.write_volatile(phys as u64 | flags);
+            invalidate_va(va);
+        }
+        Some(frame.commit().as_usize())
+    }
+
     fn user_leaf(&self, value: u64) -> Option<(usize, UserAccess, FrameOwnership)> {
         let pa = (value & DESC_ADDR) as usize;
         if pa == 0 || !self.pa_valid(pa) {
@@ -363,6 +427,9 @@ impl<'a> Mmu<'a> {
         if value == 0 {
             return Some(MappingState::Vacant);
         }
+        if Self::lazy_access(value).is_some() {
+            return Some(MappingState::Reserved);
+        }
         let (_, _, owner) = self.user_leaf(value)?;
         // Nonpresent software leaves still occupy a virtual page.
         Some(MappingState::Mapped(owner))
@@ -372,9 +439,10 @@ impl<'a> Mmu<'a> {
         !self.active && current_root() != self.root
     }
 
-    /// Retain the same owned output PA, change only authorized user
-    /// permissions. Caller preflights the entire range and executable cache
-    /// aliases first. Walk/commit are exclusive and the root is inactive.
+    /// Retain the same owned/borrowed output PA, or the absence of one for
+    /// a frame-less reservation. Change only authorized permissions.
+    /// Caller preflights the entire range and executable cache aliases
+    /// first. Walk/commit are exclusive and the root is inactive.
     pub(super) unsafe fn protect_user_page(
         &mut self,
         va: usize,
@@ -385,6 +453,19 @@ impl<'a> Mmu<'a> {
         }
         let slot = self.leaf_slot(va)??;
         let old = unsafe { slot.read_volatile() };
+        if let Some(previous) = Self::lazy_access(old) {
+            // Both old and new descriptors remain invalid and contain no
+            // output PA. No cached valid leaf exists to break; changing
+            // software-only permissions cannot grant a hardware access.
+            // Root switches and eventual resolution still flush TLBs.
+            let descriptor = Self::lazy_descriptor(access)?;
+            if previous == access { return Some(false); }
+            unsafe {
+                slot.write_volatile(descriptor);
+                asm!("dsb sy", options(nostack));
+            }
+            return Some(true);
+        }
         let (phys, previous, owner) = self.user_leaf(old)?;
         if previous == access {
             return Some(false);
@@ -419,7 +500,12 @@ impl<'a> Mmu<'a> {
         if self.active || current_root() == self.root {
             return None;
         }
-        let (phys, _, owner) = self.user_leaf(self.leaf(va)?)?;
+        let value = self.leaf(va)?;
+        if Self::lazy_access(value).is_some() {
+            unsafe { self.unmap_leaf(va, 0, LeafBacking::Reserved)?; }
+            return Some(());
+        }
+        let (phys, _, owner) = self.user_leaf(value)?;
         // Trees are inactive and all TLBs were flushed on return to kernel.
         // Before the caller releases a borrowed backing pin, explicitly
         // retire all cached leaf and intermediate translations as well.
@@ -458,6 +544,10 @@ impl<'a> Mmu<'a> {
             }
             slot.write_volatile(0);
             if level == 3 {
+                if Self::lazy_access(value).is_some() {
+                    // A frame-less reservation must never free physical zero.
+                    continue;
+                }
                 let (phys, _, owner) = self.user_leaf(value).expect("foreign user leaf");
                 if owner == FrameOwnership::Owned {
                     self.pool.free_frame(PhysicalAddress(phys));

@@ -34,7 +34,9 @@
     "[ARM-VIRTQ] shared split-ring CPU RAM: wrap, volatile readback, invalid index/head and guards PASS; no DMA",
     "[Green Tea] ARM bounded wait queue: 2 GIC deliveries, 3 completions, no early/cancelled wake; FIFO, checkpoint, generation, rearm OK; no scheduler",
     "[Green Tea] AArch64 nonpresent/borrowed: retained PA, guard absent, max access, final native pin reclaim OK",
-    "[Green Tea] AArch64 borrowed map OOM: unpublished chain/pin rollback, mixed permission and hole preflight OK"
+    "[Green Tea] AArch64 borrowed map OOM: unpublished chain/pin rollback, mixed permission and hole preflight OK",
+    "[Green Tea] AArch64 demand-zero: frame-less reserve, AT faults, two-root zero/isolation, mixed retirement, allocation OOM rollback OK",
+    "[Green Tea] AArch64 sparse range: 8192 lazy pages, 18 tables, two touched frames; mixed protection/guard preflight, sorted pins and batch reclaim OK"
   ],
   "forbidden": [
     "[PANIC]",

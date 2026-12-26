@@ -445,7 +445,7 @@ static GREEN_TEA_ARM_ACTIVE: core::sync::atomic::AtomicUsize =
 #[path = "private_lifecycle.rs"]
 mod private_lifecycle;
 #[cfg(feature = "arm-el0-probe")]
-pub(crate) use private_lifecycle::{PrivateExecution, TrialScope};
+pub(crate) use private_lifecycle::{PrivateExecution, SwitchScope, SwitchSession, TrialScope};
 
 #[cfg(feature = "arm-el0-probe")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -498,6 +498,20 @@ pub(crate) unsafe fn run_el0_owned(
     boot_root: usize,
 ) -> Option<TrapKind> {
     run_el0_inner(scope.owner(), frame, user_root, boot_root)
+}
+
+/// Enter one selected native context in the finite private two-task session.
+/// The session itself enforces that the former Returned owner has been
+/// released/requeued or really retired before another root is presented.
+#[cfg(feature = "arm-el0-probe")]
+pub(crate) unsafe fn run_el0_switch(
+    scope: &mut SwitchScope<'_>,
+    slot: usize,
+    frame: &mut ExceptionFrame,
+    user_root: usize,
+    boot_root: usize,
+) -> Option<TrapKind> {
+    run_el0_inner(scope.entry_owner(slot)?, frame, user_root, boot_root)
 }
 
 #[cfg(feature = "arm-el0-probe")]

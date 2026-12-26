@@ -71,3 +71,26 @@ impl ExceptionFrame {
         frame
     }
 }
+
+#[cfg(feature = "arm-el0-probe")]
+impl ExceptionFrame {
+    /// Qualification-only witness of the actual user-side work loop in a
+    /// captured timer frame. Check real architectural GPRs, vector lanes
+    /// and TLS rather than infer preservation solely from the trap count.
+    pub(crate) fn switch_register_witness(&self, seed: u64) -> bool {
+        let remaining = self.x[20];
+        let completed = self.x[21];
+        let total = self.x[22];
+        let progress = remaining.checked_add(completed);
+        seed != 0
+            && self.x[19] == seed
+            && remaining > 0
+            && remaining < total
+            && completed > 0
+            && completed <= total
+            && (progress == Some(total) || progress == total.checked_add(1))
+            && self.simd[8] == [seed, seed]
+            && self.simd[9] == [!seed, !seed]
+            && self.tpidr_el0 == seed
+    }
+}

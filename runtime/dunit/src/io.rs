@@ -6,6 +6,16 @@ use core::fmt;
 // Larger logical reads/writes are completed by Read/Write's existing loops.
 pub(crate) const TRANSFER_CHUNK: usize = 4096;
 
+fn bounded_count(count: usize, capacity: usize) -> Result<usize> {
+    if count > capacity { Err(Error(libdunit::EIO)) } else { Ok(count) }
+}
+
+/// The transfer bound is the slice actually passed to the native call, not
+/// the caller's possibly larger requested slice.
+pub(crate) fn checked_transfer(value: isize, capacity: usize) -> Result<usize> {
+    bounded_count(checked(value)?, capacity)
+}
+
 pub trait Read {
     fn read(&mut self, output: &mut [u8]) -> Result<usize>;
     /// Premature EOF is EIO; partial data already read remains in output.
@@ -90,11 +100,12 @@ impl<R: Read> BufReader<R> {
         let mut bytes = Vec::new();
         loop {
             if self.position == self.length {
-                self.length = self.inner.read(&mut self.buffer)?;
+                // Publish a refill only after validating the returned count.
+                // On an error the old buffer remains exhausted, so a retry
+                // never treats an invalid count as readable data.
+                let length = bounded_count(self.inner.read(&mut self.buffer)?, self.buffer.len())?;
+                self.length = length;
                 self.position = 0;
-                if self.length > self.buffer.len() {
-                    return Err(Error(libdunit::EIO));
-                }
                 if self.length == 0 {
                     return if bytes.is_empty() {
                         Ok(None)
@@ -126,7 +137,7 @@ impl<R: Read> Read for BufReader<R> {
             self.position += count;
             Ok(count)
         } else {
-            self.inner.read(output)
+            bounded_count(self.inner.read(output)?, output.len())
         }
     }
 }
@@ -166,7 +177,7 @@ impl Stdin {
         read: impl FnOnce(&mut [u8]) -> isize,
     ) -> Result<usize> {
         let count = output.len().min(TRANSFER_CHUNK);
-        checked(read(&mut output[..count]))
+        checked_transfer(read(&mut output[..count]), count)
     }
 }
 impl Read for Stdin {
@@ -180,10 +191,11 @@ impl Read for Stdin {
     }
 }
 fn write_stream(fd: u32, bytes: &[u8]) -> Result<usize> {
+    let count = bytes.len().min(TRANSFER_CHUNK);
     loop {
-        let result = libdunit::write(fd as usize, &bytes[..bytes.len().min(TRANSFER_CHUNK)]);
+        let result = libdunit::write(fd as usize, &bytes[..count]);
         if result != libdunit::EAGAIN {
-            return checked(result);
+            return checked_transfer(result, count);
         }
         wait_ready(fd, libdunit::wait_set::WRITE)?;
     }
@@ -238,5 +250,55 @@ mod stdin_tests {
             stdin.try_read_with(&mut large, |output| output.len() as isize),
             Ok(TRANSFER_CHUNK)
         );
+        assert_eq!(
+            stdin.try_read_with(&mut large, |output| output.len() as isize + 1),
+            Err(Error(libdunit::EIO))
+        );
+    }
+}
+
+#[cfg(test)]
+mod transfer_tests {
+    use super::*;
+
+    struct Refill { call: usize }
+    impl Read for Refill {
+        fn read(&mut self, output: &mut [u8]) -> Result<usize> {
+            let call = self.call;
+            self.call += 1;
+            match call {
+                0 => { output[..4].copy_from_slice(b"one\n"); Ok(4) }
+                1 => Ok(output.len() + 1),
+                2 => { output[..8].copy_from_slice(b"two\nraw!"); Ok(8) }
+                3 => Ok(output.len() + 1),
+                4 => { output[..5].copy_from_slice(b"last\n"); Ok(5) }
+                _ => Ok(0),
+            }
+        }
+    }
+    #[test]
+    fn retry_after_invalid_refill_never_publishes_invalid_extent() {
+        let mut reader = BufReader::new(Refill { call: 0 });
+        assert_eq!(reader.read_line().unwrap().as_deref(), Some("one"));
+        assert_eq!(reader.read_line(), Err(Error(libdunit::EIO)));
+        assert_eq!(reader.position, reader.length);
+        assert_eq!(reader.read_line().unwrap().as_deref(), Some("two"));
+        let mut raw = [0; 4];
+        assert_eq!(reader.read(&mut raw), Ok(4));
+        assert_eq!(&raw, b"raw!");
+        assert_eq!(reader.read(&mut raw), Err(Error(libdunit::EIO)));
+        assert_eq!(reader.read_line().unwrap().as_deref(), Some("last"));
+        assert_eq!(reader.read_line(), Ok(None));
+    }
+
+    #[test]
+    fn transfer_count_rejects_overreport_and_preserves_native_errors() {
+        assert_eq!(checked_transfer(libdunit::EAGAIN, TRANSFER_CHUNK), Err(Error(libdunit::EAGAIN)));
+        assert_eq!(checked_transfer(libdunit::EBADF, TRANSFER_CHUNK), Err(Error(libdunit::EBADF)));
+        assert_eq!(checked_transfer(0, 0), Ok(0));
+        assert_eq!(checked_transfer(1, 0), Err(Error(libdunit::EIO)));
+        assert_eq!(checked_transfer(7, 8), Ok(7));
+        assert_eq!(checked_transfer(8, 8), Ok(8));
+        assert_eq!(checked_transfer(9, 8), Err(Error(libdunit::EIO)));
     }
 }

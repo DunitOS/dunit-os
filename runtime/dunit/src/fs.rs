@@ -1,7 +1,7 @@
 //! Owned files over native descriptors. Drop closes once; close reports errors.
 use crate::{
     error::checked,
-    io::{Read, Write},
+    io::{checked_transfer, Read, Write},
     Error, Result,
 };
 use alloc::{string::String, vec::Vec};
@@ -147,15 +147,13 @@ impl Drop for File {
 impl Read for File {
     fn read(&mut self, output: &mut [u8]) -> Result<usize> {
         let count = output.len().min(crate::io::TRANSFER_CHUNK);
-        checked(libdunit::read(self.fd.unwrap(), &mut output[..count]))
+        checked_transfer(libdunit::read(self.fd.unwrap(), &mut output[..count]), count)
     }
 }
 impl Write for File {
     fn write(&mut self, bytes: &[u8]) -> Result<usize> {
-        checked(libdunit::write(
-            self.fd.unwrap(),
-            &bytes[..bytes.len().min(crate::io::TRANSFER_CHUNK)],
-        ))
+        let count = bytes.len().min(crate::io::TRANSFER_CHUNK);
+        checked_transfer(libdunit::write(self.fd.unwrap(), &bytes[..count]), count)
     }
 }
 pub fn read(path: &str) -> Result<Vec<u8>> {
