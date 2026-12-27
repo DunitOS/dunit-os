@@ -294,8 +294,8 @@ fn complete_document_validation_resolves_schema_and_rejects_before_write() {
 #[test]
 fn full_desktop_examples_resolve_real_component_trees() {
     let root=env!("DUNIT_ROOT");
-    for name in ["frost-desktop.toml","multi-panel-desktop.toml"] {
-        let source=std::fs::read_to_string(format!("{root}/assets/dwm/{name}")).unwrap();
+    for name in ["assets/dwm/tests/frost-desktop.toml","tests/fixtures/dwm-engine-v2/assets/dwm/multi-panel-desktop.toml"] {
+        let source=std::fs::read_to_string(format!("{root}/{name}")).unwrap();
         let config=dwm_settings::validate_document(&source).unwrap();
         assert!(config.valid && config.shell.explicit);
         assert!(!config.policy.bindings.is_empty());
@@ -389,4 +389,21 @@ fn named_lua_is_a_physical_binding_not_a_desktop_command() {
     let cfg=policy::resolve("[bindings.cycle-tools]\nscancode=68\nmodifiers=\"ctrl+shift\"\naction=\"lua\"",&apps).unwrap();
     assert_eq!(cfg.bindings[0].id,"cycle-tools");assert!(matches!(cfg.bindings[0].action,Action::LuaKey));
     assert!(policy::action("lua",&apps).is_err());assert!(policy::action("window:30:focus",&apps).is_err());
+}
+
+#[test]
+fn bundled_compact_profiles_are_valid_and_start_without_widgets() {
+    let root=env!("DUNIT_ROOT");
+    let mut profiles=Vec::new();
+    for name in ["default.toml", "night-desktop.toml", "light-desktop.toml"] {
+        let source=std::fs::read_to_string(format!("{root}/assets/dwm/{name}")).unwrap();
+        let config=dwm_settings::validate_document(&source).unwrap();
+        assert!(config.valid);
+        assert!(!config.settings.widgets.enabled);
+        let path=config.settings.desktop.wallpaper.as_str();
+        assert!(path.ends_with(".jpg") && std::path::Path::new(&format!("{root}{path}")).is_file());
+        profiles.push(config.settings);
+    }
+    assert!(profiles[0].same_values(&profiles[1]));
+    assert_ne!(profiles[1].theme.panel,profiles[2].theme.panel);
 }

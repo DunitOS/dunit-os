@@ -6,8 +6,11 @@ into one typed component tree. Layout Lua computes one-shot placement snapshots;
 event Lua runs in a separate persistent worker and returns validated descriptors.
 Rendering never invokes Lua. These mechanisms retain the kernel ABI and gui-v1.
 
-Complete examples are `assets/dwm/frost-desktop.toml`,
-`assets/dwm/multi-panel-desktop.toml`, `assets/dwm/styles/frost.dss` and
+The installed compact profiles are `assets/dwm/default.toml` (dark),
+`assets/dwm/night-desktop.toml` and `assets/dwm/light-desktop.toml`. All start
+without widgets or applications; the widget engine remains available.
+Composition test examples are `assets/dwm/tests/frost-desktop.toml`,
+`tests/fixtures/dwm-engine-v2/assets/dwm/multi-panel-desktop.toml`, `assets/dwm/styles/frost.dss` and
 `assets/dwm/scripts/events/macos.lua`. Frost uses a full-width bottom surface;
 the multi-panel example adds an unreserved auto-hidden utility panel. Fixed strip
 drawing and bitmap 3×5 shell text were replaced by configured surfaces and text.
