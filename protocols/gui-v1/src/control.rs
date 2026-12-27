@@ -201,6 +201,9 @@ impl Input {
     /// Project a canonical compositor event onto one connection's negotiated
     /// contract. Legacy clients receive no new kinds and no packed modifiers.
     pub fn for_features(mut self, features: u64) -> Option<Self> {
+        // Multi-surface peers get DGUI events with an explicit object ID,
+        // never the ambiguous legacy one-surface packet.
+        if features & crate::wire::FEATURE_MULTI_SURFACE_V1 != 0 { return None; }
         if matches!(self.kind, IN_RELATIVE | IN_POINTER_MODE)
             && features & crate::wire::FEATURE_POINTER_MODE == 0
         {
@@ -225,6 +228,7 @@ impl Input {
     /// Decode exactly the negotiated contract. With no lifecycle feature the
     /// historical decoder retains its existing payload-free leave/quit forms.
     pub fn decode_for_features(bytes: &[u8], features: u64) -> Option<Self> {
+        if features & crate::wire::FEATURE_MULTI_SURFACE_V1 != 0 { return None; }
         if features & (crate::wire::FEATURE_INPUT_LIFECYCLE | crate::wire::FEATURE_POINTER_MODE)
             == 0
         {

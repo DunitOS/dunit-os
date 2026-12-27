@@ -10,8 +10,8 @@ conformance tests. The live desktop also uses the sideband codecs in
 The base protocol covers client connections, toplevel surfaces, CPU shared
 buffers, atomic commit, configure/ack, frame callbacks, focus and input. It has
 one seat, integer scaling and software composition. GPU resources, subsurfaces,
-cross-surface popup roles, IME composition, output enumeration and privileged
-shell policy are outside v1.0. TEXT_INPUT carries completed text. Negotiated XFR1
+IME composition, output enumeration and privileged shell policy are outside
+the base profile; optional multi, related and modal surface profiles are below. TEXT_INPUT carries completed text. Negotiated XFR1
 adds clipboard and drag/drop; its rights and lifetime contract is in
 [the SDK transfer guide](../../docs/sdk/desktop-transfers.md#clipboard-and-dragdrop).
 
@@ -102,6 +102,10 @@ use the negotiated version. Required features must be a subset of offered.
 | 2 | DATA_TRANSFER for XFR1 |
 | 3 | POINTER_MODE |
 | 4 | SCREEN_INFO_V1 (optional, measured single-output geometry) |
+| 5 | MULTI_SURFACE_V1 (optional, surface-scoped DGUI input and measured window geometry) |
+| 6 | RELATED_SURFACE_V1 (optional transient/popup parent relation; requires bit 5) |
+| 7 | MODAL_SURFACE_V1 (optional explicit owner/application modality; requires bits 5 and 6) |
+| 8 | SCOPED_TEXT_CLIPBOARD_V1 (optional seat-local inline UTF-8 text clipboard; requires bit 5) |
 
 The server accepts a supported subset of offered features. Unknown offered bits
 are ignored only in HELLO; an unsupported required bit returns UNSUPPORTED.
@@ -128,6 +132,7 @@ none. Payload lengths derive exactly from this table, including str/Rect tails.
 | 0x0012 | SET_TITLE | Surface | title:str |
 | 0x0013 | SET_APP_ID | Surface | app_id:str |
 | 0x0014 | ACK_CONFIGURE | Surface | configure:u64 |
+| 0x0015 | CREATE_RELATED_SURFACE | New surface ID | role:u32, reserved:u32, parent:u64, width:u32, height:u32, format:u32, x:i32, y:i32, reserved:u32 |
 | 0x0020 | IMPORT_BUFFER | New buffer ID | width:u32, height:u32, stride:u32, format:u32, offset:u64 |
 | 0x0021 | DESTROY_BUFFER | Buffer | Empty |
 | 0x0022 | ATTACH_BUFFER | Surface | buffer:u64, damage_count:u32, reserved:u32, damage:Rect[damage_count] |
@@ -161,6 +166,7 @@ ATTACH buffer=0 explicitly unmaps and requires damage_count=0.
 | 0x8042 | KEY | Surface | time_ns:u64, usage:u32, pressed:u32, modifiers:u32, repeat:u32 |
 | 0x8043 | TEXT_INPUT | Surface | time_ns:u64, text:str |
 | 0x8050 | SCREEN_INFO | 0 | version:u32, scale_milli:u32, screen:Rect, work_area:Rect (negotiated bit 4 only) |
+| 0x8051 | SURFACE_GEOMETRY | Surface | version:u32, scale_milli:u32, content:Rect, mapped:u32, reserved:u32 (negotiated bit 5 only) |
 
 CONFIGURE state bits are activated=0, maximized=1, fullscreen=2; other bits zero.
 FRAME_DONE status 0 is PRESENTED, meaning included in composition rather than a
@@ -482,3 +488,89 @@ a window exists, `close()` disconnects without creating a surface, and
 `Window::open` / `open_format` remain one-step helpers. Later changes update
 `Window::screen_info()` and are delivered as
 `WindowEvent::Protocol(ProtocolEvent::ScreenInfo(info))`.
+
+### Optional multi-surface, related-surface and modal profile
+
+The native adapter must explicitly enable bit 5 before HELLO; bit 6 requires
+bit 5 and a separate related-surface implementation; bit 7 requires both
+bits and a separately qualified native modal policy. The reference model
+supports these extensions. The live DWM now enables bit 5 for ordinary
+top-level surfaces, with adapter admission limits and independent retained
+images. It also offers bit 6 for the tested anchored popup and decorated
+nonmodal transient profile. Existing ordinary top-level CREATE semantics
+are unchanged. Explicit modality is a distinct optional profile; clients
+offering only bits 5/6 must retain their nonmodal semantics. See [native related witness](../../tools/fixtures/related_surface_witness/README.md)
+for qualification boundaries.
+Negotiated multi uses existing DGUI surface-scoped input, configure and close
+events with the surface object ID; ambiguous legacy INP1, POINTER_MODE and
+XFR1 are excluded until their surface-aware replacements are available. An
+explicit mandatory legacy feature wins only if the multi route was optional;
+incompatible required features are refused.
+
+CREATE_RELATED_SURFACE has a canonical 40-byte payload and uses role 2
+(transient) or 3 (popup). With negotiated bit 7, roles 4 (window-modal) and
+5 (application-modal) are also accepted, using the same payload. Without it
+these explicit modal roles return UNSUPPORTED. Both reserved fields are zero, parent is an existing
+surface on the same connection, and signed x/y are parent-content-local
+placement hints bounded to ±16384. Actual placement, clipping, focus and
+dismissal belong to the compositor; no client-supplied global coordinates
+are authoritative. Parent relations are immutable, acyclic via fresh object
+IDs, and limited to eight edges; existing surface/buffer budgets apply. A
+child cannot map until its parent is mapped. Parent unmap requires its
+children unmapped first; parent destruction requires children destroyed
+first (Busy without partial mutation). Disconnect retires all connection
+objects. REQUEST_CLOSE is scoped and advisory, never a process kill.
+
+Role 4 is an anchored decorated modal scoped to the owner's root group;
+role 5 blocks the authenticated application's other live roots. Neither
+creates a global grab, grants permissions, or blocks other connections.
+Modality starts while a live mapped modal's parent chain is eligible;
+unmapped or minimized ownership cannot activate it. A blocker on another
+workspace does not receive hidden input. Pointer edges on a blocked owner
+are consumed rather than redirected with fabricated coordinates; keyboard
+focus resolves to the active modal subtree. Modal-owned descendants remain
+eligible for input, including their popup menus. An application-modal
+blocked sibling is not an independent focus-cycle target. Closing an owner
+is scoped, advisory and child-first; refusal leaves the active modal mapped.
+No independent related-window drag or resize is promised.
+
+The public native SDK may opt in using
+`MultiWindowConnection::connect_with_modal`, which requires multi + screen
+and offers optional related/modal bits; it must check `supports_modal`
+before using `RelatedRole::WindowModal` or `RelatedRole::ApplicationModal`.
+
+SURFACE_GEOMETRY payload is exactly 32 bytes, version 1, scale-milli
+250..8000, compositor-measured global content rectangle (origins ±16384,
+dimensions 1..4096), mapped 0/1 and reserved zero. The mapped flag describes
+actual committed buffer mapping, not screen visibility/minimization. Only
+the trusted compositor binding emits measured geometry; no request supplies
+it. Each retry uses a fresh serial; do not emit fake geometry during setup.
+
+
+### Optional scoped text clipboard
+Bit 8 requires negotiated MULTI (bit 5) and a native adapter that supplies
+the exact eligible mapped keyboard-focus surface. It does not negotiate
+legacy XFR1 bit 2 and does not share its selection. A separate connection
+without bit 8 receives no scoped clipboard access. No host clipboard, custom
+MIME, file/drag-and-drop, selection-mode, broadcast or persistence is added.
+
+| Opcode | Request / reply | Header object | Payload |
+| --- | --- | --- | --- |
+| 0x0060 | SET_CLIPBOARD_TEXT | Focused mapped surface | str |
+| 0x0061 | GET_CLIPBOARD_TEXT | Focused mapped surface | Empty |
+| 0x8060 | CLIPBOARD_TEXT | Request's exact surface | request:u64, present:u32, str |
+
+Text is valid UTF-8 with no NUL, at most 192 bytes; it fits a single bounded
+DGUI packet in both directions. No fragmentation or transferred capability.
+SET succeeds with RESULT; an empty text explicitly clears the selection.
+GET returns exactly one CLIPBOARD_TEXT with its request serial and presence
+flag (0 requires an empty string, 1 requires nonempty bounded text).
+
+At request processing, the authenticated (connection, surface) must be the
+model's current mapped keyboard focus. A focus change allows another
+opted-in focused surface to read the current selection on the same seat,
+without granting access to unfocused surfaces or unrelated modes. Ownership
+belongs to the publishing connection and is cleared on its disconnect. The
+client may inspect feature support, and receives EFBIG from SDK validation
+for overlength text, never a silently truncated clipboard. This narrow
+contract does not imply a full platform clipboard.

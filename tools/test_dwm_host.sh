@@ -25,6 +25,8 @@ for source in tools/test_memory_host.rs tools/test_arm64_elf_plan.rs tools/test_
     userspace/system_apps/gui_server/src/frame_pacing.rs \
     tools/fixtures/scanout_profiler_host.rs \
     userspace/system_apps/gui_server/src/input_lifecycle.rs \
+    userspace/system_apps/gui_server/src/window_identity.rs \
+    userspace/system_apps/gui_server/src/window_title.rs \
     userspace/system_apps/gui_server/src/window_effects_tests.rs \
     userspace/system_apps/gui_server/src/animation.rs
 do
@@ -37,6 +39,13 @@ do
     rustc --edition=2021 --test "$source" "${pointer_deps[@]}" --extern "dunit_style=$test_dir/libdunit_style.rlib" -o "$test_dir/regression"
     "$test_dir/regression"
 done
+
+# Connection imports and per-surface retained images use real frame validation.
+rustc --edition=2021 --crate-type rlib --crate-name gui_protocol_v1 protocols/gui-v1/src/lib.rs -o "$test_dir/libgui_protocol_v1.rlib"
+rustc --edition=2021 --test userspace/system_apps/gui_server/src/surface_image.rs --extern "gui_protocol_v1=$test_dir/libgui_protocol_v1.rlib" -o "$test_dir/surface-image"
+"$test_dir/surface-image"
+rustc --edition=2021 --test tools/test_related_surface_host.rs --extern "gui_protocol_v1=$test_dir/libgui_protocol_v1.rlib" --extern "dunit_style=$test_dir/libdunit_style.rlib" -o "$test_dir/related-surface"
+"$test_dir/related-surface"
 
 cargo test --manifest-path runtime/dunit-render/Cargo.toml --test liquid_glass
 

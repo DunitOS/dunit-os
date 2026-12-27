@@ -38,6 +38,8 @@ use crate::wire::{
     ErrorCode, Event, Header, Opcode, Request, ScreenInfo, FEATURE_SCREEN_INFO_V1, DIM_MAX, DIM_MIN, FEATURE_ARGB8888, FEATURE_INPUT_LIFECYCLE, FEATURE_DATA_TRANSFER,
     FORMATS_ARGB8888, FORMATS_XRGB8888, FORMAT_ARGB8888, FORMAT_XRGB8888, MAX_DAMAGE_RECTS,
     POLICY_OPCODE_HI, POLICY_OPCODE_LO, ROLE_TOPLEVEL, VERSION_MAJOR, VERSION_MINOR,
+    FEATURE_MULTI_SURFACE_V1, FEATURE_RELATED_SURFACE_V1, FEATURE_MODAL_SURFACE_V1, FEATURE_SCOPED_TEXT_CLIPBOARD_V1, MAX_CLIPBOARD_TEXT_BYTES, ROLE_TRANSIENT, ROLE_POPUP, ROLE_WINDOW_MODAL, ROLE_APPLICATION_MODAL,
+    SurfaceGeometry, MAX_RELATED_DEPTH, SCREEN_DIM_MAX,
 };
 
 /// Transport-level connection identifier assigned by [`Server::connect`].
@@ -55,6 +57,10 @@ const MAX_BUFFERS: u32 = 192;
 const MAX_BACKING_BYTES: u64 = 64 * 1024 * 1024;
 /// Per-connection pinned backing budget (spec §8).
 const MAX_BACKING_BYTES_CONN: u64 = 256 * 1024 * 1024;
+// Native multi-surface adapters reserve a tighter budget for imported
+// backing and their equally bounded retained CPU copies.
+const LIVE_MULTI_BACKING_PER_PEER: u64=64*1024*1024;
+const LIVE_MULTI_BACKING_TOTAL: u64=128*1024*1024;
 const MAX_STRIDE: u32 = 16384;
 const MAX_TITLE_BYTES: usize = 160;
 const MAX_APP_ID_BYTES: usize = 128;
@@ -97,9 +103,20 @@ struct Buffer {
     commit_token: u64,
 }
 
-/// A managed toplevel surface with its configure/commit lifecycle (spec §6).
+/// Immutable same-connection parent relationship and placement hint. The
+/// compositor treats x/y as parent-local suggestions, never global authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SurfaceRelation {
+    pub role: u32,
+    pub parent: ObjectId,
+    pub x: i32,
+    pub y: i32,
+}
+
+/// A managed surface with its configure/commit lifecycle (spec §6).
 #[derive(Debug, Clone, Copy)]
 struct Surface {
+    relation: Option<SurfaceRelation>,
     /// Immutable pixel format chosen at creation.
     format: u32,
     /// Latest configured logical content size / scale / state.
@@ -132,6 +149,7 @@ struct Surface {
 impl Surface {
     fn new(format: u32, width: u32, height: u32, token: u64) -> Surface {
         Surface {
+            relation: None,
             format,
             width,
             height,
@@ -302,6 +320,9 @@ fn dim_ok(v: u32) -> bool {
 struct Seat {
     pointer_focus: Option<Target>,
     keyboard_focus: Option<Target>,
+    // One scoped-only selection, private to this graphical seat. Owner is
+    // the authenticated connection; no legacy XFR1/host clipboard access.
+    clipboard_text:Option<(ConnId,String)>,
     grab: Option<Target>,
     buttons: Vec<u32>,
     held_keys: Vec<u32>,
@@ -312,6 +333,7 @@ impl Seat {
     /// Drop all focus/grab bindings held by a vanished connection, with no
     /// LEAVE (the peer is gone — spec §9 local cleanup).
     fn drop_conn(&mut self, conn: ConnId) {
+        if self.clipboard_text.as_ref().is_some_and(|(owner,_)|*owner==conn){self.clipboard_text=None;}
         if matches!(self.pointer_focus, Some((c, _)) if c == conn) {
             self.pointer_focus = None;
             self.buttons.clear();
@@ -359,6 +381,11 @@ impl Server {
         conn_id: ConnId,
         now_ns: u64,
         screen_info: Option<ScreenInfo>,
+        surface_extensions: u64,
+        surface_cap: u32,
+        has_surface_room: bool,
+        backing_cap:u64,
+        has_backing_room:bool,
         header: &Header,
         req: Request,
         cap: Option<u64>,
@@ -381,11 +408,28 @@ impl Server {
                     return error(obj, ser, ErrorCode::Malformed, true);
                 }
                 let supported = FEATURE_ARGB8888 | FEATURE_INPUT_LIFECYCLE | FEATURE_DATA_TRANSFER | crate::wire::FEATURE_POINTER_MODE
+                    | surface_extensions
                     | if screen_info.is_some() { FEATURE_SCREEN_INFO_V1 } else { 0 };
-                if required_features & !supported != 0 {
+                let mut features = offered_features & supported;
+                // Multi-surface uses scoped DGUI, never legacy INP1, its
+                // pointer-mode acknowledgement or unscoped XFR1. A mandatory
+                // old contract wins only if the new route is optional.
+                let legacy_only = FEATURE_INPUT_LIFECYCLE | crate::wire::FEATURE_POINTER_MODE
+                    | FEATURE_DATA_TRANSFER;
+                if features & FEATURE_MULTI_SURFACE_V1 != 0 {
+                    if required_features & legacy_only != 0 {
+                        features &= !(FEATURE_MULTI_SURFACE_V1 | FEATURE_RELATED_SURFACE_V1 | FEATURE_MODAL_SURFACE_V1 | FEATURE_SCOPED_TEXT_CLIPBOARD_V1);
+                    } else {
+                        features &= !legacy_only;
+                    }
+                }
+                if features & FEATURE_MULTI_SURFACE_V1 == 0 {
+                    features &= !(FEATURE_RELATED_SURFACE_V1 | FEATURE_MODAL_SURFACE_V1 | FEATURE_SCOPED_TEXT_CLIPBOARD_V1);
+                }
+                if features & FEATURE_RELATED_SURFACE_V1 == 0 {features &= !FEATURE_MODAL_SURFACE_V1;}
+                if required_features & !features != 0 {
                     return error(obj, ser, ErrorCode::Unsupported, true);
                 }
-                let features = offered_features & supported;
                 c.features = features;
                 c.phase = Phase::Active;
                 c.client_id = *ncid;
@@ -413,7 +457,7 @@ impl Server {
                 if !(dim_ok(width) && dim_ok(height)) {
                     return error(obj, ser, ErrorCode::BadValue, false);
                 }
-                if c.surfaces >= MAX_SURFACES {
+                if c.surfaces >= surface_cap || !has_surface_room {
                     return error(obj, ser, ErrorCode::LimitExceeded, false);
                 }
                 // CREATE → RESULT → initial CONFIGURE (spec §6). The CONFIGURE is
@@ -427,11 +471,64 @@ impl Server {
                 ev.push((obj, Event::Configure { width, height, scale: 1, state: STATE_ACTIVATED }));
                 (ev, false)
             }
+            Request::CreateRelatedSurface { role, parent, width, height, format, x, y } => {
+                if c.features & FEATURE_RELATED_SURFACE_V1 == 0 {
+                    return error(obj, ser, ErrorCode::Unsupported, false);
+                }
+                if let Err(e) = c.check_fresh(obj) {
+                    return error(obj, ser, e, false);
+                }
+                if !matches!(role, ROLE_TRANSIENT | ROLE_POPUP) && !(
+                    matches!(role, ROLE_WINDOW_MODAL | ROLE_APPLICATION_MODAL) && c.features & FEATURE_MODAL_SURFACE_V1!=0) {
+                    return error(obj, ser, ErrorCode::Unsupported, false);
+                }
+                // Validate an existing local object, not a process/global ID.
+                // New IDs strictly exceed every old one: creation cannot cycle.
+                let mut ancestor = match c.surface_of(parent) {
+                    Ok(s) => s,
+                    Err(e) => return error(obj, ser, e, false),
+                };
+                if let Err(e) = check_format(format, c.argb_enabled()) {
+                    return error(obj, ser, e, false);
+                }
+                let limit = SCREEN_DIM_MAX as i32;
+                if !(dim_ok(width) && dim_ok(height)
+                    && (-limit..=limit).contains(&x) && (-limit..=limit).contains(&y)) {
+                    return error(obj, ser, ErrorCode::BadValue, false);
+                }
+                if c.surfaces >= surface_cap || !has_surface_room {
+                    return error(obj, ser, ErrorCode::LimitExceeded, false);
+                }
+                let mut depth = 1;
+                while let Some(relation) = ancestor.relation {
+                    if depth >= MAX_RELATED_DEPTH {
+                        return error(obj, ser, ErrorCode::LimitExceeded, false);
+                    }
+                    depth += 1;
+                    ancestor = match c.surface_of(relation.parent) {
+                        Ok(s) => s,
+                        Err(e) => return error(obj, ser, e, false),
+                    };
+                }
+                let token = c.next_server_serial + 1;
+                let mut surface = Surface::new(format, width, height, token);
+                surface.relation = Some(SurfaceRelation { role, parent, x, y });
+                c.put_surface(obj, surface);
+                c.id_watermark = obj;
+                c.surfaces += 1;
+                let mut events = one(obj, Event::Result { request: ser });
+                events.push((obj, Event::Configure { width, height, scale: 1, state: STATE_ACTIVATED }));
+                (events, false)
+            }
             Request::DestroySurface => {
                 let s = match c.surface_of(obj) {
                     Ok(s) => s,
                     Err(e) => return error(obj, ser, e, false),
                 };
+                if c.objects.values().any(|o| matches!(o, Object::Surface(child)
+                    if child.relation.is_some_and(|r| r.parent == obj))) {
+                    return error(obj, ser, ErrorCode::Busy, false);
+                }
                 // Cleanup events precede the RESULT barrier (spec §6): LEAVE,
                 // buffer releases, DISCARDED callback, then RESULT.
                 let mut ev: Vec<(ObjectId, Event)> = Vec::new();
@@ -461,6 +558,29 @@ impl Server {
                 (ev, false)
             }
 
+            Request::SetClipboardText(text)=>{
+                if c.features&FEATURE_SCOPED_TEXT_CLIPBOARD_V1==0 {
+                    return error(obj,ser,ErrorCode::Unsupported,false);
+                }
+                let s=match c.surface_of(obj){Ok(s)=>s,Err(e)=>return error(obj,ser,e,false)};
+                if !s.mapped||seat.keyboard_focus!=Some((conn_id,obj)){
+                    return error(obj,ser,ErrorCode::AccessDenied,false);
+                }
+                if text.len()>MAX_CLIPBOARD_TEXT_BYTES{return error(obj,ser,ErrorCode::BadValue,false);}
+                seat.clipboard_text=(!text.is_empty()).then_some((conn_id,text));
+                ok
+            },
+            Request::GetClipboardText=>{
+                if c.features&FEATURE_SCOPED_TEXT_CLIPBOARD_V1==0 {
+                    return error(obj,ser,ErrorCode::Unsupported,false);
+                }
+                let s=match c.surface_of(obj){Ok(s)=>s,Err(e)=>return error(obj,ser,e,false)};
+                if !s.mapped||seat.keyboard_focus!=Some((conn_id,obj)){
+                    return error(obj,ser,ErrorCode::AccessDenied,false);
+                }
+                let text=seat.clipboard_text.as_ref().map(|(_,text)|text.clone());
+                (one(obj,Event::ClipboardText{request:ser,text}),false)
+            },
             Request::SetTitle(s) => match c.require(obj, ObjKind::Surface) {
                 Ok(()) if s.len() <= MAX_TITLE_BYTES => ok,
                 Ok(()) => error(obj, ser, ErrorCode::BadValue, false),
@@ -518,7 +638,7 @@ impl Server {
                 if c.buffers >= MAX_BUFFERS {
                     return error(obj, ser, ErrorCode::LimitExceeded, false);
                 }
-                if c.backing_bytes + cap_size > MAX_BACKING_BYTES_CONN {
+                if c.backing_bytes.checked_add(cap_size).is_none_or(|n|n>backing_cap) || !has_backing_room {
                     return error(obj, ser, ErrorCode::LimitExceeded, false);
                 }
                 c.put_buffer(obj, Buffer { width, height, stride, offset, format, backing: cap_size, state: BufState::Available, commit_token: 0 });
@@ -617,6 +737,12 @@ impl Server {
                 }
 
                 if s.pending_buffer == 0 {
+                    // The client must unmap children first. A failed commit
+                    // leaves its pending unmap intact so it can be retried.
+                    if c.objects.values().any(|o| matches!(o, Object::Surface(child)
+                        if child.mapped && child.relation.is_some_and(|r| r.parent == obj))) {
+                        return error(obj, ser, ErrorCode::Busy, false);
+                    }
                     // Unmap commit: RESULT first, then LEAVE + release + DISCARDED
                     // callback (spec §6, §9).
                     let old = s.committed_buffer;
@@ -651,6 +777,11 @@ impl Server {
                     return (ev, false);
                 }
 
+                if let Some(relation) = s.relation {
+                    if !c.surface_of(relation.parent).is_ok_and(|parent| parent.mapped) {
+                        return error(obj, ser, ErrorCode::BadState, false);
+                    }
+                }
                 // Map commit: the new buffer must be `configure.{w,h} * scale`
                 // in the surface format, via checked multiply (spec §6, §8).
                 let b = match c.buffer_of(s.pending_buffer) {
@@ -729,6 +860,8 @@ pub struct Server {
     conns: BTreeMap<ConnId, Connection>,
     seat: Seat,
     screen_info: Option<ScreenInfo>,
+    surface_extensions: u64,
+    surface_admission: Option<(u32,u32,u32)>,
 }
 
 impl Default for Server {
@@ -746,7 +879,83 @@ impl Server {
             conns: BTreeMap::new(),
             seat: Seat::default(),
             screen_info: None,
+            surface_extensions: 0,
+            surface_admission: None,
         }
+    }
+
+    /// An actual compositor binding opts in before HELLO after implementing
+    /// multi-surface state and scoped input. The pure server default is off.
+    /// Existing accepted features remain immutable for a live connection.
+    pub fn enable_surface_extensions(&mut self, multi: bool, related: bool) {
+        self.surface_extensions = if multi {
+            FEATURE_MULTI_SURFACE_V1 | if related { FEATURE_RELATED_SURFACE_V1 } else { 0 }
+        } else { 0 };
+    }
+
+    /// The compositor may separately qualify native modal policy. This is
+    /// opt-in and requires already-enabled multi + related handling.
+    pub fn enable_modal_surface(&mut self, modal:bool) -> bool {
+        if !self.conns.is_empty() || modal && self.surface_extensions &
+            (FEATURE_MULTI_SURFACE_V1|FEATURE_RELATED_SURFACE_V1) !=
+            (FEATURE_MULTI_SURFACE_V1|FEATURE_RELATED_SURFACE_V1) {return false;}
+        if modal {self.surface_extensions|=FEATURE_MODAL_SURFACE_V1;}
+        else {self.surface_extensions&=!FEATURE_MODAL_SURFACE_V1;}
+        true
+    }
+
+    /// Enable only in an adapter that supplies exact keyboard-focused
+    /// eligible native surfaces. This does not enable legacy XFR1.
+    pub fn enable_scoped_text_clipboard(&mut self,enabled:bool)->bool{
+        if !self.conns.is_empty()||enabled&&self.surface_extensions&FEATURE_MULTI_SURFACE_V1==0{return false;}
+        if enabled{self.surface_extensions|=FEATURE_SCOPED_TEXT_CLIPBOARD_V1;}
+        else{self.surface_extensions&=!FEATURE_SCOPED_TEXT_CLIPBOARD_V1;}
+        true
+    }
+
+    /// Configure bounded live adapter admission before the first peer. The
+    /// model default retains its independent protocol limits.
+    pub fn configure_surface_admission(&mut self, legacy:u32, multi:u32, total:u32) -> bool {
+        if !self.conns.is_empty() || legacy==0 || multi==0 || total==0
+            || legacy>MAX_SURFACES || multi>MAX_SURFACES { return false; }
+        self.surface_admission=Some((legacy,multi,total));
+        true
+    }
+
+    /// The relation of an existing local surface, never another connection's
+    /// surface; None for a top-level or an unknown/closed object.
+    pub fn surface_relation(&self, conn: ConnId, surface: ObjectId) -> Option<SurfaceRelation> {
+        let c = self.conns.get(&conn)?;
+        if c.phase != Phase::Active { return None; }
+        c.surface_of(surface).ok()?.relation
+    }
+
+    /// Emit measured geometry supplied by the actual scene owner, once per
+    /// call, on the ordinary serial stream. No client opcode creates this
+    /// event; the binding is responsible for observing geometry and retries.
+    pub fn surface_geometry_packet(&mut self, conn: ConnId, surface: ObjectId,
+        info: SurfaceGeometry) -> Result<Option<Vec<u8>>, ErrorCode> {
+        let c = self.conns.get(&conn).ok_or(ErrorCode::StaleObject)?;
+        if c.phase != Phase::Active { return Err(ErrorCode::BadState); }
+        let s = c.surface_of(surface)?;
+        if c.features & FEATURE_MULTI_SURFACE_V1 == 0 { return Ok(None); }
+        if !info.valid() || info.mapped != s.mapped { return Err(ErrorCode::BadValue); }
+        let mut out = Vec::new();
+        self.emit_to(conn, surface, Event::SurfaceGeometry(info), &mut out);
+        Ok(out.pop().map(|(_, packet)| packet))
+    }
+
+    /// Request dismissal/close of exactly one live surface. The client
+    /// remains responsible for releasing buffers and destroying its objects.
+    pub fn surface_close_packet(&mut self, conn: ConnId, surface: ObjectId) -> Option<Vec<u8>> {
+        let c = self.conns.get(&conn)?;
+        if c.phase != Phase::Active || c.features & FEATURE_MULTI_SURFACE_V1 == 0 {
+            return None;
+        }
+        c.surface_of(surface).ok()?;
+        let mut out = Vec::new();
+        self.emit_to(conn, surface, Event::RequestClose, &mut out);
+        out.pop().map(|(_, packet)| packet)
     }
 
     /// Commit externally measured display geometry. Invalid observations never
@@ -840,11 +1049,17 @@ impl Server {
         let ncid = &mut self.next_client_id;
         let seat = &mut self.seat;
         let now = self.now_ns;
-        let c = match self.conns.get_mut(&conn) {
-            Some(c) if c.phase != Phase::Closed => c,
-            _ => return Vec::new(),
-        };
-        let (emit, close) = Self::pipeline(c, ncid, seat, conn, now, self.screen_info, packet, cap);
+        let Some(peer)=self.conns.get(&conn).filter(|c|c.phase!=Phase::Closed) else {return Vec::new();};
+        let (surface_cap,has_surface_room)=self.surface_admission.map_or((MAX_SURFACES,true),|(legacy,multi,total)| {
+            let count=self.conns.values().filter(|c|c.phase!=Phase::Closed).map(|c|c.surfaces).sum::<u32>();
+            (if peer.features & FEATURE_MULTI_SURFACE_V1 !=0 {multi}else{legacy},count<total)
+        });
+        let (backing_cap,has_backing_room)=if self.surface_admission.is_some() && peer.features&FEATURE_MULTI_SURFACE_V1!=0 {
+            let committed=self.conns.values().filter(|c|c.phase!=Phase::Closed && c.features&FEATURE_MULTI_SURFACE_V1!=0).map(|c|c.backing_bytes).sum::<u64>();
+            (LIVE_MULTI_BACKING_PER_PEER,committed.checked_add(cap.unwrap_or(0)).is_some_and(|n|n<=LIVE_MULTI_BACKING_TOTAL))
+        }else{(MAX_BACKING_BYTES_CONN,true)};
+        let c=self.conns.get_mut(&conn).unwrap();
+        let (emit, close) = Self::pipeline(c, ncid, seat, conn, now, self.screen_info, self.surface_extensions, surface_cap, has_surface_room, backing_cap,has_backing_room,packet, cap);
         let mut out = Vec::with_capacity(emit.len());
         for (object, ev) in emit {
             let ser = c.next_server_serial;
@@ -868,6 +1083,11 @@ impl Server {
         conn_id: ConnId,
         now_ns: u64,
         screen_info: Option<ScreenInfo>,
+        surface_extensions: u64,
+        surface_cap:u32,
+        has_surface_room:bool,
+        backing_cap:u64,
+        has_backing_room:bool,
         packet: &[u8],
         cap: Option<u64>,
     ) -> Emit {
@@ -925,7 +1145,7 @@ impl Server {
                 return error(header.object, header.serial, e.code, fatal);
             }
         };
-        Self::dispatch(c, ncid, seat, conn_id, now_ns, screen_info, &header, req, cap)
+        Self::dispatch(c, ncid, seat, conn_id, now_ns, screen_info, surface_extensions, surface_cap, has_surface_room, backing_cap,has_backing_room,&header, req, cap)
     }
 
     // ---- external-event injection API (spec §9) -------------------------
@@ -1067,6 +1287,19 @@ impl Server {
         out
     }
 
+    /// Inspect the model-owned implicit grab for the native scene's exact
+    /// coordinate conversion. A local input reset explicitly cancels it.
+    pub fn pointer_grab(&self) -> Option<Target> { self.seat.grab }
+    pub fn cancel_pointer_focus(&mut self) -> Vec<(ConnId,Vec<u8>)> {
+        let mut out=Vec::new();
+        if let Some(t)=self.seat.pointer_focus.take() {
+            self.emit_to(t.0,t.1,Event::PointerLeave,&mut out);
+        }
+        self.seat.grab=None;
+        self.seat.buttons.clear();
+        out
+    }
+
     /// Pointer motion routed to the grab holder, else the pointer focus (§9).
     pub fn pointer_motion(&mut self, x: i32, y: i32) -> Vec<(ConnId, Vec<u8>)> {
         let mut out = Vec::new();
@@ -1093,6 +1326,7 @@ impl Server {
                 self.seat.grab = Some(t);
             }
         } else {
+            if !self.seat.buttons.contains(&button) {return out;}
             self.seat.buttons.retain(|&b| b != button);
         }
         self.emit_to(t.0, t.1, Event::PointerButton { time_ns: now, button, pressed: pressed as u32 }, &mut out);

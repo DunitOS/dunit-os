@@ -151,6 +151,13 @@ impl<C: Component> ComponentWindow<C> {
         renderer: Renderer,
         format: crate::window::PixelFormat,
     ) -> NativeResult<Self> {
+        Self::open_unrendered_with(component, renderer, || Window::open_format(width, height, format))
+    }
+    #[inline(never)]
+    fn open_unrendered_with(
+        component: C, renderer: Renderer,
+        open_window: impl FnOnce() -> NativeResult<Window>,
+    ) -> NativeResult<Self> {
         // Retained trees/theme/transfer snapshots live beyond a frame. Keep
         // their ownership on the heap so construction does not multiply large
         // return slots on the native 64 KiB user stack.
@@ -161,7 +168,7 @@ impl<C: Component> ComponentWindow<C> {
             metrics: Default::default(),
             application,
             renderer: alloc::boxed::Box::new(renderer),
-            window: Window::open_format(width, height, format)?,
+            window: open_window()?,
             deferred_redraw: None,
             last_render: RenderStats::default(),
             uploaded_pixels: 0,
@@ -253,6 +260,20 @@ impl<C: Component> ComponentWindow<C> {
     ) -> NativeResult<Self> {
         let (watcher, renderer) = Self::prepare_themed_renderer(overlay, style)?;
         let mut ui = Self::open_format_unrendered(width, height, component, renderer, format)?;
+        ui.theme = Some(alloc::boxed::Box::new(watcher));
+        ui.theme_checked = Some(crate::time::Instant::now()?);
+        ui.redraw()?;
+        Ok(ui)
+    }
+    /// Complete a previously authenticated GUI connection after preparing an
+    /// expensive application model. No surface is created until construction.
+    #[inline(never)]
+    pub fn open_themed_with_connection(
+        width: u32, height: u32, component: C, overlay: &str,
+        connection: crate::window::WindowConnection,
+    ) -> NativeResult<Self> {
+        let (watcher, renderer) = Self::prepare_themed_renderer(overlay, None)?;
+        let mut ui = Self::open_unrendered_with(component, renderer, || connection.create(width, height))?;
         ui.theme = Some(alloc::boxed::Box::new(watcher));
         ui.theme_checked = Some(crate::time::Instant::now()?);
         ui.redraw()?;
