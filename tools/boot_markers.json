@@ -2,7 +2,7 @@
   "description": "Executable link between WORKING claims in docs/architecture/current-state.md and the serial markers that prove them. tools/qemu_test.py --markers-file tools/boot_markers.json fails the run if any required marker is missing or any forbidden marker appears. This is the M0 CI budget: a status claim is only allowed to say WORKING if a marker here traces it to a real boot.",
   "run": {
     "config": "limine_test_terminal.conf",
-    "cmd": ["exec /app/runtime_stress", "exec /app/ipc_parent", "exec /app/calc", "exec /app/./calc", "exec /app/ipc_parent", "exec /app/handle_test"],
+    "cmd": ["exec /app/runtime_stress", "exec /app/ipc_parent", "exec /app/calc", "exec /app/./calc", "exec /app/ipc_parent", "exec /app/handle_test", "exec /app/abi_test --launch-state"],
     "command_actions": {
       "exec /app/calc": [
         {"wait_marker": "calc> "},
@@ -21,10 +21,17 @@
       "exec /app/ipc_parent": [
         {"wait_marker": "ipc_parent: OK"},
         {"wait_marker": "[EXEC] /app/ipc_parent returned code=0"}
+      ],
+      "exec /app/abi_test --launch-state": [
+        {"wait_marker": "[LAUNCH-STATE] OK"},
+        {"wait_marker": "[EXEC] /app/abi_test returned code=0"}
       ]
     }
   },
   "required": [
+    {"marker": "[LAUNCH-STATE] privileged owner and thread denied", "claim": "native read-only launch state rejects system-control processes", "source": "userspace/system_apps/abi_test/src/launch_state.rs"},
+    {"marker": "[LAUNCH-STATE] ordinary child and thread admitted", "claim": "ordinary native process owner is attested across threads", "source": "userspace/system_apps/abi_test/src/launch_state.rs"},
+    {"marker": "[LAUNCH-STATE] exec retained ordinary state", "claim": "ordinary launch state is preserved across image replacement", "source": "userspace/system_apps/abi_test/src/launch_state.rs"},
     {"marker": "[HANDLE-SNAPSHOT] owned physical copy, lazy prefix rollback, table suffix OOM and read-only flags OK", "claim": "native owned snapshot copy and transactional failure", "source": "kernel/src/process/handle_snapshot.rs; kernel/src/memory/vmm.rs"},
     {"marker": "[HANDLE-SNAPSHOT-USER] native large RW/RO copied bytes, lazy zero tail and unmap OK", "claim": "actual CPL3 lazy Memory handle map", "source": "userspace/system_apps/handle_test/src/main.rs"},
     {"marker": "[DISPLAY-LEASE] repeated acquire survives first close and revokes on last close OK", "claim": "display ownership survives multiple handles until final release", "source": "userspace/system_apps/handle_test/src/main.rs; kernel/src/drivers/display/mod.rs"},
@@ -90,6 +97,7 @@
     { "marker": "[DSH-CALC-TEST] OK", "claim": "GUI-terminal program path: dsh's cooked line discipline runs a classic terminal-mode program (calc) under spawn_external exactly like kernel Terminal Mode — echoes keystrokes, delivers whole lines, child evaluates and exits cleanly", "source": "kernel/src/command.rs" }
   ],
   "forbidden": [
+    {"marker":"[LAUNCH-STATE] FAIL","why":"launch state owner or version regression","source":"userspace/system_apps/abi_test/src/launch_state.rs"},
     { "marker": "[PANIC]", "why": "kernel panic (covers double-fault/invalid-TSS, which panic!)", "source": "kernel/src/lib.rs" },
     { "marker": "[PROCESS-RUN] VFS handles leaked", "why": "VFS handle leak after a process exits", "source": "kernel/src/command.rs" },
     { "marker": "preempt_test: FAIL", "why": "CPU-bound child was not preempted without yield", "source": "userspace/system_apps/preempt_test" },

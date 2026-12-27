@@ -304,12 +304,6 @@ pub fn terminal_diag(line: &str, out: &mut [u8]) -> isize {
     )
 }
 
-/// `abi_query` selectors (Dunit Userspace ABI v0). Mirror the kernel's
-/// `sys_abi_query` field numbers.
-pub const ABI_QUERY_VERSION: usize = 0;
-pub const ABI_QUERY_SYSCALL_COUNT: usize = 1;
-pub const ABI_QUERY_HAS_SYSCALL: usize = 2;
-
 /// Native process-image replacement v1. The block holds exactly `argc` argv
 /// strings then `envc` environment strings, all NUL terminated. Absolute or
 /// cwd-relative paths only; no PATH lookup. Success does not return.
@@ -329,6 +323,13 @@ pub fn abi_query(query: usize, arg: usize) -> isize {
 /// ABI major version the kernel implements (`0` for v0).
 pub fn abi_version() -> isize {
     abi_query(ABI_QUERY_VERSION, 0)
+}
+
+/// Read-only launch state v1. Only the exact ORDINARY result attests a
+/// registered native user process without kernel system-control privilege.
+/// Any other result is denied or unavailable, not a UID or a grant.
+pub fn process_launch_state_v1() -> isize {
+    abi_query(ABI_QUERY_PROCESS_LAUNCH, PROCESS_LAUNCH_VERSION_V1)
 }
 
 pub fn print(s: &str) {

@@ -279,6 +279,15 @@ pub fn current_is_privileged() -> bool {
     with_current_process(|process| process.privileged).unwrap_or(false)
 }
 
+/// Read the registered process owner (not a thread's independent bookkeeping).
+/// Missing owners fail closed. This measures only system-control privilege and
+/// a native userspace address space; scoped handles are not account identities.
+pub fn current_ordinary_launch() -> Option<bool> {
+    with_current_process(|process| {
+        !process.is_kernel && process.address_space.is_some() && !process.privileged
+    })
+}
+
 /// Authorization for killing `target`: a privileged process (init and the
 /// system service tree, the kernel console) may signal any process; an
 /// unprivileged one may signal only its own direct children. Closes the hole
