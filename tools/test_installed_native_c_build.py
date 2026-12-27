@@ -10,8 +10,8 @@ from unittest import mock
 import build_installed_native_c as native
 
 
-RELEASE_PIN = "7492af8fcdc070c546769403091930f7b55add76"
-PREVIOUS_PIN = "da0463d673b32860c2b7020f343c6e26d4d250a7"
+RELEASE_PIN = "3e98ba4e37c6c00854d00fa7a041c9c17851bac4"
+PREVIOUS_PIN = "7492af8fcdc070c546769403091930f7b55add76"
 
 
 class ProducerTests(unittest.TestCase):
