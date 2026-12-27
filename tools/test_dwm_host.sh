@@ -25,6 +25,7 @@ for source in tools/test_memory_host.rs tools/test_arm64_elf_plan.rs tools/test_
     userspace/system_apps/gui_server/src/frame_pacing.rs \
     tools/fixtures/scanout_profiler_host.rs \
     userspace/system_apps/gui_server/src/input_lifecycle.rs \
+    userspace/system_apps/gui_server/src/window_identity.rs \
     userspace/system_apps/gui_server/src/window_effects_tests.rs \
     userspace/system_apps/gui_server/src/animation.rs
 do
