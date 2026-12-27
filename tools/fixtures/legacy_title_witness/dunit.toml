@@ -1,0 +1,8 @@
+schema_version = 1
+[application]
+id = "legacy_title_witness"
+name = "Legacy Title Manifest"
+kind = "gui"
+binary = "legacy_title_witness"
+icon = "/assets/icons/monitor.rgba"
+capabilities = []
