@@ -1,0 +1,92 @@
+{
+  "status": "PASS",
+  "iso_sha256": "360a181fc2a6c734b893c3297d52656bb505076a4de39790c1aa740c775aac5d",
+  "serial_sha256": "cd24de9e7bb84b9d83fac1840927e91c18888e31733c7feb618b73458b68b969",
+  "initial_a": [
+    300,
+    133,
+    400,
+    280
+  ],
+  "initial_b": [
+    131,
+    99,
+    360,
+    240
+  ],
+  "resized_a": [
+    300,
+    133,
+    464,
+    328
+  ],
+  "actions": [
+    [
+      "click",
+      "A",
+      [
+        504,
+        193
+      ]
+    ],
+    [
+      "click",
+      "B",
+      [
+        143,
+        159
+      ]
+    ],
+    [
+      "raise",
+      "A",
+      [
+        504,
+        193
+      ]
+    ],
+    [
+      "resize",
+      "A",
+      [
+        698,
+        411
+      ],
+      [
+        64,
+        48
+      ]
+    ],
+    [
+      "close",
+      "A",
+      [
+        318,
+        116
+      ]
+    ],
+    [
+      "close",
+      "B",
+      [
+        148,
+        82
+      ]
+    ]
+  ],
+  "screenshots": {
+    "a-input.png": "4d15cab057016192a7e82d2293de88805d98eeed35122f4d8a3b33a3c6e3c911",
+    "a-resized.png": "8669200618ca692348347bcc0d46c1b87f5a8c7f364e9ccfdcce580e2e1ffe06",
+    "b-after-close-input.png": "9bd1f1cd38e26bc56e48ccd8bad2418892125180df460027c710c23cbd6ba91a",
+    "b-input.png": "7137cacc0e05b7030ee4cc0a11929e1d4961de5c0fcd3e1bcd0200f1fa8343d7",
+    "b-survives.png": "dd4ad1983982f5e0df9a79a1899f1b154984dc4cb8d20dcb1c4c1a8f7d49bdda",
+    "both.png": "2746aa3bceede8cfd74a39189f5a1ded5738aa5ede6c95c8e1ebbbf761d449b8",
+    "closed.png": "61b27565b0ce7f009807dd5859016055816b11a53b53608a109643f64520ba73"
+  },
+  "scope": "Native x86_64 QEMU BIOS ordinary SDK two-toplevel test; no Qt, popup, hardware or ARM claim.",
+  "sdk_base": "3d67cf9017f006f04ea84fa4e8e2a0af9e99b58e",
+  "sdk_patch_sha256": "c8fc22104bd77f88a7d010c072470f49ff75fde3117340a25ac7d10fd085e44e",
+  "compositor_sha256": "3f216ee06a09f4a21376abd1190e2dbd80acd9338afa201f01775d40b4d5d4c5",
+  "fixture_sha256": "aa5c8232a1aa536c077d1533dc231aa3c2dd40c438b89ed4d424091a49f4600e",
+  "host_sdk_tests": 33
+}

@@ -29,6 +29,9 @@ pub use libdunit::{KEYMOD_CTRL,KEYMOD_SHIFT,KEYMOD_ALT,KEYMOD_SUPER};
 #[path = "window_resource_observation.rs"]
 pub(crate) mod resource_observation;
 pub(crate) use resource_observation::{SurfaceBatch, SurfaceEvent, SurfacePhase};
+
+#[path = "window_multi.rs"]
+pub mod multi;
 use resource_observation::SurfaceTrace;
 
 const TRANSACTION: Duration = Duration::from_secs(5);
@@ -309,6 +312,9 @@ impl Window {
         self.features & FEATURE_INPUT_LIFECYCLE != 0
     }
     fn connect_features(offered: u64,format:PixelFormat) -> Result<WindowConnection> {
+        Self::connect_required(offered,0,format)
+    }
+    fn connect_required(offered:u64,required:u64,format:PixelFormat)->Result<WindowConnection> {
         if STARTED.swap(true, Ordering::AcqRel) {
             return Err(Error(libdunit::EBUSY));
         }
@@ -367,7 +373,7 @@ impl Window {
                 min_minor: 0,
                 max_minor: 0,
                 offered_features: offered,
-                required_features: 0,
+                required_features: required,
             },
         )?;
         let (_, welcome) = window
@@ -376,7 +382,7 @@ impl Window {
             return Err(Error(libdunit::EOPNOTSUPP));
         }
         if let Event::Welcome { features, .. } = welcome {
-            if features & !offered != 0 {
+            if features & !offered != 0 || features & required != required {
                 return Err(Error(libdunit::EIO));
             }
             window.features = features;
@@ -435,7 +441,11 @@ impl Window {
         self.serial = self.serial.checked_add(1).ok_or(Error(libdunit::EINVAL))?;
         self.protocol_error = None;
         let packet = request.encode(object, self.serial);
-        checked(libdunit::ipc_send(self.peer, &packet))?;
+        let sent=checked(libdunit::ipc_send(self.peer,&packet))?;
+        if self.features&FEATURE_MULTI_SURFACE_V1!=0 && sent!=packet.len() as usize {
+            self.failed=true;
+            return Err(Error(libdunit::EIO));
+        }
         Ok(self.serial)
     }
     fn request(&mut self, object: u64, request: Request) -> Result<()> {
@@ -1010,7 +1020,11 @@ impl Window {
             object: buffer.object as u32,
         }
         .encode();
-        checked(libdunit::ipc_send(self.peer, &announcement))?;
+        let sent=checked(libdunit::ipc_send(self.peer,&announcement))?;
+        if self.features&FEATURE_MULTI_SURFACE_V1!=0 && sent!=announcement.len() as usize {
+            self.failed=true;
+            return Err(Error(libdunit::EIO));
+        }
         // The inbox orders CAP1, IMPORT, ATTACH and COMMIT.
         self.send(
             buffer.object,

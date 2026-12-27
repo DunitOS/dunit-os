@@ -62,3 +62,15 @@ The old live binding authenticates IPC sender PID, then finds one ClientState. I
 
 The protocol defines bit5 MULTI_SURFACE_V1, bit6 RELATED_SURFACE_V1 (requires bit5), CreateRelatedSurface 0x0015, ROLE_TRANSIENT/ROLE_POPUP and SurfaceGeometry 0x8051. Multi incompatible with INP1, POINTER_MODE and XFR1; model rejects required conflict. Adapter explicitly enables model extension after all corresponding binding gates. Parent relation same live connection, immutable, bounded depth 8, parent unmapped cannot publish child, parent unmap/destroy Busy until child ordering valid. Standard DGUI input and RequestClose carry exact header.object. The live adapter exposes bit5 only; bit6 is not advertised.
 
+## Public SDK top-level session
+
+`dunit::window::multi::MultiWindowConnection` is an explicit alternative to
+the legacy `Window` API. It acquires the same once-per-process transport
+owner, requires MULTI and SCREEN_INFO, and retains independent surface IDs,
+configure tokens, current buffers, and mapped geometry. Destroying a surface
+does not disconnect the application; explicit disconnect owns the whole
+session. A stale raster can request redraw at the acknowledged size, and an
+uncommittable pending attach retires only that surface. The
+[public SDK witness](../../tools/fixtures/sdk_multi_witness/README.md)
+was exercised natively in QEMU. Qt's multi-window bridge and related surface
+SDK construction remain separate milestones.
