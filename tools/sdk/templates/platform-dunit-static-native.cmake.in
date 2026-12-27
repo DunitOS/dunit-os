@@ -1,0 +1,11 @@
+# Dunit native SDK platform. Generic POSIX libc interface; not Linux.
+set(UNIX 1)
+set(CMAKE_EXECUTABLE_SUFFIX "")
+set(CMAKE_STATIC_LIBRARY_PREFIX lib)
+set(CMAKE_STATIC_LIBRARY_SUFFIX .a)
+# Do not mark shared libraries unsupported at the CMake language level: that
+# can rewrite a shared feature test into a static one. The selected native
+# static SDK driver rejects unsupported shared and PIE linking itself.
+set(CMAKE_SYSTEM_INCLUDE_PATH /include)
+set(CMAKE_SYSTEM_LIBRARY_PATH /lib)
+set(CMAKE_SYSTEM_PROGRAM_PATH /bin)

@@ -1,0 +1,15 @@
+{
+  "description": "Explicit CMake static-native profile; actual C GNU11 and C++17 PIC objects linked into ordinary static C++20 ET_EXEC",
+  "run": {
+    "ready_marker": "[TERM-007] Starting main loop",
+    "cmd": ["exec /app/cmake_static_native"],
+    "command_actions": {
+      "exec /app/cmake_static_native": [
+        {"wait_marker": "[EXEC] /app/cmake_static_native returned code=0", "timeout": 60},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean", "timeout": 60}
+      ]
+    }
+  },
+  "required": ["[TERM-007] Starting main loop", "[CMAKE-STATIC-PIC] C GNU11 + C++17 PIC + C++20 ET_EXEC; 40/42; exception and ordinary pthread join passed", "[EXEC] /app/cmake_static_native returned code=0", "[PROCESS-RUN] VFS handles clean"],
+  "forbidden": ["[PANIC]", "[USER-FAULT]", "__cxa_guard_acquire detected recursive initialization", "invalid syscall number: 1145307301"]
+}
