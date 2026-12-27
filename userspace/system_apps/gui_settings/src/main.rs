@@ -12,6 +12,7 @@ use dunit::window::WindowEvent;
 mod document_editor;
 mod settings_view;
 mod settings_art;
+mod theme_catalog;
 #[cfg(test)] mod settings_tests;
 use document_editor::{Editor, Section};
 
@@ -256,6 +257,8 @@ struct App {
     scripts_directory: String,
     scripts_listing_status: &'static str,
     themes: Vec<String>,
+    theme_labels: Vec<String>,
+    featured_themes: Vec<usize>,
     theme_previews: Vec<Option<settings_view::ThemePreview>>,
     theme_full_desktop: Vec<bool>,
     theme_full_active: Vec<bool>,
@@ -335,6 +338,8 @@ impl App {
             scripts_directory: String::new(),
             scripts_listing_status: "",
             themes: Vec::new(),
+            theme_labels: Vec::new(),
+            featured_themes: Vec::new(),
             theme_previews: Vec::new(),
             theme_full_desktop: Vec::new(),
             theme_full_active: Vec::new(),
@@ -463,19 +468,22 @@ impl App {
         };
         self.theme_full_desktop.clear();
         self.theme_full_active.clear();
+        self.theme_labels.clear();
+        self.featured_themes.clear();
         let directory = self.s.desktop.themes.as_str();
-        let (entries, listing_issue) = if !directory.starts_with('/') || directory.split('/').any(|p| p == "..") {
-            (Vec::new(), Some("Invalid theme folder; bundled desktop profiles remain available."))
+        let (entries, mut listing_issue) = if !directory.starts_with('/') || directory.split('/').any(|p| p == "..") {
+            (Vec::new(), Some("Invalid theme folder; check desktop.themes in configuration."))
         } else {
             match dunit::fs::read_dir(directory) {
                 Ok(entries) => (entries, None),
-                Err(_) => (Vec::new(), Some("Cannot read theme folder; bundled desktop profiles remain available.")),
+                Err(_) => (Vec::new(), Some("Cannot read theme folder; check desktop.themes in configuration.")),
             }
         };
         for entry in &entries {
             let name = entry.name.as_str();
             if entry.file_type == dunit::fs::FileType::File
                 && name.ends_with(".toml")
+                && name != theme_catalog::FILE
                 && name
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
@@ -489,16 +497,25 @@ impl App {
         }
         self.themes.sort_unstable();
         self.themes.dedup();
-        // Complete desktop catalog entries live alongside the system default,
-        // not inside the scalar overlay directory. Keep their original source
-        // paths and never pretend their full shell/widgets are an overlay.
-        for path in BUNDLED_THEME_PROFILES {
-            if !self.themes.iter().any(|entry| entry == path) {
-                self.themes.push((*path).into());
+        let catalog = if listing_issue.is_none() {
+            match theme_catalog::load(directory) {
+                Ok(catalog) => catalog,
+                Err(reason) => { listing_issue = Some(reason); Vec::new() }
             }
+        } else { Vec::new() };
+        for entry in &catalog {
+            let index = if let Some(i) = self.themes.iter().position(|p| p == &entry.path) {
+                i
+            } else {
+                self.themes.push(entry.path.clone());
+                self.themes.len() - 1
+            };
+            if entry.featured { self.featured_themes.push(index); }
         }
         let active = dwm_settings::load_document().ok();
         for path in &self.themes {
+            let entry = catalog.iter().find(|e| &e.path == path);
+            self.theme_labels.push(entry.map(|e| e.name.clone()).unwrap_or_else(|| theme_catalog::fallback_name(path)));
             let old = previous.as_ref().and_then(|(names, previews)| {
                 let index = names.iter().position(|name| name == path)?;
                 previews.get(index)?.as_ref()
@@ -508,11 +525,11 @@ impl App {
                 if !config.valid || config.apps.apps.is_empty() { return None; }
                 Some((text, config.settings))
             });
-            let full = complete.is_some();
+            let full = complete.is_some() || entry.is_some_and(|e| e.complete);
             let selected = complete.as_ref().is_some_and(|(source, _)| active.as_deref() == Some(source.as_str()));
             let preview = if let Some((_, candidate)) = &complete {
                 Some(settings_view::ThemePreview::new(candidate, old))
-            } else if BUNDLED_THEME_PROFILES.contains(&path.as_str()) {
+            } else if entry.is_some_and(|e| e.complete) {
                 // Invalid complete documents must not degrade to a scalar import.
                 None
             } else {
@@ -714,9 +731,17 @@ impl App {
 }
 
 impl App {
+    fn theme_import_action(&self, action: Action) -> Action {
+        match action {
+            Action::ImportTheme(index) if self.theme_full_desktop.get(index) == Some(&true) => Action::ImportDesktop(index),
+            _ => action,
+        }
+    }
+
     #[inline(never)]
     fn activate(&mut self, a: Action) {
         self.document_error.clear();
+        let a = self.theme_import_action(a);
         let stale=match a {
             Action::ColorChoose(i,j)=>i>=NCOLORS||j>=self.palette.len(),
             Action::IntSet(i,_)|Action::IntDelta(i,_)=>i>=NINTS,
@@ -881,8 +906,6 @@ impl App {
         self.error = false;
     }
 }
-
-const BUNDLED_THEME_PROFILES: &[&str] = &["/assets/dwm/iceland-desktop.toml"];
 
 const PAGES: [&str; 13] = [
     "Appearance",

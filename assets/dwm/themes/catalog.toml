@@ -1,0 +1,45 @@
+# The order of featured entries is the order in Appearance. All entries use
+# the same selector; complete documents replace the desktop configuration.
+schema_version = 1
+
+[[theme]]
+name = "Light"
+path = "/assets/dwm/light-desktop.toml"
+featured = true
+complete = true
+
+[[theme]]
+name = "Dark"
+path = "/assets/dwm/default.toml"
+featured = true
+complete = true
+
+[[theme]]
+name = "Iceland"
+path = "/assets/dwm/iceland-desktop.toml"
+featured = true
+complete = true
+
+[[theme]]
+name = "Nord"
+path = "/assets/dwm/themes/nord.toml"
+
+[[theme]]
+name = "Frost"
+path = "/assets/dwm/themes/Dunit-Frost.toml"
+
+[[theme]]
+name = "Green Tea"
+path = "/assets/dwm/themes/green-tea.toml"
+
+[[theme]]
+name = "Light overlay"
+path = "/assets/dwm/themes/macos-light.toml"
+
+[[theme]]
+name = "Dark overlay"
+path = "/assets/dwm/themes/mojave-dark.toml"
+
+[[theme]]
+name = "Symbolic Dark"
+path = "/assets/dwm/themes/symbolic-dark.toml"

@@ -8,6 +8,8 @@ edition = "2021"
 dunit = { path = "../../../runtime/dunit", features = ["gui"] }
 dwm_settings = { path = "../../dwm_settings" }
 dunit_image = { path = "../../dunit_image" }
+serde = { version = "=1.0.228", default-features = false, features = ["alloc", "derive"] }
+toml = { version = "=0.9.8", default-features = false, features = ["parse", "serde"] }
 
 [dev-dependencies]
 dunit_icons = { path = "../../../runtime/dunit-icons" }

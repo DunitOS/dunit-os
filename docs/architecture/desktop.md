@@ -222,8 +222,15 @@ gate. Existing-file updates are synced but not crash-atomic.
 Production defaults to Mojave Dark: original vector dune wallpaper, dark
 surfaces, top panel, centered bottom dock, left circular controls and centered
 titles. Unavailable services are not drawn as fake menu entries. Settings Themes
-discovers presets from `[desktop] themes`: Mojave Dark, macOS Light, Nord and
-Green Tea. Terminal import uses the same complete-overlay validation:
+discovers TOML presets from the configured `[desktop] themes` directory in
+filename order. An optional `catalog.toml` in that directory supplies labels,
+paths and up to three `featured = true` entries in presentation order. The
+bundled catalog features the complete Light, Dark and Iceland configurations;
+Nord remains in All Themes. A complete document replaces the desktop, including
+widgets and shell settings, after validation; a legacy overlay only applies its
+declared fields. Both use the same Settings tile and no theme names or preferred
+paths are embedded in Settings. Removing the catalog falls back to discovery.
+Terminal import uses the existing overlay validation:
 
 ```text
 exec setup import /assets/dwm/themes/mojave-dark.toml

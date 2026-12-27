@@ -60,6 +60,7 @@ Button.preview-hit:hover, Button.preview-hit:focus { border-color: $shell-title-
 Button.preview-hit:active { background: #FFFFFF15; color: #00000000; }
 Button.preview-hit.preview-picked { border-width: 2; border-color: $shell-launcher; }
 Button.preview-hit:disabled { color: #00000000; border-color: #00000000; }
+Button.preview-hit.preview-picked:disabled { border-width: 2; border-color: $shell-launcher; }
 Row.swatch-row { gap: 4; height: 28; }
 Button.accent-chip { width: 17; height: 17; min-width: 0; padding: 0; radius: 9; border-width: 1; border-color: $shell-border-unfocused; color: #00000000; }
 Button.accent-chip:hover, Button.accent-chip:focus, Button.accent-chip:active { border-color: $shell-title-text-focused; color: #00000000; }
