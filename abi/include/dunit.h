@@ -17,6 +17,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <dunit/syscall.h>
+#include <dunit/abi_query.h>
 #include <dunit/errno.h>
 #include <dunit/rights.h>
 #include <dunit/transfer.h>

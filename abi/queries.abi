@@ -1,0 +1,9 @@
+# AbiQuery selectors and the read-only process launch state v1 result.
+# Stable values. The same numbers are generated for kernel, Rust and C.
+ABI_QUERY_VERSION 0
+ABI_QUERY_SYSCALL_COUNT 1
+ABI_QUERY_HAS_SYSCALL 2
+ABI_QUERY_PROCESS_LAUNCH 3
+PROCESS_LAUNCH_VERSION_V1 1
+PROCESS_LAUNCH_DENIED 0
+PROCESS_LAUNCH_ORDINARY 1

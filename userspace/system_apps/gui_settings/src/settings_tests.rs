@@ -5,6 +5,9 @@ use dunit::ui::{Application,Font,Renderer,Theme as SdkTheme,PointerEvent};
 use alloc::vec;
 
 const DOCUMENT:&str=include_str!("../../../../assets/dwm/default.toml");
+const LIGHT:&str=include_str!("../../../../assets/dwm/light-desktop.toml");
+const CATALOG:&str=include_str!("../../../../assets/dwm/themes/catalog.toml");
+const ICELAND_PATH:&str="/assets/dwm/iceland-desktop.toml";
 const ICELAND:&str=include_str!("../../../../assets/dwm/iceland-desktop.toml");
 const THEMES:&[(&str,&str)]=&[
     ("Dunit-Frost.toml",include_str!("../../../../assets/dwm/themes/Dunit-Frost.toml")),
@@ -30,27 +33,41 @@ fn fixture(document:&str)->App{
         if !palette.contains(&color){palette.push(color);}
     }
     let color_idx=core::array::from_fn(|i|palette.iter().position(|&p|p==color_get(&s.theme,i)).unwrap());
-    let mut themes:Vec<_>=THEMES.iter().map(|(name,_)|alloc::format!("/assets/dwm/themes/{name}")).collect();
-    themes.extend(BUNDLED_THEME_PROFILES.iter().map(|path|(*path).into()));
+    let mut themes:Vec<String>=THEMES.iter().map(|(name,_)|alloc::format!("/assets/dwm/themes/{name}")).collect();
+    let catalog=theme_catalog::parse(CATALOG).unwrap();
+    let mut featured_themes=Vec::new();
+    for entry in &catalog {
+        let i=if let Some(i)=themes.iter().position(|p|p==&entry.path){i}else{themes.push(entry.path.clone());themes.len()-1};
+        if entry.featured {featured_themes.push(i);}
+    }
+    let theme_labels=themes.iter().map(|p|catalog.iter().find(|e|&e.path==p).map(|e|e.name.clone()).unwrap_or_else(||theme_catalog::fallback_name(p))).collect();
+    let full_sources=[("/assets/dwm/light-desktop.toml",LIGHT),("/assets/dwm/default.toml",DOCUMENT),(ICELAND_PATH,ICELAND)];
     type Cache=(Vec<Option<settings_view::ThemePreview>>,Vec<Option<settings_art::Art>>);
     static CACHE:std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeMap<String,Cache>>>=std::sync::OnceLock::new();
     let mut cache=CACHE.get_or_init(||std::sync::Mutex::new(std::collections::BTreeMap::new())).lock().unwrap();
     let (previews,icons)=cache.entry(document.into()).or_insert_with(||{
-        let mut previews:Vec<_>=THEMES.iter().map(|(_,source)|dwm_settings::apply_overlay(&s,source).ok().map(|candidate|settings_view::ThemePreview::new(&candidate,None))).collect();
-        previews.push(Some(settings_view::ThemePreview::new(&dwm_settings::validate_document(ICELAND).unwrap().settings,None)));
+        let previews=themes.iter().map(|p|{
+            let candidate=if let Some((_,source))=full_sources.iter().find(|(path,_)|p==path){
+                dwm_settings::validate_document(source).ok().map(|cfg|cfg.settings)
+            }else{
+                THEMES.iter().find(|(name,_)|p.rsplit('/').next()==Some(name)).and_then(|(_,src)|dwm_settings::apply_overlay(&s,src).ok())
+            };
+            candidate.map(|candidate|settings_view::ThemePreview::new(&candidate,None))
+        }).collect();
         (previews,settings_art::sidebar_icons(&s))
     }).clone();
-    let mut full=vec![false;THEMES.len()];full.push(true);
-    let mut full_active=vec![false;THEMES.len()];full_active.push(document==ICELAND);
+    let full=themes.iter().map(|p|full_sources.iter().any(|(path,_)|p==path)).collect();
+    let full_active=themes.iter().map(|p|full_sources.iter().any(|(path,src)|p==path&&*src==document)).collect();
+    let active_profile=full_sources.iter().find(|(_,src)|*src==document).map(|(p,_)|String::from(*p)).unwrap_or_default();
     App{s,palette,color_idx,res_idx:0,page:0,advanced_colors:false,icons,search:String::new(),
         status:"Changes apply to the active desktop profile.",document_error:String::new(),error:false,
         scripts_directory:"/assets/dwm/scripts".into(),
         script_layouts:vec!["/assets/dwm/scripts/columns.lua".into(),"/assets/dwm/scripts/frost.lua".into(),"/assets/dwm/scripts/monocle.lua".into()],
         scripts_listing_status:"Folder and runner can be changed in terminal setup.",
-        themes,theme_previews:previews,theme_full_desktop:full,theme_full_active:full_active,active_profile:if document==ICELAND{BUNDLED_THEME_PROFILES[0].into()}else{String::new()},style_colors:Vec::new(),
+        themes,theme_labels,featured_themes,theme_previews:previews,theme_full_desktop:full,theme_full_active:full_active,active_profile,style_colors:Vec::new(),
         themes_listing_status:"Choose a theme to validate, save and apply it.",
         editor:Some(Editor::new(document.into())),editor_page:0,
-        profiles:vec!["/assets/dwm/default.toml".into(),BUNDLED_THEME_PROFILES[0].into(),"/assets/dwm/light-desktop.toml".into(),"/assets/dwm/night-desktop.toml".into()],
+        profiles:vec!["/assets/dwm/default.toml".into(),ICELAND_PATH.into(),"/assets/dwm/light-desktop.toml".into(),"/assets/dwm/night-desktop.toml".into()],
         profile_path:"/assets/dwm/light-desktop.toml".into(),reload:false,pending:None}
 }
 fn renderer(app:&mut App,document:&str)->Renderer{
@@ -124,12 +141,15 @@ fn native_pointer_hit_activates_entire_sidebar_and_theme_tile(){
     app.pointer(PointerEvent::Down,Some(&target)).unwrap();
     app.pointer(PointerEvent::Up,Some(&target)).unwrap();
     assert!(matches!(app.component().pending,Some(Action::SelectPage(3))));
-    let rect=r.widget_rect("overlay2").unwrap();
+    let light=app.component().featured_themes[0];
+    let tile=alloc::format!("overlay{light}");
+    let rect=r.widget_rect(&tile).unwrap();
     let target=r.hit_key(rect.x+rect.w/2.,rect.y+20.).unwrap().to_string();
-    assert_eq!(target,"overlay2");
+    assert_eq!(target,tile);
     app.pointer(PointerEvent::Down,Some(&target)).unwrap();
     app.pointer(PointerEvent::Up,Some(&target)).unwrap();
-    assert!(matches!(app.component().pending,Some(Action::ImportTheme(2))));
+    assert!(matches!(app.component().pending,Some(Action::ImportTheme(i)) if i==light));
+    assert!(matches!(app.component().theme_import_action(Action::ImportTheme(light)),Action::ImportDesktop(i) if i==light));
 }
 #[test]
 fn actual_theme_card_palette_and_light_theme_are_not_mocked(){
@@ -155,7 +175,7 @@ fn export_host_review_frames(){
     let light_patch=dwm_settings::normalize_overlay(&source.s,THEMES[2].1).unwrap();
     let light_doc=dwm_settings::apply_scalar_overlay(DOCUMENT,&light_patch).unwrap();
     for(name,page,doc,query)in[
-        ("appearance-dark",0,DOCUMENT,""),("appearance-light",0,light_doc.as_str(),""),
+        ("appearance-iceland",0,ICELAND,""),("appearance-dark",0,DOCUMENT,""),("appearance-light",0,light_doc.as_str(),""),
         ("effects-dark",1,DOCUMENT,""),("displays-dark",3,DOCUMENT,""),
         ("themes-dark",5,DOCUMENT,""),("source-dark",6,DOCUMENT,""),
         ("search-dark",0,DOCUMENT,"resolution"),("advanced-dark",0,DOCUMENT,""),
@@ -218,7 +238,7 @@ fn find<'a>(view:&'a View<Message>,key:&str)->Option<&'a View<Message>> {
 fn theme_selection_rejects_same_colors_with_different_wallpaper_and_geometry() {
     let patch=dwm_settings::normalize_overlay(&fixture(DOCUMENT).s,THEMES[2].1).unwrap();
     let selected=dwm_settings::apply_scalar_overlay(DOCUMENT,&patch).unwrap();
-    let a=fixture(&selected);
+    let mut a=fixture(&selected);a.page=5;
     assert!(find(&a.view(),"overlay2").unwrap().classes().iter().any(|c|c=="preview-picked"));
 
     for change in [
@@ -229,7 +249,7 @@ wallpaper = "/assets/wallpapers/wallpaper.bmp"
         "[effects]\ncorner_radius = 18\n",
     ] {
         let changed=dwm_settings::apply_scalar_overlay(&selected,change).unwrap();
-        let b=fixture(&changed);
+        let mut b=fixture(&changed);b.page=5;
         assert!(b.s.theme==a.s.theme && b.s.desktop.sdk_theme==a.s.desktop.sdk_theme);
         assert!(!find(&b.view(),"overlay2").unwrap().classes().iter().any(|c|c=="preview-picked"),
                 "theme card incorrectly selected after {change}");
@@ -282,29 +302,90 @@ fn unchanged_resolved_theme_reuses_actual_art_but_changed_inputs_repaint() {
 #[test]
 fn iceland_is_a_selectable_complete_profile_not_an_overlay(){
     let mut model=fixture(DOCUMENT);
-    let i=model.themes.iter().position(|path|path==BUNDLED_THEME_PROFILES[0]).unwrap();
+    let i=model.themes.iter().position(|path|path==ICELAND_PATH).unwrap();
+    let nord=model.themes.iter().position(|path|path.ends_with("/nord.toml")).unwrap();
+    let tile=alloc::format!("overlay{i}");
+    let nord_tile=alloc::format!("overlay{nord}");
     let candidate=model.theme_previews[i].as_ref().unwrap();
     assert!(model.theme_full_desktop[i] && !model.theme_full_active[i]);
+    for &featured in &model.featured_themes[..2] {
+        assert!(model.theme_full_desktop[featured]);
+        assert!(!model.theme_previews[featured].as_ref().unwrap().candidate.widgets.enabled);
+    }
     assert!(candidate.candidate.widgets.enabled);
     assert_eq!(candidate.candidate.widgets.directory.as_str(),"/assets/dwm/profiles/iceland/widgets");
     assert_eq!(candidate.candidate.desktop.wallpaper.as_str(),"/assets/wallpapers/iceland.jpg");
     assert!(candidate.artwork.is_some());
     let mut r=renderer(&mut model,DOCUMENT);let mut app=Application::new(model).unwrap();
+    let view=app.view();
+    let light=app.component().featured_themes[0];
+    let dark=app.component().featured_themes[1];
+    assert_eq!(app.component().featured_themes,vec![light,dark,i]);
+    assert!(has(&view,&alloc::format!("overlay{light}")) && has(&view,&alloc::format!("overlay{dark}")) && has(&view,&tile));
+    assert!(!has(&view,&nord_tile) && !has(&view,"desktop-profile-apply"));
     r.render_application(&app,W,H).unwrap();
-    let rect=r.widget_rect("desktop-profile-apply").unwrap();
+    let rect=r.widget_rect(&tile).unwrap();
+    let dark=r.widget_rect(&alloc::format!("overlay{dark}")).unwrap();
+    assert_eq!((rect.y,rect.w,rect.h),(dark.y,dark.w,dark.h));
+    assert!(rect.x>dark.x);
     let target=r.hit_key(rect.x+rect.w/2.,rect.y+rect.h/2.).unwrap().to_string();
-    assert_eq!(target,"desktop-profile-apply");
+    assert_eq!(target,tile);
     app.pointer(PointerEvent::Down,Some(&target)).unwrap();
     app.pointer(PointerEvent::Up,Some(&target)).unwrap();
-    assert!(matches!(app.component().pending,Some(Action::ImportDesktop(j)) if j==i));
+    assert!(matches!(app.component().pending,Some(Action::ImportTheme(j)) if j==i));
+    assert!(matches!(app.component().theme_import_action(Action::ImportTheme(i)),Action::ImportDesktop(j) if j==i));
+
+    // The full library retains the Nord overlay and Iceland complete profile.
+    let mut library=fixture(DOCUMENT);library.page=5;
+    let view=library.view();
+    assert!(has(&view,&nord_tile) && has(&view,&tile));
+    assert!(matches!(library.theme_import_action(Action::ImportTheme(nord)),Action::ImportTheme(j) if j==nord));
+    assert!(!has(&view,&alloc::format!("import{i}")));
+
     let mut active=fixture(ICELAND);
     assert!(active.theme_full_active[i]);
-    assert_eq!(active.active_profile,BUNDLED_THEME_PROFILES[0]);
+    assert_eq!(active.active_profile,ICELAND_PATH);
+    assert!(find(&active.view(),&tile).unwrap().classes().iter().any(|c|c=="preview-picked"));
     let mut r=renderer(&mut active,ICELAND);let mut app=Application::new(active).unwrap();
     r.render_application(&app,W,H).unwrap();
-    let rect=r.widget_rect("desktop-profile-apply").unwrap();
+    let rect=r.widget_rect(&tile).unwrap();
+    let cx=(rect.x+rect.w/2.) as usize;
+    let top=rect.y as usize;
+    assert_eq!(r.pixels()[top*W as usize+cx],app.component().s.theme.launcher,
+               "selected complete profile must retain its visible accent outline");
     let target=r.hit_key(rect.x+rect.w/2.,rect.y+rect.h/2.).unwrap().to_string();
     app.pointer(PointerEvent::Down,Some(&target)).unwrap();
     app.pointer(PointerEvent::Up,Some(&target)).unwrap();
     assert!(app.component().pending.is_none());
+}
+
+
+#[test]
+fn joined_sidebar_has_square_edges_and_one_continuous_divider(){
+    for doc in [DOCUMENT,ICELAND]{
+        let mut model=fixture(doc);
+        let mut render=renderer(&mut model,doc);
+        let app=Application::new(model).unwrap();
+        render.render_application(&app,W,H).unwrap();
+        let sidebar=render.widget_rect("sidebar").unwrap();
+        let divider=render.widget_rect("sidebar-divider").unwrap();
+        let detail=render.widget_rect("detail").unwrap();
+        assert_eq!(sidebar.x+sidebar.w,divider.x);
+        assert_eq!(divider.x+divider.w,detail.x);
+        assert_eq!(divider.w,1.);
+        assert_eq!(divider.y,sidebar.y);
+        assert_eq!(divider.h,sidebar.h);
+        let pixel=|x:usize,y:usize|render.pixels()[y*W as usize+x];
+        let x=divider.x as usize;
+        let y=divider.y as usize;
+        let end=(divider.y+divider.h) as usize-1;
+        let expected=app.component().s.theme.border_unfocused;
+        assert_eq!(pixel(x,y),expected);
+        assert_eq!(pixel(x,end),expected);
+        assert_eq!(pixel(x,(y+end)/2),expected);
+        // No rounded cutouts or specular rim in the empty sidebar corners.
+        for yy in [y,y+1,end-1,end] {
+            assert_eq!(pixel(x-1,yy),pixel(x-8,yy));
+        }
+    }
 }

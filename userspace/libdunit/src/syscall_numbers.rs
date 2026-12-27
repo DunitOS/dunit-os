@@ -121,3 +121,12 @@ pub const SYSCALL_DISPLAY_MOVE_CURSOR: usize = 116;
 pub const SYSCALL_DISPLAY_PRESENT_SHARED: usize = 117;
 pub const SYSCALL_EXECVE: usize = 118;
 pub const SYSCALL_DISPLAY_GPU_OP: usize = 119;
+
+// AbiQuery constants from abi/queries.abi.
+pub const ABI_QUERY_VERSION: usize = 0;
+pub const ABI_QUERY_SYSCALL_COUNT: usize = 1;
+pub const ABI_QUERY_HAS_SYSCALL: usize = 2;
+pub const ABI_QUERY_PROCESS_LAUNCH: usize = 3;
+pub const PROCESS_LAUNCH_VERSION_V1: usize = 1;
+pub const PROCESS_LAUNCH_DENIED: usize = 0;
+pub const PROCESS_LAUNCH_ORDINARY: usize = 1;

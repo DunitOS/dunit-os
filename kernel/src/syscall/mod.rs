@@ -1651,8 +1651,8 @@ fn sys_receive_message_from(msg: *mut u8, len: usize, sender_out: *mut u32) -> i
 fn sys_abi_query(query: usize, arg: usize) -> i64 {
     const ABI_VERSION: i64 = 0;
     match query {
-        0 => ABI_VERSION,
-        1 => {
+        ABI_QUERY_VERSION => ABI_VERSION,
+        ABI_QUERY_SYSCALL_COUNT => {
             // Size of the syscall number space (highest defined number + 1).
             // Scan a bounded range and take the MAX so a cfg-gated hole (e.g. the
             // boot-smoke-only SmokeDone=21) can't truncate the count the way a
@@ -1667,7 +1667,15 @@ fn sys_abi_query(query: usize, arg: usize) -> i64 {
             }
             (max + 1) as i64
         }
-        2 => Syscall::from_u64(arg as u64).is_some() as i64,
+        ABI_QUERY_HAS_SYSCALL => Syscall::from_u64(arg as u64).is_some() as i64,
+        ABI_QUERY_PROCESS_LAUNCH => {
+            if arg != PROCESS_LAUNCH_VERSION_V1 { return EINVAL; }
+            match crate::process::current_ordinary_launch() {
+                Some(true) => PROCESS_LAUNCH_ORDINARY as i64,
+                Some(false) => PROCESS_LAUNCH_DENIED as i64,
+                None => ESRCH,
+            }
+        }
         _ => ENOSYS,
     }
 }

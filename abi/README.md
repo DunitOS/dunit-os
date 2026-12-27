@@ -35,6 +35,20 @@ for kernel execution; see [entry flags](../docs/architecture/kernel-entry-flags.
 `AbiQuery` selectors: 0 gives ABI major version; 1 gives highest number plus one;
 2 queries whether a specified syscall is enabled in this build. Reserved numbers
 and smoke-only calls are not proof of supported production behavior.
+Selector 3 accepts only version 1 and reports the current process's native
+launch state. Result 1 (ORDINARY) means a registered userspace process with
+an address space and no system-control privilege; result 0 (DENIED) means
+known ineligible; a negative result (including unsupported versions or absent
+owner) is not attestation. The kernel reads its authoritative process-owner
+record, even when the caller is a nonleader thread. The privilege flag is set
+at process admission and preserved across exec; SpawnArgs creates a new
+unprivileged process. This query is read-only, does not mint rights, never
+supplies a UID or account identity, and does not attest individual scoped
+capabilities, environment integrity, publisher trust or sandbox safety.
+Consumers requiring an ordinary launch must accept only exact result 1.
+Older kernels return ENOSYS. AArch64 application service is not qualified.
+Constants are generated from `abi/queries.abi` in Rust and C
+(`<dunit/abi_query.h>`).
 Handle rights attenuate on transfer and cannot widen.
 
 ## Process entry and ELF

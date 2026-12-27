@@ -224,6 +224,8 @@ dependencies = [
  "dunit_image",
  "dunit_svg",
  "dwm_settings",
+ "serde",
+ "toml",
 ]
 
 [[package]]

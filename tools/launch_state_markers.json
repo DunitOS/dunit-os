@@ -1,0 +1,22 @@
+{
+  "description": "Native read-only attestation v1 on privileged terminal, ordinary spawned process, threads and exec",
+  "run": {
+    "ready_marker": "[TERM-007] Starting main loop",
+    "cmd": ["exec /app/abi_test --launch-state"],
+    "command_actions": {
+      "exec /app/abi_test --launch-state": [
+        {"wait_marker":"[EXEC] /app/abi_test returned code=0","timeout":50},
+        {"wait_marker":"[PROCESS-RUN] VFS handles clean","timeout":30}
+      ]
+    }
+  },
+  "required": [
+    "[LAUNCH-STATE] privileged owner and thread denied",
+    "[LAUNCH-STATE] ordinary child and thread admitted",
+    "[LAUNCH-STATE] exec retained ordinary state",
+    "[LAUNCH-STATE] OK",
+    "[EXEC] /app/abi_test returned code=0",
+    "[PROCESS-RUN] VFS handles clean"
+  ],
+  "forbidden": ["[PANIC]","[USER-FAULT]","[LAUNCH-STATE] FAIL"]
+}

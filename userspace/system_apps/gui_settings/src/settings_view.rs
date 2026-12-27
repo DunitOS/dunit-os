@@ -153,20 +153,7 @@ fn sidebar(app:&App)->View<Message>{
     View::column("sidebar",alloc::vec![
         View::row("search-row",search).layout(Attrs{width:Sizing::Grow(1.),height:Sizing::Px(29.),..Default::default()}),
         View::scroll("navigation","Settings categories",alloc::vec![View::column("pages",nav)]).layout(flexible())
-    ]).layout(Attrs{width:Sizing::Px(238.),height:Sizing::Grow(1.),..Default::default()})
-}
-fn theme_name(path:&str)->String{
-    let name=path.rsplit('/').next().unwrap_or(path).trim_end_matches(".toml");
-    match name{
-        "macos-light"=>"Light".into(),
-        "mojave-dark"=>"Dark".into(),
-        "nord"=>"Nord".into(),
-        "green-tea"=>"Green Tea".into(),
-        "Dunit-Frost"=>"Frost".into(),
-        "symbolic-dark"=>"Symbolic Dark".into(),
-        "iceland-desktop"=>"Iceland".into(),
-        _=>name.replace('-', " "),
-    }
+    ]).layout(Attrs{width:Sizing::Px(237.),height:Sizing::Grow(1.),..Default::default()})
 }
 fn apply_tone(v:View<Message>,color:u32)->View<Message>{v.class(color_class(color))}
 #[inline(never)]
@@ -195,18 +182,18 @@ fn preview_visual(app:&App,index:usize,label:&str,selected:bool)->View<Message>{
 #[inline(never)]
 fn preview_button(app:&App,index:usize,label:&str,selected:bool)->View<Message>{
     let full = app.theme_full_desktop.get(index).copied().unwrap_or(false);
-    action(format!("overlay{index}"),label,if full { Action::ImportDesktop(index) } else { Action::ImportTheme(index) }).class("preview-hit")
+    action(format!("overlay{index}"),label,Action::ImportTheme(index)).class("preview-hit")
         .class(if selected{"preview-picked"}else{"preview-idle"})
-        .disabled(app.theme_previews.get(index).and_then(Option::as_ref).is_none())
+        .disabled(app.theme_previews.get(index).and_then(Option::as_ref).is_none() || (full && selected))
         .tooltip(app.themes[index].clone()).layout(flexible())
 }
 #[inline(never)]
 fn preview_card(app:&App,index:usize)->View<Message>{
-    let label=theme_name(&app.themes[index]);
+    let label=app.theme_labels.get(index).map(String::as_str).unwrap_or(&app.themes[index]);
     let selected=theme_selected(app,index);
     let mut children=Vec::new();
-    children.push(preview_visual(app,index,&label,selected));
-    children.push(preview_button(app,index,&label,selected));
+    children.push(preview_visual(app,index,label,selected));
+    children.push(preview_button(app,index,label,selected));
     View::stack(format!("preview{index}"),children).class("theme-tile").layout(fixed(112.,85.))
 }
 fn theme_selected(app:&App,index:usize)->bool{
@@ -217,17 +204,8 @@ fn theme_selected(app:&App,index:usize)->bool{
     }
 }
 fn preferred_themes(app:&App)->Vec<usize>{
-    let mut out=Vec::new();
-    for name in ["macos-light.toml","mojave-dark.toml","nord.toml"]{
-        if let Some(i)=app.themes.iter().position(|p|p.rsplit('/').next()==Some(name)){
-            if app.theme_previews.get(i).is_some_and(Option::is_some){out.push(i);}
-        }
-    }
-    for i in 0..app.themes.len(){
-        if out.len()>=3{break;}
-        if !out.contains(&i)&&!app.theme_full_desktop.get(i).copied().unwrap_or(false)&&app.theme_previews.get(i).is_some_and(Option::is_some){out.push(i);}
-    }
-    out
+    if !app.featured_themes.is_empty() { return app.featured_themes.clone(); }
+    (0..app.themes.len()).filter(|&i|app.theme_previews.get(i).is_some_and(Option::is_some)).take(3).collect()
 }
 fn accent_indices(app:&App)->Vec<usize>{
     // Suggest representative hues *from the configured editable palette*.
@@ -312,18 +290,6 @@ fn advanced_colors(app:&App)->Vec<View<Message>> {
     fields.push(card("all-colors",colors));
     fields
 }
-// Keep the full desktop preview in Themes. The compact Appearance shortcut
-// avoids a fourth deeply nested view on the small native application stack.
-#[inline(never)]
-fn iceland_profile_row(app:&App,i:usize)->View<Message>{
-    let selected=theme_selected(app,i);
-    let mut fields=Vec::new();
-    fields.push(left_label("desktop-profile-name",if selected { "Iceland · Active desktop profile" } else { "Iceland · Desktop with widgets" }));
-    fields.push(action("desktop-profile-apply",if selected { "Active" } else { "Apply Profile" },Action::ImportDesktop(i))
-        .class(if selected { "primary" } else { "ordinary" })
-        .disabled(selected || !app.theme_full_desktop.get(i).copied().unwrap_or(false)));
-    row("desktop-profile-preview",fields)
-}
 #[inline(never)]
 fn appearance(app:&App)->Vec<View<Message>>{
     if app.advanced_colors{return advanced_colors(app);}
@@ -347,10 +313,6 @@ fn appearance(app:&App)->Vec<View<Message>>{
         left_label("theme-choice-label","Installed themes"),
         action("all-themes","All Themes…",Action::SelectPage(5)),
     ]));
-    if let Some(i)=app.themes.iter().position(|path| BUNDLED_THEME_PROFILES.contains(&path.as_str())) {
-        style_rows.push(line("desktop-profile-divider"));
-        style_rows.push(iceland_profile_row(app,i));
-    }
     children.push(card("appearance-card",style_rows));
     let mut fx=Vec::new();
     fx.push(toggle_row("appearanceblur","quick-effect0","Background blur",app.s.effects.blur,Action::Toggle(0)));
@@ -462,14 +424,13 @@ fn lua_layout(app:&App)->Vec<View<Message>>{
 #[inline(never)]
 fn themes(app:&App)->Vec<View<Message>>{
     let mut rows=alloc::vec![heading("theme-library-title","Installed theme documents"),hint("themesdirectory",app.s.desktop.themes.as_str()),hint("themesstatus",app.themes_listing_status)];
-    for(i,path)in app.themes.iter().enumerate(){
+    for i in 0..app.themes.len(){
         let valid=app.theme_previews.get(i).is_some_and(Option::is_some);
         let full=app.theme_full_desktop.get(i).copied().unwrap_or(false);
         rows.push(line(format!("theme-divider{i}")));
         rows.push(View::row(format!("theme{i}"),alloc::vec![
             preview_card(app,i),
-            View::column(format!("theme-description{i}"),alloc::vec![text(format!("theme-name{i}"),path.rsplit('/').next().unwrap_or(path)),hint(format!("theme-type{i}"),if full { if theme_selected(app,i) { "Active desktop profile" } else { "Complete desktop profile" } } else if valid{"Theme overlay"}else{"Invalid theme document"})]).layout(grow_width()),
-            action(format!("import{i}"),"Full Desktop…",Action::ImportDesktop(i)).disabled(!full).tooltip(if full{"Validate and import a complete desktop document"}else{"Requires a complete desktop document with an application registry"}),
+            View::column(format!("theme-description{i}"),alloc::vec![text(format!("theme-name{i}"),app.theme_labels[i].clone()),hint(format!("theme-type{i}"),if !valid { "Invalid theme document" } else if full { if theme_selected(app,i) { "Active desktop profile" } else { "Complete desktop profile" } } else { "Theme overlay" })]).layout(grow_width()),
         ]).layout(Attrs{height:Sizing::Px(91.),width:Sizing::Grow(1.),cross_align:Align::Center,spacing:10.,..Default::default()}));
     }
     alloc::vec![card("theme-library",rows)]
@@ -571,6 +532,7 @@ fn detail_view(app:&App)->View<Message>{
 pub(super) fn view(app:&App)->View<Message>{
     let mut parts=Vec::new();
     parts.push(sidebar(app));
+    parts.push(View::row("sidebar-divider",Vec::new()).layout(Attrs{width:Sizing::Px(1.),height:Sizing::Grow(1.),..Default::default()}));
     parts.push(detail_view(app));
     let body=View::row("body",parts).layout(flexible());
     View::column("settings",alloc::vec![body]).layout(flexible())

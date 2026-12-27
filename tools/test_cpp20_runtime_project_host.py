@@ -2,6 +2,7 @@
 """Contract tests for the explicit Dunit C++20 runtime project driver."""
 
 import contextlib
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -136,6 +137,120 @@ class ProjectTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("selected SDK is unavailable", result.stderr)
         self.assertEqual(result.stdout, "")
+
+    def test_cmake_native_is_distinct_static_opt_in(self):
+        ordinary = project.identity("static")
+        selected = project.identity("static", cmake_static=True)
+        self.assertEqual(ordinary["profile"], project.PROFILE)
+        self.assertNotIn("cmake_abi_version", ordinary)
+        self.assertEqual(selected["profile"], project.CMAKE_STATIC_PROFILE)
+        self.assertEqual(selected["cmake_abi_version"], "3.31.6")
+        self.assertEqual(selected["cmake_abi_source_sha256"], project.CMAKE_ABI_SOURCE_SHA256)
+        with self.assertRaisesRegex(ValueError, "cannot use the dynamic runtime"):
+            project.identity("dynamic", cmake_static=True)
+        for flag in ("-std=c++17", "-std=gnu11", "-fPIC"):
+            with self.subTest(flag=flag), self.assertRaises(ValueError):
+                self.parse("-c", str(self.source), flag, mode="static")
+
+    def test_cmake_native_language_and_pic_flags_are_compile_only(self):
+        modules = self.root / "Modules"
+        native = lambda *args, tool="cxx": project.parse_arguments(list(args), (self.root,), "static",
+                                                                    cmake_modules=modules, tool=tool)
+        result = native("-c", str(self.source), "-std=c++17", "-fPIC")
+        self.assertEqual(result[1], ["-std=c++17", "-fPIC"])
+        result = native("-c", str(self.source), "-std=gnu11", "-fPIC", tool="cc")
+        self.assertEqual(result[1], ["-std=gnu11", "-fPIC"])
+        for flags, tool in ((("-std=gnu11",), "cxx"), (("-std=c++17",), "cc"),
+                            (("-std=c++23",), "cxx"), (("-std=c++17", "-std=c++20"), "cxx"),
+                            (("-fPIE",), "cxx"), (("-fpic",), "cxx"), (("-fno-pic",), "cxx"),
+                            (("--sysroot=/usr",), "cxx"), (("-I/usr/include",), "cxx"),
+                            (("-Xclang",), "cxx"), (("-march=native",), "cxx"), (("-fno-exceptions",), "cxx")):
+            with self.subTest(flags=flags, tool=tool), self.assertRaises((ValueError, FileNotFoundError)):
+                native("-c", str(self.source), *flags, tool=tool)
+        for flags in (("-fPIC",), ("-std=c++17",), ("-pie",), ("-shared", "-Wl,-soname,libx.so.1")):
+            with self.subTest(flags=flags), self.assertRaises(ValueError):
+                native(str(self.source), *flags)
+
+    def test_cmake_exact_pinned_abi_source_is_only_external_input(self):
+        inside = self.root / "source"
+        inside.mkdir()
+        modules = self.root / "Modules"
+        modules.mkdir()
+        for name in project.CMAKE_ABI_SOURCE_SHA256:
+            (modules / name).write_text(f"fixture only: {name}\n")
+        paths = {name: modules / name for name in project.CMAKE_ABI_SOURCE_SHA256}
+        hashes = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in paths.items()}
+        with patch.object(project, "CMAKE_ABI_SOURCE_SHA256", hashes):
+            self.assertEqual(project.cmake_abi_inputs(modules), {name: p.read_bytes() for name,p in paths.items()})
+            def native(*args, tool="cxx"):
+                return project.parse_arguments(list(args), (inside,), "static", cmake_modules=modules, tool=tool)
+            self.assertEqual(native("-c", str(paths["CMakeCXXCompilerABI.cpp"]))[0],
+                             [paths["CMakeCXXCompilerABI.cpp"]])
+            self.assertEqual(native("-c", str(paths["CMakeCCompilerABI.c"]), tool="cc")[0],
+                             [paths["CMakeCCompilerABI.c"]])
+            outside = self.root / "CMakeCXXCompilerABI.cpp"
+            outside.write_bytes(paths["CMakeCXXCompilerABI.cpp"].read_bytes())
+            for args in (("-c", str(outside)), ("-c", str(paths["CMakeCCompilerABI.c"])),
+                         (str(paths["CMakeCXXCompilerABI.cpp"]),),
+                         ("-c", str(paths["CMakeCXXCompilerABI.cpp"]), "-I", str(modules))):
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    native(*args)
+            with self.assertRaises(ValueError):
+                project.parse_arguments(["-c", str(paths["CMakeCXXCompilerABI.cpp"])], (inside,), "static")
+            original = paths["CMakeCompilerABI.h"].read_bytes()
+            paths["CMakeCompilerABI.h"].write_bytes(original+b"changed")
+            with self.assertRaisesRegex(ValueError, "does not match pinned"):
+                project.cmake_abi_inputs(modules)
+            paths["CMakeCompilerABI.h"].unlink()
+            alias = self.root / "alias.h"
+            alias.write_bytes(original)
+            paths["CMakeCompilerABI.h"].symlink_to(alias)
+            with self.assertRaisesRegex(ValueError, "missing regular pinned"):
+                project.cmake_abi_inputs(modules)
+
+    def test_qtcore_opt_in_exact_compile_flags(self):
+        modules = self.root / "Modules"
+        def native(*args, tool="cxx"):
+            return project.parse_arguments(list(args), (self.root,), "static", cmake_modules=modules, tool=tool)
+        cxx_flags = ("-fvisibility=hidden", "-fvisibility-inlines-hidden", "-ffunction-sections",
+                     "-fdata-sections", "-fexceptions", "-ftemplate-depth=2048")
+        c_flags = ("-fvisibility=hidden", "-fno-exceptions", "-w")
+        self.assertEqual(native("-c", str(self.source), *cxx_flags)[1], list(cxx_flags))
+        self.assertEqual(native("-c", str(self.source), *c_flags, tool="cc")[1], list(c_flags))
+        for flag in set(cxx_flags) | set(c_flags):
+            with self.subTest(default=flag), self.assertRaises(ValueError):
+                self.parse("-c", str(self.source), flag, mode="static")
+        for flag in ("-fno-exceptions", "-fno-rtti", "-ftemplate-depth=4096", "-fvisibility=default", "-w"):
+            with self.subTest(wrong=flag), self.assertRaises(ValueError):
+                native("-c", str(self.source), flag)
+        for flag in cxx_flags:
+            with self.subTest(link=flag), self.assertRaisesRegex(ValueError, "compile-only"):
+                native(str(self.source), flag)
+
+    def test_cmake_moc_predefs_only_pinned_source_and_exact_includes(self):
+        inside = self.root / "source"; inside.mkdir()
+        modules = self.root / "Modules"; modules.mkdir()
+        native_headers = self.root / "native-headers"; native_headers.mkdir()
+        abi = modules / project.CMAKE_ABI_SOURCE["cxx"]
+        abi.touch()
+        args = ["-std=c++17", "-dM", "-E", "-c", str(abi), "-D__dunit__=1", "-I", str(native_headers)]
+        flags, trace = project.cmake_native_predefs(args, (inside,), "static", modules, "cxx", (native_headers,))
+        self.assertEqual(flags, ["-std=c++17", "-D__dunit__=1", "-I", native_headers])
+        self.assertFalse(trace)
+        for changed in (
+            args + ["-o", "out"], args + ["-fPIC"], args + ["-MD"], args + ["-I", str(self.root)],
+            args + ["-isystem", str(native_headers)], args + ["-dM"],
+            args[:4] + [str(self.source)] + args[5:],
+        ):
+            with self.subTest(changed=changed), self.assertRaises((ValueError, FileNotFoundError)):
+                project.cmake_native_predefs(changed, (inside,), "static", modules, "cxx", (native_headers,))
+        with self.assertRaises(ValueError):
+            project.cmake_native_predefs(args, (inside,), "static", modules, "cc", (native_headers,))
+        with self.assertRaises(ValueError):
+            project.cmake_native_predefs(args, (inside,), "static", modules, "cxx")
+        with self.assertRaises(ValueError):
+            project.parse_arguments(["-c", str(abi), "-I", str(native_headers)], (inside,), "static",
+                                    cmake_modules=modules, tool="cxx")
 
     def test_profile_rejects_delimiter(self):
         for text in (";split", "'''", "@DIRNAME@", "line\nfeed"):

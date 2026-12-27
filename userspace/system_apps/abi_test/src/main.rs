@@ -9,6 +9,7 @@
 extern crate alloc;
 
 mod packet_denial;
+mod launch_state;
 
 use alloc::format;
 use core::panic::PanicInfo;
@@ -30,6 +31,10 @@ pub extern "C" fn _start(argc: usize, argv: libdunit::RawArgv, envp: libdunit::R
     libdunit::init_runtime(argc, argv, envp);
     match libdunit::arg(1) {
         Some("--packet-denied") => packet_denial::run(),
+        Some("--launch-state") => launch_state::run(),
+        Some("--launch-child") => launch_state::child(),
+        Some("--launch-after-exec") => launch_state::after_exec(),
+        Some("--launch-external") => launch_state::launch_external(libdunit::arg(2).unwrap_or("")),
         Some("--packet-spoof") => packet_denial::spoofed_environment(),
         Some("--packet-target") => libdunit::exit(0),
         _ => {}

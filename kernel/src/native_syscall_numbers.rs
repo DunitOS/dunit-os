@@ -283,3 +283,12 @@ pub const ENOTEMPTY: i64 = -39;
 pub const EMSGSIZE: i64 = -90;
 pub const EOPNOTSUPP: i64 = -95;
 pub const ENOBUFS: i64 = -105;
+
+// AbiQuery constants from abi/queries.abi.
+pub const ABI_QUERY_VERSION: usize = 0;
+pub const ABI_QUERY_SYSCALL_COUNT: usize = 1;
+pub const ABI_QUERY_HAS_SYSCALL: usize = 2;
+pub const ABI_QUERY_PROCESS_LAUNCH: usize = 3;
+pub const PROCESS_LAUNCH_VERSION_V1: usize = 1;
+pub const PROCESS_LAUNCH_DENIED: usize = 0;
+pub const PROCESS_LAUNCH_ORDINARY: usize = 1;
