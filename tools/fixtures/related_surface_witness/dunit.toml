@@ -1,0 +1,8 @@
+schema_version = 1
+[application]
+id = "related_surface_witness"
+name = "Related Surface Witness"
+kind = "gui"
+binary = "related_surface_witness"
+icon = "/assets/icons/calculator.rgba"
+capabilities = []

@@ -493,8 +493,10 @@ The native adapter must explicitly enable bit 5 before HELLO; bit 6 requires
 bit 5 and a separate related-surface implementation. The reference model
 supports both extensions. The live DWM now enables bit 5 for ordinary
 top-level surfaces, with adapter admission limits and independent retained
-images; it does not advertise bit 6. Existing ordinary top-level CREATE
-semantics are unchanged.
+images. It also offers bit 6 for the tested anchored popup and decorated
+nonmodal transient profile. Existing ordinary top-level CREATE semantics
+are unchanged. See [native related witness](../../tools/fixtures/related_surface_witness/README.md)
+for qualification boundaries.
 Negotiated multi uses existing DGUI surface-scoped input, configure and close
 events with the surface object ID; ambiguous legacy INP1, POINTER_MODE and
 XFR1 are excluded until their surface-aware replacements are available. An

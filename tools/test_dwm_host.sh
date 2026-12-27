@@ -43,6 +43,8 @@ done
 rustc --edition=2021 --crate-type rlib --crate-name gui_protocol_v1 protocols/gui-v1/src/lib.rs -o "$test_dir/libgui_protocol_v1.rlib"
 rustc --edition=2021 --test userspace/system_apps/gui_server/src/surface_image.rs --extern "gui_protocol_v1=$test_dir/libgui_protocol_v1.rlib" -o "$test_dir/surface-image"
 "$test_dir/surface-image"
+rustc --edition=2021 --test tools/test_related_surface_host.rs --extern "gui_protocol_v1=$test_dir/libgui_protocol_v1.rlib" --extern "dunit_style=$test_dir/libdunit_style.rlib" -o "$test_dir/related-surface"
+"$test_dir/related-surface"
 
 cargo test --manifest-path runtime/dunit-render/Cargo.toml --test liquid_glass
 
