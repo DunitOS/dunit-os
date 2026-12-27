@@ -1,0 +1,13 @@
+{
+  "run": {"ready_marker": "[Green Tea] ARM private VFS static application: image=/app/arm64_c_sdk"},
+  "required": [
+    "[Green Tea] AArch64 Limine UEFI: EL=1",
+    "[Green Tea] DUNITRD1 archive validated; files=2",
+    "[ARM-APP-PMM] root frames reclaimed;",
+    "[ARM-APP-FD] common descriptor table: 3 authentic slot bindings retired;",
+    "[ARM-APP-CAPTURE] stderr bytes=0 hex=",
+    "[Green Tea] ARM private VFS static application: image=/app/arm64_c_sdk",
+    "unsupported=0 Exit(0); actual root and streams reclaimed;"
+  ],
+  "forbidden": ["[PANIC]", "[ARM-APP-FAIL]", "[ARM-APP-ABORT]"]
+}
