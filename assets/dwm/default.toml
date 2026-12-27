@@ -66,7 +66,7 @@ anim_ms = 180
 wallpaper = "/assets/wallpapers/iris-dark.jpg"
 icon_theme = "breeze-round-chameleon-dark"
 font             = "/assets/fonts/DejaVuSans.ttf"
-sdk_theme = "/assets/dwm/sdk/dark.dss"
+sdk_theme = "/assets/dwm/sdk/iris/dark.dss"
 # Missing logo falls back to the panel accent mark.
 logo             = "/assets/images/logo.rgba"
 themes = "/assets/dwm/themes"

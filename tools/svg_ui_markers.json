@@ -243,7 +243,7 @@
         "timeout": 45
       },
       {
-        "wait_marker": "gui_settings: SDK theme applied /assets/dwm/sdk/light.dss",
+        "wait_marker": "gui_settings: SDK theme applied /assets/dwm/sdk/iris/light.dss",
         "timeout": 40
       },
       {
@@ -301,7 +301,7 @@
         "timeout": 45
       },
       {
-        "wait_marker": "gui_settings: SDK theme applied /assets/dwm/sdk/dark.dss",
+        "wait_marker": "gui_settings: SDK theme applied /assets/dwm/sdk/iris/dark.dss",
         "timeout": 40,
         "occurrences": 1
       },

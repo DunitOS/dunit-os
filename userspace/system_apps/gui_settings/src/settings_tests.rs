@@ -51,9 +51,12 @@ fn fixture(document:&str)->App{
 }
 fn renderer(app:&mut App,document:&str)->Renderer{
     let cfg=dwm_settings::validate_document(document).unwrap();
-    let profile=if cfg.settings.desktop.sdk_theme.as_str().ends_with("/light.dss"){
-        include_str!("../../../../assets/dwm/sdk/light.dss")
-    }else{include_str!("../../../../assets/dwm/sdk/dark.dss")};
+    let profile=match cfg.settings.desktop.sdk_theme.as_str(){
+        "/assets/dwm/sdk/iris/light.dss"=>include_str!("../../../../assets/dwm/sdk/iris/light.dss"),
+        "/assets/dwm/sdk/iris/dark.dss"=>include_str!("../../../../assets/dwm/sdk/iris/dark.dss"),
+        "/assets/dwm/sdk/light.dss"=>include_str!("../../../../assets/dwm/sdk/light.dss"),
+        _=>include_str!("../../../../assets/dwm/sdk/dark.dss"),
+    };
     let profile=dwm_settings::appearance::profile(profile,&cfg);
     let overlay=settings_view::prepare_style(app);
     let theme=SdkTheme::parse_shell(&profile,include_str!("../../../../assets/dwm/sdk/shell.dss"),
@@ -132,7 +135,7 @@ fn actual_theme_card_palette_and_light_theme_are_not_mocked(){
     let dark=r.pixels().to_vec();
     let patch=dwm_settings::normalize_overlay(&fixture(DOCUMENT).s,THEMES[2].1).unwrap();
     let doc=dwm_settings::apply_scalar_overlay(DOCUMENT,&patch).unwrap();
-    let mut light=fixture(&doc);assert_eq!(light.s.desktop.sdk_theme.as_str(),"/assets/dwm/sdk/light.dss");
+    let mut light=fixture(&doc);assert_eq!(light.s.desktop.sdk_theme.as_str(),"/assets/dwm/sdk/iris/light.dss");
     let mut render=renderer(&mut light,&doc);render.render_application(&Application::new(light).unwrap(),W,H).unwrap();
     assert_ne!(dark,render.pixels());
     assert!(app.component().icons.iter().all(Option::is_some));
