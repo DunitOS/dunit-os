@@ -118,6 +118,18 @@ class ImageProfiles(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "configured desktop application missing"):
             verify_entries(entries, "dwm")
 
+    def test_dwm_verifier_rejects_missing_configured_wallpaper_or_styles(self):
+        self.build_loader()
+        entries = self.dwm_release_entries()
+        doc = b'[desktop]\nwallpaper = "/assets/wallpapers/example.jpg"\nsdk_theme = "/assets/dwm/sdk/iris/dark.dss"\n[shell]\nstylesheet = "/assets/dwm/styles/iris.dss"\n'
+        entries["/system/share/dwm/default.toml"] = doc
+        assets = ["/assets/wallpapers/example.jpg", "/assets/dwm/sdk/iris/dark.dss", "/assets/dwm/styles/iris.dss"]
+        for path in assets:
+            with self.assertRaisesRegex(ValueError, "configured desktop resource missing"):
+                verify_entries(entries, "dwm")
+            entries[path] = b"resource"
+        verify_entries(entries, "dwm")
+
     def test_dwm_verifier_requires_matching_usable_musl_runtime(self):
         self.build_loader()
         entries = self.dwm_release_entries()

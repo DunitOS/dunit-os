@@ -204,6 +204,12 @@ def verify_entries(entries: dict[str, bytes], name: str, architecture: str = "x8
         verify_link_inputs(entries, architecture)
     if profile["desktop"]:
         desktop = tomllib.loads(entries["/system/share/dwm/default.toml"].decode())
+        # Fail the release image when a configured bundled resource is absent,
+        # rather than silently presenting the compositor's fallback wallpaper.
+        for section, key in (("desktop", "wallpaper"), ("desktop", "sdk_theme"), ("shell", "stylesheet")):
+            path = desktop.get(section, {}).get(key)
+            if path and (path not in entries or not entries[path]):
+                raise ValueError(f"configured desktop resource missing: {section}.{key}={path}")
         for app_id, app in desktop.get("application", {}).items():
             executable = app.get("exec", f"/app/{app_id}")
             if executable not in entries:
