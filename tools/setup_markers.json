@@ -63,7 +63,7 @@
     "[LUA] allocation-budget OK",
     "[LUA] compatibility OK",
     "/app/lua_spike returned code=0",
-    "theme.title_focused = \"#FFF7F7FA\"",
+    "theme.title_focused = \"#FFF7F5FC\"",
     "scripts.enabled = true"
   ],
   "forbidden": [

@@ -1,20 +1,20 @@
 # Desktop preset: editable TOML, applied by setup or Settings.
 [theme]
-desktop = "#DCE8F2"
-title_focused = "#F7F7FA"
-title_unfocused = "#E9E9ED"
-border_focused = "#A8AFBA"
-border_unfocused = "#CDD0D6"
+desktop = "#E3DFF1"
+title_focused = "#F7F5FC"
+title_unfocused = "#E7E4EF"
+border_focused = "#A49EB4"
+border_unfocused = "#CAC5D5"
 close = "#FF5F57"
-panel = "#F3F5F8"
-panel_text = "#24262B"
-launcher = "#007AFF"
-taskbtn = "#E6E8ED"
-taskbtn_focused = "#D3E5FC"
-menu = "#F8F9FC"
-menu_hover = "#D8E8FC"
-title_text_focused = "#202124"
-title_text_unfocused = "#70757D"
+panel = "#E9E4F5"
+panel_text = "#262337"
+launcher = "#6553B8"
+taskbtn = "#E0DBED"
+taskbtn_focused = "#CABFEC"
+menu = "#F4F1FB"
+menu_hover = "#DBD2F5"
+title_text_focused = "#262337"
+title_text_unfocused = "#696377"
 minimize = "#FFBD2E"
 maximize = "#28C840"
 
@@ -33,22 +33,22 @@ traffic_lights = true
 show_workspaces = false
 
 [effects]
-corner_radius = 8
-shadow = 16
+corner_radius = 14
+shadow = 12
 shadow_alpha = 100
 blur = true
 blur_radius = 5
-blur_iters = 2
-panel_alpha = 235
-menu_alpha = 240
-gradient = true
+blur_iters = 1
+panel_alpha = 185
+menu_alpha = 210
+gradient = false
 anim = true
 anim_ms = 180
 
 [desktop]
 sdk_theme = "/assets/dwm/sdk/light.dss"
 icon_theme = "breeze-round-chameleon-light"
-wallpaper = "/assets/wallpapers/mojave.svg"
+wallpaper = "/assets/wallpapers/iris-light.jpg"
 
 [widgets]
 enabled = false

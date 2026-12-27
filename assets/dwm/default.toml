@@ -1,38 +1,27 @@
-# Dunit DWM system defaults (Stack B compositor).
-#
-# Loaded by gui_server at desktop start from /system/share/dwm/default.toml
-# (loaded from initrd into MemFS). Unknown or invalid values are diagnosed and
-# rejected. Missing files use dwm_settings defaults; an invalid live reload
-# preserves the complete previous configuration.
-#
-# Colors are #RRGGBB or #AARRGGBB (alpha defaults to opaque). Geometry is in
-# pixels.
-
-# System desktop profile, loaded from /system/share/dwm/default.toml.
-# Invalid reloads keep the previous state. Colors are RGB/ARGB; sizes are pixels.
-# Schema 1 is migrated by the shared parser; future schemas are rejected.
+# Dunit desktop — compact dark profile, no desktop widgets or startup apps.
+# Shared SDK appearance and native shell; geometry remains configurable.
 [meta]
 schema_version = 1
 
 [theme]
 maximize = "#28C840"
 minimize = "#FFBD2E"
-desktop = "#18243A"
-title_focused = "#343436"
-title_unfocused = "#2B2B2D"
-border_focused = "#555558"
-border_unfocused = "#38383B"
+desktop = "#171525"
+title_focused = "#302E3A"
+title_unfocused = "#24232D"
+border_focused = "#77718C"
+border_unfocused = "#3E3A4B"
 close = "#FF5F57"
-panel = "#1D293E"
+panel = "#282539"
 panel_text = "#F1F2F5"
-launcher = "#0A84FF"
-taskbtn = "#36363A"
-taskbtn_focused = "#54545A"
-menu = "#252527"
-menu_hover = "#3D506C"
+launcher = "#A398EE"
+taskbtn = "#353146"
+taskbtn_focused = "#514867"
+menu = "#252234"
+menu_hover = "#51486C"
 # Title colors inherit through shared DSS tokens.
 title_text_focused = "#F2F2F4"
-title_text_unfocused = "#98989E"
+title_text_unfocused = "#ACA7B9"
 
 # Window decorations and shell geometry.
 [layout]
@@ -60,21 +49,21 @@ panel_font_px    = 13
 
 # Set an effect to false or zero for the flat look.
 [effects]
-corner_radius = 8
-shadow = 16
+corner_radius = 14
+shadow = 12
 shadow_alpha = 100
 blur = true
 blur_radius = 5
-blur_iters = 2
-panel_alpha = 235
-menu_alpha = 240
-gradient = true
+blur_iters = 1
+panel_alpha = 185
+menu_alpha = 210
+gradient = false
 anim = true
 anim_ms = 180
 
 # Assets come from initrd/VFS. Icon themes support manifests, SVG and RGBA.
 [desktop]
-wallpaper = "/assets/wallpapers/mojave.svg"
+wallpaper = "/assets/wallpapers/iris-dark.jpg"
 icon_theme = "breeze-round-chameleon-dark"
 font             = "/assets/fonts/DejaVuSans.ttf"
 sdk_theme = "/assets/dwm/sdk/dark.dss"
@@ -110,7 +99,7 @@ switcher   = true
 switch_mod = "alt"
 cmd_mod    = "super"
 ws_switch  = true
-launcher   = true
+launcher = true
 win_close  = true
 win_max    = true
 

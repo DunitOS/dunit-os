@@ -46,8 +46,8 @@ fn fixture(document:&str)->App{
         themes,theme_previews:previews,theme_full_desktop:full,style_colors:Vec::new(),
         themes_listing_status:"Choose a theme to validate, save and apply it.",
         editor:Some(Editor::new(document.into())),editor_page:0,
-        profiles:vec!["/assets/dwm/default.toml".into(),"/assets/dwm/frost-desktop.toml".into(),"/assets/dwm/multi-panel-desktop.toml".into()],
-        profile_path:"/assets/dwm/frost-desktop.toml".into(),reload:false,pending:None}
+        profiles:vec!["/assets/dwm/default.toml".into(),"/assets/dwm/light-desktop.toml".into(),"/assets/dwm/night-desktop.toml".into()],
+        profile_path:"/assets/dwm/light-desktop.toml".into(),reload:false,pending:None}
 }
 fn renderer(app:&mut App,document:&str)->Renderer{
     let cfg=dwm_settings::validate_document(document).unwrap();
@@ -91,7 +91,7 @@ fn search_filters_real_pages_and_not_unimplemented_services(){
 fn changes_use_existing_model_and_sparse_config_patch(){
     // Exercise a real schema-2 profile with components, not the schema-1
     // default which intentionally has no explicit [components.*] tables.
-    let source=include_str!("../../../../assets/dwm/multi-panel-desktop.toml");
+    let source=include_str!("../../../../tests/fixtures/dwm-engine-v2/assets/dwm/multi-panel-desktop.toml");
     let mut a=fixture(source);
     let before=a.s;
     a.apply(Action::ColorChoose(8,0));assert_eq!(a.s.theme.launcher,a.palette[0]);
@@ -126,8 +126,8 @@ fn native_pointer_hit_activates_entire_sidebar_and_theme_tile(){
 #[test]
 fn actual_theme_card_palette_and_light_theme_are_not_mocked(){
     let mut a=fixture(DOCUMENT);
-    assert_eq!(a.theme_previews[2].as_ref().unwrap().candidate.theme.menu,0xfff8f9fc);
-    assert_eq!(a.theme_previews[3].as_ref().unwrap().candidate.theme.menu,0xff252527);
+    assert_eq!(a.theme_previews[2].as_ref().unwrap().candidate.theme.menu,0xfff4f1fb);
+    assert_eq!(a.theme_previews[3].as_ref().unwrap().candidate.theme.menu,0xff252234);
     let mut r=renderer(&mut a,DOCUMENT);let app=Application::new(a).unwrap();r.render_application(&app,W,H).unwrap();
     let dark=r.pixels().to_vec();
     let patch=dwm_settings::normalize_overlay(&fixture(DOCUMENT).s,THEMES[2].1).unwrap();
