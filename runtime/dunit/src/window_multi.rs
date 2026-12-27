@@ -69,6 +69,11 @@ impl MultiWindowConnection {
     pub fn connect_with_modal(format:PixelFormat)->Result<Self> {
         Self::connect_options(format,FEATURE_RELATED_SURFACE_V1|FEATURE_MODAL_SURFACE_V1)
     }
+    /// Offer optional scoped inline text clipboard together with related and
+    /// modal support. Existing multi+screen is still mandatory.
+    pub fn connect_with_clipboard(format:PixelFormat)->Result<Self>{
+        Self::connect_options(format,FEATURE_RELATED_SURFACE_V1|FEATURE_MODAL_SURFACE_V1|FEATURE_SCOPED_TEXT_CLIPBOARD_V1)
+    }
     fn connect_options(format:PixelFormat, optional:u64)->Result<Self> {
         let offered=REQUIRED|optional|if format==PixelFormat::Argb8888{FEATURE_ARGB8888}else{0};
         let connection=Window::connect_required(offered,REQUIRED,format)?;
@@ -80,6 +85,7 @@ impl MultiWindowConnection {
     pub fn screen_info(&self)->Option<ScreenInfo>{self.wire.screen_info()}
     pub fn supports_related(&self)->bool{self.wire.features&FEATURE_RELATED_SURFACE_V1!=0}
     pub fn supports_modal(&self)->bool{self.supports_related()&&self.wire.features&FEATURE_MODAL_SURFACE_V1!=0}
+    pub fn supports_clipboard(&self)->bool{self.wire.features&FEATURE_SCOPED_TEXT_CLIPBOARD_V1!=0}
     pub fn negotiated_features(&self)->u64{self.wire.features}
     pub fn surface_id(&self,id:u64)->Option<SurfaceId>{
         self.surfaces.iter().find(|s|s.id.0==id).map(|s|s.id)
@@ -189,6 +195,42 @@ impl MultiWindowConnection {
         self.index(id)?;
         if title.len()>160||title.contains('\0'){return Err(Error(libdunit::EINVAL));}
         self.request(id.0,Request::SetTitle(String::from(title))).map(|_|())
+    }
+    /// Publish at most 192 UTF-8 bytes from the current keyboard-focused
+    /// mapped surface. Empty clears the scoped selection. No legacy bridge.
+    pub fn set_clipboard_text(&mut self,id:SurfaceId,text:&str)->Result<()>{
+        self.clipboard_ready(id)?;
+        if text.len()>MAX_CLIPBOARD_TEXT_BYTES{return Err(Error(libdunit::EFBIG));}
+        if text.contains('\0'){return Err(Error(libdunit::EINVAL));}
+        let serial=self.wire.send(id.0,Request::SetClipboardText(String::from(text)))?;
+        let result=self.wire.until(|h,e|h.object==id.0&&matches!(e,Event::Result{request} if *request==serial)).map(|_|());
+        self.clipboard_result(id,serial,result)
+    }
+    /// Read the current scoped-only text selection for the exact focused
+    /// surface. No broadcast, host synchronization or deferred transfer.
+    pub fn clipboard_text(&mut self,id:SurfaceId)->Result<Option<String>>{
+        self.clipboard_ready(id)?;
+        let serial=self.wire.send(id.0,Request::GetClipboardText)?;
+        let result=self.wire.until(|h,e|h.object==id.0&&matches!(e,Event::ClipboardText{request,..} if *request==serial))
+            .and_then(|(_,e)|match e{Event::ClipboardText{text,..}=>Ok(text),_=>Err(Error(libdunit::EIO))});
+        self.clipboard_result(id,serial,result)
+    }
+    fn clipboard_ready(&self,id:SurfaceId)->Result<()>{
+        self.healthy()?;
+        if !self.supports_clipboard(){return Err(Error(libdunit::EOPNOTSUPP));}
+        if self.surfaces[self.index(id)?].current.is_none(){return Err(Error(libdunit::EBUSY));}
+        Ok(())
+    }
+    fn clipboard_result<T>(&mut self,id:SurfaceId,serial:u64,result:Result<T>)->Result<T>{
+        if result.is_err(){
+            for (code,errno) in [(ErrorCode::AccessDenied,libdunit::EACCES),(ErrorCode::Unsupported,libdunit::EOPNOTSUPP)]{
+                if self.wire.protocol_error==Some((id.0,serial,code.code(),0)){return Err(Error(errno));}
+            }
+            // An unrecognized or missing reply cannot safely be retried on
+            // this synchronous stream; never expose stale clipboard data.
+            self.wire.failed=true;
+        }
+        result
     }
     fn retire(&mut self,buffer:Buffer,release:bool)->Result<()>{
         if release{self.wire.await_release(&buffer)?;}

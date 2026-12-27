@@ -316,3 +316,48 @@ fn negotiated_modal_roles_are_immutable_related_objects_and_child_first() {
     // The old profile may still use ordinary related roles unchanged.
     assert_eq!(s.surface_relation(legacy,2).unwrap().role,ROLE_POPUP);
 }
+
+#[test]
+fn scoped_clipboard_negotiates_only_with_multi_and_preserves_legacy() {
+    let scoped=FEATURE_SCOPED_TEXT_CLIPBOARD_V1;
+    let mut s=Server::new();
+    assert!(!s.enable_scoped_text_clipboard(true));
+    s.enable_surface_extensions(true,true);
+    assert!(s.enable_scoped_text_clipboard(true));
+    let (a,_)=hello_with(&mut s,MULTI|scoped,MULTI);
+    assert_eq!(s.negotiated_features(a),Some(MULTI|scoped));
+    let (b,_)=hello_with(&mut s,scoped,0);
+    assert_eq!(s.negotiated_features(b),Some(0));
+    let (c,_)=hello_with(&mut s,MULTI|scoped|LEGACY,LEGACY);
+    assert_eq!(s.negotiated_features(c),Some(LEGACY));
+    let (d,_)=hello_with(&mut s,MULTI|RELATED,MULTI);
+    assert_eq!(s.negotiated_features(d),Some(MULTI|RELATED));
+}
+#[test]
+fn scoped_text_normal_copy_paste_connection_owner_and_empty_lifetime() {
+    let f=MULTI|FEATURE_SCOPED_TEXT_CLIPBOARD_V1;
+    let mut s=Server::new();s.enable_surface_extensions(true,false);
+    assert!(s.enable_scoped_text_clipboard(true));
+    let (a,_)=hello_with(&mut s,f,f);let (b,_)=hello_with(&mut s,f,f);
+    let mut aa=1;let mut bb=1;
+    for (c,serial,id,buf) in [(a,&mut aa,1,2),(b,&mut bb,1,2)] {
+        let cfg=new_surface(&mut s,c,serial,id,top());
+        prepare_map(&mut s,c,serial,id,buf,cfg);
+        ok(&send(&mut s,c,serial,id,commit_req(cfg),None));
+    }
+    s.set_keyboard_focus(Some((a,1)),0);
+    let text="é".repeat(MAX_CLIPBOARD_TEXT_BYTES/2);
+    ok(&send(&mut s,a,&mut aa,1,Request::SetClipboardText(text.clone()),None));
+    // Ordinary focus change to another connection, same graphical seat.
+    s.set_keyboard_focus(Some((b,1)),0);
+    let out=send(&mut s,b,&mut bb,1,Request::GetClipboardText,None);
+    assert_eq!(packet_event(&out[0]),(1,Event::ClipboardText{request:bb,text:Some(text)}));
+    ok(&send(&mut s,a,&mut aa,0,Request::Disconnect,None));
+    let out=send(&mut s,b,&mut bb,1,Request::GetClipboardText,None);
+    assert_eq!(packet_event(&out[0]),(1,Event::ClipboardText{request:bb,text:None}));
+    // Empty text explicitly clears a selection published by a focused app.
+    ok(&send(&mut s,b,&mut bb,1,Request::SetClipboardText("new".into()),None));
+    ok(&send(&mut s,b,&mut bb,1,Request::SetClipboardText(String::new()),None));
+    let out=send(&mut s,b,&mut bb,1,Request::GetClipboardText,None);
+    assert_eq!(packet_event(&out[0]),(1,Event::ClipboardText{request:bb,text:None}));
+}

@@ -1,0 +1,8 @@
+schema_version = 1
+[application]
+id = "scoped_clipboard_source"
+name = "Clipboard source"
+kind = "gui"
+binary = "scoped_clipboard_source"
+icon = "/assets/icons/monitor.rgba"
+capabilities = []

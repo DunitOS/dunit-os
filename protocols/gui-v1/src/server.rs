@@ -38,7 +38,7 @@ use crate::wire::{
     ErrorCode, Event, Header, Opcode, Request, ScreenInfo, FEATURE_SCREEN_INFO_V1, DIM_MAX, DIM_MIN, FEATURE_ARGB8888, FEATURE_INPUT_LIFECYCLE, FEATURE_DATA_TRANSFER,
     FORMATS_ARGB8888, FORMATS_XRGB8888, FORMAT_ARGB8888, FORMAT_XRGB8888, MAX_DAMAGE_RECTS,
     POLICY_OPCODE_HI, POLICY_OPCODE_LO, ROLE_TOPLEVEL, VERSION_MAJOR, VERSION_MINOR,
-    FEATURE_MULTI_SURFACE_V1, FEATURE_RELATED_SURFACE_V1, FEATURE_MODAL_SURFACE_V1, ROLE_TRANSIENT, ROLE_POPUP, ROLE_WINDOW_MODAL, ROLE_APPLICATION_MODAL,
+    FEATURE_MULTI_SURFACE_V1, FEATURE_RELATED_SURFACE_V1, FEATURE_MODAL_SURFACE_V1, FEATURE_SCOPED_TEXT_CLIPBOARD_V1, MAX_CLIPBOARD_TEXT_BYTES, ROLE_TRANSIENT, ROLE_POPUP, ROLE_WINDOW_MODAL, ROLE_APPLICATION_MODAL,
     SurfaceGeometry, MAX_RELATED_DEPTH, SCREEN_DIM_MAX,
 };
 
@@ -320,6 +320,9 @@ fn dim_ok(v: u32) -> bool {
 struct Seat {
     pointer_focus: Option<Target>,
     keyboard_focus: Option<Target>,
+    // One scoped-only selection, private to this graphical seat. Owner is
+    // the authenticated connection; no legacy XFR1/host clipboard access.
+    clipboard_text:Option<(ConnId,String)>,
     grab: Option<Target>,
     buttons: Vec<u32>,
     held_keys: Vec<u32>,
@@ -330,6 +333,7 @@ impl Seat {
     /// Drop all focus/grab bindings held by a vanished connection, with no
     /// LEAVE (the peer is gone — spec §9 local cleanup).
     fn drop_conn(&mut self, conn: ConnId) {
+        if self.clipboard_text.as_ref().is_some_and(|(owner,_)|*owner==conn){self.clipboard_text=None;}
         if matches!(self.pointer_focus, Some((c, _)) if c == conn) {
             self.pointer_focus = None;
             self.buttons.clear();
@@ -414,13 +418,13 @@ impl Server {
                     | FEATURE_DATA_TRANSFER;
                 if features & FEATURE_MULTI_SURFACE_V1 != 0 {
                     if required_features & legacy_only != 0 {
-                        features &= !(FEATURE_MULTI_SURFACE_V1 | FEATURE_RELATED_SURFACE_V1 | FEATURE_MODAL_SURFACE_V1);
+                        features &= !(FEATURE_MULTI_SURFACE_V1 | FEATURE_RELATED_SURFACE_V1 | FEATURE_MODAL_SURFACE_V1 | FEATURE_SCOPED_TEXT_CLIPBOARD_V1);
                     } else {
                         features &= !legacy_only;
                     }
                 }
                 if features & FEATURE_MULTI_SURFACE_V1 == 0 {
-                    features &= !(FEATURE_RELATED_SURFACE_V1 | FEATURE_MODAL_SURFACE_V1);
+                    features &= !(FEATURE_RELATED_SURFACE_V1 | FEATURE_MODAL_SURFACE_V1 | FEATURE_SCOPED_TEXT_CLIPBOARD_V1);
                 }
                 if features & FEATURE_RELATED_SURFACE_V1 == 0 {features &= !FEATURE_MODAL_SURFACE_V1;}
                 if required_features & !features != 0 {
@@ -554,6 +558,29 @@ impl Server {
                 (ev, false)
             }
 
+            Request::SetClipboardText(text)=>{
+                if c.features&FEATURE_SCOPED_TEXT_CLIPBOARD_V1==0 {
+                    return error(obj,ser,ErrorCode::Unsupported,false);
+                }
+                let s=match c.surface_of(obj){Ok(s)=>s,Err(e)=>return error(obj,ser,e,false)};
+                if !s.mapped||seat.keyboard_focus!=Some((conn_id,obj)){
+                    return error(obj,ser,ErrorCode::AccessDenied,false);
+                }
+                if text.len()>MAX_CLIPBOARD_TEXT_BYTES{return error(obj,ser,ErrorCode::BadValue,false);}
+                seat.clipboard_text=(!text.is_empty()).then_some((conn_id,text));
+                ok
+            },
+            Request::GetClipboardText=>{
+                if c.features&FEATURE_SCOPED_TEXT_CLIPBOARD_V1==0 {
+                    return error(obj,ser,ErrorCode::Unsupported,false);
+                }
+                let s=match c.surface_of(obj){Ok(s)=>s,Err(e)=>return error(obj,ser,e,false)};
+                if !s.mapped||seat.keyboard_focus!=Some((conn_id,obj)){
+                    return error(obj,ser,ErrorCode::AccessDenied,false);
+                }
+                let text=seat.clipboard_text.as_ref().map(|(_,text)|text.clone());
+                (one(obj,Event::ClipboardText{request:ser,text}),false)
+            },
             Request::SetTitle(s) => match c.require(obj, ObjKind::Surface) {
                 Ok(()) if s.len() <= MAX_TITLE_BYTES => ok,
                 Ok(()) => error(obj, ser, ErrorCode::BadValue, false),
@@ -874,6 +901,15 @@ impl Server {
             (FEATURE_MULTI_SURFACE_V1|FEATURE_RELATED_SURFACE_V1) {return false;}
         if modal {self.surface_extensions|=FEATURE_MODAL_SURFACE_V1;}
         else {self.surface_extensions&=!FEATURE_MODAL_SURFACE_V1;}
+        true
+    }
+
+    /// Enable only in an adapter that supplies exact keyboard-focused
+    /// eligible native surfaces. This does not enable legacy XFR1.
+    pub fn enable_scoped_text_clipboard(&mut self,enabled:bool)->bool{
+        if !self.conns.is_empty()||enabled&&self.surface_extensions&FEATURE_MULTI_SURFACE_V1==0{return false;}
+        if enabled{self.surface_extensions|=FEATURE_SCOPED_TEXT_CLIPBOARD_V1;}
+        else{self.surface_extensions&=!FEATURE_SCOPED_TEXT_CLIPBOARD_V1;}
         true
     }
 

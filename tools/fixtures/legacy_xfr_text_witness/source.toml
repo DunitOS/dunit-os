@@ -1,0 +1,8 @@
+schema_version = 1
+[application]
+id = "legacy_xfr_source"
+name = "Legacy XFR source"
+kind = "gui"
+binary = "legacy_xfr_source"
+icon = "/assets/icons/monitor.rgba"
+capabilities = []

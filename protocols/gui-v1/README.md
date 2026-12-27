@@ -105,6 +105,7 @@ use the negotiated version. Required features must be a subset of offered.
 | 5 | MULTI_SURFACE_V1 (optional, surface-scoped DGUI input and measured window geometry) |
 | 6 | RELATED_SURFACE_V1 (optional transient/popup parent relation; requires bit 5) |
 | 7 | MODAL_SURFACE_V1 (optional explicit owner/application modality; requires bits 5 and 6) |
+| 8 | SCOPED_TEXT_CLIPBOARD_V1 (optional seat-local inline UTF-8 text clipboard; requires bit 5) |
 
 The server accepts a supported subset of offered features. Unknown offered bits
 are ignored only in HELLO; an unsupported required bit returns UNSUPPORTED.
@@ -544,3 +545,32 @@ dimensions 1..4096), mapped 0/1 and reserved zero. The mapped flag describes
 actual committed buffer mapping, not screen visibility/minimization. Only
 the trusted compositor binding emits measured geometry; no request supplies
 it. Each retry uses a fresh serial; do not emit fake geometry during setup.
+
+
+### Optional scoped text clipboard
+Bit 8 requires negotiated MULTI (bit 5) and a native adapter that supplies
+the exact eligible mapped keyboard-focus surface. It does not negotiate
+legacy XFR1 bit 2 and does not share its selection. A separate connection
+without bit 8 receives no scoped clipboard access. No host clipboard, custom
+MIME, file/drag-and-drop, selection-mode, broadcast or persistence is added.
+
+| Opcode | Request / reply | Header object | Payload |
+| --- | --- | --- | --- |
+| 0x0060 | SET_CLIPBOARD_TEXT | Focused mapped surface | str |
+| 0x0061 | GET_CLIPBOARD_TEXT | Focused mapped surface | Empty |
+| 0x8060 | CLIPBOARD_TEXT | Request's exact surface | request:u64, present:u32, str |
+
+Text is valid UTF-8 with no NUL, at most 192 bytes; it fits a single bounded
+DGUI packet in both directions. No fragmentation or transferred capability.
+SET succeeds with RESULT; an empty text explicitly clears the selection.
+GET returns exactly one CLIPBOARD_TEXT with its request serial and presence
+flag (0 requires an empty string, 1 requires nonempty bounded text).
+
+At request processing, the authenticated (connection, surface) must be the
+model's current mapped keyboard focus. A focus change allows another
+opted-in focused surface to read the current selection on the same seat,
+without granting access to unfocused surfaces or unrelated modes. Ownership
+belongs to the publishing connection and is cleared on its disconnect. The
+client may inspect feature support, and receives EFBIG from SDK validation
+for overlength text, never a silently truncated clipboard. This narrow
+contract does not imply a full platform clipboard.

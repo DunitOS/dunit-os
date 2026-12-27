@@ -36,6 +36,10 @@ pub const FEATURE_MULTI_SURFACE_V1: u64 = 1 << 5;
 pub const FEATURE_RELATED_SURFACE_V1: u64 = 1 << 6;
 /// Explicit compositor-enforced owner/application modal surface roles.
 pub const FEATURE_MODAL_SURFACE_V1: u64 = 1 << 7;
+/// Optional focused surface-scoped inline UTF-8 text clipboard. Requires MULTI.
+pub const FEATURE_SCOPED_TEXT_CLIPBOARD_V1:u64=1 << 8;
+/// Conservative single-packet bound (including reply metadata). No fragmentation.
+pub const MAX_CLIPBOARD_TEXT_BYTES:usize=192;
 pub const SURFACE_GEOMETRY_VERSION: u32 = 1;
 pub const MAX_RELATED_DEPTH: u32 = 8;
 pub const SCREEN_INFO_VERSION: u32 = 1;
@@ -128,6 +132,8 @@ pub enum Opcode {
     DestroyBuffer = 0x0021,
     AttachBuffer = 0x0022,
     Commit = 0x0023,
+    SetClipboardText=0x0060,
+    GetClipboardText=0x0061,
     // Replies / events (server -> client).
     Welcome = 0x8001,
     Result = 0x8002,
@@ -147,6 +153,7 @@ pub enum Opcode {
     TextInput = 0x8043,
     ScreenInfo = 0x8050,
     SurfaceGeometry = 0x8051,
+    ClipboardText=0x8060,
 }
 
 impl Opcode {
@@ -172,6 +179,8 @@ impl Opcode {
             0x0021 => DestroyBuffer,
             0x0022 => AttachBuffer,
             0x0023 => Commit,
+            0x0060 => SetClipboardText,
+            0x0061 => GetClipboardText,
             0x8001 => Welcome,
             0x8002 => Result,
             0x8003 => Error,
@@ -190,6 +199,7 @@ impl Opcode {
             0x8043 => TextInput,
             0x8050 => ScreenInfo,
             0x8051 => SurfaceGeometry,
+            0x8060 => ClipboardText,
             _ => return None,
         })
     }
@@ -426,6 +436,8 @@ pub enum Request {
     },
     DestroySurface,
     SetTitle(String),
+    SetClipboardText(String),
+    GetClipboardText,
     SetAppId(String),
     AckConfigure {
         configure: u64,
@@ -492,6 +504,8 @@ impl Request {
             }
             Opcode::DestroySurface => Request::DestroySurface,
             Opcode::SetTitle => Request::SetTitle(c.take_str()?),
+            Opcode::SetClipboardText=>Request::SetClipboardText(c.take_str()?),
+            Opcode::GetClipboardText=>Request::GetClipboardText,
             Opcode::SetAppId => Request::SetAppId(c.take_str()?),
             Opcode::AckConfigure => Request::AckConfigure { configure: c.u64()? },
             Opcode::ImportBuffer => Request::ImportBuffer {
@@ -541,6 +555,8 @@ impl Request {
             Request::CreateRelatedSurface { .. } => Opcode::CreateRelatedSurface,
             Request::DestroySurface => Opcode::DestroySurface,
             Request::SetTitle(_) => Opcode::SetTitle,
+            Request::SetClipboardText(_)=>Opcode::SetClipboardText,
+            Request::GetClipboardText=>Opcode::GetClipboardText,
             Request::SetAppId(_) => Opcode::SetAppId,
             Request::AckConfigure { .. } => Opcode::AckConfigure,
             Request::ImportBuffer { .. } => Opcode::ImportBuffer,
@@ -568,7 +584,7 @@ impl Request {
                     .u64(*offered_features)
                     .u64(*required_features);
             }
-            Request::Disconnect | Request::DestroySurface | Request::DestroyBuffer => {}
+            Request::Disconnect | Request::DestroySurface | Request::DestroyBuffer | Request::GetClipboardText => {}
             Request::CreateSurface {
                 role,
                 width,
@@ -581,7 +597,7 @@ impl Request {
                 w.u32(*role).reserved_u32().u64(*parent).u32(*width).u32(*height)
                     .u32(*format).i32(*x).i32(*y).reserved_u32();
             }
-            Request::SetTitle(s) | Request::SetAppId(s) => {
+            Request::SetTitle(s) | Request::SetAppId(s) | Request::SetClipboardText(s) => {
                 w.str(s);
             }
             Request::AckConfigure { configure } => {
@@ -737,6 +753,7 @@ pub enum Event {
     },
     ScreenInfo(ScreenInfo),
     SurfaceGeometry(SurfaceGeometry),
+    ClipboardText{request:u64,text:Option<String>},
 }
 
 impl Event {
@@ -817,6 +834,17 @@ impl Event {
                 time_ns: c.u64()?,
                 text: c.take_str()?,
             },
+            Opcode::ClipboardText=>{
+                let request=c.u64()?;
+                let present=c.u32()?;
+                let text=c.take_str()?;
+                let text=match present {
+                    0 if text.is_empty()=>None,
+                    1 if !text.is_empty()&&text.len()<=MAX_CLIPBOARD_TEXT_BYTES=>Some(text),
+                    _=>return Err(WireError::bad_value("invalid clipboard reply")),
+                };
+                Self::ClipboardText{request,text}
+            },
             Opcode::ScreenInfo => {
                 if c.u32()? != SCREEN_INFO_VERSION {
                     return Err(WireError::bad_value("unknown screen info version"));
@@ -868,6 +896,7 @@ impl Event {
             Event::TextInput { .. } => Opcode::TextInput,
             Event::ScreenInfo(_) => Opcode::ScreenInfo,
             Event::SurfaceGeometry(_) => Opcode::SurfaceGeometry,
+            Event::ClipboardText{..}=>Opcode::ClipboardText,
         }
     }
 
@@ -952,6 +981,9 @@ impl Event {
             Event::TextInput { time_ns, text } => {
                 w.u64(*time_ns).str(text);
             }
+            Event::ClipboardText{request,text}=>{
+                w.u64(*request).u32(u32::from(text.is_some())).str(text.as_deref().unwrap_or(""));
+            },
             Event::ScreenInfo(info) => {
                 w.u32(SCREEN_INFO_VERSION).u32(info.scale_milli);
                 for rect in [info.screen, info.work_area] {
