@@ -32,6 +32,14 @@ impl Instant {
         crate::event::Interest::timer(self.0, token)
     }
 }
+/// Elapsed time in Dunit's native kernel monotonic timebase. This is the
+/// same boot-relative counter used by SystemStats uptime, not UTC or an
+/// estimate from process runtime. Works when CLOCK_MONOTONIC is available
+/// even if complete global SystemStats are not.
+pub fn kernel_uptime() -> Result<Duration> {
+    Ok(Duration::from_nanos(Instant::now()?.0))
+}
+
 pub(crate) fn timeout_ns(duration: Duration) -> Result<u64> {
     let ns = u64::try_from(duration.as_nanos()).map_err(|_| Error(libdunit::EINVAL))?;
     if ns == libdunit::wait_set::INFINITE {

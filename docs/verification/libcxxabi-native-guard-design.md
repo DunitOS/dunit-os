@@ -44,6 +44,27 @@ Both package receipts bind the symbol strategy and before/after source hashes
 alongside existing archive/target/loader fingerprints. An old current-pin
 static ABI receipt is not a valid new shared producer input.
 
+### Static-only adapted musl candidate
+
+The exact independently rebuilt `3e98ba4e` musl archive
+`f183d7fbd4167e97367371052d25b981a6a42ed90935dd73ff5d8c8ce6297bbc`
+is an additional static-only input. The original verified `7492af8` archive
+pin remains intact. Fresh old/new source builds on the same host yielded
+1354/1355 identical ordered archive members; only `fdatasync.lo` differs.
+The candidate's real positive ordinary fixture is
+`tests/fixtures/cpp20-guard/native_concurrent_static.cpp`: compiler-generated
+language-level local static construction, two distinct positive native
+thread IDs, constructor held pending until both normal attempts, one
+initialization, both readers get the exact payload. The expected native
+markers also retain the unchanged ordinary STL/exception and disposable
+filesystem regression commands. The old unadapted candidate's same ordinary
+fixture returned -6 after a false recursive-initialization diagnostic; the
+adapted static candidate passes on the same historical QEMU kernel without
+raw gettid ENOSYS. This does not trace the internal guard wait or qualify
+PIE/DSO, shared runtime, physical hardware, Qt, or a stock SDK release.
+The shared producer deliberately refuses this new static-only parent; the
+original exact historical shared libc/loader-pair check is unchanged.
+
 This does not make raw musl `SYS_gettid` work. Mapping it to existing Dunit
 `SYS_GET_TID=32` would need a separate musl fork pin and regression review of
 raw callers (including musl `synccall`); it is not part of this adapter. No

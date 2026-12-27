@@ -104,7 +104,7 @@ def dynamic_symbols(path, env):
 
 def verify_guard_parent(sysroot, llvm_bin, abi_archive, abi_receipt, pie_inputs, libc_symbols, env):
     tools = {name: llvm_bin / name for name in ("llvm-nm", "llvm-ar")}
-    expected = native_guard_receipt(sysroot, tools["llvm-nm"], env)
+    expected = native_guard_receipt(sysroot, tools["llvm-nm"], env, allow_static_candidate=False)
     actual = {name: pie_inputs.get(name) for name in GUARD_SHARED_LIBC}
     if expected is None:
         if GUARD_IDENTITY in abi_receipt:

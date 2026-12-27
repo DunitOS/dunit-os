@@ -47,6 +47,7 @@ struct Selection<'a> {
     input: &'a str,
     cwd: Option<&'a str>,
     read_grant: Option<&'a str>,
+    diagnostic: bool,
 }
 
 fn selected_paths(bytes: &[u8]) -> Option<Selection<'_>> {
@@ -63,10 +64,13 @@ fn selected_paths(bytes: &[u8]) -> Option<Selection<'_>> {
     // lookup within a single trusted, canonical startup subtree.
     // V3 adds exactly one explicitly selected regular read-file authority;
     // it does not turn the V2 directory metadata scope into a file grant.
-    let (cwd, read_grant) = match version {
-        "DUNIT-PRIVATE-STATIC-APP-1" => (None, None),
-        "DUNIT-PRIVATE-STATIC-APP-2" => (Some(lines.next()?), None),
-        "DUNIT-PRIVATE-STATIC-APP-3" => (Some(lines.next()?), Some(lines.next()?)),
+    let (cwd, read_grant, diagnostic) = match version {
+        "DUNIT-PRIVATE-STATIC-APP-1" => (None, None, false),
+        "DUNIT-PRIVATE-STATIC-APP-2" => (Some(lines.next()?), None, false),
+        "DUNIT-PRIVATE-STATIC-APP-3" => (Some(lines.next()?), Some(lines.next()?), false),
+        // Explicit private test expectation for a read-only diagnostic
+        // without complete global providers. No added service or grant.
+        "DUNIT-PRIVATE-DIAGNOSTIC-1" => (None, None, true),
         _ => return None,
     };
     if lines.next().is_some() || ![Some(image), Some(input), cwd, read_grant].into_iter().flatten().all(|p| {
@@ -75,7 +79,7 @@ fn selected_paths(bytes: &[u8]) -> Option<Selection<'_>> {
     }) {
         return None;
     }
-    Some(Selection { image, input, cwd, read_grant })
+    Some(Selection { image, input, cwd, read_grant, diagnostic })
 }
 
 /// Scoped actual working directory alongside this execution's stream grants.
@@ -754,6 +758,7 @@ fn run_selected<'a>(
     hhdm: usize,
     uart: &mut impl Write,
 ) -> Option<TaskIdentity> {
+    let diagnostic = selection.diagnostic;
     let open_before = vfs::get_vfs()?.open_file_count();
     let handles_before = vfs::root_memfs_stats().open_handles;
     let LoadedApp {
@@ -772,6 +777,10 @@ fn run_selected<'a>(
     let mut cwd_reads = 0;
     let mut cwd_changes = 0;
     let mut pid_reads = 0;
+    let mut diagnostic_clock_reads = 0;
+    let mut diagnostic_clock_bounds = None;
+    let mut absent_system_stats = 0;
+    let mut absent_framebuffer = 0;
     let mut fsck_report = None;
     let mut fsck_calls = 0;
     let mut exit = None;
@@ -882,10 +891,27 @@ fn run_selected<'a>(
                 // Use the returned record's actual address-space owner and
                 // the same native clock service as ordinary x86 dispatch.
                 // No scheduler, UTC fallback, PID lookup or stats authority.
-                crate::native_services::clock_gettime(
+                let diagnostic_start = diagnostic.then(crate::clock::monotonic_ns);
+                let result = crate::native_services::clock_gettime(
                     args[0], args[1], checked_range,
                     |address, bytes| space.copy_to_user(address as usize, bytes).ok_or(EFAULT),
-                )
+                );
+                if let Some(start) = diagnostic_start.filter(|_| args[0] == 1 && result == 0) {
+                    diagnostic_clock_reads += 1;
+                    diagnostic_clock_bounds = Some((start, crate::clock::monotonic_ns()));
+                }
+                result
+            }
+            // These are exact existing ENOSYS results. The diagnostic
+            // witness counts them separately from unexpected unsupported
+            // calls; it does not authorize or publish a partial report.
+            Some(Syscall::GetSystemStats) if diagnostic => {
+                absent_system_stats += 1;
+                crate::native_system_stats::report(None, |_| Err(ENOSYS))
+            }
+            Some(Syscall::GetFramebuffer) if diagnostic => {
+                absent_framebuffer += 1;
+                ENOSYS
             }
             Some(Syscall::Read) => {
                 reads += 1;
@@ -1058,7 +1084,11 @@ fn run_selected<'a>(
     writeln!(uart,"[ARM-APP-OWNER] retired id={} Exit({}) getpid_calls={}; actual root/frame/streams/cwd retired, one-shot result",id.raw(),code,pid_reads).ok()?;
     print_capture(uart, "stdout", &out)?;
     print_capture(uart, "stderr", &err)?;
-    let verified_workload = if let Some(report) = fsck_report {
+    let verified_workload = if diagnostic {
+        volume_size.is_none() && code == 0 && reads == 0 && !out.is_empty() && err.is_empty()
+            && absent_system_stats == 1 && absent_framebuffer == 1
+            && diagnostic_clock_reads == 1 && pid_reads == 1 && cwd_reads == 1
+    } else if let Some(report) = fsck_report {
         volume_size.is_some() && fsck_calls == 1 && code == report.verdict.code() as i32
     } else {
         volume_size.is_none() && code == 0 && reads != 0
@@ -1071,8 +1101,16 @@ fn run_selected<'a>(
         writeln!(uart,"[Green Tea] ARM private read-only Fsck: volume_bytes={} verdict={} generation={} nodes={}/{} corrupt={} bitmap_errors={}; actual report delivered; no mounted disk or writes",
             volume_size?,report.verdict.code(),report.generation,report.nodes_ok,report.nodes_total,report.nodes_corrupt,report.bitmap_errors).ok()?;
     }
-    writeln!(uart,"[Green Tea] ARM private VFS static application: image={} bytes={} argc={} mapped_heap={} bytes={} reads={} writes={} unsupported={} Exit({}); actual root and streams reclaimed; returns={} resumes={}",
-        canonical,image_bytes,argc,mappings,mapped_bytes,reads,writes,unsupported,code,report.lifecycle.returns,report.lifecycle.resumes).ok()?;
+    if diagnostic {
+        let (start, end) = diagnostic_clock_bounds?;
+        if end < start { return None; }
+        writeln!(uart,"[ARM-APP-DIAGNOSTIC-CLOCK] before_ns={} after_ns={}",start,end).ok()?;
+        writeln!(uart,"[Green Tea] ARM private VFS diagnostic: image={} bytes={} argc={} mapped_heap={} bytes={} reads={} writes={} stats_ENOSYS={} framebuffer_ENOSYS={} monotonic={} pid={} cwd={} unexpected={} Exit({}); actual root and streams reclaimed; returns={} resumes={}",
+            canonical,image_bytes,argc,mappings,mapped_bytes,reads,writes,absent_system_stats,absent_framebuffer,diagnostic_clock_reads,pid_reads,cwd_reads,unsupported,code,report.lifecycle.returns,report.lifecycle.resumes).ok()?;
+    } else {
+        writeln!(uart,"[Green Tea] ARM private VFS static application: image={} bytes={} argc={} mapped_heap={} bytes={} reads={} writes={} unsupported={} Exit({}); actual root and streams reclaimed; returns={} resumes={}",
+            canonical,image_bytes,argc,mappings,mapped_bytes,reads,writes,unsupported,code,report.lifecycle.returns,report.lifecycle.resumes).ok()?;
+    }
     Some(id)
 }
 
@@ -1151,17 +1189,24 @@ pub(super) fn run(
         return None;
     }
     let selection = selected_paths(selector)?;
+    if selection.diagnostic && (volume.is_some() || peer.is_some() || child.is_some()) {
+        return None;
+    }
     if let Some(child) = child {
         let child_selection = selected_paths(child)?;
         // This distinct parent/child proof admits only its existing stream
         // authority, not V3 file grants or implicit grant inheritance.
-        if selection.read_grant.is_some() || child_selection.read_grant.is_some() {
+        if selection.read_grant.is_some() || child_selection.read_grant.is_some() || child_selection.diagnostic {
             return None;
         }
         return wait_app_smoke::run(selection, child_selection, pool, kernel, hhdm, uart);
     }
     let peer = match peer {
-        Some(bytes) => Some(selected_paths(bytes)?),
+        Some(bytes) => {
+            let selection = selected_paths(bytes)?;
+            if selection.diagnostic { return None; }
+            Some(selection)
+        }
         None => None,
     };
     let mut session=vectors::SwitchSession::acquire()?;

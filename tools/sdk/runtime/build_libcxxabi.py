@@ -31,9 +31,12 @@ TLS_SOURCE = "libcxxabi/src/cxa_thread_atexit.cpp"
 TLS_GUARD = "#if defined(__linux__) || defined(__Fuchsia__)"
 
 
-# Static builds need only the exact, verified current Dunit libc.a.
+# Static builds use only exact verified Dunit libc.a lineages.
 GUARD_IDENTITY = "native_guard_thread_identity"
 GUARD_LIBC_ARCHIVE_SHA256 = "5d7b25547537849f735c0bea1eca5dd7876480eb5d9e253a0ac08ad9f4e417e9"
+# Candidate musl commit 3e98ba4e: exact static-only qualification.
+# Its matching shared libc and loader are not qualified here.
+GUARD_STATIC_CANDIDATE_LIBC_SHA256 = "f183d7fbd4167e97367371052d25b981a6a42ed90935dd73ff5d8c8ce6297bbc"
 GUARD_HEADER = "libcxxabi/src/cxa_guard_impl.h"
 GUARD_OBJECT = "cxa_guard.cpp.o"
 GUARD_SOURCE_SHA256 = "a797e74fdd91db19cfe8df5ce8a8a8b5ac1ecc0386fe9675476c786b40d34853"
@@ -116,14 +119,17 @@ def enable_native_tls_wrapper(tree):
 
 
 
-def native_guard_receipt(sysroot, llvm_nm, env):
-    """Recognize the current native archive without requiring a dynamic sysroot."""
+def native_guard_receipt(sysroot, llvm_nm, env, *, allow_static_candidate=True):
+    """Recognize exact native archive; shared builds must retain the old paired lineage."""
     libc = sysroot / "lib/libc.a"
     if not libc.is_file() or not libc.resolve(strict=True).is_relative_to(sysroot):
         raise ValueError("libc++abi native guard libc.a is missing or escapes the sysroot")
     actual = sdk.digest(libc)
-    if actual != GUARD_LIBC_ARCHIVE_SHA256:
-        return None  # Do not silently adapt an unverified or historical archive.
+    allowed = (GUARD_LIBC_ARCHIVE_SHA256,)
+    if allow_static_candidate:
+        allowed += (GUARD_STATIC_CANDIDATE_LIBC_SHA256,)
+    if actual not in allowed:
+        return None  # Never adapt an unverified or mismatched lineage.
     if not strong_archive_function(llvm_nm, libc, "gettid", env):
         raise ValueError("libc++abi native guard needs a strong libc.a gettid definition")
     return {"strategy": "dunit-musl-tcb-gettid-v1", "provider": "gettid",

@@ -1,0 +1,62 @@
+{
+  "description": "Real candidate static guard normal concurrent local construction; exact old ordinary STL and FS regression objects relinked; no deliberate recursion or new rights",
+  "run": {
+    "ready_marker": "[TERM-007] Starting main loop",
+    "cmd": [
+      "exec /app/qt_guard_candidate",
+      "exec /app/cpp20_runtime_static 37 0.125",
+      "exec /app/cpp20_libcxx_filesystem"
+    ],
+    "command_actions": {
+      "exec /app/qt_guard_candidate": [
+        {
+          "wait_marker": "[EXEC] /app/qt_guard_candidate returned code=0",
+          "timeout": 60
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean",
+          "timeout": 60
+        }
+      ],
+      "exec /app/cpp20_runtime_static 37 0.125": [
+        {
+          "wait_marker": "[EXEC] /app/cpp20_runtime_static returned code=0",
+          "timeout": 60
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean",
+          "timeout": 60
+        }
+      ],
+      "exec /app/cpp20_libcxx_filesystem": [
+        {
+          "wait_marker": "[EXEC] /app/cpp20_libcxx_filesystem returned code=0",
+          "timeout": 60
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean",
+          "timeout": 60
+        }
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[QT-GUARD] ordinary concurrent static init",
+    "init=1 readers=2 payload=5971e3ac; no early completion",
+    "[EXEC] /app/qt_guard_candidate returned code=0",
+    "[SDK-RUNTIME] static STL, compiler helpers and unwind cleanup passed",
+    "[EXEC] /app/cpp20_runtime_static returned code=0",
+    "[CPP20-LIBCXX-FS] path and directory iteration passed",
+    "[CPP20-LIBCXX-FS] renamed 15 bytes; scratch removed",
+    "[EXEC] /app/cpp20_libcxx_filesystem returned code=0"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[USER-FAULT]",
+    "[QT-GUARD] FAIL",
+    "[CPP20-LIBCXX-FS] FAIL",
+    "__cxa_guard_acquire detected recursive initialization",
+    "invalid syscall number: 1145307301"
+  ]
+}

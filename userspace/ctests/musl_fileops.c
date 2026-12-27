@@ -1,6 +1,6 @@
-/* Static musl test for the tcc-prep file ops: access(), ftruncate(), mkstemp().
+/* Static musl test for the tcc-prep file ops: access(), ftruncate(), fdatasync(), mkstemp().
  *
- * access(): existence check (Dunit has no perms yet, so R/W/X == F_OK).
+ * access(): existence check only; permission requests are unsupported.
  * ftruncate(): shrink then grow an open file, verifying the size via fstat and
  *   that growth zero-fills.
  * mkstemp(): atomic unique temp create (relies on the new O_EXCL). */
@@ -40,6 +40,27 @@ static int fileop_ftruncate(void)
 	close(fd);
 	unlink("/tmp/ft.tmp");
 	return 1;
+}
+
+/* Full sync is the native operation backing fdatasync. Ordinary files
+ * must succeed; a closed descriptor and pipe keep the native errors. */
+static int fileop_fdatasync(void)
+{
+	char path[] = "/tmp/filesyncXXXXXX";
+	int fd = mkstemp(path);
+	if (fd < 0) return 0;
+	int ok = write(fd, "sync", 4) == 4 && fdatasync(fd) == 0;
+	if (close(fd) != 0) ok = 0;
+	if (unlink(path) != 0) ok = 0;
+	errno = 0;
+	if (fdatasync(fd) != -1 || errno != EBADF) ok = 0;
+	int pipes[2];
+	if (pipe(pipes) != 0) return 0;
+	errno = 0;
+	if (fdatasync(pipes[1]) != -1 || errno != EINVAL) ok = 0;
+	if (close(pipes[0]) != 0) ok = 0;
+	if (close(pipes[1]) != 0) ok = 0;
+	return ok;
 }
 
 static int fileop_mkstemp(void)
@@ -87,6 +108,9 @@ int main(void)
 	if (p == 1) printf("[FILEOPS] ftruncate_persist OK\n");
 	else if (p < 0) printf("[FILEOPS] ftruncate_persist SKIP\n");
 	else printf("[FILEOPS] ftruncate_persist FAIL errno=%d\n", errno);
+
+	if (fileop_fdatasync()) printf("[FILEOPS] fdatasync OK\n");
+	else { printf("[FILEOPS] fdatasync FAIL errno=%d\n", errno); return 1; }
 
 	if (fileop_mkstemp()) printf("[FILEOPS] mkstemp OK\n");
 	else printf("[FILEOPS] mkstemp FAIL errno=%d\n", errno);

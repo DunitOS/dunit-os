@@ -1,6 +1,7 @@
 //! Pure presentation: SDK facts in, themed ANSI bytes out.
 extern crate alloc;
 use alloc::{format, string::String, vec::Vec};
+use core::time::Duration;
 use dunit::{
     io::Write,
     system::{DisplayInfo, SystemStats},
@@ -64,7 +65,29 @@ pub(crate) fn render<W: Write>(
     cwd: &str,
     writer: &mut W,
 ) -> dunit::Result<()> {
-    let mut out = |text: &str| writer.write_all(text.as_bytes());
+    render_observed(Some(s), None, display, pid, cwd, writer)
+}
+
+/// Local facts remain useful when a platform has no complete global report.
+/// There is no default SystemStats substitution or zero-counter synthesis.
+pub(crate) fn render_limited<W: Write>(
+    uptime: Option<Duration>,
+    display: Option<DisplayInfo>,
+    pid: u32,
+    cwd: &str,
+    writer: &mut W,
+) -> dunit::Result<()> {
+    render_observed(None, uptime, display, pid, cwd, writer)
+}
+
+fn render_observed<W: Write>(
+    stats: Option<&SystemStats>,
+    fallback_uptime: Option<Duration>,
+    display: Option<DisplayInfo>,
+    pid: u32,
+    cwd: &str,
+    writer: &mut W,
+) -> dunit::Result<()> {
     // Collect logo lines, skip leading/trailing blank lines
     let mut logo_lines: Vec<&str> = Vec::new();
     let mut started = false;
@@ -100,9 +123,14 @@ pub(crate) fn render<W: Write>(
     sep.push_str(C_RESET);
     info.push(sep);
 
-    // Uptime (from real kernel tick counter)
-    if s.uptime_available != 0 {
-        let uptime = format_uptime(s.uptime_ticks, s.uptime_hz);
+    // Complete reports retain their original compatibility tick formatting.
+    // Limited reports use the actual native monotonic clock when available.
+    let uptime = match stats {
+        Some(s) if s.uptime_available != 0 => Some(format_uptime(s.uptime_ticks, s.uptime_hz)),
+        Some(_) => None,
+        None => fallback_uptime.map(|value| format_uptime(value.as_secs(), 1)),
+    };
+    if let Some(uptime) = uptime {
         info.push(format!(
             "{}Uptime{}: {}{}{}",
             C_LABEL, C_RESET, C_VALUE, uptime, C_RESET
@@ -117,72 +145,79 @@ pub(crate) fn render<W: Write>(
         ));
     }
 
-    // Memory (from real PMM stats)
-    info.push(format!(
-        "{}Memory{}: {}{} KiB / {} KiB ({}%){}",
-        C_LABEL,
-        C_RESET,
-        C_VALUE,
-        s.pmm_used_bytes / 1024,
-        s.pmm_total_bytes / 1024,
-        s.memory_used_percent(),
-        C_RESET
-    ));
-
-    // Heap (from real kernel heap stats)
-    info.push(format!(
-        "{}Heap{}: {}{} KiB / {} KiB{}",
-        C_LABEL,
-        C_RESET,
-        C_VALUE,
-        s.heap_used_bytes / 1024,
-        s.heap_total_bytes / 1024,
-        C_RESET
-    ));
-
-    // Processes (from real scheduler)
-    info.push(format!(
-        "{}Processes{}: {}{} total, {} running{}",
-        C_LABEL, C_RESET, C_VALUE, s.process_total, s.process_running, C_RESET
-    ));
-
-    // Filesystem (from real VFS stats)
-    info.push(format!(
-        "{}FS{}: {}{} files, {} dirs, {} KiB{}",
-        C_LABEL,
-        C_RESET,
-        C_VALUE,
-        s.fs_files,
-        s.fs_directories,
-        s.fs_bytes / 1024,
-        C_RESET
-    ));
-
-    // Open handles
-    info.push(format!(
-        "{}Open FDs{}: {}{}{}",
-        C_LABEL, C_RESET, C_VALUE, s.fs_open_handles, C_RESET
-    ));
-
-    // IPC (from real IPC subsystem)
-    if s.ipc_queue_count > 0 || s.ipc_shared_regions > 0 {
+    if let Some(s) = stats {
+        // Memory (from real PMM stats)
         info.push(format!(
-            "{}IPC{}: {}{} queues, {} msgs, {} shm regions{}",
+            "{}Memory{}: {}{} KiB / {} KiB ({}%){}",
             C_LABEL,
             C_RESET,
             C_VALUE,
-            s.ipc_queue_count,
-            s.ipc_queued_messages,
-            s.ipc_shared_regions,
+            s.pmm_used_bytes / 1024,
+            s.pmm_total_bytes / 1024,
+            s.memory_used_percent(),
             C_RESET
         ));
-    }
 
-    // Network (from real NIC detection)
-    if s.net_total_nics > 0 {
+        // Heap (from real kernel heap stats)
         info.push(format!(
-            "{}NICs{}: {}{} detected, {} supported{}",
-            C_LABEL, C_RESET, C_VALUE, s.net_total_nics, s.net_supported_nics, C_RESET
+            "{}Heap{}: {}{} KiB / {} KiB{}",
+            C_LABEL,
+            C_RESET,
+            C_VALUE,
+            s.heap_used_bytes / 1024,
+            s.heap_total_bytes / 1024,
+            C_RESET
+        ));
+
+        // Processes (from real scheduler)
+        info.push(format!(
+            "{}Processes{}: {}{} total, {} running{}",
+            C_LABEL, C_RESET, C_VALUE, s.process_total, s.process_running, C_RESET
+        ));
+
+        // Filesystem (from real VFS stats)
+        info.push(format!(
+            "{}FS{}: {}{} files, {} dirs, {} KiB{}",
+            C_LABEL,
+            C_RESET,
+            C_VALUE,
+            s.fs_files,
+            s.fs_directories,
+            s.fs_bytes / 1024,
+            C_RESET
+        ));
+
+        // Open handles
+        info.push(format!(
+            "{}Open FDs{}: {}{}{}",
+            C_LABEL, C_RESET, C_VALUE, s.fs_open_handles, C_RESET
+        ));
+
+        // IPC (from real IPC subsystem)
+        if s.ipc_queue_count > 0 || s.ipc_shared_regions > 0 {
+            info.push(format!(
+                "{}IPC{}: {}{} queues, {} msgs, {} shm regions{}",
+                C_LABEL,
+                C_RESET,
+                C_VALUE,
+                s.ipc_queue_count,
+                s.ipc_queued_messages,
+                s.ipc_shared_regions,
+                C_RESET
+            ));
+        }
+
+        // Network (from real NIC detection)
+        if s.net_total_nics > 0 {
+            info.push(format!(
+                "{}NICs{}: {}{} detected, {} supported{}",
+                C_LABEL, C_RESET, C_VALUE, s.net_total_nics, s.net_supported_nics, C_RESET
+            ));
+        }
+    } else {
+        info.push(format!(
+            "{}System stats{}: {}unavailable{}",
+            C_LABEL, C_RESET, C_VALUE, C_RESET
         ));
     }
 
@@ -223,37 +258,41 @@ pub(crate) fn render<W: Write>(
         info.len()
     };
 
-    out("\n")?;
+    // Build the same report once; Stdout's Write implementation already
+    // completes partial writes in bounded native transfer chunks. Avoid
+    // one syscall per indentation space on constrained native runners.
+    let mut output = String::new();
+    output.push('\n');
     for i in 0..total {
         // Logo part (padded to logo_w visible columns)
         if i < logo_lines.len() {
             let line = logo_lines[i];
             let colored = colorize_logo_line(line);
-            out(&colored)?;
+            output.push_str(&colored);
             let vis = line.chars().count();
             if vis < logo_w {
                 for _ in 0..(logo_w - vis) {
-                    out(" ")?;
+                    output.push(' ');
                 }
             }
         } else {
             for _ in 0..logo_w {
-                out(" ")?;
+                output.push(' ');
             }
         }
 
         // Gap
         for _ in 0..pad {
-            out(" ")?;
+            output.push(' ');
         }
 
         // Info part
         if i < info.len() {
-            out(&info[i])?;
+            output.push_str(&info[i]);
         }
 
-        out("\n")?;
+        output.push('\n');
     }
-    out("\n")?;
-    Ok(())
+    output.push('\n');
+    writer.write_all(output.as_bytes())
 }

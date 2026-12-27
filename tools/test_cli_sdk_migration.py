@@ -67,10 +67,36 @@ fn main(){
             code+='{' + chr(10)+f'let stats={stats};let expected={rust_string(case["stdout"])}.as_bytes();'
             code+=f'let mut sink=Sink{{data:Vec::new(),limit:usize::MAX}};report::render({args},&mut sink).unwrap();assert_eq!(sink.data,expected,{rust_string(case["name"])});'
             code+=f'let mut failed=Sink{{data:Vec::new(),limit:17}};assert_eq!(report::render({args},&mut failed),Err(dunit::Error(dunit::errno::EIO)));assert_eq!(failed.data,&expected[..17]);\n}}\n'
+        # Limited reports explicitly omit unavailable global facts rather than
+        # fill the complete ABI with zeros. Native uptime/PID/CWD remain.
+        code+=r'''
+{
+ let mut sink=Sink{data:Vec::new(),limit:usize::MAX};
+ report::render_limited(Some(core::time::Duration::from_secs(3723)),None,27,"/probe",&mut sink).unwrap();
+ let text=String::from_utf8(sink.data.clone()).unwrap();
+ let plain=text.replace("\x1b[1;36m","").replace("\x1b[0m","").replace("\x1b[97m","");
+ assert!(plain.contains("Uptime: 1h 2m 3s"));
+ assert!(plain.contains("System stats: unavailable"));
+ assert!(plain.contains("PID: 27"));
+ assert!(plain.contains("CWD: /probe"));
+ for field in ["Memory:","Heap:","Processes:","FS:","Open FDs:","IPC:","NICs:","Display:"] {
+  assert!(!plain.contains(field), "fabricated or absent fact: {}", field);
+ }
+ let mut failed=Sink{data:Vec::new(),limit:17};
+ assert_eq!(report::render_limited(Some(core::time::Duration::from_secs(3723)),None,27,"/probe",&mut failed),Err(dunit::Error(dunit::errno::EIO)));
+ assert_eq!(failed.data,&sink.data[..17]);
+ let mut no_clock=Sink{data:Vec::new(),limit:usize::MAX};
+ report::render_limited(None,Some(dunit::system::DisplayInfo{width:1280,height:800,pitch:5120}),28,"/",&mut no_clock).unwrap();
+ let text=String::from_utf8(no_clock.data).unwrap().replace("\x1b[1;36m","").replace("\x1b[0m","").replace("\x1b[97m","");
+ assert!(!text.contains("Uptime:"));
+ assert!(text.contains("Display: 1280x800"));
+ assert!(text.contains("System stats: unavailable"));
+}
+'''
         code+='}\n';(temp/'src/main.rs').write_text(code)
         env=dict(os.environ);env.setdefault('CARGO_TARGET_DIR',str(ROOT/'runtime/dunit/target'))
         subprocess.run([cargo(),'run','--manifest-path',str(temp/'Cargo.toml')],cwd=ROOT,env=env,check=True)
-    print(f'[CLI-MIGRATION] {len(fixture["cases"])} legacy exact stdout snapshots; partial writes and EIO propagation OK',flush=True)
+    print(f'[CLI-MIGRATION] {len(fixture["cases"])} legacy exact stdout snapshots; limited facts, partial writes and EIO propagation OK',flush=True)
     # Same portable C application against the real umbrella header on the host.
     with tempfile.TemporaryDirectory(prefix='m711-c-',dir=ROOT/'build')as folder:
         folder=Path(folder);exe=folder/'wc_demo'

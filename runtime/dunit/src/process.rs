@@ -159,6 +159,29 @@ pub fn id() -> u32 {
     libdunit::get_pid()
 }
 
+/// Current process identity, retaining a native unsupported/error result
+/// instead of interpreting a negative syscall value as an unsigned PID.
+pub fn try_id() -> Result<u32> {
+    checked_id(libdunit::syscall0(libdunit::SYSCALL_GET_PID))
+}
+
+fn checked_id(value: isize) -> Result<u32> {
+    let pid = u32::try_from(checked(value)?).map_err(|_| Error(libdunit::EIO))?;
+    if pid == 0 { Err(Error(libdunit::EIO)) } else { Ok(pid) }
+}
+
+#[cfg(test)]
+mod checked_identity_tests {
+    use super::*;
+    #[test]
+    fn native_error_is_not_an_unsigned_identity() {
+        assert_eq!(checked_id(libdunit::ENOSYS), Err(Error(libdunit::ENOSYS)));
+        assert_eq!(checked_id(0), Err(Error(libdunit::EIO)));
+        assert_eq!(checked_id(27), Ok(27));
+        assert_eq!(checked_id(u32::MAX as isize + 1), Err(Error(libdunit::EIO)));
+    }
+}
+
 /// Terminate the current process through the native runtime.
 pub fn exit(code: i32) -> ! {
     libdunit::exit(code)
