@@ -1,0 +1,7 @@
+# Native ARM private C startup witness
+
+Independent ordinary C source linked against the staged freestanding kit, not a pre-generated assembly-only witness. It checks argc/argv/envp, original SP alignment, initialized data and zero BSS, a real private RW mapping with aligned allocations, bounded arena exhaustion, and a native stdin stream checksum written in two stdout calls. The host independently generates the 3072-byte fixture and expected FNV1a text. FNV1a is a deterministic non-cryptographic checksum.
+
+Use `build-witness.sh FRESH_OUTPUT` twice, compare ELF, archive, kit objects and input/output files byte-for-byte; verify ELF with `tools/check_userspace_elf.py --arch aarch64`. Stage the resulting `root-archive.bin` and `selector.txt` alongside the existing standard private ARM ELF fixtures and an explicitly private-feature ARM kernel through the existing `tools/arm64_el0_probe_image.py`. Use the existing QEMU runner with UEFI, GICv2 and GICv3 and this directory's `markers.json`. Then run `verify.py OUTPUT GIC2_SERIAL GIC3_SERIAL`.
+
+Evidence: prior private kernel exact SHA-256 546738ebce4ef11fa66fba7b7446bf6b76bc9923f3f2586603fb59808b945fb6 (source base 9368680 plus its separately preserved private proof patch); genuine independent GCC AArch64 14.2.0 build, QEMU 10.0.13, both GIC versions. See receipt.json. This result is private one-shot only, not a production ARM SDK, libc, scheduler claim, physical device or general app compatibility certification.

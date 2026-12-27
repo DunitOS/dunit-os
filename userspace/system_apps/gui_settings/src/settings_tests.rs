@@ -5,6 +5,7 @@ use dunit::ui::{Application,Font,Renderer,Theme as SdkTheme,PointerEvent};
 use alloc::vec;
 
 const DOCUMENT:&str=include_str!("../../../../assets/dwm/default.toml");
+const ICELAND:&str=include_str!("../../../../assets/dwm/iceland-desktop.toml");
 const THEMES:&[(&str,&str)]=&[
     ("Dunit-Frost.toml",include_str!("../../../../assets/dwm/themes/Dunit-Frost.toml")),
     ("green-tea.toml",include_str!("../../../../assets/dwm/themes/green-tea.toml")),
@@ -29,24 +30,27 @@ fn fixture(document:&str)->App{
         if !palette.contains(&color){palette.push(color);}
     }
     let color_idx=core::array::from_fn(|i|palette.iter().position(|&p|p==color_get(&s.theme,i)).unwrap());
-    let themes:Vec<_>=THEMES.iter().map(|(name,_)|alloc::format!("/assets/dwm/themes/{name}")).collect();
+    let mut themes:Vec<_>=THEMES.iter().map(|(name,_)|alloc::format!("/assets/dwm/themes/{name}")).collect();
+    themes.extend(BUNDLED_THEME_PROFILES.iter().map(|path|(*path).into()));
     type Cache=(Vec<Option<settings_view::ThemePreview>>,Vec<Option<settings_art::Art>>);
     static CACHE:std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeMap<String,Cache>>>=std::sync::OnceLock::new();
     let mut cache=CACHE.get_or_init(||std::sync::Mutex::new(std::collections::BTreeMap::new())).lock().unwrap();
     let (previews,icons)=cache.entry(document.into()).or_insert_with(||{
-        let previews=THEMES.iter().map(|(_,source)|dwm_settings::apply_overlay(&s,source).ok().map(|candidate|settings_view::ThemePreview::new(&candidate,None))).collect();
+        let mut previews:Vec<_>=THEMES.iter().map(|(_,source)|dwm_settings::apply_overlay(&s,source).ok().map(|candidate|settings_view::ThemePreview::new(&candidate,None))).collect();
+        previews.push(Some(settings_view::ThemePreview::new(&dwm_settings::validate_document(ICELAND).unwrap().settings,None)));
         (previews,settings_art::sidebar_icons(&s))
     }).clone();
-    let full=THEMES.iter().map(|(_,source)|dwm_settings::validate_document(source).is_ok_and(|c|c.valid&&!c.apps.apps.is_empty())).collect();
+    let mut full=vec![false;THEMES.len()];full.push(true);
+    let mut full_active=vec![false;THEMES.len()];full_active.push(document==ICELAND);
     App{s,palette,color_idx,res_idx:0,page:0,advanced_colors:false,icons,search:String::new(),
         status:"Changes apply to the active desktop profile.",document_error:String::new(),error:false,
         scripts_directory:"/assets/dwm/scripts".into(),
         script_layouts:vec!["/assets/dwm/scripts/columns.lua".into(),"/assets/dwm/scripts/frost.lua".into(),"/assets/dwm/scripts/monocle.lua".into()],
         scripts_listing_status:"Folder and runner can be changed in terminal setup.",
-        themes,theme_previews:previews,theme_full_desktop:full,style_colors:Vec::new(),
+        themes,theme_previews:previews,theme_full_desktop:full,theme_full_active:full_active,active_profile:if document==ICELAND{BUNDLED_THEME_PROFILES[0].into()}else{String::new()},style_colors:Vec::new(),
         themes_listing_status:"Choose a theme to validate, save and apply it.",
         editor:Some(Editor::new(document.into())),editor_page:0,
-        profiles:vec!["/assets/dwm/default.toml".into(),"/assets/dwm/light-desktop.toml".into(),"/assets/dwm/night-desktop.toml".into()],
+        profiles:vec!["/assets/dwm/default.toml".into(),BUNDLED_THEME_PROFILES[0].into(),"/assets/dwm/light-desktop.toml".into(),"/assets/dwm/night-desktop.toml".into()],
         profile_path:"/assets/dwm/light-desktop.toml".into(),reload:false,pending:None}
 }
 fn renderer(app:&mut App,document:&str)->Renderer{
@@ -55,6 +59,7 @@ fn renderer(app:&mut App,document:&str)->Renderer{
         "/assets/dwm/sdk/iris/light.dss"=>include_str!("../../../../assets/dwm/sdk/iris/light.dss"),
         "/assets/dwm/sdk/iris/dark.dss"=>include_str!("../../../../assets/dwm/sdk/iris/dark.dss"),
         "/assets/dwm/sdk/light.dss"=>include_str!("../../../../assets/dwm/sdk/light.dss"),
+        "/assets/dwm/sdk/iceland-dark.dss"=>include_str!("../../../../assets/dwm/sdk/iceland-dark.dss"),
         _=>include_str!("../../../../assets/dwm/sdk/dark.dss"),
     };
     let profile=dwm_settings::appearance::profile(profile,&cfg);
@@ -272,4 +277,34 @@ fn unchanged_resolved_theme_reuses_actual_art_but_changed_inputs_repaint() {
     let fresh=settings_view::ThemePreview::new(&changed,None);
     assert!(!Arc::ptr_eq(third.artwork.as_ref().unwrap(),fresh.artwork.as_ref().unwrap()));
     assert_eq!(third.artwork.as_ref().unwrap().rgba(),fresh.artwork.as_ref().unwrap().rgba());
+}
+
+#[test]
+fn iceland_is_a_selectable_complete_profile_not_an_overlay(){
+    let mut model=fixture(DOCUMENT);
+    let i=model.themes.iter().position(|path|path==BUNDLED_THEME_PROFILES[0]).unwrap();
+    let candidate=model.theme_previews[i].as_ref().unwrap();
+    assert!(model.theme_full_desktop[i] && !model.theme_full_active[i]);
+    assert!(candidate.candidate.widgets.enabled);
+    assert_eq!(candidate.candidate.widgets.directory.as_str(),"/assets/dwm/profiles/iceland/widgets");
+    assert_eq!(candidate.candidate.desktop.wallpaper.as_str(),"/assets/wallpapers/iceland.jpg");
+    assert!(candidate.artwork.is_some());
+    let mut r=renderer(&mut model,DOCUMENT);let mut app=Application::new(model).unwrap();
+    r.render_application(&app,W,H).unwrap();
+    let rect=r.widget_rect("desktop-profile-apply").unwrap();
+    let target=r.hit_key(rect.x+rect.w/2.,rect.y+rect.h/2.).unwrap().to_string();
+    assert_eq!(target,"desktop-profile-apply");
+    app.pointer(PointerEvent::Down,Some(&target)).unwrap();
+    app.pointer(PointerEvent::Up,Some(&target)).unwrap();
+    assert!(matches!(app.component().pending,Some(Action::ImportDesktop(j)) if j==i));
+    let mut active=fixture(ICELAND);
+    assert!(active.theme_full_active[i]);
+    assert_eq!(active.active_profile,BUNDLED_THEME_PROFILES[0]);
+    let mut r=renderer(&mut active,ICELAND);let mut app=Application::new(active).unwrap();
+    r.render_application(&app,W,H).unwrap();
+    let rect=r.widget_rect("desktop-profile-apply").unwrap();
+    let target=r.hit_key(rect.x+rect.w/2.,rect.y+rect.h/2.).unwrap().to_string();
+    app.pointer(PointerEvent::Down,Some(&target)).unwrap();
+    app.pointer(PointerEvent::Up,Some(&target)).unwrap();
+    assert!(app.component().pending.is_none());
 }

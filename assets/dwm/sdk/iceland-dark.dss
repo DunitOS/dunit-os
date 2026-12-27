@@ -143,5 +143,24 @@ $shell-group-row-height: 35;
 $shell-group-padding: 6;
 
 // Physically-inspired refraction sampling controls. Probe-off zeros refraction/highlight only.
-.card { liquid-glass: regular; }
+// Opt into the same renderer for material-owning SDK controls. Text, icons,
+// and nested layout-only nodes are not refracted a second time.
+.card, Row.toolbar, Popup, Tooltip, Column.dialog { liquid-glass: regular; }
+Button, ToggleButton, MenuButton, Select, Tab, Input, Textarea, Spinbox {
+    liquid-glass: clear;
+    backdrop-blur: 2;
+}
+Button:active, ToggleButton:active, ToggleButton:checked, Tab:checked {
+    liquid-glass: regular;
+}
+// Invisible interaction overlays must not blur already painted text or thumbnails.
+// Apply material to the owning sidebar/card, not the transparent hit surface.
+#sidebar { liquid-glass: clear; }
+Button.nav-hit, Button.preview-hit, Button.accent-chip, Button.nav-hit:active, Button.preview-hit:active, Button.accent-chip:active {
+    liquid-glass: none;
+    backdrop-blur: 0;
+}
 $shell-liquid-glass: regular;
+// Independent window chrome opt-in. The client itself keeps its advertised
+// XRGB/ARGB contract; title text and controls remain opaque over the glass.
+$shell-title-glass-alpha: 140;

@@ -161,3 +161,41 @@ fn iris_profiles_explicitly_request_real_glass_without_changing_shared_defaults(
         assert_eq!(Visuals::from_tokens(&shell.tokens).unwrap().glass_material(),GlassMaterial::preset(GlassPreset::Regular));
     }
 }
+
+#[test]
+fn titlebar_glass_is_independent_bounded_and_iceland_only() {
+    let stock = base_shell(SHELL);
+    let visual = Visuals::from_tokens(&stock.tokens).unwrap();
+    assert_eq!(visual.title_glass_alpha, 255);
+    assert_eq!(visual.title_glass(), None);
+    for profile in [
+        include_str!("../../../assets/dwm/sdk/iris/dark.dss"),
+        include_str!("../../../assets/dwm/sdk/iris/light.dss"),
+    ] {
+        let explicit = parse(profile).unwrap();
+        let shell = parse_with_tokens(SHELL, &explicit.tokens).unwrap();
+        let visual = Visuals::from_tokens(&shell.tokens).unwrap();
+        assert_eq!(visual.title_glass(), None);
+        assert!(visual.glass_material().physical());
+    }
+    let explicit = parse(include_str!("../../../assets/dwm/sdk/iceland-dark.dss")).unwrap();
+    let shell = parse_with_tokens(SHELL, &explicit.tokens).unwrap();
+    let visual = Visuals::from_tokens(&shell.tokens).unwrap();
+    assert_eq!(visual.title_glass_alpha, 140);
+    assert_eq!(visual.title_glass(), Some(GlassMaterial::preset(GlassPreset::Regular)));
+    let off = parse_with_tokens("$shell-liquid-glass: none;", &shell.tokens).unwrap();
+    assert_eq!(Visuals::from_tokens(&off.tokens).unwrap().title_glass(), None);
+    for decl in ["$shell-title-glass-alpha: -1;", "$shell-title-glass-alpha: 256;", "$shell-title-glass-alpha: 2.5;"] {
+        let invalid = parse_with_tokens(decl, &stock.tokens).unwrap();
+        assert!(Visuals::from_tokens(&invalid.tokens).is_err());
+    }
+    let sheet = parse(include_str!("../../../assets/dwm/styles/iceland.dss")).unwrap();
+    let mut cascade = Cascade::new();
+    cascade.push(sheet);
+    for class in ["glassbar", "glassdock"] {
+        let panel = cascade.resolve(&NodeStyle { element: "Panel", id: None, classes: &[class], states: &[] });
+        let material = visual.glass(&panel);
+        assert!(material.physical());
+        assert!(material.refraction > 0);
+    }
+}

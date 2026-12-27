@@ -1,0 +1,66 @@
+{
+  "scope": "Private ARM64 one-shot feature only; not production ABI, musl, process scheduler, physical device, unrestricted apps",
+  "source_prior": {
+    "base": "9368680",
+    "patch_sha256": "0c8bbb6f40c28d4a94446330da1e5cb37195422ddd89ce1dcc2d150c31ace20b",
+    "kernel_sha256": "546738ebce4ef11fa66fba7b7446bf6b76bc9923f3f2586603fb59808b945fb6",
+    "loader_sha256": "48a56e92d5edc184278d6023289f499e452b28ab37679f4795d444ea6f6b469f"
+  },
+  "toolchain": {
+    "gcc": "14.2.0-19 (Debian aarch64-linux-gnu)",
+    "qemu": "10.0.13",
+    "firmware_code_sha256": "5d3147294c56ce8cb636c57c181776a89bc7ba254274c35698dc5795758052d3",
+    "firmware_vars_sha256": "b3b855c5a80310168051164986855692d1bdb06e67619856177965cd87c6774f"
+  },
+  "two_independent_builds": {
+    "identical": true,
+    "sha256": {
+      "arm64_c_sdk.elf": "95d0b124e98fdfc33f862efc3c452a80674779883c56034b260b89436380250f",
+      "root-archive.bin": "7719bb928501713c02f29b2643bff8110b4ce15b0b57aaf3c85e7b262c42c5fe",
+      "expected.txt": "5ae3d86c85434a83971b194f87c9d870f4f023250807c4d4409fa999f1fd1cd1",
+      "input.bin": "c726e6771a977690a61a545ccc62e3c57be5e1bb30304ce1c24f8de34d714430",
+      "selector.txt": "a772f64afa2e8ff73eb2c3aed31e68bf1c2860c462482e70da3fcffce155036f",
+      "kit/lib/crt0.o": "45ca4622d0582606472c312a5c2eb71dfb810929b3794ad6b86f187e48627437",
+      "kit/lib/libdunit-arm64-private.a": "349600046b97eeac939bd98ffb339592f34a214e7a5beb4fa510dfb24b61ff0d",
+      "kit/include/dunit/syscall.h": "0bdbeec4aa5a9d7028f68a2f076602ffc439c45dbd966511aa4d01f859beb03c",
+      "kit/include/dunit/errno.h": "c3d710b204f5b570f2b48b55937d50c9c22f4ffae89059277ff6f092fcd84aa0",
+      "kit/include/dunit/arm64_freestanding.h": "a1562927ca22752bfccfec814b6b1b7ba4edf18fa64be6ea8e293e21845f5e6c",
+      "kit/lib/layout.ld": "3c95b786795c693d898e503b2a68653b8c21da059d3c83be5fcf9928884e83ba"
+    }
+  },
+  "esp": {
+    "sha256": "1d49a34462a3cb7d0018fa93ecbaaa6494e94a7e2bdcb05bf498df28e8602cf0",
+    "root_archive_and_selector_readback_exact": true
+  },
+  "native_runs": {
+    "GICv2": {
+      "serial_sha256": "d437b4d8f4dd017204a61e72eea4cafd521337bc216087686eab1d73f144502e",
+      "stdout_bytes": 147,
+      "stdout_exact": true,
+      "stderr_bytes": 0,
+      "syscalls": 5,
+      "resumes": 4,
+      "reads": 1,
+      "writes": 2,
+      "mapped_heap": 8192,
+      "unsupported": 0,
+      "exit": 0,
+      "frame_and_fd_cleanup": true
+    },
+    "GICv3": {
+      "serial_sha256": "f0a7985eb18b38b1ff844eb4b46e38ab3a59217b6dc68d69bf58f32cf7380985",
+      "stdout_bytes": 147,
+      "stdout_exact": true,
+      "stderr_bytes": 0,
+      "syscalls": 5,
+      "resumes": 4,
+      "reads": 1,
+      "writes": 2,
+      "mapped_heap": 8192,
+      "unsupported": 0,
+      "exit": 0,
+      "frame_and_fd_cleanup": true
+    }
+  },
+  "elf": "static ET_EXEC AArch64 RX/RW separate 4096-byte align and non-executable stack; no undefined symbols"
+}
