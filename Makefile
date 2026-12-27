@@ -171,14 +171,7 @@ musl-ldso-fixtures:
 # DunitWM retains the native gui_server path and build contract.
 .PHONY: dunitwm-source
 dunitwm-source:
-	@if [ ! -f $(USERSPACE_DIR)/system_apps/gui_server/Cargo.toml ]; then \
-		if [ -f .gitmodules ] && command -v git >/dev/null 2>&1; then \
-			git submodule update --init --recursive $(USERSPACE_DIR)/system_apps/gui_server; \
-		else \
-			echo "DunitWM source is missing; use a recursive checkout of DunitOS." >&2; exit 1; \
-		fi; \
-	fi
-	@test -f $(USERSPACE_DIR)/system_apps/gui_server/Cargo.toml
+	@python3 tools/ensure_dunitwm_source.py
 
 ifneq ($(filter gui_server,$(USERSPACE_APPS)),)
 userspace: dunitwm-source
