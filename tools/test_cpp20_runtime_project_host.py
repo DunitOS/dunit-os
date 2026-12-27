@@ -214,7 +214,8 @@ class ProjectTests(unittest.TestCase):
             return project.parse_arguments(list(args), (self.root,), "static", cmake_modules=modules, tool=tool)
         cxx_flags = ("-fvisibility=hidden", "-fvisibility-inlines-hidden", "-ffunction-sections",
                      "-fdata-sections", "-fexceptions", "-ftemplate-depth=2048")
-        c_flags = ("-fvisibility=hidden", "-fno-exceptions", "-w")
+        c_flags = ("-fvisibility=hidden", "-fno-exceptions", "-w",
+                   "-ffunction-sections", "-fdata-sections", "-fexceptions")
         self.assertEqual(native("-c", str(self.source), *cxx_flags)[1], list(cxx_flags))
         self.assertEqual(native("-c", str(self.source), *c_flags, tool="cc")[1], list(c_flags))
         for flag in set(cxx_flags) | set(c_flags):
@@ -223,9 +224,10 @@ class ProjectTests(unittest.TestCase):
         for flag in ("-fno-exceptions", "-fno-rtti", "-ftemplate-depth=4096", "-fvisibility=default", "-w"):
             with self.subTest(wrong=flag), self.assertRaises(ValueError):
                 native("-c", str(self.source), flag)
-        for flag in cxx_flags:
-            with self.subTest(link=flag), self.assertRaisesRegex(ValueError, "compile-only"):
-                native(str(self.source), flag)
+        for flags, tool in ((cxx_flags, "cxx"), (c_flags, "cc")):
+            for flag in flags:
+                with self.subTest(link=flag, tool=tool), self.assertRaisesRegex(ValueError, "compile-only"):
+                    native(str(self.source), flag, tool=tool)
 
     def test_cmake_moc_predefs_only_pinned_source_and_exact_includes(self):
         inside = self.root / "source"; inside.mkdir()

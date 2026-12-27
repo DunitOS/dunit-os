@@ -18,7 +18,7 @@ pub use gui_protocol_v1::control::{
     Input, IN_DOWN, IN_FOCUS_IN, IN_FOCUS_OUT, IN_KEY, IN_KEY_UP, IN_LEAVE, IN_MOVE, IN_QUIT,
     IN_SCROLL, IN_UP, IN_RELATIVE, IN_POINTER_MODE, PointerMode,
 };
-pub use gui_protocol_v1::wire::{Event as ProtocolEvent, Rect as DamageRect};
+pub use gui_protocol_v1::wire::{Event as ProtocolEvent, Rect as DamageRect, ScreenInfo};
 use gui_protocol_v1::{
     control::{Bootstrap, Capability},
     wire::*,
@@ -184,6 +184,7 @@ pub struct Window {
     metrics_enabled: bool,
     metrics: crate::ui::metrics::WindowMetrics,
     features: u64,
+    screen_info: Option<ScreenInfo>,
     pointer_mode: PointerMode,
     pointer_request_serial:u32,
     format: PixelFormat,
@@ -212,6 +213,32 @@ pub struct Window {
     resource_surfaces: SurfaceTrace,
     _single_thread: PhantomData<*mut ()>,
 }
+/// Authenticated GUI session before creation of any surface, buffer or window.
+/// Owns the same single process inbox as Window and can be consumed only once.
+pub struct WindowConnection { window: Window }
+
+impl WindowConnection {
+    pub fn screen_info(&self) -> Option<ScreenInfo> { self.window.screen_info() }
+
+    /// Poll a screen change even before the first top-level surface exists.
+    pub fn next_screen_info(&mut self, timeout: Duration) -> Result<Option<ScreenInfo>> {
+        if self.window.features & FEATURE_SCREEN_INFO_V1 == 0 { return Ok(None); }
+        match self.window.packet(Instant::now()?, timeout, None)? {
+            Some((_, Event::ScreenInfo(info))) => Ok(Some(info)),
+            None => Ok(None),
+            Some(_) => Err(Error(libdunit::EIO)),
+        }
+    }
+
+    /// Complete the existing authenticated disconnect without creating a surface.
+    pub fn close(self) -> Result<()> { self.window.close() }
+
+    /// Send CREATE_SURFACE only when the application requests its actual window.
+    pub fn create(self, width: u32, height: u32) -> Result<Window> {
+        self.window.create_surface(width, height)
+    }
+}
+
 impl Window {
     /// The compositor launches the process and sends the existing 8-byte
     /// bootstrap. Its claimed PID must equal the kernel-authenticated sender.
@@ -220,9 +247,18 @@ impl Window {
         Self::open_format(width,height,PixelFormat::Xrgb8888)
     }
     pub fn open_format(width:u32,height:u32,format:PixelFormat)->Result<Self>{
-        let features=FEATURE_INPUT_LIFECYCLE|FEATURE_DATA_TRANSFER|FEATURE_POINTER_MODE|if format==PixelFormat::Argb8888{FEATURE_ARGB8888}else{0};
-        Self::open_features(width,height,features,format)
+        buffer_bytes(width,height)?;
+        Self::connect(format)?.create(width,height)
     }
+    /// Negotiate a read-only screen snapshot prior to creating a surface.
+    /// Old compositors negotiate no screen feature and return None.
+    pub fn connect(format: PixelFormat)->Result<WindowConnection>{
+        let features=FEATURE_INPUT_LIFECYCLE|FEATURE_DATA_TRANSFER|FEATURE_POINTER_MODE|FEATURE_SCREEN_INFO_V1
+            |if format==PixelFormat::Argb8888{FEATURE_ARGB8888}else{0};
+        Self::connect_features(features,format)
+    }
+    /// Most recent authenticated geometry, independent of the window size.
+    pub fn screen_info(&self)->Option<ScreenInfo>{self.screen_info}
     /// Whether the compositor negotiated pointer-mode support.
     pub fn supports_pointer_mode(&self)->bool{self.features&FEATURE_POINTER_MODE!=0}
     /// Effective mode, updated only by authenticated compositor acknowledgement.
@@ -238,7 +274,8 @@ impl Window {
     }
     /// Compatibility clients can explicitly retain legacy cooked-only input.
     pub fn open_legacy(width: u32, height: u32) -> Result<Self> {
-        Self::open_features(width, height, 0,PixelFormat::Xrgb8888)
+        buffer_bytes(width,height)?;
+        Self::connect_features(0,PixelFormat::Xrgb8888)?.create(width,height)
     }
     /// Compositor-assigned launch/tint identity, not a security credential.
     pub fn launch_id(&self)->u32{self.launch_id}
@@ -271,8 +308,7 @@ impl Window {
     pub fn input_lifecycle(&self) -> bool {
         self.features & FEATURE_INPUT_LIFECYCLE != 0
     }
-    fn open_features(width: u32, height: u32, offered: u64,format:PixelFormat) -> Result<Self> {
-        buffer_bytes(width, height)?;
+    fn connect_features(offered: u64,format:PixelFormat) -> Result<WindowConnection> {
         if STARTED.swap(true, Ordering::AcqRel) {
             return Err(Error(libdunit::EBUSY));
         }
@@ -280,10 +316,11 @@ impl Window {
             metrics_enabled: false,
             metrics: Default::default(),
             features: 0,
+            screen_info: None,
             pointer_mode: PointerMode::Normal,
             pointer_request_serial:0,
             format,
-            surface: 1,
+            surface: 0,
             live_buffers: Vec::new(),
             protocol_error: None,
             resized: false,
@@ -292,8 +329,8 @@ impl Window {
             serial: 0,
             server_serial: 0,
             configure: 0,
-            width,
-            height,
+            width: 0,
+            height: 0,
             next_object: 2,
             current: None,
             reusable: None,
@@ -345,6 +382,18 @@ impl Window {
             window.features = features;
             if let Some(transfer) = window.transfer.as_mut() { transfer.set_features(features); }
         }
+        if window.features & FEATURE_SCREEN_INFO_V1 != 0 {
+            window.until(|header,event|header.object==0 && matches!(event,Event::ScreenInfo(_)))?;
+        }
+        Ok(WindowConnection { window })
+    }
+
+    fn create_surface(mut self, width:u32, height:u32)->Result<Self>{
+        buffer_bytes(width,height)?;
+        self.width=width;
+        self.height=height;
+        self.surface=1;
+        let mut window=self;
         window.request(
             window.surface,
             Request::CreateSurface {
@@ -490,6 +539,17 @@ impl Window {
             let opcode = Opcode::from_u16(header.opcode_raw).ok_or(Error(libdunit::EIO))?;
             let event =
                 Event::decode(opcode, &bytes[HEADER_LEN..n]).map_err(|_| Error(libdunit::EIO))?;
+            if let Event::ScreenInfo(info) = event {
+                if header.object != 0 || self.features & FEATURE_SCREEN_INFO_V1 == 0 {
+                    return Err(Error(libdunit::EIO));
+                }
+                // During synchronous transactions keep only the latest deferred
+                // snapshot: no unbounded event queue or stale metrics delivered.
+                if self.screen_info == Some(info) { continue; }
+                self.screen_info = Some(info);
+                self.pending.retain(|(_,e)| !matches!(e,Event::ScreenInfo(_)));
+                return Ok(Some((header, Event::ScreenInfo(info))));
+            }
             if let Event::Error {
                 request,
                 code,
@@ -708,6 +768,59 @@ impl Window {
             Ok(Some(DamageRect { x: 0, y: 0, w, h }))
         })
     }
+    /// Present a geometry-bound, complete XRGB/ARGB image in this window's
+    /// configured pixel format. `stride` counts u32 pixels; trailing padding
+    /// after the final row is not accessed. The source remains caller-owned.
+    ///
+    /// Ok(false) means the source dimensions no longer match the acknowledged
+    /// geometry. No wrong-size buffer is imported or published, including when
+    /// a concurrent configure makes the drawing callback retry at a new size.
+    /// The caller can query size(), consume Resized, and provide a new image.
+    pub fn present_pixels(
+        &mut self,
+        width: u32,
+        height: u32,
+        stride: usize,
+        source: &[u32],
+    ) -> Result<bool> {
+        let w = width as usize;
+        let h = height as usize;
+        buffer_bytes(width, height)?;
+        if stride < w || stride > DIM_MAX as usize {
+            return Err(Error(libdunit::EINVAL));
+        }
+        let needed = (h - 1).checked_mul(stride).and_then(|n| n.checked_add(w))
+            .ok_or(Error(libdunit::EINVAL))?;
+        if source.len() < needed {
+            return Err(Error(libdunit::EINVAL));
+        }
+        if self.failed {
+            return Err(Error(libdunit::EPIPE));
+        }
+        if self.size() != (width, height) {
+            return Ok(false);
+        }
+        let mut presented = false;
+        self.try_draw_damage(|frame| {
+            presented = false;
+            if frame.size() != (width, height) {
+                frame.defer();
+                return Ok(None);
+            }
+            // Always replace every pixel, so padding and the previous buffer's
+            // repair state are irrelevant.
+            let pixels = frame.pixels_mut();
+            for y in 0..h {
+                pixels[y * w..(y + 1) * w].copy_from_slice(
+                    &source[y * stride..y * stride + w],
+                );
+            }
+            presented = true;
+            Ok(Some(DamageRect { x: 0, y: 0, w: width, h: height }))
+        })?;
+        Ok(presented)
+    }
+
     /// Publish a complete valid image with a bounded damage hint. `None` skips
     /// an unchanged frame unless a new surface requires a full baseline.
     /// Published storage stays immutable until retired; drawing may retry after
