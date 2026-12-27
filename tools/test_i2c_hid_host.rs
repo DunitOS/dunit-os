@@ -556,6 +556,22 @@ fn mouse_mode_selects_the_relative_application_and_checks_the_full_report() {
         .is_none());
 }
 
+#[test]
+fn relative_hid_wheel_normalizes_positive_up_without_touching_motion() {
+    let desc = [
+        0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, // Mouse application
+        0x85, 0x7F, // Report ID
+        0x09, 0x30, 0x09, 0x31, 0x09, 0x38, // X, Y, Wheel
+        0x15, 0x81, 0x25, 0x7F,
+        0x75, 0x08, 0x95, 0x03, 0x81, 0x06,
+        0xC0,
+    ];
+    let layout = hid_mouse::parse_hid_mouse_report(&desc).unwrap();
+    assert_eq!(layout.decode_complete_relative_packet(&[0x7F, 0xFE, 3, 1]), Some((-2, 3, 0, -1)));
+    assert_eq!(layout.decode_complete_relative_packet(&[0x7F, 0xFE, 3, 0xFF]), Some((-2, 3, 0, 1)));
+    assert_eq!(layout.decode_complete_relative_packet(&[0x7F, 0xFE, 3, 0]), Some((-2, 3, 0, 0)));
+}
+
 fn encode_ptp_packet(
     f0: Option<(u8, u16, u16)>,
     f1: Option<(u8, u16, u16)>,

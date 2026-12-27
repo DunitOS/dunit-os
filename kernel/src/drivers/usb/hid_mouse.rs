@@ -48,9 +48,17 @@ impl HidPointerLayout {
             read_bits_unsigned(packet, self.buttons_offset_bits, self.buttons_count.min(8)) as u8;
         let x = read_axis(packet, self.x);
         let y = read_axis(packet, self.y);
-        let wheel = self.wheel.map_or(0, |axis| read_axis(packet, axis));
+        let wheel = self.wheel.map_or(0, |axis| hid_wheel_to_native(read_axis(packet, axis)));
         (x, y, buttons, wheel)
     }
+}
+
+/// HID Wheel (Generic Desktop usage 0x38) is positive away from the
+/// user (scroll up). Dunit pointer events use negative for up; normalize
+/// here once, including I2C relative HID reports. PS/2 already uses the
+/// native sign, and PTP gestures emit native deltas directly.
+fn hid_wheel_to_native(delta: i32) -> i32 {
+    delta.saturating_neg()
 }
 
 pub fn handle_boot_mouse_packet(packet: &[u8]) {
@@ -62,7 +70,7 @@ pub fn handle_boot_mouse_packet(packet: &[u8]) {
     let dx = packet[1] as i8 as i32;
     let dy = packet[2] as i8 as i32;
     let wheel = if packet.len() >= 4 {
-        packet[3] as i8 as i32
+        hid_wheel_to_native(packet[3] as i8 as i32)
     } else {
         0
     };
@@ -466,7 +474,19 @@ mod tests {
         assert_eq!(layout.y.offset_bits, 24);
         assert_eq!(layout.y.size_bits, 16);
         assert_eq!(layout.wheel.unwrap().offset_bits, 40);
+        assert_eq!(layout.read_fields(&[0, 0, 0, 0, 0, 1]).3, -1);
+        assert_eq!(layout.read_fields(&[0, 0, 0, 0, 0, 0xff]).3, 1);
+        assert_eq!(layout.read_fields(&[0, 0, 0, 0, 0, 0]).3, 0);
         assert_eq!(scale_axis(16384, 0, 32767, 1919), 960);
         assert_eq!(scale_axis(32767, 0, 32767, 1919), 1919);
     }
+
+    #[test]
+    fn hid_wheel_normalizes_direction_once_and_preserves_magnitude() {
+        for (raw, native) in [(0, 0), (1, -1), (-1, 1), (24, -24), (-24, 24),
+                              (127, -127), (-128, 128), (i32::MIN, i32::MAX)] {
+            assert_eq!(hid_wheel_to_native(raw), native);
+        }
+    }
+
 }
