@@ -2,13 +2,19 @@
 //! stand-ins for the native window/input/paint layer. Native QEMU separately
 //! demonstrates actual composition, client protocol and user interaction.
 #![allow(dead_code)]
+extern crate alloc;
+mod policy { #[derive(Clone,Copy)] pub enum Direction {Next,Prev} }
+#[path="../userspace/dwm_settings/src/window_navigation.rs"]
+mod window_navigation;
 use gui_protocol_v1::server::{Server,SurfaceRelation};
-use gui_protocol_v1::wire::{ROLE_POPUP,ROLE_TRANSIENT};
+use gui_protocol_v1::wire::{ROLE_POPUP,ROLE_TRANSIENT,ROLE_WINDOW_MODAL,ROLE_APPLICATION_MODAL};
 mod surface_image {
     #[derive(Clone,Copy,Debug,Eq,PartialEq)]
     pub struct SurfaceKey(u32,u64);
     impl SurfaceKey {
         pub fn new(c:u32,o:u64)->Option<Self>{(c!=0&&o!=0).then_some(Self(c,o))}
+        pub fn connection(self)->u32{self.0}
+        pub fn object(self)->u64{self.1}
     }
 }
 use surface_image::SurfaceKey;
@@ -21,6 +27,7 @@ struct Win {
     cx:i32,cy:i32,sw:i32,sh:i32,surface_w:i32,surface_h:i32,title_h:i32,border:i32
 }
 impl Win {
+    fn shell_id(&self)->u32{0}
     fn is_related(&self)->bool{self.related.is_some()}
     fn is_popup(&self)->bool{self.related.is_some_and(|r|r.popup)}
     fn in_title(&self,x:i32,y:i32)->bool{x>=self.cx&&x<self.cx+self.sw&&y>=self.cy-self.title_h&&y<self.cy}
@@ -31,7 +38,7 @@ impl Win {
 }
 mod window_effects {
     pub struct Effects;
-    impl Effects { pub fn input_geometry(&self,w:&super::Win,_:u64)->super::Win{w.clone()} }
+    impl Effects { pub fn input_geometry(&self,w:&super::Win,_:u64)->super::Win{w.clone()} pub fn covers(&self,_:u32,_:u64)->bool{false} }
 }
 struct Insets{left:i32,right:i32,top:i32,bottom:i32}
 struct Theme;
@@ -120,4 +127,74 @@ fn foreground_group_owns_popup_and_root_cycle_cannot_be_undone(){
     z.retain(|&i|i!=0);z.push(0);sync(&mut w,&mut z);
     assert_eq!(z,[2,0,1]);
     assert_eq!(related_surface::active_popup(&w,&z,0),Some(1));
+}
+
+
+#[test]
+fn explicit_window_modal_scope_survives_sibling_and_peer_input() {
+    let mut w=vec![top(1,1,100,100,400,300),top(1,3,200,100,400,300),
+        top(2,1,300,100,400,300),child(1,5,1,ROLE_WINDOW_MODAL,30,40,150,100),
+        child(1,7,5,ROLE_POPUP,10,10,80,40)];
+    let mut z=vec![0,3,4,1,2];sync(&mut w,&mut z);
+    assert_eq!(related_surface::modal_blocker(&w,&z,0),Some(3));
+    for i in [1,2,3,4] {assert_eq!(related_surface::modal_blocker(&w,&z,i),None);}
+    w[0].minimized=true;sync(&mut w,&mut z);
+    assert_eq!(related_surface::modal_blocker(&w,&z,0),None);
+}
+#[test]
+fn app_modal_blocks_only_connection_and_keeps_modal_group_above_own_sibling() {
+    let mut w=vec![top(1,1,100,100,400,300),top(1,3,200,100,400,300),
+        top(2,1,300,100,400,300),child(1,5,1,ROLE_APPLICATION_MODAL,30,40,150,100),
+        child(1,7,5,ROLE_POPUP,10,10,80,40)];
+    let mut z=vec![0,3,4,1,2];sync(&mut w,&mut z);
+    assert_eq!(related_surface::modal_blocker(&w,&z,0),Some(3));
+    assert_eq!(related_surface::modal_blocker(&w,&z,1),Some(3));
+    for i in [2,3,4] {assert_eq!(related_surface::modal_blocker(&w,&z,i),None);}
+    assert_eq!(z,[1,0,3,4,2]);
+    w[1].ws=1;sync(&mut w,&mut z);
+    assert_eq!(related_surface::modal_blocker(&w,&z,1),Some(3));
+    assert!(!related_surface::visible(&w,3,1));
+    assert_eq!(related_surface::keyboard_target(&w,&z,1,1),None);
+    w[3].alive=false;sync(&mut w,&mut z);
+    assert_eq!(related_surface::modal_blocker(&w,&z,1),None);
+}
+#[test]
+fn nested_window_modal_blocks_ancestor_modal_only_inside_active_app_scope(){
+    let mut w=vec![top(1,1,100,100,400,300),top(1,3,200,100,400,300),
+        child(1,5,1,ROLE_APPLICATION_MODAL,30,40,150,100),
+        child(1,7,5,ROLE_WINDOW_MODAL,10,10,80,40),
+        child(1,9,1,ROLE_WINDOW_MODAL,20,20,80,40)];
+    let mut z=vec![0,2,3,4,1];sync(&mut w,&mut z);
+    assert_eq!(related_surface::modal_blocker(&w,&z,0),Some(2));
+    assert_eq!(related_surface::modal_blocker(&w,&z,1),Some(2));
+    assert_eq!(related_surface::modal_blocker(&w,&z,2),Some(3));
+    assert_eq!(related_surface::modal_blocker(&w,&z,3),None);
+    assert_eq!(related_surface::modal_blocker(&w,&z,4),Some(2));
+    assert_eq!(z,[1,0,4,2,3]);
+    assert_eq!(related_surface::keyboard_target(&w,&z,1,0),Some(3));
+    assert_eq!(related_surface::keyboard_target(&w,&z,0,0),Some(3));
+}
+
+
+#[test]
+fn focus_cycle_skips_application_modal_blocked_sibling_in_both_directions(){
+    // [X,S,P,M] = unrelated X, blocked same-app sibling S, owner P, modal M.
+    let mut w=vec![top(2,1,100,100,400,300),top(1,3,200,100,400,300),
+        top(1,1,300,100,400,300),child(1,5,1,ROLE_APPLICATION_MODAL,30,40,150,100)];
+    for direction in [policy::Direction::Next,policy::Direction::Prev]{
+        let mut z=vec![0,1,2,3];sync(&mut w,&mut z);
+        assert_eq!(z,[0,1,2,3]);
+        assert_eq!(related_surface::keyboard_target(&w,&z,*z.last().unwrap(),0),Some(3));
+        for expected in [0,2,0,2]{
+            let eligible:Vec<bool>=(0..w.len()).map(|i|related_surface::focus_cycle_eligible(&w,&z,i,0)).collect();
+            assert_eq!(eligible,[true,false,true,false]);
+            assert_eq!(window_navigation::cycle_focus(&mut z,&eligible,direction),Some(expected));
+            related_surface::reorder_after_root_cycle(&w,&mut z);
+            sync(&mut w,&mut z);
+            let actual=related_surface::keyboard_target(&w,&z,*z.last().unwrap(),0);
+            assert_eq!(actual,Some(if expected==0{0}else{3}));
+        }
+    }
+    w[3].alive=false;let mut z=vec![0,1,2,3];sync(&mut w,&mut z);
+    assert!(related_surface::focus_cycle_eligible(&w,&z,1,0));
 }

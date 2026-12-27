@@ -275,3 +275,44 @@ fn normal_pointer_reset_cancels_the_model_grab() {
     assert_eq!(packet_event(&enter[0].1),(3,Event::PointerEnter{x:100,y:100}));
     assert!(s.pointer_button(2,false).is_empty());
 }
+
+#[test]
+fn explicit_modal_profile_depends_on_related_and_multi() {
+    let modal=FEATURE_MODAL_SURFACE_V1;
+    let mut s=Server::new();
+    assert!(!s.enable_modal_surface(true));
+    s.enable_surface_extensions(true,true);
+    assert!(s.enable_modal_surface(true));
+    let (a,_)=hello_with(&mut s,MULTI|RELATED|modal,MULTI);
+    assert_eq!(s.negotiated_features(a),Some(MULTI|RELATED|modal));
+    let (b,_)=hello_with(&mut s,MULTI|modal,MULTI);
+    assert_eq!(s.negotiated_features(b),Some(MULTI));
+    let (c,_)=hello_with(&mut s,RELATED|modal,0);
+    assert_eq!(s.negotiated_features(c),Some(0));
+    let (d,_)=hello_with(&mut s,MULTI|RELATED|modal|LEGACY,LEGACY);
+    assert_eq!(s.negotiated_features(d),Some(LEGACY));
+    assert!(!s.enable_modal_surface(false));
+}
+#[test]
+fn negotiated_modal_roles_are_immutable_related_objects_and_child_first() {
+    let mut s=Server::new();
+    s.enable_surface_extensions(true,true);
+    assert!(s.enable_modal_surface(true));
+    let (c,_)=hello_with(&mut s,MULTI|RELATED|FEATURE_MODAL_SURFACE_V1,MULTI|RELATED|FEATURE_MODAL_SURFACE_V1);
+    let mut serial=1;
+    new_surface(&mut s,c,&mut serial,1,top());
+    for (id,role) in [(2,ROLE_WINDOW_MODAL),(3,ROLE_APPLICATION_MODAL)] {
+        new_surface(&mut s,c,&mut serial,id,Request::CreateRelatedSurface{role,parent:1,width:16,height:16,format:FORMAT_XRGB8888,x:2,y:4});
+        assert_eq!(s.surface_relation(c,id),Some(SurfaceRelation{role,parent:1,x:2,y:4}));
+    }
+    err(send(&mut s,c,&mut serial,1,Request::DestroySurface,None),ErrorCode::Busy);
+    ok(&send(&mut s,c,&mut serial,3,Request::DestroySurface,None));
+    ok(&send(&mut s,c,&mut serial,2,Request::DestroySurface,None));
+    ok(&send(&mut s,c,&mut serial,1,Request::DestroySurface,None));
+    let (legacy,_)=hello_with(&mut s,MULTI|RELATED,MULTI|RELATED);
+    let mut ser=1;
+    new_surface(&mut s,legacy,&mut ser,1,top());
+    new_surface(&mut s,legacy,&mut ser,2,child(1));
+    // The old profile may still use ordinary related roles unchanged.
+    assert_eq!(s.surface_relation(legacy,2).unwrap().role,ROLE_POPUP);
+}

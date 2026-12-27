@@ -10,8 +10,8 @@ conformance tests. The live desktop also uses the sideband codecs in
 The base protocol covers client connections, toplevel surfaces, CPU shared
 buffers, atomic commit, configure/ack, frame callbacks, focus and input. It has
 one seat, integer scaling and software composition. GPU resources, subsurfaces,
-cross-surface popup roles, IME composition, output enumeration and privileged
-shell policy are outside v1.0. TEXT_INPUT carries completed text. Negotiated XFR1
+IME composition, output enumeration and privileged shell policy are outside
+the base profile; optional multi, related and modal surface profiles are below. TEXT_INPUT carries completed text. Negotiated XFR1
 adds clipboard and drag/drop; its rights and lifetime contract is in
 [the SDK transfer guide](../../docs/sdk/desktop-transfers.md#clipboard-and-dragdrop).
 
@@ -104,6 +104,7 @@ use the negotiated version. Required features must be a subset of offered.
 | 4 | SCREEN_INFO_V1 (optional, measured single-output geometry) |
 | 5 | MULTI_SURFACE_V1 (optional, surface-scoped DGUI input and measured window geometry) |
 | 6 | RELATED_SURFACE_V1 (optional transient/popup parent relation; requires bit 5) |
+| 7 | MODAL_SURFACE_V1 (optional explicit owner/application modality; requires bits 5 and 6) |
 
 The server accepts a supported subset of offered features. Unknown offered bits
 are ignored only in HELLO; an unsupported required bit returns UNSUPPORTED.
@@ -487,15 +488,17 @@ a window exists, `close()` disconnects without creating a surface, and
 `Window::screen_info()` and are delivered as
 `WindowEvent::Protocol(ProtocolEvent::ScreenInfo(info))`.
 
-### Optional multi-surface and related-surface profile
+### Optional multi-surface, related-surface and modal profile
 
 The native adapter must explicitly enable bit 5 before HELLO; bit 6 requires
-bit 5 and a separate related-surface implementation. The reference model
-supports both extensions. The live DWM now enables bit 5 for ordinary
+bit 5 and a separate related-surface implementation; bit 7 requires both
+bits and a separately qualified native modal policy. The reference model
+supports these extensions. The live DWM now enables bit 5 for ordinary
 top-level surfaces, with adapter admission limits and independent retained
 images. It also offers bit 6 for the tested anchored popup and decorated
 nonmodal transient profile. Existing ordinary top-level CREATE semantics
-are unchanged. See [native related witness](../../tools/fixtures/related_surface_witness/README.md)
+are unchanged. Explicit modality is a distinct optional profile; clients
+offering only bits 5/6 must retain their nonmodal semantics. See [native related witness](../../tools/fixtures/related_surface_witness/README.md)
 for qualification boundaries.
 Negotiated multi uses existing DGUI surface-scoped input, configure and close
 events with the surface object ID; ambiguous legacy INP1, POINTER_MODE and
@@ -504,7 +507,9 @@ explicit mandatory legacy feature wins only if the multi route was optional;
 incompatible required features are refused.
 
 CREATE_RELATED_SURFACE has a canonical 40-byte payload and uses role 2
-(transient) or 3 (popup). Both reserved fields are zero, parent is an existing
+(transient) or 3 (popup). With negotiated bit 7, roles 4 (window-modal) and
+5 (application-modal) are also accepted, using the same payload. Without it
+these explicit modal roles return UNSUPPORTED. Both reserved fields are zero, parent is an existing
 surface on the same connection, and signed x/y are parent-content-local
 placement hints bounded to ±16384. Actual placement, clipping, focus and
 dismissal belong to the compositor; no client-supplied global coordinates
@@ -514,6 +519,24 @@ child cannot map until its parent is mapped. Parent unmap requires its
 children unmapped first; parent destruction requires children destroyed
 first (Busy without partial mutation). Disconnect retires all connection
 objects. REQUEST_CLOSE is scoped and advisory, never a process kill.
+
+Role 4 is an anchored decorated modal scoped to the owner's root group;
+role 5 blocks the authenticated application's other live roots. Neither
+creates a global grab, grants permissions, or blocks other connections.
+Modality starts while a live mapped modal's parent chain is eligible;
+unmapped or minimized ownership cannot activate it. A blocker on another
+workspace does not receive hidden input. Pointer edges on a blocked owner
+are consumed rather than redirected with fabricated coordinates; keyboard
+focus resolves to the active modal subtree. Modal-owned descendants remain
+eligible for input, including their popup menus. An application-modal
+blocked sibling is not an independent focus-cycle target. Closing an owner
+is scoped, advisory and child-first; refusal leaves the active modal mapped.
+No independent related-window drag or resize is promised.
+
+The public native SDK may opt in using
+`MultiWindowConnection::connect_with_modal`, which requires multi + screen
+and offers optional related/modal bits; it must check `supports_modal`
+before using `RelatedRole::WindowModal` or `RelatedRole::ApplicationModal`.
 
 SURFACE_GEOMETRY payload is exactly 32 bytes, version 1, scale-milli
 250..8000, compositor-measured global content rectangle (origins ±16384,

@@ -15,11 +15,12 @@ impl SurfaceId {
     pub fn raw(self)->u64 {self.0}
 }
 
-/// An anchored, nonmodal related surface. A popup has no decorations and
+/// An anchored related surface. A popup has no decorations and
 /// receives advisory scoped close on outside dismissal. A transient has
-/// decorations; neither role promises independent positioning or modality.
+/// decorations. Explicit modal roles require a negotiated modal profile;
+/// they block the owning window group or the authenticated application respectively.
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
-pub enum RelatedRole { Popup, Transient }
+pub enum RelatedRole { Popup, Transient, WindowModal, ApplicationModal }
 
 /// The wire event retains its surface identity. Screen geometry is a separate
 /// connection event. Resize is acknowledged before delivery to the consumer.
@@ -56,15 +57,19 @@ pub struct MultiWindowConnection {
 
 impl MultiWindowConnection {
     pub fn connect(format:PixelFormat)->Result<Self> {
-        Self::connect_options(format,false)
+        Self::connect_options(format,0)
     }
     /// Offer related surfaces, while allowing a multi+screen-only server.
     /// Inspect supports_related before choosing a related-surface UI.
     pub fn connect_with_related(format:PixelFormat)->Result<Self> {
-        Self::connect_options(format,true)
+        Self::connect_options(format,FEATURE_RELATED_SURFACE_V1)
     }
-    fn connect_options(format:PixelFormat, related:bool)->Result<Self> {
-        let optional=if related{FEATURE_RELATED_SURFACE_V1}else{0};
+    /// Offer modal and related profiles; the old multi+screen contract
+    /// remains mandatory and callers explicitly inspect supports_modal.
+    pub fn connect_with_modal(format:PixelFormat)->Result<Self> {
+        Self::connect_options(format,FEATURE_RELATED_SURFACE_V1|FEATURE_MODAL_SURFACE_V1)
+    }
+    fn connect_options(format:PixelFormat, optional:u64)->Result<Self> {
         let offered=REQUIRED|optional|if format==PixelFormat::Argb8888{FEATURE_ARGB8888}else{0};
         let connection=Window::connect_required(offered,REQUIRED,format)?;
         if connection.screen_info().is_none() {
@@ -74,6 +79,7 @@ impl MultiWindowConnection {
     }
     pub fn screen_info(&self)->Option<ScreenInfo>{self.wire.screen_info()}
     pub fn supports_related(&self)->bool{self.wire.features&FEATURE_RELATED_SURFACE_V1!=0}
+    pub fn supports_modal(&self)->bool{self.supports_related()&&self.wire.features&FEATURE_MODAL_SURFACE_V1!=0}
     pub fn negotiated_features(&self)->u64{self.wire.features}
     pub fn surface_id(&self,id:u64)->Option<SurfaceId>{
         self.surfaces.iter().find(|s|s.id.0==id).map(|s|s.id)
@@ -156,7 +162,12 @@ impl MultiWindowConnection {
         self.index(parent)?;
         let limit=SCREEN_DIM_MAX as i32;
         if !(-limit..=limit).contains(&x)||!(-limit..=limit).contains(&y){return Err(Error(libdunit::EINVAL));}
-        let role=match role{RelatedRole::Popup=>ROLE_POPUP,RelatedRole::Transient=>ROLE_TRANSIENT};
+        let role=match role{
+            RelatedRole::Popup=>ROLE_POPUP,RelatedRole::Transient=>ROLE_TRANSIENT,
+            RelatedRole::WindowModal if self.supports_modal()=>ROLE_WINDOW_MODAL,
+            RelatedRole::ApplicationModal if self.supports_modal()=>ROLE_APPLICATION_MODAL,
+            _=>return Err(Error(libdunit::EOPNOTSUPP)),
+        };
         self.create(width,height,Some(parent),Request::CreateRelatedSurface{role,parent:parent.raw(),width,height,format:self.wire.format.raw(),x,y})
     }
     fn create(&mut self,width:u32,height:u32,parent:Option<SurfaceId>,request:Request)->Result<SurfaceId>{

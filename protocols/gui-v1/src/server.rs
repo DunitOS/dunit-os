@@ -38,7 +38,7 @@ use crate::wire::{
     ErrorCode, Event, Header, Opcode, Request, ScreenInfo, FEATURE_SCREEN_INFO_V1, DIM_MAX, DIM_MIN, FEATURE_ARGB8888, FEATURE_INPUT_LIFECYCLE, FEATURE_DATA_TRANSFER,
     FORMATS_ARGB8888, FORMATS_XRGB8888, FORMAT_ARGB8888, FORMAT_XRGB8888, MAX_DAMAGE_RECTS,
     POLICY_OPCODE_HI, POLICY_OPCODE_LO, ROLE_TOPLEVEL, VERSION_MAJOR, VERSION_MINOR,
-    FEATURE_MULTI_SURFACE_V1, FEATURE_RELATED_SURFACE_V1, ROLE_TRANSIENT, ROLE_POPUP,
+    FEATURE_MULTI_SURFACE_V1, FEATURE_RELATED_SURFACE_V1, FEATURE_MODAL_SURFACE_V1, ROLE_TRANSIENT, ROLE_POPUP, ROLE_WINDOW_MODAL, ROLE_APPLICATION_MODAL,
     SurfaceGeometry, MAX_RELATED_DEPTH, SCREEN_DIM_MAX,
 };
 
@@ -414,14 +414,15 @@ impl Server {
                     | FEATURE_DATA_TRANSFER;
                 if features & FEATURE_MULTI_SURFACE_V1 != 0 {
                     if required_features & legacy_only != 0 {
-                        features &= !(FEATURE_MULTI_SURFACE_V1 | FEATURE_RELATED_SURFACE_V1);
+                        features &= !(FEATURE_MULTI_SURFACE_V1 | FEATURE_RELATED_SURFACE_V1 | FEATURE_MODAL_SURFACE_V1);
                     } else {
                         features &= !legacy_only;
                     }
                 }
                 if features & FEATURE_MULTI_SURFACE_V1 == 0 {
-                    features &= !FEATURE_RELATED_SURFACE_V1;
+                    features &= !(FEATURE_RELATED_SURFACE_V1 | FEATURE_MODAL_SURFACE_V1);
                 }
+                if features & FEATURE_RELATED_SURFACE_V1 == 0 {features &= !FEATURE_MODAL_SURFACE_V1;}
                 if required_features & !features != 0 {
                     return error(obj, ser, ErrorCode::Unsupported, true);
                 }
@@ -473,7 +474,8 @@ impl Server {
                 if let Err(e) = c.check_fresh(obj) {
                     return error(obj, ser, e, false);
                 }
-                if !matches!(role, ROLE_TRANSIENT | ROLE_POPUP) {
+                if !matches!(role, ROLE_TRANSIENT | ROLE_POPUP) && !(
+                    matches!(role, ROLE_WINDOW_MODAL | ROLE_APPLICATION_MODAL) && c.features & FEATURE_MODAL_SURFACE_V1!=0) {
                     return error(obj, ser, ErrorCode::Unsupported, false);
                 }
                 // Validate an existing local object, not a process/global ID.
@@ -862,6 +864,17 @@ impl Server {
         self.surface_extensions = if multi {
             FEATURE_MULTI_SURFACE_V1 | if related { FEATURE_RELATED_SURFACE_V1 } else { 0 }
         } else { 0 };
+    }
+
+    /// The compositor may separately qualify native modal policy. This is
+    /// opt-in and requires already-enabled multi + related handling.
+    pub fn enable_modal_surface(&mut self, modal:bool) -> bool {
+        if !self.conns.is_empty() || modal && self.surface_extensions &
+            (FEATURE_MULTI_SURFACE_V1|FEATURE_RELATED_SURFACE_V1) !=
+            (FEATURE_MULTI_SURFACE_V1|FEATURE_RELATED_SURFACE_V1) {return false;}
+        if modal {self.surface_extensions|=FEATURE_MODAL_SURFACE_V1;}
+        else {self.surface_extensions&=!FEATURE_MODAL_SURFACE_V1;}
+        true
     }
 
     /// Configure bounded live adapter admission before the first peer. The

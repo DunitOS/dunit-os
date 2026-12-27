@@ -34,6 +34,8 @@ pub const FEATURE_SCREEN_INFO_V1: u64 = 1 << 4;
 pub const FEATURE_MULTI_SURFACE_V1: u64 = 1 << 5;
 /// Optional same-connection transient/popup parent relation; requires bit 5.
 pub const FEATURE_RELATED_SURFACE_V1: u64 = 1 << 6;
+/// Explicit compositor-enforced owner/application modal surface roles.
+pub const FEATURE_MODAL_SURFACE_V1: u64 = 1 << 7;
 pub const SURFACE_GEOMETRY_VERSION: u32 = 1;
 pub const MAX_RELATED_DEPTH: u32 = 8;
 pub const SCREEN_INFO_VERSION: u32 = 1;
@@ -50,6 +52,8 @@ pub const FORMATS_ARGB8888: u32 = 1 << 1;
 pub const ROLE_TOPLEVEL: u32 = 1;
 pub const ROLE_TRANSIENT: u32 = 2;
 pub const ROLE_POPUP: u32 = 3;
+pub const ROLE_WINDOW_MODAL: u32 = 4;
+pub const ROLE_APPLICATION_MODAL: u32 = 5;
 
 /// Reserved DWM policy opcode range (spec §9): rejected with ACCESS_DENIED.
 pub const POLICY_OPCODE_LO: u16 = 0x1000;
