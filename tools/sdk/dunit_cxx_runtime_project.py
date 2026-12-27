@@ -34,12 +34,14 @@ CMAKE_LANGUAGE_FLAGS = {
     "cc": frozenset(("-std=c17", "-std=gnu17", "-std=gnu11")),
     "cxx": frozenset(("-std=c++17", "-std=c++20")),
 }
-# Narrow actual QtCore static module/third-party compile options. The C
+# Narrow actual QtCore/QtGui static module and bundled third-party compile options. The C
 # launcher alone may suppress C-only exception code and warnings requested
-# by bundled C targets; the C++ launcher retains the qualified exceptions
+# by bundled C targets. QtGui uses split C sections and exception-compatible
+# C object emission; the C++ launcher retains the qualified exceptions
 # and RTTI policy. No target ISA, dynamic linking or arbitrary flags.
 CMAKE_STATIC_COMPILE_FLAGS = {
-    "cc": frozenset(("-fvisibility=hidden", "-fno-exceptions", "-w")),
+    "cc": frozenset(("-fvisibility=hidden", "-fno-exceptions", "-w",
+                     "-ffunction-sections", "-fdata-sections", "-fexceptions")),
     "cxx": frozenset(("-fvisibility=hidden", "-fvisibility-inlines-hidden",
                       "-ffunction-sections", "-fdata-sections", "-fexceptions",
                       "-ftemplate-depth=2048")),

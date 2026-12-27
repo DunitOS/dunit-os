@@ -19,6 +19,9 @@ fn serializer_and_shipped_presets_validate() {
     validate(&std::fs::read_to_string(root.join("assets/dwm/test.toml")).unwrap()).unwrap();
     for path in std::fs::read_dir(root.join("assets/dwm/themes")).unwrap() {
         let path = path.unwrap().path();
+        // The reserved catalog is presentation metadata, not a DWM theme.
+        // GUI Settings tests exercise its production parser and referenced themes.
+        if path.file_name().is_some_and(|s| s == "catalog.toml") { continue; }
         if path.extension().is_some_and(|s| s == "toml") {
             validate(&std::fs::read_to_string(&path).unwrap())
                 .unwrap_or_else(|e| panic!("{}: {:?}", path.display(), e));

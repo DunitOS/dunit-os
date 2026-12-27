@@ -101,6 +101,7 @@ use the negotiated version. Required features must be a subset of offered.
 | 1 | INPUT_LIFECYCLE for INP1 |
 | 2 | DATA_TRANSFER for XFR1 |
 | 3 | POINTER_MODE |
+| 4 | SCREEN_INFO_V1 (optional, measured single-output geometry) |
 
 The server accepts a supported subset of offered features. Unknown offered bits
 are ignored only in HELLO; an unsupported required bit returns UNSUPPORTED.
@@ -159,6 +160,7 @@ ATTACH buffer=0 explicitly unmaps and requires damage_count=0.
 | 0x8041 | KEY_LEAVE | Surface | Empty |
 | 0x8042 | KEY | Surface | time_ns:u64, usage:u32, pressed:u32, modifiers:u32, repeat:u32 |
 | 0x8043 | TEXT_INPUT | Surface | time_ns:u64, text:str |
+| 0x8050 | SCREEN_INFO | 0 | version:u32, scale_milli:u32, screen:Rect, work_area:Rect (negotiated bit 4 only) |
 
 CONFIGURE state bits are activated=0, maximized=1, fullscreen=2; other bits zero.
 FRAME_DONE status 0 is PRESENTED, meaning included in composition rather than a
@@ -452,3 +454,31 @@ revocation and signed device-relative input. PTR1 requests and INP1 event fields
 rights checks, cancellation and the compatible 32/40/56-byte device records are
 specified in [pointer modes](../../docs/sdk/input.md#pointer-modes). Existing
 records and unnegotiated clients retain their wire semantics.
+
+### Optional read-only screen information v1
+
+HELLO/WELCOME feature bit 4 (`FEATURE_SCREEN_INFO_V1`) is offered by the live
+compositor only when it has a valid measured screen. A successful negotiation
+is followed by one object-zero SCREEN_INFO event (opcode 0x8050) before any
+surface creation; subsequent changes produce the same event on the existing
+authenticated per-connection serial stream. No unnegotiated connection receives
+it, and an unavailable feature is not added mid-session.
+
+The payload is exactly 40 little-endian bytes: version u32 (=1), scale-milli
+u32 (250..8000), screen rectangle and work-area rectangle (each i32 x, i32 y,
+u32 width, u32 height). Origins are bounded ±16384; dimensions are 1..16384;
+work area must lie wholly inside the screen. The current single-output
+compositor uses framebuffer-backed logical pixels (scale-milli 1000), and its
+reserved shell margins, not client dimensions, define the work area. No
+hardware DPI, refresh-rate, multi-output support or framebuffer capability is
+implied. No request or privileged syscall is introduced. Slow IPC delivery is
+retried using a fresh serial and only the latest committed snapshot.
+
+Rust SDK: `Window::connect(PixelFormat)` owns the authenticated session without
+creating a surface; `WindowConnection::screen_info()` exposes its negotiated
+snapshot or None on old servers. `next_screen_info(timeout)` polls changes before
+a window exists, `close()` disconnects without creating a surface, and
+`create(width,height)` consumes the connection. Existing
+`Window::open` / `open_format` remain one-step helpers. Later changes update
+`Window::screen_info()` and are delivered as
+`WindowEvent::Protocol(ProtocolEvent::ScreenInfo(info))`.

@@ -17,6 +17,26 @@ const THEMES:&[(&str,&str)]=&[
     ("nord.toml",include_str!("../../../../assets/dwm/themes/nord.toml")),
     ("symbolic-dark.toml",include_str!("../../../../assets/dwm/themes/symbolic-dark.toml")),
 ];
+#[test]
+fn shipped_catalog_references_valid_complete_profiles_and_overlays() {
+    // This is the exact runtime catalog parser, not the DWM theme parser.
+    let entries=theme_catalog::parse(CATALOG).unwrap();
+    let root=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let baseline=dwm_settings::validate_document(DOCUMENT).unwrap().settings;
+    assert!(!entries.is_empty());
+    for entry in entries {
+        let path=root.join(entry.path.trim_start_matches('/'));
+        let source=std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("catalog target {}: {e}",path.display()));
+        if entry.complete {
+            dwm_settings::validate_document(&source)
+                .unwrap_or_else(|e| panic!("catalog complete {}: {e:?}",entry.path));
+        } else {
+            dwm_settings::apply_overlay(&baseline,&source)
+                .unwrap_or_else(|e| panic!("catalog overlay {}: {e:?}",entry.path));
+        }
+    }
+}
 fn palette()->Vec<u32>{
     include_str!("../../../../assets/dwm/palettes/default.toml").split('"').filter_map(|s|{
         let hex=s.strip_prefix('#')?;

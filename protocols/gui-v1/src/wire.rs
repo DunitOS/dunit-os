@@ -28,6 +28,10 @@ pub const FEATURE_INPUT_LIFECYCLE: u64 = 1 << 1;
 pub const FEATURE_DATA_TRANSFER: u64 = 1 << 2;
 /// Optional confinement/relative pointer mode and acknowledgements.
 pub const FEATURE_POINTER_MODE:u64=1 << 3;
+/// Read-only single-screen geometry and reserved work-area notifications v1.
+pub const FEATURE_SCREEN_INFO_V1: u64 = 1 << 4;
+pub const SCREEN_INFO_VERSION: u32 = 1;
+pub const SCREEN_DIM_MAX: u32 = 16384;
 
 /// Pixel formats (spec §8).
 pub const FORMAT_XRGB8888: u32 = 1;
@@ -128,6 +132,7 @@ pub enum Opcode {
     KeyLeave = 0x8041,
     Key = 0x8042,
     TextInput = 0x8043,
+    ScreenInfo = 0x8050,
 }
 
 impl Opcode {
@@ -168,6 +173,7 @@ impl Opcode {
             0x8041 => KeyLeave,
             0x8042 => Key,
             0x8043 => TextInput,
+            0x8050 => ScreenInfo,
             _ => return None,
         })
     }
@@ -185,6 +191,32 @@ pub struct Rect {
     pub y: i32,
     pub w: u32,
     pub h: u32,
+}
+
+/// A single screen snapshot in logical coordinates, scale in thousandths.
+/// No handle, framebuffer address, identifier, or authority is conveyed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenInfo {
+    pub screen: Rect,
+    pub work_area: Rect,
+    pub scale_milli: u32,
+}
+impl ScreenInfo {
+    /// Coordinates and dimensions are bounded before containment arithmetic.
+    pub fn valid(self) -> bool {
+        fn bounded(r: Rect) -> bool {
+            let lim = SCREEN_DIM_MAX as i32;
+            (-lim..=lim).contains(&r.x) && (-lim..=lim).contains(&r.y)
+                && (1..=SCREEN_DIM_MAX).contains(&r.w)
+                && (1..=SCREEN_DIM_MAX).contains(&r.h)
+        }
+        let a = self.screen;
+        let b = self.work_area;
+        bounded(a) && bounded(b) && (250..=8000).contains(&self.scale_milli)
+            && b.x >= a.x && b.y >= a.y
+            && i64::from(b.x) + i64::from(b.w) <= i64::from(a.x) + i64::from(a.w)
+            && i64::from(b.y) + i64::from(b.h) <= i64::from(a.y) + i64::from(a.h)
+    }
 }
 
 /// A decode failure carrying the protocol error it maps to. Decoding is total:
@@ -643,6 +675,7 @@ pub enum Event {
         time_ns: u64,
         text: String,
     },
+    ScreenInfo(ScreenInfo),
 }
 
 impl Event {
@@ -723,6 +756,17 @@ impl Event {
                 time_ns: c.u64()?,
                 text: c.take_str()?,
             },
+            Opcode::ScreenInfo => {
+                if c.u32()? != SCREEN_INFO_VERSION {
+                    return Err(WireError::bad_value("unknown screen info version"));
+                }
+                let scale_milli = c.u32()?;
+                let screen = Rect { x: c.i32()?, y: c.i32()?, w: c.u32()?, h: c.u32()? };
+                let work_area = Rect { x: c.i32()?, y: c.i32()?, w: c.u32()?, h: c.u32()? };
+                let info = ScreenInfo { screen, work_area, scale_milli };
+                if !info.valid() { return Err(WireError::bad_value("invalid screen info")); }
+                Self::ScreenInfo(info)
+            }
             _ => return Err(WireError::new(ErrorCode::BadOpcode, "not an event opcode")),
         };
         c.finish()?;
@@ -747,6 +791,7 @@ impl Event {
             Event::KeyLeave => Opcode::KeyLeave,
             Event::Key { .. } => Opcode::Key,
             Event::TextInput { .. } => Opcode::TextInput,
+            Event::ScreenInfo(_) => Opcode::ScreenInfo,
         }
     }
 
@@ -830,6 +875,12 @@ impl Event {
             }
             Event::TextInput { time_ns, text } => {
                 w.u64(*time_ns).str(text);
+            }
+            Event::ScreenInfo(info) => {
+                w.u32(SCREEN_INFO_VERSION).u32(info.scale_milli);
+                for rect in [info.screen, info.work_area] {
+                    w.i32(rect.x).i32(rect.y).u32(rect.w).u32(rect.h);
+                }
             }
         }
         w.finish()

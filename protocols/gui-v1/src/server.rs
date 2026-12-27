@@ -35,7 +35,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::wire::{
-    ErrorCode, Event, Header, Opcode, Request, DIM_MAX, DIM_MIN, FEATURE_ARGB8888, FEATURE_INPUT_LIFECYCLE, FEATURE_DATA_TRANSFER,
+    ErrorCode, Event, Header, Opcode, Request, ScreenInfo, FEATURE_SCREEN_INFO_V1, DIM_MAX, DIM_MIN, FEATURE_ARGB8888, FEATURE_INPUT_LIFECYCLE, FEATURE_DATA_TRANSFER,
     FORMATS_ARGB8888, FORMATS_XRGB8888, FORMAT_ARGB8888, FORMAT_XRGB8888, MAX_DAMAGE_RECTS,
     POLICY_OPCODE_HI, POLICY_OPCODE_LO, ROLE_TOPLEVEL, VERSION_MAJOR, VERSION_MINOR,
 };
@@ -358,6 +358,7 @@ impl Server {
         seat: &mut Seat,
         conn_id: ConnId,
         now_ns: u64,
+        screen_info: Option<ScreenInfo>,
         header: &Header,
         req: Request,
         cap: Option<u64>,
@@ -379,7 +380,8 @@ impl Server {
                 if required_features & !offered_features != 0 {
                     return error(obj, ser, ErrorCode::Malformed, true);
                 }
-                let supported = FEATURE_ARGB8888 | FEATURE_INPUT_LIFECYCLE | FEATURE_DATA_TRANSFER | crate::wire::FEATURE_POINTER_MODE;
+                let supported = FEATURE_ARGB8888 | FEATURE_INPUT_LIFECYCLE | FEATURE_DATA_TRANSFER | crate::wire::FEATURE_POINTER_MODE
+                    | if screen_info.is_some() { FEATURE_SCREEN_INFO_V1 } else { 0 };
                 if required_features & !supported != 0 {
                     return error(obj, ser, ErrorCode::Unsupported, true);
                 }
@@ -390,10 +392,11 @@ impl Server {
                 *ncid += 1;
                 let formats = FORMATS_XRGB8888
                     | if features & FEATURE_ARGB8888 != 0 { FORMATS_ARGB8888 } else { 0 };
-                (
-                    one(0, Event::Welcome { request: ser, client_id: c.client_id, features, formats }),
-                    false,
-                )
+                let mut events = one(0, Event::Welcome { request: ser, client_id: c.client_id, features, formats });
+                if let Some(info) = screen_info.filter(|_| features & FEATURE_SCREEN_INFO_V1 != 0) {
+                    events.push((0, Event::ScreenInfo(info)));
+                }
+                (events, false)
             }
             Request::Disconnect => (one(0, Event::Result { request: ser }), true),
 
@@ -725,6 +728,7 @@ pub struct Server {
     next_client_id: u64,
     conns: BTreeMap<ConnId, Connection>,
     seat: Seat,
+    screen_info: Option<ScreenInfo>,
 }
 
 impl Default for Server {
@@ -741,7 +745,29 @@ impl Server {
             next_client_id: 1,
             conns: BTreeMap::new(),
             seat: Seat::default(),
+            screen_info: None,
         }
+    }
+
+    /// Commit externally measured display geometry. Invalid observations never
+    /// replace the last authoritative snapshot. Headless servers without a
+    /// valid snapshot do not offer the feature at HELLO.
+    pub fn set_screen_info(&mut self, info: ScreenInfo) -> Result<(), ErrorCode> {
+        if !info.valid() { return Err(ErrorCode::BadValue); }
+        self.screen_info = Some(info);
+        Ok(())
+    }
+
+    pub fn screen_info(&self) -> Option<ScreenInfo> { self.screen_info }
+
+    /// One fresh serial for an active negotiated client, including retry after
+    /// a failed IPC send. The binding coalesces updates to the latest snapshot.
+    pub fn screen_info_packet(&mut self, conn: ConnId) -> Option<Vec<u8>> {
+        let info = self.screen_info?;
+        if self.negotiated_features(conn)? & FEATURE_SCREEN_INFO_V1 == 0 { return None; }
+        let mut out = Vec::new();
+        self.emit_to(conn, 0, Event::ScreenInfo(info), &mut out);
+        out.pop().map(|(_, packet)| packet)
     }
 
     /// Current injected monotonic time.
@@ -818,7 +844,7 @@ impl Server {
             Some(c) if c.phase != Phase::Closed => c,
             _ => return Vec::new(),
         };
-        let (emit, close) = Self::pipeline(c, ncid, seat, conn, now, packet, cap);
+        let (emit, close) = Self::pipeline(c, ncid, seat, conn, now, self.screen_info, packet, cap);
         let mut out = Vec::with_capacity(emit.len());
         for (object, ev) in emit {
             let ser = c.next_server_serial;
@@ -841,6 +867,7 @@ impl Server {
         seat: &mut Seat,
         conn_id: ConnId,
         now_ns: u64,
+        screen_info: Option<ScreenInfo>,
         packet: &[u8],
         cap: Option<u64>,
     ) -> Emit {
@@ -898,7 +925,7 @@ impl Server {
                 return error(header.object, header.serial, e.code, fatal);
             }
         };
-        Self::dispatch(c, ncid, seat, conn_id, now_ns, &header, req, cap)
+        Self::dispatch(c, ncid, seat, conn_id, now_ns, screen_info, &header, req, cap)
     }
 
     // ---- external-event injection API (spec §9) -------------------------
