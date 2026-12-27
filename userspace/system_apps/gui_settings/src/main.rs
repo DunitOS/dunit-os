@@ -258,6 +258,8 @@ struct App {
     themes: Vec<String>,
     theme_previews: Vec<Option<settings_view::ThemePreview>>,
     theme_full_desktop: Vec<bool>,
+    theme_full_active: Vec<bool>,
+    active_profile: String,
     style_colors: Vec<u32>,
     themes_listing_status: &'static str,
     editor: Option<Editor>,
@@ -335,6 +337,8 @@ impl App {
             themes: Vec::new(),
             theme_previews: Vec::new(),
             theme_full_desktop: Vec::new(),
+            theme_full_active: Vec::new(),
+            active_profile: String::new(),
             style_colors: Vec::new(),
             themes_listing_status: "",
             editor: None,
@@ -417,6 +421,8 @@ impl App {
 
     fn refresh_profiles(&mut self) {
         self.profiles.clear();
+        self.active_profile.clear();
+        let active = dwm_settings::load_document().ok();
         let entries = match dunit::fs::read_dir("/assets/dwm") {
             Ok(entries) => entries,
             Err(_) => {
@@ -435,13 +441,15 @@ impl App {
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
             {
                 let path = alloc::format!("/assets/dwm/{}", name);
-                if dwm_settings::load_document_from(&path).is_ok() {
+                if let Ok(source) = dwm_settings::load_document_from(&path) {
+                    if active.as_deref() == Some(source.as_str()) { self.active_profile = path.clone(); }
                     self.profiles.push(path);
                 }
             }
         }
         self.profiles.sort_unstable();
         self.profiles.dedup();
+        if self.profile_path.is_empty() { self.profile_path = self.active_profile.clone(); }
     }
 
     #[inline(never)]
@@ -454,16 +462,14 @@ impl App {
             None
         };
         self.theme_full_desktop.clear();
+        self.theme_full_active.clear();
         let directory = self.s.desktop.themes.as_str();
-        if !directory.starts_with('/') || directory.split('/').any(|p| p == "..") {
-            self.themes_listing_status = "Invalid theme folder; edit desktop.themes in setup.";
-            return;
-        }
-        let entries = match dunit::fs::read_dir(directory) {
-            Ok(entries) => entries,
-            Err(_) => {
-                self.themes_listing_status = "Cannot read theme folder.";
-                return;
+        let (entries, listing_issue) = if !directory.starts_with('/') || directory.split('/').any(|p| p == "..") {
+            (Vec::new(), Some("Invalid theme folder; bundled desktop profiles remain available."))
+        } else {
+            match dunit::fs::read_dir(directory) {
+                Ok(entries) => (entries, None),
+                Err(_) => (Vec::new(), Some("Cannot read theme folder; bundled desktop profiles remain available.")),
             }
         };
         for entry in &entries {
@@ -483,24 +489,42 @@ impl App {
         }
         self.themes.sort_unstable();
         self.themes.dedup();
+        // Complete desktop catalog entries live alongside the system default,
+        // not inside the scalar overlay directory. Keep their original source
+        // paths and never pretend their full shell/widgets are an overlay.
+        for path in BUNDLED_THEME_PROFILES {
+            if !self.themes.iter().any(|entry| entry == path) {
+                self.themes.push((*path).into());
+            }
+        }
+        let active = dwm_settings::load_document().ok();
         for path in &self.themes {
             let old = previous.as_ref().and_then(|(names, previews)| {
-                let index = names.binary_search(path).ok()?;
+                let index = names.iter().position(|name| name == path)?;
                 previews.get(index)?.as_ref()
             });
-            let preview = dwm_settings::load_overlay(&self.s,path).ok()
-                .map(|candidate|settings_view::ThemePreview::new(&candidate,old));
+            let complete = dwm_settings::load_document_from(path).ok().and_then(|text| {
+                let config = dwm_settings::validate_installed_document(&text).ok()?;
+                if !config.valid || config.apps.apps.is_empty() { return None; }
+                Some((text, config.settings))
+            });
+            let full = complete.is_some();
+            let selected = complete.as_ref().is_some_and(|(source, _)| active.as_deref() == Some(source.as_str()));
+            let preview = if let Some((_, candidate)) = &complete {
+                Some(settings_view::ThemePreview::new(candidate, old))
+            } else if BUNDLED_THEME_PROFILES.contains(&path.as_str()) {
+                // Invalid complete documents must not degrade to a scalar import.
+                None
+            } else {
+                dwm_settings::load_overlay(&self.s,path).ok()
+                    .map(|candidate|settings_view::ThemePreview::new(&candidate,old))
+            };
             self.theme_previews.push(preview);
-            let full=dwm_settings::load_document_from(path).ok()
-                .and_then(|text|dwm_settings::validate_installed_document(&text).ok())
-                .is_some_and(|config|config.valid && !config.apps.apps.is_empty());
             self.theme_full_desktop.push(full);
+            self.theme_full_active.push(selected);
         }
-        self.themes_listing_status = if self.themes.is_empty() {
-            "No .toml themes in this folder."
-        } else {
-            "Choose a theme to validate, save and apply it."
-        };
+        self.themes_listing_status = listing_issue.unwrap_or("Choose a theme or complete desktop to validate and apply.");
+
     }
 
     fn refresh_color_choices(&mut self) {
@@ -724,7 +748,7 @@ impl App {
                                     return Err(dwm_settings::ConfigError { line: 0, field: String::new(),
                                         reason: "Full desktop import requires an application registry. Use theme overlay instead." });
                                 }
-                                if matches!(a,Action::ImportProfile){dwm_settings::save_user_document(&text)}else{dwm_settings::save_document(&text)}
+                                dwm_settings::save_user_document(&text)
                             })
             } else if let Some(editor) = &self.editor {
                 dwm_settings::load_document().and_then(|current| {
@@ -764,6 +788,11 @@ impl App {
                     let previous = self.s;
                     self.s = dwm_settings::load();
                     self.refresh_after_save(&previous, true);
+                    if let Some(path) = &import_path {
+                        self.profile_path = path.clone();
+                        self.active_profile = path.clone();
+                    }
+                    if self.page == 12 { self.refresh_profiles(); }
                     self.reload = true;
                     self.error = false;
                     self.status = "Document validated and saved; desktop reload requested.";
@@ -852,6 +881,8 @@ impl App {
         self.error = false;
     }
 }
+
+const BUNDLED_THEME_PROFILES: &[&str] = &["/assets/dwm/iceland-desktop.toml"];
 
 const PAGES: [&str; 13] = [
     "Appearance",
@@ -1050,7 +1081,7 @@ fn main() -> dunit::Result<()> {
         let mut imported_theme = false;
         if let Some(action) = ui.component().pending {
             ui.update(Message::Apply(action))?;
-            imported_theme = matches!(action, Action::ImportTheme(_)) && !ui.component().error;
+            imported_theme = matches!(action, Action::ImportTheme(_) | Action::ImportDesktop(_) | Action::ImportProfile) && !ui.component().error;
             if let Action::SelectPage(page) = action {
                 let _ = dunit::println!("gui_settings: page {}", page);
             }

@@ -2,13 +2,14 @@
 // Transparent top bar, dense real Breeze app icons and independent rounded dock.
 Panel.glassbar {
     background: #272938;
-    opacity: 61;
+    opacity: 132;
     corner-radius: 0;
     shadow: 0;
     blur-radius: 5;
-    liquid-glass: none;
-    glass-edge-width: 1;
-    glass-highlight: 0;
+    liquid-glass: regular;
+    glass-refraction: 9;
+    glass-edge-width: 10;
+    glass-highlight: 108;
 }
 Panel.glassdock {
     background: #58657D;
@@ -22,8 +23,8 @@ Panel.glassdock {
     liquid-glass: regular;
 }
 Component { color: #F1F2F7; }
-Component:hover { background: #FFFFFF24; corner-radius: 8; }
-#dockapps:hover { background: #00000000; }
+Component:hover { background: #FFFFFF24; corner-radius: 8; liquid-glass: clear; glass-refraction: 5; glass-highlight: 85; }
+#dockapps:hover { background: #00000000; liquid-glass: none; }
 
 // The whole physical material is selected in ONE declaration.
 Widget { liquid-glass: regular; corner-radius: 30; shadow: 12; shadow-opacity: 58; }

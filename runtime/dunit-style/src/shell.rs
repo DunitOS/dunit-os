@@ -140,6 +140,8 @@ macro_rules! visuals {
             pub glass_refraction: i32,
             pub glass_edge_width: i32,
             pub glass_highlight: i32,
+            /// 255 preserves legacy opaque titlebars; lower values opt in.
+            pub title_glass_alpha: i32,
             pub cursor_outline: u32,
             pub cursor_fill: u32,
             pub toggle_knob: u32,
@@ -171,6 +173,7 @@ macro_rules! visuals {
                     glass_refraction: optional_integer(tokens, "shell-glass-refraction", 0, 24, 0)?,
                     glass_edge_width: optional_integer(tokens, "shell-glass-edge-width", 1, 36, 12)?,
                     glass_highlight: optional_integer(tokens, "shell-glass-highlight", 0, 255, 0)?,
+                    title_glass_alpha: optional_integer(tokens, "shell-title-glass-alpha", 0, 255, 255)?,
                     cursor_outline: color(tokens, "shell-cursor-outline")?,
                     cursor_fill: color(tokens, "shell-cursor-fill")?,
                     toggle_knob: color(tokens, "shell-toggle-knob")?,
@@ -364,6 +367,12 @@ impl Visuals {
         if self.glass_preset!=GlassPreset::Manual{return GlassMaterial::preset(self.glass_preset);}
         GlassMaterial { refraction: self.glass_refraction, edge_width: self.glass_edge_width,
             highlight: self.glass_highlight, preset: GlassPreset::Manual }
+    }
+    /// An independent opt-in for compositor titlebar refraction. Legacy
+    /// profiles (including both Iris themes) remain pixel-for-pixel opaque.
+    pub fn title_glass(&self) -> Option<GlassMaterial> {
+        let material = self.glass_material();
+        (self.title_glass_alpha < 255 && material.physical()).then_some(material)
     }
     /// Per-surface optical properties inherit from the global shell tokens.
     pub fn glass(&self, style: &crate::Style) -> GlassMaterial {
