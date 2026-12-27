@@ -38,6 +38,11 @@ do
     "$test_dir/regression"
 done
 
+# Connection imports and per-surface retained images use real frame validation.
+rustc --edition=2021 --crate-type rlib --crate-name gui_protocol_v1 protocols/gui-v1/src/lib.rs -o "$test_dir/libgui_protocol_v1.rlib"
+rustc --edition=2021 --test userspace/system_apps/gui_server/src/surface_image.rs --extern "gui_protocol_v1=$test_dir/libgui_protocol_v1.rlib" -o "$test_dir/surface-image"
+"$test_dir/surface-image"
+
 cargo test --manifest-path runtime/dunit-render/Cargo.toml --test liquid_glass
 
 # Keep boot-only SmokeDone absent from the normal kernel decoder.

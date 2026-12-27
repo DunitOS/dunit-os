@@ -102,6 +102,8 @@ use the negotiated version. Required features must be a subset of offered.
 | 2 | DATA_TRANSFER for XFR1 |
 | 3 | POINTER_MODE |
 | 4 | SCREEN_INFO_V1 (optional, measured single-output geometry) |
+| 5 | MULTI_SURFACE_V1 (optional, surface-scoped DGUI input and measured window geometry) |
+| 6 | RELATED_SURFACE_V1 (optional transient/popup parent relation; requires bit 5) |
 
 The server accepts a supported subset of offered features. Unknown offered bits
 are ignored only in HELLO; an unsupported required bit returns UNSUPPORTED.
@@ -128,6 +130,7 @@ none. Payload lengths derive exactly from this table, including str/Rect tails.
 | 0x0012 | SET_TITLE | Surface | title:str |
 | 0x0013 | SET_APP_ID | Surface | app_id:str |
 | 0x0014 | ACK_CONFIGURE | Surface | configure:u64 |
+| 0x0015 | CREATE_RELATED_SURFACE | New surface ID | role:u32, reserved:u32, parent:u64, width:u32, height:u32, format:u32, x:i32, y:i32, reserved:u32 |
 | 0x0020 | IMPORT_BUFFER | New buffer ID | width:u32, height:u32, stride:u32, format:u32, offset:u64 |
 | 0x0021 | DESTROY_BUFFER | Buffer | Empty |
 | 0x0022 | ATTACH_BUFFER | Surface | buffer:u64, damage_count:u32, reserved:u32, damage:Rect[damage_count] |
@@ -161,6 +164,7 @@ ATTACH buffer=0 explicitly unmaps and requires damage_count=0.
 | 0x8042 | KEY | Surface | time_ns:u64, usage:u32, pressed:u32, modifiers:u32, repeat:u32 |
 | 0x8043 | TEXT_INPUT | Surface | time_ns:u64, text:str |
 | 0x8050 | SCREEN_INFO | 0 | version:u32, scale_milli:u32, screen:Rect, work_area:Rect (negotiated bit 4 only) |
+| 0x8051 | SURFACE_GEOMETRY | Surface | version:u32, scale_milli:u32, content:Rect, mapped:u32, reserved:u32 (negotiated bit 5 only) |
 
 CONFIGURE state bits are activated=0, maximized=1, fullscreen=2; other bits zero.
 FRAME_DONE status 0 is PRESENTED, meaning included in composition rather than a
@@ -482,3 +486,34 @@ a window exists, `close()` disconnects without creating a surface, and
 `Window::open` / `open_format` remain one-step helpers. Later changes update
 `Window::screen_info()` and are delivered as
 `WindowEvent::Protocol(ProtocolEvent::ScreenInfo(info))`.
+
+### Optional multi-surface and related-surface profile
+
+The native adapter must explicitly enable bit 5 before HELLO; bit 6 requires
+bit 5 and a separate related-surface implementation. The reference model
+supports these extensions, but the live single-surface DWM must not advertise
+either bit yet. Existing ordinary top-level CREATE semantics are unchanged.
+Negotiated multi uses existing DGUI surface-scoped input, configure and close
+events with the surface object ID; ambiguous legacy INP1, POINTER_MODE and
+XFR1 are excluded until their surface-aware replacements are available. An
+explicit mandatory legacy feature wins only if the multi route was optional;
+incompatible required features are refused.
+
+CREATE_RELATED_SURFACE has a canonical 40-byte payload and uses role 2
+(transient) or 3 (popup). Both reserved fields are zero, parent is an existing
+surface on the same connection, and signed x/y are parent-content-local
+placement hints bounded to ±16384. Actual placement, clipping, focus and
+dismissal belong to the compositor; no client-supplied global coordinates
+are authoritative. Parent relations are immutable, acyclic via fresh object
+IDs, and limited to eight edges; existing surface/buffer budgets apply. A
+child cannot map until its parent is mapped. Parent unmap requires its
+children unmapped first; parent destruction requires children destroyed
+first (Busy without partial mutation). Disconnect retires all connection
+objects. REQUEST_CLOSE is scoped and advisory, never a process kill.
+
+SURFACE_GEOMETRY payload is exactly 32 bytes, version 1, scale-milli
+250..8000, compositor-measured global content rectangle (origins ±16384,
+dimensions 1..4096), mapped 0/1 and reserved zero. The mapped flag describes
+actual committed buffer mapping, not screen visibility/minimization. Only
+the trusted compositor binding emits measured geometry; no request supplies
+it. Each retry uses a fresh serial; do not emit fake geometry during setup.

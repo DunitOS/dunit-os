@@ -38,6 +38,8 @@ use crate::wire::{
     ErrorCode, Event, Header, Opcode, Request, ScreenInfo, FEATURE_SCREEN_INFO_V1, DIM_MAX, DIM_MIN, FEATURE_ARGB8888, FEATURE_INPUT_LIFECYCLE, FEATURE_DATA_TRANSFER,
     FORMATS_ARGB8888, FORMATS_XRGB8888, FORMAT_ARGB8888, FORMAT_XRGB8888, MAX_DAMAGE_RECTS,
     POLICY_OPCODE_HI, POLICY_OPCODE_LO, ROLE_TOPLEVEL, VERSION_MAJOR, VERSION_MINOR,
+    FEATURE_MULTI_SURFACE_V1, FEATURE_RELATED_SURFACE_V1, ROLE_TRANSIENT, ROLE_POPUP,
+    SurfaceGeometry, MAX_RELATED_DEPTH, SCREEN_DIM_MAX,
 };
 
 /// Transport-level connection identifier assigned by [`Server::connect`].
@@ -97,9 +99,20 @@ struct Buffer {
     commit_token: u64,
 }
 
-/// A managed toplevel surface with its configure/commit lifecycle (spec §6).
+/// Immutable same-connection parent relationship and placement hint. The
+/// compositor treats x/y as parent-local suggestions, never global authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SurfaceRelation {
+    pub role: u32,
+    pub parent: ObjectId,
+    pub x: i32,
+    pub y: i32,
+}
+
+/// A managed surface with its configure/commit lifecycle (spec §6).
 #[derive(Debug, Clone, Copy)]
 struct Surface {
+    relation: Option<SurfaceRelation>,
     /// Immutable pixel format chosen at creation.
     format: u32,
     /// Latest configured logical content size / scale / state.
@@ -132,6 +145,7 @@ struct Surface {
 impl Surface {
     fn new(format: u32, width: u32, height: u32, token: u64) -> Surface {
         Surface {
+            relation: None,
             format,
             width,
             height,
@@ -359,6 +373,7 @@ impl Server {
         conn_id: ConnId,
         now_ns: u64,
         screen_info: Option<ScreenInfo>,
+        surface_extensions: u64,
         header: &Header,
         req: Request,
         cap: Option<u64>,
@@ -381,11 +396,27 @@ impl Server {
                     return error(obj, ser, ErrorCode::Malformed, true);
                 }
                 let supported = FEATURE_ARGB8888 | FEATURE_INPUT_LIFECYCLE | FEATURE_DATA_TRANSFER | crate::wire::FEATURE_POINTER_MODE
+                    | surface_extensions
                     | if screen_info.is_some() { FEATURE_SCREEN_INFO_V1 } else { 0 };
-                if required_features & !supported != 0 {
+                let mut features = offered_features & supported;
+                // Multi-surface uses scoped DGUI, never legacy INP1, its
+                // pointer-mode acknowledgement or unscoped XFR1. A mandatory
+                // old contract wins only if the new route is optional.
+                let legacy_only = FEATURE_INPUT_LIFECYCLE | crate::wire::FEATURE_POINTER_MODE
+                    | FEATURE_DATA_TRANSFER;
+                if features & FEATURE_MULTI_SURFACE_V1 != 0 {
+                    if required_features & legacy_only != 0 {
+                        features &= !(FEATURE_MULTI_SURFACE_V1 | FEATURE_RELATED_SURFACE_V1);
+                    } else {
+                        features &= !legacy_only;
+                    }
+                }
+                if features & FEATURE_MULTI_SURFACE_V1 == 0 {
+                    features &= !FEATURE_RELATED_SURFACE_V1;
+                }
+                if required_features & !features != 0 {
                     return error(obj, ser, ErrorCode::Unsupported, true);
                 }
-                let features = offered_features & supported;
                 c.features = features;
                 c.phase = Phase::Active;
                 c.client_id = *ncid;
@@ -427,11 +458,63 @@ impl Server {
                 ev.push((obj, Event::Configure { width, height, scale: 1, state: STATE_ACTIVATED }));
                 (ev, false)
             }
+            Request::CreateRelatedSurface { role, parent, width, height, format, x, y } => {
+                if c.features & FEATURE_RELATED_SURFACE_V1 == 0 {
+                    return error(obj, ser, ErrorCode::Unsupported, false);
+                }
+                if let Err(e) = c.check_fresh(obj) {
+                    return error(obj, ser, e, false);
+                }
+                if !matches!(role, ROLE_TRANSIENT | ROLE_POPUP) {
+                    return error(obj, ser, ErrorCode::Unsupported, false);
+                }
+                // Validate an existing local object, not a process/global ID.
+                // New IDs strictly exceed every old one: creation cannot cycle.
+                let mut ancestor = match c.surface_of(parent) {
+                    Ok(s) => s,
+                    Err(e) => return error(obj, ser, e, false),
+                };
+                if let Err(e) = check_format(format, c.argb_enabled()) {
+                    return error(obj, ser, e, false);
+                }
+                let limit = SCREEN_DIM_MAX as i32;
+                if !(dim_ok(width) && dim_ok(height)
+                    && (-limit..=limit).contains(&x) && (-limit..=limit).contains(&y)) {
+                    return error(obj, ser, ErrorCode::BadValue, false);
+                }
+                if c.surfaces >= MAX_SURFACES {
+                    return error(obj, ser, ErrorCode::LimitExceeded, false);
+                }
+                let mut depth = 1;
+                while let Some(relation) = ancestor.relation {
+                    if depth >= MAX_RELATED_DEPTH {
+                        return error(obj, ser, ErrorCode::LimitExceeded, false);
+                    }
+                    depth += 1;
+                    ancestor = match c.surface_of(relation.parent) {
+                        Ok(s) => s,
+                        Err(e) => return error(obj, ser, e, false),
+                    };
+                }
+                let token = c.next_server_serial + 1;
+                let mut surface = Surface::new(format, width, height, token);
+                surface.relation = Some(SurfaceRelation { role, parent, x, y });
+                c.put_surface(obj, surface);
+                c.id_watermark = obj;
+                c.surfaces += 1;
+                let mut events = one(obj, Event::Result { request: ser });
+                events.push((obj, Event::Configure { width, height, scale: 1, state: STATE_ACTIVATED }));
+                (events, false)
+            }
             Request::DestroySurface => {
                 let s = match c.surface_of(obj) {
                     Ok(s) => s,
                     Err(e) => return error(obj, ser, e, false),
                 };
+                if c.objects.values().any(|o| matches!(o, Object::Surface(child)
+                    if child.relation.is_some_and(|r| r.parent == obj))) {
+                    return error(obj, ser, ErrorCode::Busy, false);
+                }
                 // Cleanup events precede the RESULT barrier (spec §6): LEAVE,
                 // buffer releases, DISCARDED callback, then RESULT.
                 let mut ev: Vec<(ObjectId, Event)> = Vec::new();
@@ -617,6 +700,12 @@ impl Server {
                 }
 
                 if s.pending_buffer == 0 {
+                    // The client must unmap children first. A failed commit
+                    // leaves its pending unmap intact so it can be retried.
+                    if c.objects.values().any(|o| matches!(o, Object::Surface(child)
+                        if child.mapped && child.relation.is_some_and(|r| r.parent == obj))) {
+                        return error(obj, ser, ErrorCode::Busy, false);
+                    }
                     // Unmap commit: RESULT first, then LEAVE + release + DISCARDED
                     // callback (spec §6, §9).
                     let old = s.committed_buffer;
@@ -651,6 +740,11 @@ impl Server {
                     return (ev, false);
                 }
 
+                if let Some(relation) = s.relation {
+                    if !c.surface_of(relation.parent).is_ok_and(|parent| parent.mapped) {
+                        return error(obj, ser, ErrorCode::BadState, false);
+                    }
+                }
                 // Map commit: the new buffer must be `configure.{w,h} * scale`
                 // in the surface format, via checked multiply (spec §6, §8).
                 let b = match c.buffer_of(s.pending_buffer) {
@@ -729,6 +823,7 @@ pub struct Server {
     conns: BTreeMap<ConnId, Connection>,
     seat: Seat,
     screen_info: Option<ScreenInfo>,
+    surface_extensions: u64,
 }
 
 impl Default for Server {
@@ -746,7 +841,53 @@ impl Server {
             conns: BTreeMap::new(),
             seat: Seat::default(),
             screen_info: None,
+            surface_extensions: 0,
         }
+    }
+
+    /// An actual compositor binding opts in before HELLO after implementing
+    /// multi-surface state and scoped input. The pure server default is off.
+    /// Existing accepted features remain immutable for a live connection.
+    pub fn enable_surface_extensions(&mut self, multi: bool, related: bool) {
+        self.surface_extensions = if multi {
+            FEATURE_MULTI_SURFACE_V1 | if related { FEATURE_RELATED_SURFACE_V1 } else { 0 }
+        } else { 0 };
+    }
+
+    /// The relation of an existing local surface, never another connection's
+    /// surface; None for a top-level or an unknown/closed object.
+    pub fn surface_relation(&self, conn: ConnId, surface: ObjectId) -> Option<SurfaceRelation> {
+        let c = self.conns.get(&conn)?;
+        if c.phase != Phase::Active { return None; }
+        c.surface_of(surface).ok()?.relation
+    }
+
+    /// Emit measured geometry supplied by the actual scene owner, once per
+    /// call, on the ordinary serial stream. No client opcode creates this
+    /// event; the binding is responsible for observing geometry and retries.
+    pub fn surface_geometry_packet(&mut self, conn: ConnId, surface: ObjectId,
+        info: SurfaceGeometry) -> Result<Option<Vec<u8>>, ErrorCode> {
+        let c = self.conns.get(&conn).ok_or(ErrorCode::StaleObject)?;
+        if c.phase != Phase::Active { return Err(ErrorCode::BadState); }
+        let s = c.surface_of(surface)?;
+        if c.features & FEATURE_MULTI_SURFACE_V1 == 0 { return Ok(None); }
+        if !info.valid() || info.mapped != s.mapped { return Err(ErrorCode::BadValue); }
+        let mut out = Vec::new();
+        self.emit_to(conn, surface, Event::SurfaceGeometry(info), &mut out);
+        Ok(out.pop().map(|(_, packet)| packet))
+    }
+
+    /// Request dismissal/close of exactly one live surface. The client
+    /// remains responsible for releasing buffers and destroying its objects.
+    pub fn surface_close_packet(&mut self, conn: ConnId, surface: ObjectId) -> Option<Vec<u8>> {
+        let c = self.conns.get(&conn)?;
+        if c.phase != Phase::Active || c.features & FEATURE_MULTI_SURFACE_V1 == 0 {
+            return None;
+        }
+        c.surface_of(surface).ok()?;
+        let mut out = Vec::new();
+        self.emit_to(conn, surface, Event::RequestClose, &mut out);
+        out.pop().map(|(_, packet)| packet)
     }
 
     /// Commit externally measured display geometry. Invalid observations never
@@ -844,7 +985,7 @@ impl Server {
             Some(c) if c.phase != Phase::Closed => c,
             _ => return Vec::new(),
         };
-        let (emit, close) = Self::pipeline(c, ncid, seat, conn, now, self.screen_info, packet, cap);
+        let (emit, close) = Self::pipeline(c, ncid, seat, conn, now, self.screen_info, self.surface_extensions, packet, cap);
         let mut out = Vec::with_capacity(emit.len());
         for (object, ev) in emit {
             let ser = c.next_server_serial;
@@ -868,6 +1009,7 @@ impl Server {
         conn_id: ConnId,
         now_ns: u64,
         screen_info: Option<ScreenInfo>,
+        surface_extensions: u64,
         packet: &[u8],
         cap: Option<u64>,
     ) -> Emit {
@@ -925,7 +1067,7 @@ impl Server {
                 return error(header.object, header.serial, e.code, fatal);
             }
         };
-        Self::dispatch(c, ncid, seat, conn_id, now_ns, screen_info, &header, req, cap)
+        Self::dispatch(c, ncid, seat, conn_id, now_ns, screen_info, surface_extensions, &header, req, cap)
     }
 
     // ---- external-event injection API (spec §9) -------------------------

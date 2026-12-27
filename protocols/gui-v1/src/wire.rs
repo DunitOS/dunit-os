@@ -30,6 +30,12 @@ pub const FEATURE_DATA_TRANSFER: u64 = 1 << 2;
 pub const FEATURE_POINTER_MODE:u64=1 << 3;
 /// Read-only single-screen geometry and reserved work-area notifications v1.
 pub const FEATURE_SCREEN_INFO_V1: u64 = 1 << 4;
+/// Optional multi-surface adapter: surface-scoped DGUI input and measured geometry.
+pub const FEATURE_MULTI_SURFACE_V1: u64 = 1 << 5;
+/// Optional same-connection transient/popup parent relation; requires bit 5.
+pub const FEATURE_RELATED_SURFACE_V1: u64 = 1 << 6;
+pub const SURFACE_GEOMETRY_VERSION: u32 = 1;
+pub const MAX_RELATED_DEPTH: u32 = 8;
 pub const SCREEN_INFO_VERSION: u32 = 1;
 pub const SCREEN_DIM_MAX: u32 = 16384;
 
@@ -42,6 +48,8 @@ pub const FORMATS_ARGB8888: u32 = 1 << 1;
 
 /// Only surface role in v1.0 (spec §4).
 pub const ROLE_TOPLEVEL: u32 = 1;
+pub const ROLE_TRANSIENT: u32 = 2;
+pub const ROLE_POPUP: u32 = 3;
 
 /// Reserved DWM policy opcode range (spec §9): rejected with ACCESS_DENIED.
 pub const POLICY_OPCODE_LO: u16 = 0x1000;
@@ -111,6 +119,7 @@ pub enum Opcode {
     SetTitle = 0x0012,
     SetAppId = 0x0013,
     AckConfigure = 0x0014,
+    CreateRelatedSurface = 0x0015,
     ImportBuffer = 0x0020,
     DestroyBuffer = 0x0021,
     AttachBuffer = 0x0022,
@@ -133,6 +142,7 @@ pub enum Opcode {
     Key = 0x8042,
     TextInput = 0x8043,
     ScreenInfo = 0x8050,
+    SurfaceGeometry = 0x8051,
 }
 
 impl Opcode {
@@ -153,6 +163,7 @@ impl Opcode {
             0x0012 => SetTitle,
             0x0013 => SetAppId,
             0x0014 => AckConfigure,
+            0x0015 => CreateRelatedSurface,
             0x0020 => ImportBuffer,
             0x0021 => DestroyBuffer,
             0x0022 => AttachBuffer,
@@ -174,6 +185,7 @@ impl Opcode {
             0x8042 => Key,
             0x8043 => TextInput,
             0x8050 => ScreenInfo,
+            0x8051 => SurfaceGeometry,
             _ => return None,
         })
     }
@@ -216,6 +228,24 @@ impl ScreenInfo {
             && b.x >= a.x && b.y >= a.y
             && i64::from(b.x) + i64::from(b.w) <= i64::from(a.x) + i64::from(a.w)
             && i64::from(b.y) + i64::from(b.h) <= i64::from(a.y) + i64::from(a.h)
+    }
+}
+
+/// Authoritative compositor-measured global content rectangle. It is not a
+/// client placement request or a screen capture capability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SurfaceGeometry {
+    pub content: Rect,
+    pub scale_milli: u32,
+    pub mapped: bool,
+}
+impl SurfaceGeometry {
+    pub fn valid(self) -> bool {
+        let r = self.content;
+        let lim = SCREEN_DIM_MAX as i32;
+        (-lim..=lim).contains(&r.x) && (-lim..=lim).contains(&r.y)
+            && (DIM_MIN..=DIM_MAX).contains(&r.w) && (DIM_MIN..=DIM_MAX).contains(&r.h)
+            && (250..=8000).contains(&self.scale_milli)
     }
 }
 
@@ -381,6 +411,15 @@ pub enum Request {
         height: u32,
         format: u32,
     },
+    CreateRelatedSurface {
+        role: u32,
+        parent: u64,
+        width: u32,
+        height: u32,
+        format: u32,
+        x: i32,
+        y: i32,
+    },
     DestroySurface,
     SetTitle(String),
     SetAppId(String),
@@ -435,6 +474,18 @@ impl Request {
                 height: c.u32()?,
                 format: c.u32()?,
             },
+            Opcode::CreateRelatedSurface => {
+                let role = c.u32()?;
+                c.reserved_u32()?;
+                let parent = c.u64()?;
+                let width = c.u32()?;
+                let height = c.u32()?;
+                let format = c.u32()?;
+                let x = c.i32()?;
+                let y = c.i32()?;
+                c.reserved_u32()?;
+                Request::CreateRelatedSurface { role, parent, width, height, format, x, y }
+            }
             Opcode::DestroySurface => Request::DestroySurface,
             Opcode::SetTitle => Request::SetTitle(c.take_str()?),
             Opcode::SetAppId => Request::SetAppId(c.take_str()?),
@@ -483,6 +534,7 @@ impl Request {
             Request::Hello { .. } => Opcode::Hello,
             Request::Disconnect => Opcode::Disconnect,
             Request::CreateSurface { .. } => Opcode::CreateSurface,
+            Request::CreateRelatedSurface { .. } => Opcode::CreateRelatedSurface,
             Request::DestroySurface => Opcode::DestroySurface,
             Request::SetTitle(_) => Opcode::SetTitle,
             Request::SetAppId(_) => Opcode::SetAppId,
@@ -520,6 +572,10 @@ impl Request {
                 format,
             } => {
                 w.u32(*role).u32(*width).u32(*height).u32(*format);
+            }
+            Request::CreateRelatedSurface {role, parent,width,height,format,x,y} => {
+                w.u32(*role).reserved_u32().u64(*parent).u32(*width).u32(*height)
+                    .u32(*format).i32(*x).i32(*y).reserved_u32();
             }
             Request::SetTitle(s) | Request::SetAppId(s) => {
                 w.str(s);
@@ -676,6 +732,7 @@ pub enum Event {
         text: String,
     },
     ScreenInfo(ScreenInfo),
+    SurfaceGeometry(SurfaceGeometry),
 }
 
 impl Event {
@@ -767,6 +824,20 @@ impl Event {
                 if !info.valid() { return Err(WireError::bad_value("invalid screen info")); }
                 Self::ScreenInfo(info)
             }
+            Opcode::SurfaceGeometry => {
+                if c.u32()? != SURFACE_GEOMETRY_VERSION {
+                    return Err(WireError::bad_value("unknown surface geometry version"));
+                }
+                let scale_milli = c.u32()?;
+                let content = Rect { x: c.i32()?, y: c.i32()?, w: c.u32()?, h: c.u32()? };
+                let mapped = match c.u32()? {
+                    0 => false, 1 => true, _ => return Err(WireError::bad_value("invalid mapped state")),
+                };
+                c.reserved_u32()?;
+                let info = SurfaceGeometry { content, scale_milli, mapped };
+                if !info.valid() { return Err(WireError::bad_value("invalid surface geometry")); }
+                Self::SurfaceGeometry(info)
+            }
             _ => return Err(WireError::new(ErrorCode::BadOpcode, "not an event opcode")),
         };
         c.finish()?;
@@ -792,6 +863,7 @@ impl Event {
             Event::Key { .. } => Opcode::Key,
             Event::TextInput { .. } => Opcode::TextInput,
             Event::ScreenInfo(_) => Opcode::ScreenInfo,
+            Event::SurfaceGeometry(_) => Opcode::SurfaceGeometry,
         }
     }
 
@@ -881,6 +953,11 @@ impl Event {
                 for rect in [info.screen, info.work_area] {
                     w.i32(rect.x).i32(rect.y).u32(rect.w).u32(rect.h);
                 }
+            }
+            Event::SurfaceGeometry(info) => {
+                let r = info.content;
+                w.u32(SURFACE_GEOMETRY_VERSION).u32(info.scale_milli)
+                    .i32(r.x).i32(r.y).u32(r.w).u32(r.h).u32(info.mapped as u32).reserved_u32();
             }
         }
         w.finish()
