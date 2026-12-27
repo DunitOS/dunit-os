@@ -200,3 +200,7 @@ drag_threshold_px = 6
 app = "gui_calc"
 min_width = 192
 min_height = 308
+
+# Rounded floating dock and unobtrusive edge-to-edge panel.
+[shell]
+stylesheet = "/assets/dwm/styles/iris.dss"
