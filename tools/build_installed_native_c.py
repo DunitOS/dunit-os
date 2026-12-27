@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MUSL_PATH = Path("toolchains/dunit-musl")
 MUSL_URL = "https://github.com/DunitOS/dunit-musl.git"
 # Keep this release lock in sync with the reviewed toolchains/dunit-musl gitlink.
-MUSL_COMMIT = "7492af8fcdc070c546769403091930f7b55add76"
+MUSL_COMMIT = "3e98ba4e37c6c00854d00fa7a041c9c17851bac4"
 INTERPRETER = "ld-musl-x86_64.so.1"
 SYSTEM_LIB = "/system/lib"
 DEP = "libdunit_test_dep.so"
