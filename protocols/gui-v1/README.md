@@ -491,8 +491,10 @@ a window exists, `close()` disconnects without creating a surface, and
 
 The native adapter must explicitly enable bit 5 before HELLO; bit 6 requires
 bit 5 and a separate related-surface implementation. The reference model
-supports these extensions, but the live single-surface DWM must not advertise
-either bit yet. Existing ordinary top-level CREATE semantics are unchanged.
+supports both extensions. The live DWM now enables bit 5 for ordinary
+top-level surfaces, with adapter admission limits and independent retained
+images; it does not advertise bit 6. Existing ordinary top-level CREATE
+semantics are unchanged.
 Negotiated multi uses existing DGUI surface-scoped input, configure and close
 events with the surface object ID; ambiguous legacy INP1, POINTER_MODE and
 XFR1 are excluded until their surface-aware replacements are available. An

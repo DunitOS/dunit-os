@@ -211,3 +211,67 @@ fn shared_surface_quota_and_geometry_feature_gate() {
     assert_eq!(s.surface_geometry_packet(old,1,info),Ok(None));
     assert!(s.surface_close_packet(old,1).is_none());
 }
+
+#[test]
+fn configured_live_surface_admission_reuses_released_slots() {
+    let mut s=Server::new();
+    assert!(s.configure_surface_admission(1,2,3));
+    s.enable_surface_extensions(true,false);
+    let (a,_)=hello_with(&mut s,MULTI,MULTI);
+    let (b,_)=hello_with(&mut s,LEGACY,0);
+    assert!(!s.configure_surface_admission(2,2,4));
+    let (mut sa,mut sb)=(1,1);
+    new_surface(&mut s,a,&mut sa,1,top());
+    new_surface(&mut s,a,&mut sa,2,top());
+    err(send(&mut s,a,&mut sa,3,top(),None),ErrorCode::LimitExceeded);
+    new_surface(&mut s,b,&mut sb,1,top());
+    err(send(&mut s,b,&mut sb,2,top(),None),ErrorCode::LimitExceeded);
+    let (c,_)=hello_with(&mut s,MULTI,MULTI);
+    let mut sc=1;
+    err(send(&mut s,c,&mut sc,1,top(),None),ErrorCode::LimitExceeded);
+    ok(&send(&mut s,a,&mut sa,1,Request::DestroySurface,None));
+    new_surface(&mut s,c,&mut sc,1,top());
+    s.disconnect_peer(b);
+    new_surface(&mut s,a,&mut sa,3,top());
+}
+
+#[test]
+fn configured_live_backing_admission_tracks_import_lifetime() {
+    let mut s=Server::new();
+    assert!(s.configure_surface_admission(1,4,32));
+    s.enable_surface_extensions(true,false);
+    let (a,_)=hello_with(&mut s,MULTI,MULTI);
+    let (b,_)=hello_with(&mut s,MULTI,MULTI);
+    let (c,_)=hello_with(&mut s,MULTI,MULTI);
+    let (mut sa,mut sb,mut sc)=(1,1,1);
+    let large=64*1024*1024;
+    let import=||Request::ImportBuffer{width:16,height:16,stride:64,format:FORMAT_XRGB8888,offset:0};
+    ok(&send(&mut s,a,&mut sa,1,import(),Some(large)));
+    err(send(&mut s,a,&mut sa,2,import(),Some(1024)),ErrorCode::LimitExceeded);
+    ok(&send(&mut s,b,&mut sb,1,import(),Some(large)));
+    err(send(&mut s,c,&mut sc,1,import(),Some(1024)),ErrorCode::LimitExceeded);
+    ok(&send(&mut s,a,&mut sa,1,Request::DestroyBuffer,None));
+    ok(&send(&mut s,c,&mut sc,1,import(),Some(large)));
+}
+
+#[test]
+fn normal_pointer_reset_cancels_the_model_grab() {
+    let (mut s,c,mut ser)=setup();
+    let cfg=new_surface(&mut s,c,&mut ser,1,top());
+    prepare_map(&mut s,c,&mut ser,1,2,cfg);
+    ok(&send(&mut s,c,&mut ser,1,commit_req(cfg),None));
+    let cfg_b=new_surface(&mut s,c,&mut ser,3,top());
+    prepare_map(&mut s,c,&mut ser,3,4,cfg_b);
+    ok(&send(&mut s,c,&mut ser,3,commit_req(cfg_b),None));
+    s.set_pointer_focus(Some((c,1)),0,0);
+    s.pointer_button(2,true);
+    assert_eq!(s.pointer_grab(),Some((c,1)));
+    assert!(s.set_pointer_focus(Some((c,3)),100,100).is_empty());
+    let leave=s.cancel_pointer_focus();
+    assert_eq!(leave.len(),1);
+    assert_eq!(packet_event(&leave[0].1),(1,Event::PointerLeave));
+    assert_eq!(s.pointer_grab(),None);
+    let enter=s.set_pointer_focus(Some((c,3)),100,100);
+    assert_eq!(packet_event(&enter[0].1),(3,Event::PointerEnter{x:100,y:100}));
+    assert!(s.pointer_button(2,false).is_empty());
+}

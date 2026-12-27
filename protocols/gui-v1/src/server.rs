@@ -57,6 +57,10 @@ const MAX_BUFFERS: u32 = 192;
 const MAX_BACKING_BYTES: u64 = 64 * 1024 * 1024;
 /// Per-connection pinned backing budget (spec §8).
 const MAX_BACKING_BYTES_CONN: u64 = 256 * 1024 * 1024;
+// Native multi-surface adapters reserve a tighter budget for imported
+// backing and their equally bounded retained CPU copies.
+const LIVE_MULTI_BACKING_PER_PEER: u64=64*1024*1024;
+const LIVE_MULTI_BACKING_TOTAL: u64=128*1024*1024;
 const MAX_STRIDE: u32 = 16384;
 const MAX_TITLE_BYTES: usize = 160;
 const MAX_APP_ID_BYTES: usize = 128;
@@ -374,6 +378,10 @@ impl Server {
         now_ns: u64,
         screen_info: Option<ScreenInfo>,
         surface_extensions: u64,
+        surface_cap: u32,
+        has_surface_room: bool,
+        backing_cap:u64,
+        has_backing_room:bool,
         header: &Header,
         req: Request,
         cap: Option<u64>,
@@ -444,7 +452,7 @@ impl Server {
                 if !(dim_ok(width) && dim_ok(height)) {
                     return error(obj, ser, ErrorCode::BadValue, false);
                 }
-                if c.surfaces >= MAX_SURFACES {
+                if c.surfaces >= surface_cap || !has_surface_room {
                     return error(obj, ser, ErrorCode::LimitExceeded, false);
                 }
                 // CREATE → RESULT → initial CONFIGURE (spec §6). The CONFIGURE is
@@ -482,7 +490,7 @@ impl Server {
                     && (-limit..=limit).contains(&x) && (-limit..=limit).contains(&y)) {
                     return error(obj, ser, ErrorCode::BadValue, false);
                 }
-                if c.surfaces >= MAX_SURFACES {
+                if c.surfaces >= surface_cap || !has_surface_room {
                     return error(obj, ser, ErrorCode::LimitExceeded, false);
                 }
                 let mut depth = 1;
@@ -601,7 +609,7 @@ impl Server {
                 if c.buffers >= MAX_BUFFERS {
                     return error(obj, ser, ErrorCode::LimitExceeded, false);
                 }
-                if c.backing_bytes + cap_size > MAX_BACKING_BYTES_CONN {
+                if c.backing_bytes.checked_add(cap_size).is_none_or(|n|n>backing_cap) || !has_backing_room {
                     return error(obj, ser, ErrorCode::LimitExceeded, false);
                 }
                 c.put_buffer(obj, Buffer { width, height, stride, offset, format, backing: cap_size, state: BufState::Available, commit_token: 0 });
@@ -824,6 +832,7 @@ pub struct Server {
     seat: Seat,
     screen_info: Option<ScreenInfo>,
     surface_extensions: u64,
+    surface_admission: Option<(u32,u32,u32)>,
 }
 
 impl Default for Server {
@@ -842,6 +851,7 @@ impl Server {
             seat: Seat::default(),
             screen_info: None,
             surface_extensions: 0,
+            surface_admission: None,
         }
     }
 
@@ -852,6 +862,15 @@ impl Server {
         self.surface_extensions = if multi {
             FEATURE_MULTI_SURFACE_V1 | if related { FEATURE_RELATED_SURFACE_V1 } else { 0 }
         } else { 0 };
+    }
+
+    /// Configure bounded live adapter admission before the first peer. The
+    /// model default retains its independent protocol limits.
+    pub fn configure_surface_admission(&mut self, legacy:u32, multi:u32, total:u32) -> bool {
+        if !self.conns.is_empty() || legacy==0 || multi==0 || total==0
+            || legacy>MAX_SURFACES || multi>MAX_SURFACES { return false; }
+        self.surface_admission=Some((legacy,multi,total));
+        true
     }
 
     /// The relation of an existing local surface, never another connection's
@@ -981,11 +1000,17 @@ impl Server {
         let ncid = &mut self.next_client_id;
         let seat = &mut self.seat;
         let now = self.now_ns;
-        let c = match self.conns.get_mut(&conn) {
-            Some(c) if c.phase != Phase::Closed => c,
-            _ => return Vec::new(),
-        };
-        let (emit, close) = Self::pipeline(c, ncid, seat, conn, now, self.screen_info, self.surface_extensions, packet, cap);
+        let Some(peer)=self.conns.get(&conn).filter(|c|c.phase!=Phase::Closed) else {return Vec::new();};
+        let (surface_cap,has_surface_room)=self.surface_admission.map_or((MAX_SURFACES,true),|(legacy,multi,total)| {
+            let count=self.conns.values().filter(|c|c.phase!=Phase::Closed).map(|c|c.surfaces).sum::<u32>();
+            (if peer.features & FEATURE_MULTI_SURFACE_V1 !=0 {multi}else{legacy},count<total)
+        });
+        let (backing_cap,has_backing_room)=if self.surface_admission.is_some() && peer.features&FEATURE_MULTI_SURFACE_V1!=0 {
+            let committed=self.conns.values().filter(|c|c.phase!=Phase::Closed && c.features&FEATURE_MULTI_SURFACE_V1!=0).map(|c|c.backing_bytes).sum::<u64>();
+            (LIVE_MULTI_BACKING_PER_PEER,committed.checked_add(cap.unwrap_or(0)).is_some_and(|n|n<=LIVE_MULTI_BACKING_TOTAL))
+        }else{(MAX_BACKING_BYTES_CONN,true)};
+        let c=self.conns.get_mut(&conn).unwrap();
+        let (emit, close) = Self::pipeline(c, ncid, seat, conn, now, self.screen_info, self.surface_extensions, surface_cap, has_surface_room, backing_cap,has_backing_room,packet, cap);
         let mut out = Vec::with_capacity(emit.len());
         for (object, ev) in emit {
             let ser = c.next_server_serial;
@@ -1010,6 +1035,10 @@ impl Server {
         now_ns: u64,
         screen_info: Option<ScreenInfo>,
         surface_extensions: u64,
+        surface_cap:u32,
+        has_surface_room:bool,
+        backing_cap:u64,
+        has_backing_room:bool,
         packet: &[u8],
         cap: Option<u64>,
     ) -> Emit {
@@ -1067,7 +1096,7 @@ impl Server {
                 return error(header.object, header.serial, e.code, fatal);
             }
         };
-        Self::dispatch(c, ncid, seat, conn_id, now_ns, screen_info, surface_extensions, &header, req, cap)
+        Self::dispatch(c, ncid, seat, conn_id, now_ns, screen_info, surface_extensions, surface_cap, has_surface_room, backing_cap,has_backing_room,&header, req, cap)
     }
 
     // ---- external-event injection API (spec §9) -------------------------
@@ -1209,6 +1238,19 @@ impl Server {
         out
     }
 
+    /// Inspect the model-owned implicit grab for the native scene's exact
+    /// coordinate conversion. A local input reset explicitly cancels it.
+    pub fn pointer_grab(&self) -> Option<Target> { self.seat.grab }
+    pub fn cancel_pointer_focus(&mut self) -> Vec<(ConnId,Vec<u8>)> {
+        let mut out=Vec::new();
+        if let Some(t)=self.seat.pointer_focus.take() {
+            self.emit_to(t.0,t.1,Event::PointerLeave,&mut out);
+        }
+        self.seat.grab=None;
+        self.seat.buttons.clear();
+        out
+    }
+
     /// Pointer motion routed to the grab holder, else the pointer focus (§9).
     pub fn pointer_motion(&mut self, x: i32, y: i32) -> Vec<(ConnId, Vec<u8>)> {
         let mut out = Vec::new();
@@ -1235,6 +1277,7 @@ impl Server {
                 self.seat.grab = Some(t);
             }
         } else {
+            if !self.seat.buttons.contains(&button) {return out;}
             self.seat.buttons.retain(|&b| b != button);
         }
         self.emit_to(t.0, t.1, Event::PointerButton { time_ns: now, button, pressed: pressed as u32 }, &mut out);

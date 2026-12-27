@@ -1,8 +1,28 @@
-# Native DWM multi-surface rollout (b6dc60e / ef95b560)
+# Native DWM multi-surface rollout
 
-Status: design + isolated live buffer ownership refactor; **do not advertise multi-surface or related surfaces in live DWM until later gates pass**. The optional protocol reference model is implemented and remains disabled in the live adapter. This work preserves the existing single-surface adapter and does not add privileges, direct framebuffer access, kernel syscalls, process launches, or untrusted native sideband authority.
+Status: stages 1–3 are implemented. The normal compositor build negotiates
+`FEATURE_MULTI_SURFACE_V1` for clients explicitly offering it; `FEATURE_RELATED_SURFACE_V1`
+remains disabled. The optional profile preserves existing single-surface
+clients and does not add privileges, direct framebuffer access, kernel
+syscalls or new process-launch authority.
 
-## Identity and ownership inventory
+The adapter keeps a single primary process/connection record and independent
+surface rows, with reference-counted connection imports and unique stable
+shell identities. Admission is limited to one live legacy surface or four
+multi surfaces per peer and 32 live surfaces in total. Multi backing budgets
+are 64 MiB per peer and 128 MiB globally; retained CPU images are independent
+and trimmed on resize or released on unmap. These are bounded logical budgets,
+not a blanket guarantee of total system RAM use. Legacy transfer/pointer-mode
+extensions remain mutually exclusive with multi; related surfaces and Qt
+multi-window support remain unqualified.
+
+The [native witness](../../tools/fixtures/multi_surface_witness/README.md)
+checks two independent top-level surfaces from one PID, actual pointer and
+keyboard focus, one-surface resize, close of a single surface without
+process exit, survivor input and final Exit 0. Real native x86-64 QEMU is the
+qualified profile; no hardware, ARM or popup claim.
+
+## Original identity and ownership inventory
 
 The old live binding authenticates IPC sender PID, then finds one ClientState. It also uses that PID as the identity of the only window. This collapses distinct surfaces, even though the GUI-v1 reference model already has a connection-scoped surface/buffer namespace. The native source contains 274 references to PID/connection/surface across the primary files below, including 71 in main.rs alone. This is not a request merely to add an array of extra windows.
 
@@ -32,13 +52,13 @@ The old live binding authenticates IPC sender PID, then finds one ClientState. I
 
 ## Stages and acceptance gates
 
-1. **This patch: connection imports vs surface image**. Split native mapping ownership from retained pixel/Frame copy. Legacy adapter still exactly one SurfaceImage, no change to negotiated feature lists. SurfaceImage uses accepted Server::frame + checked SurfaceKey and validation; rebind forces full copy even where numerical buffer/commit IDs coincide. Invalid/missing frame is withheld; retired allocation cannot expose stale metadata. Pure host tests exercise two independent images with a shared borrowed source, separate damage/counters, unmap/remap, cross-connection rebind and invalid copy. Integrate tests in official host suite. Validate native legacy QEMU launch + move/undo/close and screen/layout reentry before accepting.
-2. **Live identity seam with multi still disabled**. Introduce Peer and SurfaceRecord at accepted CREATE/Destroy, stable WindowId on Win; migrate configure, frame, damage/effects, scanout, focus, Lua grants and local captures from PID to key. Keep old sidebands translated to the sole stable legacy slot. Host cross-sibling identity tests with no new wire advertisement; native legacy native SDK + Peg-E regression, surface recovery/recreation and resize/reload. Avoid broad mechanical replacement of pid: genuine process reap/IPC/lease retains PID.
-3. **Two independent top-level surfaces**. Enable FEATURE_MULTI_SURFACE_V1 only after the actual DWM adapter owns/renders two validated SurfaceRecords. No related bit yet; reject/mask incompatible legacy INP1, POINTER_MODE and DATA_TRANSFER bits according to protocol model. Use standard DGUI header.object for key/pointer/close/configure, map source to correct accepted surface, emit SurfaceGeometry only from actual compositor layout. Test sibling overlapping hit/focus, held-key cancellation, independent partial damage and resize, close one without exiting peer, peer exit retires both, geometry notification exact. Frame callbacks preserve mapped/visible behavior; if needed conservative full paint first, then optimization. No arbitrary client geometry trust.
+1. **Completed: connection imports vs surface image**. Split native mapping ownership from retained pixel/Frame copy. Legacy adapter still exactly one SurfaceImage, no change to negotiated feature lists. SurfaceImage uses accepted Server::frame + checked SurfaceKey and validation; rebind forces full copy even where numerical buffer/commit IDs coincide. Invalid/missing frame is withheld; retired allocation cannot expose stale metadata. Pure host tests exercise two independent images with a shared borrowed source, separate damage/counters, unmap/remap, cross-connection rebind and invalid copy. Integrate tests in official host suite. Validate native legacy QEMU launch + move/undo/close and screen/layout reentry before accepting.
+2. **Completed: live identity seam**. Introduce Peer and SurfaceRecord at accepted CREATE/Destroy, stable WindowId on Win; migrate configure, frame, damage/effects, scanout, focus, Lua grants and local captures from PID to key. Keep old sidebands translated to the sole stable legacy slot. Host cross-sibling identity tests with no new wire advertisement; native legacy native SDK + Peg-E regression, surface recovery/recreation and resize/reload. Avoid broad mechanical replacement of pid: genuine process reap/IPC/lease retains PID.
+3. **Completed for the tested x86 native profile: two independent top-level surfaces**. Enable FEATURE_MULTI_SURFACE_V1 only after the actual DWM adapter owns/renders two validated SurfaceRecords. No related bit yet; reject/mask incompatible legacy INP1, POINTER_MODE and DATA_TRANSFER bits according to protocol model. Use standard DGUI header.object for key/pointer/close/configure, map source to correct accepted surface, emit SurfaceGeometry only from actual compositor layout. Test sibling overlapping hit/focus, held-key cancellation, independent partial damage and resize, close one without exiting peer, peer exit retires both, geometry notification exact. Frame callbacks preserve mapped/visible behavior; if needed conservative full paint first, then optimization. No arbitrary client geometry trust.
 4. **Related surfaces**. Enable FEATURE_RELATED_SURFACE_V1 only after independent toplevel gate. Immutable same-peer parent and bounded depth checked by protocol; actual parent content placement, popup clipping to screen/parent policy, transient z above parent, workspace ownership inherited, popup input grab scoped to related subtree; outside-click dismissal means surface RequestClose, never process kill. Parent cannot outlive destruction of children; on disconnect retire child-first and cancel focus/grab. Popup not a dock/window/session/Lua tiling target. Negotiate popup bit only when matching binding. Test related focus, popup overlapping independent peer, outside-click dismiss, parent lifecycle and remap, no stale pixels/captures, topology/reload under real QEMU.
 5. **Qt bridge and existing applications**. Qt QPlatformWindow remains per QWindow and the single process connection owns IPC. Distinguish QWindow roles, support ordinary related popups through explicit parent surface registration; handle geometry/focus/input only by actual surface object, route close/resize exact surface. Test real Qt separate two toplevels, menu/modal dialogs and transient close; then Peg-E's actual Game/New dialog/menu rather than merely rendered controls. Keep clipboard/XFR/relative pointer unqualified until correctly negotiated surface-aware extensions.
 
 ## Protocol extension alignment
 
-The protocol defines bit5 MULTI_SURFACE_V1, bit6 RELATED_SURFACE_V1 (requires bit5), CreateRelatedSurface 0x0015, ROLE_TRANSIENT/ROLE_POPUP and SurfaceGeometry 0x8051. Multi incompatible with INP1, POINTER_MODE and XFR1; model rejects required conflict. Adapter explicitly enables model extension after all corresponding binding gates. Parent relation same live connection, immutable, bounded depth 8, parent unmapped cannot publish child, parent unmap/destroy Busy until child ordering valid. Standard DGUI input and RequestClose carry exact header.object. This patch does not rely on or expose new protocol types yet.
+The protocol defines bit5 MULTI_SURFACE_V1, bit6 RELATED_SURFACE_V1 (requires bit5), CreateRelatedSurface 0x0015, ROLE_TRANSIENT/ROLE_POPUP and SurfaceGeometry 0x8051. Multi incompatible with INP1, POINTER_MODE and XFR1; model rejects required conflict. Adapter explicitly enables model extension after all corresponding binding gates. Parent relation same live connection, immutable, bounded depth 8, parent unmapped cannot publish child, parent unmap/destroy Busy until child ordering valid. Standard DGUI input and RequestClose carry exact header.object. The live adapter exposes bit5 only; bit6 is not advertised.
 

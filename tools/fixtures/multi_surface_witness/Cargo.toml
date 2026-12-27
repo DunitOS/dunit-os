@@ -1,0 +1,12 @@
+[package]
+name = "multi_surface_witness"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+dunit = { path = "../../../runtime/dunit" }
+libdunit = { path = "../../../userspace/libdunit" }
+gui_protocol_v1 = { path = "../../../protocols/gui-v1" }
+[profile.release]
+lto = "fat"
+opt-level = "z"
+codegen-units = 1
