@@ -1,0 +1,45 @@
+
+// Transparent top bar, dense real Breeze app icons and independent rounded dock.
+Panel.glassbar {
+    background: #272938;
+    opacity: 61;
+    corner-radius: 0;
+    shadow: 0;
+    blur-radius: 5;
+    liquid-glass: none;
+    glass-edge-width: 1;
+    glass-highlight: 0;
+}
+Panel.glassdock {
+    background: #58657D;
+    gradient-top: #65758C;
+    gradient-bottom: #303D52;
+    opacity: 92;
+    corner-radius: 26;
+    shadow: 12;
+    shadow-opacity: 90;
+    blur-radius: 5;
+    liquid-glass: regular;
+}
+Component { color: #F1F2F7; }
+Component:hover { background: #FFFFFF24; corner-radius: 8; }
+#dockapps:hover { background: #00000000; }
+
+// The whole physical material is selected in ONE declaration.
+Widget { liquid-glass: regular; corner-radius: 30; shadow: 12; shadow-opacity: 58; }
+Widget.compact { corner-radius: 27; }
+Widget.photo { liquid-glass: clear; corner-radius: 30; }
+Widget.search { liquid-glass: clear; corner-radius: 32; background: #C4D1FF55; }
+Text { color: #FFFFFF; }
+Text.muted { color: #DEE4F5; }
+Calendar { color: #F7F9FF; fill-color: #8C9EF2; }
+Clock { color: #FFFFFF; fill-color: #FFBD88; }
+Check { color: #FFFFFF; fill-color: #859AF3; }
+Check:hover { background: #FFFFFF20; corner-radius: 8; }
+Ring { color: #FFFFFF; fill-color: #8BAEF8; track-color: #FFFFFF30; }
+Progress { track-color: #FFFFFF30; fill-color: #91B9FF; }
+Button.searchbutton { color: #FFFFFF; background: #00000000; corner-radius: 24; }
+Button.searchbutton:hover { background: #FFFFFF30; }
+Button.pill { color: #FFFFFF; background: #B5CAF34D; corner-radius: 18; }
+Button.pill:hover { background: #D1E0FF80; }
+Text.photo-caption { background: #18213AB5; color: #FFFFFF; corner-radius: 10; }

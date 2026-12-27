@@ -1,0 +1,147 @@
+// SDK dark profile. Named values are also available through Theme::tokens.
+$window-bg: #24252A;
+
+$surface: #303038;
+
+$text: #F2F1F7;
+
+$muted: #A8A8B1;
+
+$accent: #4B9DFF;
+
+$line: #41414B;
+
+$font-size: 14;
+$font-title: 20;
+$space: 12;
+$space-small: 4;
+$radius: 8;
+
+$border: 1;
+$motion-fast: 160ms;
+
+$shadow: #00000090;
+$shadow-y: 4;
+$shadow-spread: 10;
+
+$glass-tint: #12182060;
+$glass-radius: 18;
+
+$blur-radius: 6;
+
+// Shared checkable-control geometry and state values.
+$indicator-size: 18;
+$indicator-gap: 8;
+$indicator-radius: 3;
+$indicator-round-radius: 9;
+$indicator-mark-size: 14;
+$indicator-dot-size: 8;
+$indicator-inset: 2;
+$switch-width: 34;
+$indicator-off: #00000000;
+$indicator-start: 0;
+$indicator-end: 1;
+
+$input-selection: #305777;
+$caret-width: 1;
+$caret-blink: 500ms;
+$input-multiclick-interval: 400ms;
+$input-multiclick-distance: 5;
+
+$input-scroll-step: 3;
+
+$scrollbar-hide-delay: 1200ms;
+$scrollbar-width: 12;
+$scrollbar-min-thumb: 24;
+$scrollbar-radius: 4;
+$scroll-step: 32;
+
+$selection-scroll-interval: 32ms;
+$selection-scroll-step: 12;
+
+$slider-thumb-size: 18;
+$slider-track-height: 4;
+$slider-min-track: 120;
+
+$spinbox-button-width: 24;
+$spinbox-mark-size: 8;
+
+$progress-thickness: 8;
+$progress-min-track: 120;
+$busy-segment: 0.25;
+$busy-duration: 1200ms;
+$busy-interval: 40ms;
+
+$menu-min-width: 160;
+$menu-row-height: 28;
+$menu-gap: 0;
+$menu-submenu-mark: >;
+$select-mark: v;
+$tooltip-delay: 600ms;
+$tooltip-gap: 6;
+$tooltip-max-width: 320;
+
+$splitter-thickness: 8;
+$dialog-width: 360;
+$message-body-height: 96;
+$dialog-scrim: #00000088;
+$list-row-height: 28;
+
+$tree-indent: 20;
+$tree-toggle-width: 20;
+
+$table-header-height: 32;
+$table-column-width: 140;
+
+$file-picker-width: 600;
+$file-picker-height: 360;
+$file-picker-window-width: 640;
+$file-picker-window-height: 500;
+
+// Private profile; each token is consumed by the native compositor.
+$shell-hover-alpha: 255;
+$shell-hover-radius: 8;
+$shell-hover-inset-x: 5;
+$shell-hover-inset-y: 3;
+$shell-menu-text-inset: 10;
+$shell-menu-icon-inset: 10;
+$shell-menu-icon-padding: 13;
+$shell-menu-icon-max: 24;
+$shell-overlay-gradient-top: 6;
+$shell-border-gradient-top: 2;
+$shell-border-gradient-bottom: -2;
+$shell-title-gradient-top: 1;
+$shell-title-gradient-bottom: -1;
+$shell-qs-width: 290;
+$shell-qs-padding: 10;
+$shell-qs-radius: 23;
+$shell-qs-shadow: 20;
+$shell-qs-shadow-alpha: 90;
+$shell-qs-label-inset: 18;
+$shell-qs-toggle-width: 32;
+$shell-qs-toggle-height: 18;
+$shell-qs-toggle-margin: 18;
+$shell-widget-width: 210;
+$shell-widget-padding: 18;
+$shell-widget-monitor-height: 74;
+$shell-widget-margin: 22;
+$shell-widget-gradient-top: 5;
+$shell-widget-gradient-bottom: -3;
+$shell-control-min-size: 4;
+$shell-control-size-inset: 18;
+$shell-control-left-inset: 12;
+$shell-control-left-gap: 7;
+$shell-title-baseline-offset: 4;
+$shell-running-width: 5;
+$shell-running-height: 3;
+$shell-icon-padding: 3;
+$shell-logo-padding: 6;
+$shell-logo-gap: 3;
+$shell-logo-max-size: 20;
+$shell-group-list-width: 260;
+$shell-group-row-height: 35;
+$shell-group-padding: 6;
+
+// Physically-inspired refraction sampling controls. Probe-off zeros refraction/highlight only.
+.card { liquid-glass: regular; }
+$shell-liquid-glass: regular;

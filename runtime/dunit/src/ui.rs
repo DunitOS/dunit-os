@@ -38,6 +38,37 @@ pub fn load_theme(overlay: &str) -> NativeResult<(Theme, Font)> {
     Ok((theme, font))
 }
 
+/// Optional native application style derived from the validated shared profile.
+/// An explicit application background or font overrides only that property.
+pub struct AppThemeStyle {
+    pub overlay: alloc::string::String,
+    pub background: Option<Color>,
+    pub font: Option<alloc::string::String>,
+}
+
+/// Resolve legacy canvas/app configuration defaults from the same validated
+/// shell token registry used by the desktop and SDK controls.
+pub fn shell_palette(tokens: &style::Tokens) -> dwm_settings::Theme {
+    let mut theme = dwm_settings::Theme::baseline();
+    macro_rules! fields { ($($field:ident => $token:literal),+ $(,)?) => {$(
+        if let Some(c) = tokens.color($token) {
+            theme.$field = (u32::from(c.a) << 24) | (u32::from(c.r) << 16)
+                | (u32::from(c.g) << 8) | u32::from(c.b);
+        }
+    )+}; }
+    fields! {
+        desktop => "shell-desktop", title_focused => "shell-title-focused",
+        title_unfocused => "shell-title-unfocused", border_focused => "shell-border-focused",
+        border_unfocused => "shell-border-unfocused", close => "shell-close",
+        minimize => "shell-minimize", maximize => "shell-maximize", panel => "shell-panel",
+        panel_text => "shell-panel-text", launcher => "shell-launcher",
+        taskbtn => "shell-taskbtn", taskbtn_focused => "shell-taskbtn-focused",
+        menu => "shell-menu", menu_hover => "shell-menu-hover",
+        title_text_focused => "shell-title-text-focused",
+        title_text_unfocused => "shell-title-text-unfocused",
+    }
+    theme
+}
 fn native(error: UiError) -> Error {
     Error(match error {
         UiError::Allocation => libdunit::ENOMEM,
@@ -92,6 +123,7 @@ pub struct ComponentWindow<C: Component> {
     theme_error: Option<Error>,
     theme_error_detail: Option<alloc::string::String>,
     theme_checked: Option<crate::time::Instant>,
+    theme_generation: u64,
     motion_clock: crate::time::Instant,
     motion_frame: Option<crate::time::Instant>,
     motion_requested: bool,
@@ -138,6 +170,7 @@ impl<C: Component> ComponentWindow<C> {
             theme_error: None,
             theme_error_detail: None,
             theme_checked: None,
+            theme_generation: 0,
             motion_clock: crate::time::Instant::now()?,
             motion_frame: None,
             motion_requested: true,
@@ -207,25 +240,37 @@ impl<C: Component> ComponentWindow<C> {
         component: C,
         overlay: &str,
     ) -> NativeResult<Self> {
-        let (watcher, renderer) = Self::prepare_themed_renderer(overlay)?;
-        let mut ui = Self::open_format_unrendered(
-            width,
-            height,
-            component,
-            renderer,
-            crate::window::PixelFormat::Xrgb8888,
-        )?;
+        Self::open_themed_format(width, height, component, overlay,
+            crate::window::PixelFormat::Xrgb8888, None)
+    }
+    /// Themed windows with an explicit surface format and optional
+    /// profile-derived application layer. The layer is rebuilt on reload.
+    #[inline(never)]
+    pub fn open_themed_format(
+        width: u32, height: u32, component: C, overlay: &str,
+        format: crate::window::PixelFormat,
+        style: Option<fn(&Theme) -> AppThemeStyle>,
+    ) -> NativeResult<Self> {
+        let (watcher, renderer) = Self::prepare_themed_renderer(overlay, style)?;
+        let mut ui = Self::open_format_unrendered(width, height, component, renderer, format)?;
         ui.theme = Some(alloc::boxed::Box::new(watcher));
         ui.theme_checked = Some(crate::time::Instant::now()?);
         ui.redraw()?;
         Ok(ui)
     }
     #[inline(never)]
-    fn prepare_themed_renderer(overlay: &str) -> NativeResult<(crate::ui_theme::Watcher, Renderer)> {
-        let (watcher, theme, font) = crate::ui_theme::Watcher::open(overlay)?;
+    fn prepare_themed_renderer(
+        overlay: &str, style: Option<fn(&Theme) -> AppThemeStyle>,
+    ) -> NativeResult<(crate::ui_theme::Watcher, Renderer)> {
+        let (watcher, theme, font) = crate::ui_theme::Watcher::open_with(overlay, style)?;
         let mut renderer = Renderer::new(font, theme.cascade, theme.background);
         renderer.set_motion_enabled(watcher.animations_enabled());
         Ok((watcher, renderer))
+    }
+    /// Advances only when a validated live theme was applied.
+    pub fn theme_generation(&self) -> u64 { self.theme_generation }
+    pub fn theme_tokens(&self) -> Option<&style::Tokens> {
+        self.theme.as_ref().map(|theme| &theme.tokens)
     }
     pub fn supports_pointer_mode(&self)->bool{self.window.supports_pointer_mode()}
     pub fn pointer_mode(&self)->crate::window::PointerMode{self.window.pointer_mode()}
@@ -288,6 +333,7 @@ impl<C: Component> ComponentWindow<C> {
             .set_motion_enabled(self.motion_requested && watcher.animations_enabled());
         self.redraw()?;
         self.theme = Some(alloc::boxed::Box::new(watcher));
+        self.theme_generation = self.theme_generation.wrapping_add(1);
         self.theme_error = None;
         self.theme_error_detail = None;
         Ok(true)

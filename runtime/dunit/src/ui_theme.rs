@@ -2,7 +2,7 @@
 use crate::{
     fs,
     io::Read,
-    ui::{Font, Theme},
+    ui::{AppThemeStyle, Font, Theme},
     Error, Result,
 };
 use alloc::{string::String, vec};
@@ -68,34 +68,49 @@ impl Source {
             }
         })
     }
-    fn font(&self) -> Result<Font> {
-        Font::parse(bytes(&self.font, 4 * 1024 * 1024)?).map_err(|_| Error(libdunit::EINVAL))
+    fn font(&self, path: &str) -> Result<Font> {
+        Font::parse(bytes(path, 4 * 1024 * 1024)?).map_err(|_| Error(libdunit::EINVAL))
     }
 }
 pub(crate) struct Watcher {
     source: Source,
     overlay: String,
+    style: Option<fn(&Theme) -> AppThemeStyle>,
+    font_path: String,
+    pub tokens: crate::ui::style::Tokens,
 }
 impl Watcher {
     pub fn animations_enabled(&self) -> bool {
         self.source.animations
     }
+    fn resolve(source: &Source, overlay: &str, style: Option<fn(&Theme) -> AppThemeStyle>)
+        -> core::result::Result<(Theme, String), Failure>
+    {
+        if let Some(make_style) = style {
+            let base = source.theme("")?;
+            let app = make_style(&base);
+            let mut theme = source.theme(&app.overlay)?;
+            if let Some(bg) = app.background { theme.background = bg; }
+            let font_path = app.font.filter(|p| !p.is_empty()).unwrap_or_else(|| source.font.clone());
+            Ok((theme, font_path))
+        } else {
+            Ok((source.theme(overlay)?, source.font.clone()))
+        }
+    }
     #[inline(never)]
     pub fn open(overlay: &str) -> Result<(Self, Theme, Font)> {
+        Self::open_with(overlay, None)
+    }
+    #[inline(never)]
+    pub fn open_with(overlay: &str, style: Option<fn(&Theme) -> AppThemeStyle>) -> Result<(Self, Theme, Font)> {
         let source = Source::read()?;
-        let theme = source.theme(overlay).map_err(|failure| {
+        let (theme, font_path) = Self::resolve(&source, overlay, style).map_err(|failure| {
             libdunit::println(&alloc::format!("[SDKTHEME] {}", failure.detail));
             failure.error
         })?;
-        let font = source.font()?;
-        Ok((
-            Self {
-                source,
-                overlay: overlay.into(),
-            },
-            theme,
-            font,
-        ))
+        let font = source.font(&font_path)?;
+        let tokens = theme.tokens.clone();
+        Ok((Self {source, overlay: overlay.into(), style, font_path, tokens}, theme, font))
     }
     /// A rejected candidate leaves both the current renderer and source intact.
     pub fn candidate(&self) -> core::result::Result<Option<(Self, Theme, Option<Font>)>, Failure> {
@@ -106,22 +121,19 @@ impl Watcher {
         if source == self.source {
             return Ok(None);
         }
-        let theme = source.theme(&self.overlay)?;
-        let font = if source.font != self.source.font {
-            Some(source.font().map_err(|error| Failure {
+        let (theme, font_path) = Self::resolve(&source, &self.overlay, self.style)?;
+        let font = if font_path != self.font_path {
+            Some(source.font(&font_path).map_err(|error| Failure {
                 error,
-                detail: alloc::format!("invalid or unreadable font {}: {}", source.font, error),
+                detail: alloc::format!("invalid or unreadable font {}: {}", font_path, error),
             })?)
         } else {
             None
         };
+        let tokens = theme.tokens.clone();
         Ok(Some((
-            Self {
-                source,
-                overlay: self.overlay.clone(),
-            },
-            theme,
-            font,
+            Self { source, overlay: self.overlay.clone(), style: self.style, font_path, tokens },
+            theme, font,
         )))
     }
 }

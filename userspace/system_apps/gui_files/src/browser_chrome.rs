@@ -133,6 +133,20 @@ impl Chrome{
         if !files.restricted(){f.navigate(&files.path);}
         f
     }
+    pub(super) fn apply_palette(&mut self, files: &mut Files, palette: Palette, background: Color) {
+        files.pal = palette;
+        files.clear_bg = background;
+        for tab in &mut self.tabs {
+            if let Some(parked) = tab.parked.as_mut() {
+                parked.pal = palette;
+                parked.clear_bg = background;
+            }
+            if let Some(other) = tab.other.as_mut() {
+                other.pal = palette;
+                other.clear_bg = background;
+            }
+        }
+    }
     pub fn split(&self)->bool{self.current().other.is_some()}
     pub fn dismiss_menu(&mut self)->bool{self.menu.take().is_some()}
     pub fn update_layout(&mut self,f:&mut Files,w:i32,h:i32){
