@@ -1,6 +1,6 @@
-//! One authenticated GUI transport, multiple independent top-level surfaces.
+//! One authenticated GUI transport, multiple top-level and optionally related surfaces.
 //! This is an opt-in alternative to the single-window SDK. No INP1/XFR1,
-//! relative pointer mode, related surfaces, or unverified global placement.
+//! relative pointer mode, or unverified global placement.
 use super::*;
 use alloc::string::String;
 
@@ -15,6 +15,12 @@ impl SurfaceId {
     pub fn raw(self)->u64 {self.0}
 }
 
+/// An anchored, nonmodal related surface. A popup has no decorations and
+/// receives advisory scoped close on outside dismissal. A transient has
+/// decorations; neither role promises independent positioning or modality.
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub enum RelatedRole { Popup, Transient }
+
 /// The wire event retains its surface identity. Screen geometry is a separate
 /// connection event. Resize is acknowledged before delivery to the consumer.
 #[derive(Debug)]
@@ -25,12 +31,14 @@ pub enum MultiEvent {
 }
 /// Publish outcome: a new image of the acknowledged size is required after a
 /// concurrent configure. If the attach cannot be legally committed, retire
-/// that surface (not its siblings) through the protocol cleanup barrier.
+/// that surface and its live descendants (not unrelated siblings) through
+/// child-first cleanup barriers. Call surface_id to reconcile descendants.
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub enum PresentOutcome { Presented, NeedsResize, Retired }
 
 struct Surface {
     id:SurfaceId,
+    parent:Option<SurfaceId>,
     width:u32,
     height:u32,
     configure:u64,
@@ -48,7 +56,16 @@ pub struct MultiWindowConnection {
 
 impl MultiWindowConnection {
     pub fn connect(format:PixelFormat)->Result<Self> {
-        let offered=REQUIRED|if format==PixelFormat::Argb8888{FEATURE_ARGB8888}else{0};
+        Self::connect_options(format,false)
+    }
+    /// Offer related surfaces, while allowing a multi+screen-only server.
+    /// Inspect supports_related before choosing a related-surface UI.
+    pub fn connect_with_related(format:PixelFormat)->Result<Self> {
+        Self::connect_options(format,true)
+    }
+    fn connect_options(format:PixelFormat, related:bool)->Result<Self> {
+        let optional=if related{FEATURE_RELATED_SURFACE_V1}else{0};
+        let offered=REQUIRED|optional|if format==PixelFormat::Argb8888{FEATURE_ARGB8888}else{0};
         let connection=Window::connect_required(offered,REQUIRED,format)?;
         if connection.screen_info().is_none() {
             return Err(Error(libdunit::EOPNOTSUPP));
@@ -56,6 +73,7 @@ impl MultiWindowConnection {
         Ok(Self{wire:connection.window,surfaces:Vec::new()})
     }
     pub fn screen_info(&self)->Option<ScreenInfo>{self.wire.screen_info()}
+    pub fn supports_related(&self)->bool{self.wire.features&FEATURE_RELATED_SURFACE_V1!=0}
     pub fn negotiated_features(&self)->u64{self.wire.features}
     pub fn surface_id(&self,id:u64)->Option<SurfaceId>{
         self.surfaces.iter().find(|s|s.id.0==id).map(|s|s.id)
@@ -127,12 +145,27 @@ impl MultiWindowConnection {
         Ok(())
     }
     pub fn create_top_level(&mut self,width:u32,height:u32)->Result<SurfaceId>{
+        self.create(width,height,None,Request::CreateSurface{role:ROLE_TOPLEVEL,width,height,format:self.wire.format.raw()})
+    }
+    /// Create an anchored child of a live surface in this connection. The
+    /// signed origin is parent-content-local; the server reports actual
+    /// (possibly constrained) placement via SurfaceGeometry.
+    pub fn create_related(&mut self,parent:SurfaceId,role:RelatedRole,x:i32,y:i32,width:u32,height:u32)->Result<SurfaceId>{
+        self.healthy()?;
+        if !self.supports_related(){return Err(Error(libdunit::EOPNOTSUPP));}
+        self.index(parent)?;
+        let limit=SCREEN_DIM_MAX as i32;
+        if !(-limit..=limit).contains(&x)||!(-limit..=limit).contains(&y){return Err(Error(libdunit::EINVAL));}
+        let role=match role{RelatedRole::Popup=>ROLE_POPUP,RelatedRole::Transient=>ROLE_TRANSIENT};
+        self.create(width,height,Some(parent),Request::CreateRelatedSurface{role,parent:parent.raw(),width,height,format:self.wire.format.raw(),x,y})
+    }
+    fn create(&mut self,width:u32,height:u32,parent:Option<SurfaceId>,request:Request)->Result<SurfaceId>{
         self.healthy()?;
         buffer_bytes(width,height)?;
         if self.surfaces.len()>=MAX_SURFACES{return Err(Error(libdunit::ENOSPC));}
         let id=SurfaceId(self.object()?);
-        self.request(id.0,Request::CreateSurface{role:ROLE_TOPLEVEL,width,height,format:self.wire.format.raw()})?;
-        self.surfaces.push(Surface{id,width,height,configure:0,current:None,geometry:None});
+        self.request(id.0,request)?;
+        self.surfaces.push(Surface{id,parent,width,height,configure:0,current:None,geometry:None});
         let initial=self.wire.until(|h,e|h.object==id.0&&matches!(e,Event::Configure{..}));
         let result=initial.and_then(|packet|self.apply_configure(id,packet).map(|_|()));
         if let Err(e)=result {
@@ -152,10 +185,12 @@ impl MultiWindowConnection {
         Ok(())
     }
     /// Destroy only this surface. Existing siblings and transport survive.
+    /// Returns EBUSY without a wire request if a live child remains.
     /// The reference model emits release/leave before the result barrier.
     pub fn destroy(&mut self,id:SurfaceId)->Result<()> {
         self.healthy()?;
         let i=self.index(id)?;
+        if self.surfaces.iter().any(|s|s.parent==Some(id)){return Err(Error(libdunit::EBUSY));}
         self.request(id.0,Request::DestroySurface)?;
         let surface=self.surfaces.remove(i);
         self.wire.pending.retain(|(h,_)|h.object!=id.0);
@@ -167,14 +202,28 @@ impl MultiWindowConnection {
     fn retire_pending(&mut self,id:SurfaceId,buffer:Buffer)->Result<()>{
         // An accepted attach with no successful commit has release token 0.
         // Destroy first so the compositor's cleanup barrier retires it.
-        self.destroy(id)?;
+        self.destroy_tree(id)?;
         self.retire(buffer,true)
+    }
+    fn destroy_tree(&mut self,id:SurfaceId)->Result<()> {
+        // Only used for a failed pending resize transaction. Children are
+        // retired first, never crossing another top-level tree.
+        while let Some(child)=self.surfaces.iter().find(|s|s.parent==Some(id)).map(|s|s.id) {
+            self.destroy_tree(child)?;
+        }
+        self.destroy(id)
     }
     /// Copy a complete caller-owned image into fresh private storage. Scope
     /// configure, attach, callback and release to the selected surface/object.
     pub fn present_pixels(&mut self,id:SurfaceId,width:u32,height:u32,stride:usize,source:&[u32])->Result<PresentOutcome>{
         self.healthy()?;
-        self.index(id)?;
+        let i=self.index(id)?;
+        if let Some(parent)=self.surfaces[i].parent {
+            if self.surfaces[self.index(parent)?].current.is_none() {
+                // Commit of a related image requires a mapped parent.
+                return Err(Error(libdunit::EBUSY));
+            }
+        }
         buffer_bytes(width,height)?;
         let w=width as usize;let h=height as usize;
         let needed=(h-1).checked_mul(stride).and_then(|n|n.checked_add(w)).ok_or(Error(libdunit::EINVAL))?;

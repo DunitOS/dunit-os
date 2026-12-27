@@ -72,8 +72,12 @@ does not disconnect the application; explicit disconnect owns the whole
 session. A stale raster can request redraw at the acknowledged size, and an
 uncommittable pending attach retires only that surface. The
 [public SDK witness](../../tools/fixtures/sdk_multi_witness/README.md)
-was exercised natively in QEMU. Qt's multi-window bridge and related surface
-SDK construction remain separate milestones.
+was exercised natively in QEMU. Qt's multi-window bridge is a separate package candidate. Related SDK
+creation is opt-in via `connect_with_related` and `create_related`. The
+[related SDK witness](../../tools/fixtures/sdk_related_witness/README.md)
+checks native parent-linked surfaces, advisory refusal and actual input,
+child-first retirement and parent survival. This does not claim modal Qt
+or native related resize-race recovery.
 
 
 ## Related-surface qualification
@@ -95,5 +99,5 @@ foreground group isolation, inherited visibility and root-cycle order also
 have targeted host coverage. Exact native mode-reentry while related surfaces
 are mapped, arbitrary nested descendants, oversized translucent ARGB
 related surfaces, independent transient drag/resize, modality, title updates,
-and native hardware/ARM are not qualified. The SDK's related creation and Qt
-popup/transient binding are later stages.
+and native hardware/ARM are not qualified. The SDK exposes opt-in related creation; the Qt popup/transient binding
+remains a separate milestone.
