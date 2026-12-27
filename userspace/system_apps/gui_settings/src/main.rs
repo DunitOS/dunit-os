@@ -1076,16 +1076,19 @@ impl Component for HeapApp {
     fn view(&self)->View<Message>{self.0.view()}
 }
 #[inline(never)]
-fn open_component_window(mut app: alloc::boxed::Box<App>) -> dunit::Result<ComponentWindow<HeapApp>> {
+fn open_component_window(mut app: alloc::boxed::Box<App>, connection: dunit::window::WindowConnection) -> dunit::Result<ComponentWindow<HeapApp>> {
     let style=settings_view::prepare_style(&mut app);
-    ComponentWindow::open_themed_with_style(W,H,HeapApp(app),&style).map_err(|e|dunit::Error(e.0))
+    ComponentWindow::open_themed_with_connection(W,H,HeapApp(app),&style,connection).map_err(|e|dunit::Error(e.0))
 }
 
 // Release large configuration/constructor temporaries before the event loop.
 #[inline(never)]
 fn open_window() -> dunit::Result<ComponentWindow<HeapApp>> {
+    // Complete HELLO before loading the expensive theme preview catalog. The
+    // existing connection deadline is for authentication, not model building.
+    let connection = dunit::window::Window::connect(dunit::window::PixelFormat::Xrgb8888)?;
     let app = init_app_boxed()?;
-    let mut ui = open_component_window(app)?;
+    let mut ui = open_component_window(app, connection)?;
     ui.transfers()?
         .register_opener(dunit::transfer::Offer {
             formats: alloc::vec![dunit::transfer::Format::Files],

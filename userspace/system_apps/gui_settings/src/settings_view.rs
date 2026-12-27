@@ -252,11 +252,16 @@ fn color_row(app:&App,i:usize)->View<Message>{
     let color=color_get(&app.s.theme,i);
     let swatch=View::text(format!("swatch{i}"),"").class("swatch-box").layout(fixed(22.,22.));
     let swatch=if app.style_colors.contains(&color){apply_tone(swatch,color)}else{swatch.disabled(true).tooltip("Color swatch available after reopening")};
-    row(format!("colorrow{i}"),alloc::vec![
-        left_label(format!("colorlabel{i}"),COLOR_LABELS[i]),
-        swatch,step(format!("prev{i}"),"‹",Action::ColorPrev(i)),
-        color_select(app,i),step(format!("next{i}"),"›",Action::ColorNext(i)),
-    ])
+    // Push each large retained View before constructing the next. In
+    // particular the nested typed select mapping must not run while a full
+    // five-View temporary array occupies the fixed native user stack.
+    let mut children=Vec::with_capacity(5);
+    children.push(left_label(format!("colorlabel{i}"),COLOR_LABELS[i]));
+    children.push(swatch);
+    children.push(step(format!("prev{i}"),"‹",Action::ColorPrev(i)));
+    children.push(color_select(app,i));
+    children.push(step(format!("next{i}"),"›",Action::ColorNext(i)));
+    row(format!("colorrow{i}"),children)
 }
 #[inline(never)]
 fn toggle_row(key:impl Into<String>,switch_key:impl Into<String>,label:&str,checked:bool,a:Action)->View<Message>{
@@ -272,14 +277,14 @@ fn int_row(app:&App,i:usize)->View<Message>{
     // Keep an out-of-range value accurately visible; changing the native
     // slider or stepper still applies the existing validated range.
     let min=spec.min.min(current) as i64;let max=spec.max.max(current) as i64;
-    let slider=View::<i64>::slider(format!("geometryslider{i}"),spec.label,i64::from(current),SliderOptions::new(min,max,1),|n|n)
-        .map_messages(move |n|Message::Action(Action::IntSet(i,n as i32))).class("compact-slider").layout(fixed(130.,27.));
-    row(format!("geometryrow{i}"),alloc::vec![
-        left_label(format!("geometrylabel{i}"),spec.label),slider,
-        step(format!("less{i}"),"−",Action::IntDelta(i,-spec.step)),
-        right_value(format!("number{i}"),current.to_string(),43.),
-        step(format!("more{i}"),"+",Action::IntDelta(i,spec.step)),
-    ])
+    let mut children=Vec::with_capacity(5);
+    children.push(left_label(format!("geometrylabel{i}"),spec.label));
+    children.push(View::<i64>::slider(format!("geometryslider{i}"),spec.label,i64::from(current),SliderOptions::new(min,max,1),|n|n)
+        .map_messages(move |n|Message::Action(Action::IntSet(i,n as i32))).class("compact-slider").layout(fixed(130.,27.)));
+    children.push(step(format!("less{i}"),"−",Action::IntDelta(i,-spec.step)));
+    children.push(right_value(format!("number{i}"),current.to_string(),43.));
+    children.push(step(format!("more{i}"),"+",Action::IntDelta(i,spec.step)));
+    row(format!("geometryrow{i}"),children)
 }
 #[inline(never)]
 fn advanced_colors(app:&App)->Vec<View<Message>> {
