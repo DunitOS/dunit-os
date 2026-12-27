@@ -4,7 +4,10 @@ Row, Column, Stack, Grid { padding: 0; gap: 0; background: #00000000; }
 Text { color: $shell-title-text-focused; font-size: 13; padding: 0; }
 Column#settings { width: fill; height: fill; background: $shell-menu; }
 Row#body { width: fill; height: fill; gap: 0; }
-Column#sidebar { width: 238; height: fill; background: $shell-title-focused; padding: 8 8; gap: 5; border-width: 1; border-color: $shell-border-unfocused; }
+// The sidebar belongs to the window body, not a floating glass card.
+// The compositor clips the window exterior; joined interior edges stay square.
+Column#sidebar { width: 237; height: fill; background: $shell-title-focused; padding: 9 9; gap: 5; radius: 0; border-width: 0; glass-refraction: 0; glass-highlight: 0; }
+Row#sidebar-divider { width: 1; height: fill; padding: 0; radius: 0; background: $shell-border-unfocused; }
 Input#search { height: 27; width: fill; padding: 4 8; radius: 4; background: $shell-taskbtn; color: $shell-title-text-focused; border-width: 1; border-color: $shell-border-unfocused; placeholder-color: $shell-title-text-unfocused; }
 Input#search:focus { border-color: $shell-launcher; }
 Row#search-row { gap: 4; }

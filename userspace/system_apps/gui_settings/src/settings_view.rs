@@ -153,7 +153,7 @@ fn sidebar(app:&App)->View<Message>{
     View::column("sidebar",alloc::vec![
         View::row("search-row",search).layout(Attrs{width:Sizing::Grow(1.),height:Sizing::Px(29.),..Default::default()}),
         View::scroll("navigation","Settings categories",alloc::vec![View::column("pages",nav)]).layout(flexible())
-    ]).layout(Attrs{width:Sizing::Px(238.),height:Sizing::Grow(1.),..Default::default()})
+    ]).layout(Attrs{width:Sizing::Px(237.),height:Sizing::Grow(1.),..Default::default()})
 }
 fn theme_name(path:&str)->String{
     let name=path.rsplit('/').next().unwrap_or(path).trim_end_matches(".toml");
@@ -571,6 +571,7 @@ fn detail_view(app:&App)->View<Message>{
 pub(super) fn view(app:&App)->View<Message>{
     let mut parts=Vec::new();
     parts.push(sidebar(app));
+    parts.push(View::row("sidebar-divider",Vec::new()).layout(Attrs{width:Sizing::Px(1.),height:Sizing::Grow(1.),..Default::default()}));
     parts.push(detail_view(app));
     let body=View::row("body",parts).layout(flexible());
     View::column("settings",alloc::vec![body]).layout(flexible())

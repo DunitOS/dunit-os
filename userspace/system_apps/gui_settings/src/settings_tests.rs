@@ -155,7 +155,7 @@ fn export_host_review_frames(){
     let light_patch=dwm_settings::normalize_overlay(&source.s,THEMES[2].1).unwrap();
     let light_doc=dwm_settings::apply_scalar_overlay(DOCUMENT,&light_patch).unwrap();
     for(name,page,doc,query)in[
-        ("appearance-dark",0,DOCUMENT,""),("appearance-light",0,light_doc.as_str(),""),
+        ("appearance-iceland",0,ICELAND,""),("appearance-dark",0,DOCUMENT,""),("appearance-light",0,light_doc.as_str(),""),
         ("effects-dark",1,DOCUMENT,""),("displays-dark",3,DOCUMENT,""),
         ("themes-dark",5,DOCUMENT,""),("source-dark",6,DOCUMENT,""),
         ("search-dark",0,DOCUMENT,"resolution"),("advanced-dark",0,DOCUMENT,""),
@@ -307,4 +307,35 @@ fn iceland_is_a_selectable_complete_profile_not_an_overlay(){
     app.pointer(PointerEvent::Down,Some(&target)).unwrap();
     app.pointer(PointerEvent::Up,Some(&target)).unwrap();
     assert!(app.component().pending.is_none());
+}
+
+
+#[test]
+fn joined_sidebar_has_square_edges_and_one_continuous_divider(){
+    for doc in [DOCUMENT,ICELAND]{
+        let mut model=fixture(doc);
+        let mut render=renderer(&mut model,doc);
+        let app=Application::new(model).unwrap();
+        render.render_application(&app,W,H).unwrap();
+        let sidebar=render.widget_rect("sidebar").unwrap();
+        let divider=render.widget_rect("sidebar-divider").unwrap();
+        let detail=render.widget_rect("detail").unwrap();
+        assert_eq!(sidebar.x+sidebar.w,divider.x);
+        assert_eq!(divider.x+divider.w,detail.x);
+        assert_eq!(divider.w,1.);
+        assert_eq!(divider.y,sidebar.y);
+        assert_eq!(divider.h,sidebar.h);
+        let pixel=|x:usize,y:usize|render.pixels()[y*W as usize+x];
+        let x=divider.x as usize;
+        let y=divider.y as usize;
+        let end=(divider.y+divider.h) as usize-1;
+        let expected=app.component().s.theme.border_unfocused;
+        assert_eq!(pixel(x,y),expected);
+        assert_eq!(pixel(x,end),expected);
+        assert_eq!(pixel(x,(y+end)/2),expected);
+        // No rounded cutouts or specular rim in the empty sidebar corners.
+        for yy in [y,y+1,end-1,end] {
+            assert_eq!(pixel(x-1,yy),pixel(x-8,yy));
+        }
+    }
 }
