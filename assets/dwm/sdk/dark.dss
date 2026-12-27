@@ -89,6 +89,3 @@ $file-picker-width: 600;
 $file-picker-height: 360;
 $file-picker-window-width: 640;
 $file-picker-window-height: 500;
-
-// Native, bounded refractive shell material. Desktop widgets opt in separately.
-$shell-liquid-glass: regular;

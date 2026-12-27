@@ -152,3 +152,12 @@ fn older_installed_shell_profiles_inherit_shared_palette_and_metrics() {
     assert_eq!(skin.widget_accent_text,0xff123456);
     assert_eq!(skin.widget_check_empty,0x63abcdef);
 }
+
+#[test]
+fn iris_profiles_explicitly_request_real_glass_without_changing_shared_defaults() {
+    for profile in [include_str!("../../../assets/dwm/sdk/iris/dark.dss"),include_str!("../../../assets/dwm/sdk/iris/light.dss")] {
+        let explicit = parse(profile).unwrap();
+        let shell = parse_with_tokens(SHELL, &explicit.tokens).unwrap();
+        assert_eq!(Visuals::from_tokens(&shell.tokens).unwrap().glass_material(),GlassMaterial::preset(GlassPreset::Regular));
+    }
+}
