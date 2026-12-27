@@ -4,7 +4,7 @@
 extern crate alloc;
 use alloc::vec;
 use dunit::transfer::{Action, Kind, Payload, Status};
-use dunit::ui::{Component, ComponentWindow, Renderer, View};
+use dunit::ui::{Component, ComponentWindow, AppThemeStyle, Theme, View};
 use dunit::window::{
     PixelFormat, WindowEvent, IN_DOWN, IN_FOCUS_OUT, IN_KEY, IN_LEAVE, IN_MOVE, IN_UP,
 };
@@ -70,10 +70,23 @@ impl Component for Calc {
 fn native(error: dunit::transfer::Error) -> dunit::Error {
     dunit::Error(error.0)
 }
+fn app_style(theme: &Theme) -> AppThemeStyle {
+    let cfg = if dwm_settings::compact_desktop::client_selected() { dwm_settings::CalcCfg::baseline() } else { dwm_settings::CalcCfg::load_from_theme("gui_calc", dunit::ui::shell_palette(&theme.tokens)) };
+    let overlay = alloc::format!("Column#calculator {{ padding: 10; gap: 8; background: #00000000; }} Column#display {{ background: #{:06X}; padding: 8; height: 76; }} Text {{ color: #{:06X}; }} Text#expression {{ color: #{:06X}; font-size: 12; }} Text#value {{ font-size: 24; }} Grid#keys {{ padding: 0; background: #00000000; grid-columns: 4; gap: 6; height: fill; }} Button {{ background: #{:06X}; color: #{:06X}; height: fill; min-height: 36; }} Button.function {{ background: #{:06X}; }} Button.operator {{ background: #{:06X}; }} Button.equals {{ background: #{:06X}; }}", cfg.display_bg & 0xffffff, cfg.text & 0xffffff, cfg.muted & 0xffffff, cfg.btn & 0xffffff, cfg.text & 0xffffff, cfg.btn_fn & 0xffffff, cfg.btn_op & 0xffffff, cfg.btn_eq & 0xffffff);
+    AppThemeStyle {
+        overlay,
+        background: Some(dunit::canvas::Color::rgba(
+            (cfg.bg >> 16) as u8, (cfg.bg >> 8) as u8, cfg.bg as u8, cfg.bg_alpha as u8)),
+        font: (!cfg.font.as_str().is_empty()).then(|| cfg.font.as_str().into()),
+    }
+}
 #[dunit::main]
 fn main() -> dunit::Result<()> {
     let compact = dwm_settings::compact_desktop::client_selected();
-    let cfg = if compact { dwm_settings::CalcCfg::baseline() } else { dwm_settings::CalcCfg::load("gui_calc") };
+    let cfg = if compact { dwm_settings::CalcCfg::baseline() } else {
+        let (theme, _) = dunit::ui::load_theme("")?;
+        dwm_settings::CalcCfg::load_from_theme("gui_calc", dunit::ui::shell_palette(&theme.tokens))
+    };
     let format = if cfg.bg_alpha < 255 {
         PixelFormat::Argb8888
     } else {
@@ -91,31 +104,8 @@ fn main() -> dunit::Result<()> {
             "xrgb8888"
         }
     )?;
-    let overlay = alloc::format!("Column#calculator {{ padding: 10; gap: 8; background: #00000000; }} Column#display {{ background: #{:06X}; padding: 8; height: 76; }} Text {{ color: #{:06X}; }} Text#expression {{ color: #{:06X}; font-size: 12; }} Text#value {{ font-size: 24; }} Grid#keys {{ padding: 0; background: #00000000; grid-columns: 4; gap: 6; height: fill; }} Button {{ background: #{:06X}; color: #{:06X}; height: fill; min-height: 36; }} Button.function {{ background: #{:06X}; }} Button.operator {{ background: #{:06X}; }} Button.equals {{ background: #{:06X}; }}", cfg.display_bg & 0xffffff, cfg.text & 0xffffff, cfg.muted & 0xffffff, cfg.btn & 0xffffff, cfg.text & 0xffffff, cfg.btn_fn & 0xffffff, cfg.btn_op & 0xffffff, cfg.btn_eq & 0xffffff);
-    let (theme, _) = dunit::ui::load_theme(&overlay)?;
-    let font = if compact {
-        dunit::canvas::Font::load(&[dwm_settings::compact_desktop::FONT])?
-    } else {
-        let desktop = dwm_settings::load();
-        dunit::canvas::Font::load(&[
-            cfg.font.as_str(), desktop.desktop.font.as_str(), "/assets/fonts/DejaVuSans.ttf",
-        ])?
-    };
-    let mut ui = ComponentWindow::open_format(
-        260,
-        360,
-        Calc::new(),
-        Renderer::new(
-            font.into_inner(),
-            theme.cascade,
-            dunit::canvas::Color::rgba(
-                (cfg.bg >> 16) as u8,
-                (cfg.bg >> 8) as u8,
-                cfg.bg as u8,
-                cfg.bg_alpha as u8,
-            ),
-        ),
-        format,
+    let mut ui = ComponentWindow::open_themed_format(
+        260, 360, Calc::new(), "", format, Some(app_style),
     )?;
     dunit::println!("gui_calc: surface presented OK")?;
     let mut candidate = None;

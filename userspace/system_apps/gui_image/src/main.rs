@@ -360,13 +360,12 @@ fn main() -> Result<()> {
     }
 
     let app = ImageApp::new(path.clone());
-    let bg = dunit::ui::load_theme("")
-        .ok()
-        .and_then(|(t, _)| t.tokens.color("window-bg"))
-        .map_or(0xFF1E_1E2E, |c| {
-            0xFF00_0000 | ((c.r as u32) << 16) | ((c.g as u32) << 8) | c.b as u32
-        });
     let mut ui = ComponentWindow::open_themed_with_style(W, H, app, STYLE)?;
+    let canvas_background = |ui: &ComponentWindow<ImageApp>| {
+        let c = ui.theme_tokens().unwrap().color("window-bg").unwrap();
+        0xFF00_0000 | ((c.r as u32) << 16) | ((c.g as u32) << 8) | c.b as u32
+    };
+    let mut bg = canvas_background(&ui);
     let offer = Offer {
         formats: alloc::vec![Format::Files],
         actions: Action::Copy as u32 | Action::Link as u32,
@@ -394,6 +393,7 @@ fn main() -> Result<()> {
     }
 
     let mut last_size = ui.size();
+    let mut theme_generation = ui.theme_generation();
     loop {
         if ui.component().should_quit {
             return ui.close();
@@ -402,7 +402,12 @@ fn main() -> Result<()> {
         if cur_size != last_size {
             ui.update(Msg::WindowSize(cur_size.0, cur_size.1))?;
         }
-        if ui.component().canvas_dirty || cur_size != last_size {
+        let theme_changed = theme_generation != ui.theme_generation();
+        if theme_changed {
+            theme_generation = ui.theme_generation();
+            bg = canvas_background(&ui);
+        }
+        if ui.component().canvas_dirty || cur_size != last_size || theme_changed {
             last_size = cur_size;
             let pixels = render_image_canvas(ui.component(), cur_size.0, cur_size.1, bg);
             ui.set_canvas(pixels, cur_size.0, cur_size.1)?;

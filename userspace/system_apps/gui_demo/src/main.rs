@@ -3,7 +3,7 @@
 //! Notification showcase. SDK owns controls, input routing and surface lifetime.
 extern crate alloc;
 use alloc::vec;
-use dunit::ui::{Component, ComponentWindow, Renderer, View};
+use dunit::ui::{Component, ComponentWindow, AppThemeStyle, Theme, View};
 use dunit::{
     time::Duration,
     window::{PixelFormat, WindowEvent, IN_KEY},
@@ -69,9 +69,22 @@ impl Component for Demo {
         View::column("demo", children)
     }
 }
+fn app_style(theme: &Theme) -> AppThemeStyle {
+    let cfg = dwm_settings::DemoCfg::load_from_theme("gui_demo", dunit::ui::shell_palette(&theme.tokens));
+    let overlay = alloc::format!("Column#demo {{ padding: 10; gap: 10; background: #00000000; }} Text {{ color: #{:06X}; }} Text#title {{ font-size: 20; }} Text#subtitle {{ color: #{:06X}; font-size: 12; }} Button {{ background: #{:06X}; color: #{:06X}; height: fill; min-height: 32; }} Button.primary {{ background: #{:06X}; }}", cfg.text & 0xffffff, cfg.muted & 0xffffff, cfg.btn & 0xffffff, cfg.text & 0xffffff, cfg.accent & 0xffffff);
+    AppThemeStyle {
+        overlay,
+        background: Some(dunit::canvas::Color::rgba(
+            (cfg.bg >> 16) as u8, (cfg.bg >> 8) as u8, cfg.bg as u8, cfg.bg_alpha as u8)),
+        font: (!cfg.font.as_str().is_empty()).then(|| cfg.font.as_str().into()),
+    }
+}
 #[dunit::main]
 fn main() -> dunit::Result<()> {
-    let cfg = dwm_settings::DemoCfg::load("gui_demo");
+    let cfg = {
+        let (theme, _) = dunit::ui::load_theme("")?;
+        dwm_settings::DemoCfg::load_from_theme("gui_demo", dunit::ui::shell_palette(&theme.tokens))
+    };
     let format = if cfg.bg_alpha < 255 {
         PixelFormat::Argb8888
     } else {
@@ -89,29 +102,8 @@ fn main() -> dunit::Result<()> {
             "xrgb8888"
         }
     )?;
-    let overlay = alloc::format!("Column#demo {{ padding: 10; gap: 10; background: #00000000; }} Text {{ color: #{:06X}; }} Text#title {{ font-size: 20; }} Text#subtitle {{ color: #{:06X}; font-size: 12; }} Button {{ background: #{:06X}; color: #{:06X}; height: fill; min-height: 32; }} Button.primary {{ background: #{:06X}; }}", cfg.text & 0xffffff, cfg.muted & 0xffffff, cfg.btn & 0xffffff, cfg.text & 0xffffff, cfg.accent & 0xffffff);
-    let (theme, _) = dunit::ui::load_theme(&overlay)?;
-    let desktop = dwm_settings::load();
-    let font = dunit::canvas::Font::load(&[
-        cfg.font.as_str(),
-        desktop.desktop.font.as_str(),
-        "/assets/fonts/DejaVuSans.ttf",
-    ])?;
-    let mut ui = ComponentWindow::open_format(
-        260,
-        300,
-        Demo { pending: None },
-        Renderer::new(
-            font.into_inner(),
-            theme.cascade,
-            dunit::canvas::Color::rgba(
-                (cfg.bg >> 16) as u8,
-                (cfg.bg >> 8) as u8,
-                cfg.bg as u8,
-                cfg.bg_alpha as u8,
-            ),
-        ),
-        format,
+    let mut ui = ComponentWindow::open_themed_format(
+        260, 300, Demo { pending: None }, "", format, Some(app_style),
     )?;
     dunit::println!("gui_demo: surface presented OK")?;
     ui.notify("gui_demo started")?;

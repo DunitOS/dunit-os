@@ -1,5 +1,5 @@
 # Colors inherit the current desktop theme. Add explicit color keys here
-# to override this application independently. Reopen the app after theme changes.
+# to override this application independently. Running windows refresh with theme changes.
 [calc]
 font = ""
 bg_alpha = 255

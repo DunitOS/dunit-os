@@ -203,3 +203,31 @@ fn preview_copy_preserves_text_and_hex_encodes_nul_and_invalid_utf8() {
     assert_eq!(invalid,"ff 80 41 \n");
     assert_eq!(Payload::text(&invalid).unwrap().text_value(),Some(invalid.as_str()));
 }
+
+#[test]
+fn theme_change_updates_active_parked_and_split_surfaces_without_replacing_state() {
+    let mut files=fixture("/");
+    let mut chrome=test_chrome();
+    files.filter="readme".into();
+    chrome.tabs[0].other=Some(fixture("/system"));
+    chrome.tabs.push(Tab{parked:Some(fixture("/assets")),other:Some(fixture("/persist")),right_active:false});
+    let mut cfg=dwm_settings::FilesCfg::baseline();
+    cfg.bg=0xFFFAFAFA;
+    cfg.label=0xFF101010;
+    let (pal,bg)=palette_from_cfg(&cfg);
+    chrome.apply_palette(&mut files,pal,bg);
+    let matches=|f:&Files| {
+        assert!(f.pal.label==pal.label);
+        assert!(f.clear_bg==bg);
+    };
+    matches(&files);
+    assert_eq!(files.filter,"readme");
+    assert_eq!(files.path,"/");
+    for tab in &chrome.tabs {
+        if let Some(f)=&tab.parked {matches(f);}
+        if let Some(f)=&tab.other {matches(f);}
+    }
+    chrome.apply(&mut files, Command::SelectTab(1));
+    matches(&files);
+    assert_eq!(files.path,"/assets");
+}

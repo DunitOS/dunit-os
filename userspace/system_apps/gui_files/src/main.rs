@@ -5,7 +5,9 @@
 //! SDK owns window resources, cached text, menus and filename dialogs.
 
 extern crate alloc;
-use dunit::ui::{Component, ComponentWindow, DialogAction, InputOptions, MenuItem, Renderer, View};
+use dunit::ui::{Component, ComponentWindow, DialogAction, InputOptions, MenuItem, View};
+#[cfg(test)]
+use dunit::ui::Renderer;
 use dunit::window::{PixelFormat, WindowEvent};
 use dunit::window::{
     IN_DOWN, IN_FOCUS_IN, IN_FOCUS_OUT, IN_KEY, IN_LEAVE, IN_MOVE, IN_SCROLL, IN_UP,
@@ -444,7 +446,10 @@ fn open_browser() -> dunit::Result<(Window, Files)> {
     // 0) Load this app's config (apps/gui_files.toml). A missing/garbage file
     // yields the built-in baseline. The resolved values below actually drive the
     // color scheme, icon theme and background transparency (config→behavior).
-    let fcfg = dwm_settings::FilesCfg::load("gui_files");
+    let fcfg = {
+        let (theme, _) = dunit::ui::load_theme("")?;
+        dwm_settings::FilesCfg::load_from_theme("gui_files", dunit::ui::shell_palette(&theme.tokens))
+    };
     log(&alloc::format!(
         "gui_files: cfg from_file={} icon_theme={} bg={:#010X} accent={:#010X} bg_alpha={}",
         fcfg.from_file as u32,
@@ -511,19 +516,21 @@ fn open_browser() -> dunit::Result<(Window, Files)> {
             }
         }
     }
-    let (theme,ui_font)=dunit::ui::load_theme("Stack#browser { width: fill; height: fill; background: #00000000; } Stack#files { width: fill; height: fill; background: #00000000; } Input#name { height: 30; }")?;
-    let window = ComponentWindow::open_format(
-        W,
-        H,
-        Controls {
-            mode: Mode::Browse,
-            enabled: [false; 8],
-            pending: None,
-        },
-        Renderer::new(ui_font, theme.cascade, Color::rgba(0, 0, 0, 0)),
-        fmt,
+    let window = ComponentWindow::open_themed_format(
+        W, H,
+        Controls { mode: Mode::Browse, enabled: [false; 8], pending: None },
+        "", fmt, Some(browser_style),
     )?;
+    let cfg = dwm_settings::FilesCfg::load_from_theme("gui_files",
+        dunit::ui::shell_palette(window.theme_tokens().unwrap()));
+    (files.pal,files.clear_bg) = palette_from_cfg(&cfg);
     Ok((window, files))
+}
+fn browser_style(_: &dunit::ui::Theme) -> dunit::ui::AppThemeStyle {
+    dunit::ui::AppThemeStyle {
+        overlay: "Stack#browser { width: fill; height: fill; background: #00000000; } Stack#files { width: fill; height: fill; background: #00000000; } Input#name { height: 30; }".into(),
+        background: Some(Color::rgba(0,0,0,0)), font: None,
+    }
 }
 #[inline(never)]
 fn configured_icon_theme() -> String {
@@ -577,7 +584,7 @@ fn browser_command(window:&mut Window,chrome:&mut Chrome,files:&mut Files,transf
 #[cfg(not(test))]
 #[dunit::main]
 fn main() -> dunit::Result<()> {
-    let (font, icons) = canvas_resources()?;
+    let (mut font, mut icons) = canvas_resources()?;
     let (mut window, mut files) = open_browser()?;
     let mut mode = if files.preview.is_some(){Mode::Preview}else{Mode::Browse};
     let mut chrome=Chrome::new();
@@ -598,6 +605,7 @@ fn main() -> dunit::Result<()> {
     let mut queued_event = None;
     let mut pending_repaint = false;
     let mut batch = 0;
+    let mut theme_generation = window.theme_generation();
     loop {
         checked(
             transfers.sync(&mut window, &mode, &files),
@@ -616,6 +624,19 @@ fn main() -> dunit::Result<()> {
             )
         };
         let mut dirty = false;
+        if window.theme_generation() != theme_generation {
+            theme_generation = window.theme_generation();
+            let cfg = dwm_settings::FilesCfg::load_from_theme("gui_files",
+                dunit::ui::shell_palette(window.theme_tokens().unwrap()));
+            let (palette, background) = palette_from_cfg(&cfg);
+            chrome.apply_palette(&mut files, palette, background);
+            // Keep the existing document/resources if a custom canvas font cannot be loaded.
+            if let Ok((new_font, new_icons)) = canvas_resources() {
+                font = new_font;
+                icons = new_icons;
+            }
+            dirty = true;
+        }
         match event {
             Some(WindowEvent::CloseRequested) => break,
             Some(WindowEvent::Resized { .. }) => {

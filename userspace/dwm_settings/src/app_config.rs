@@ -160,7 +160,7 @@ pub struct FilesCfg {
 impl FilesCfg {
     pub const fn baseline() -> Self { Self::from_theme(Theme::baseline()) }
 
-    const fn from_theme(theme: Theme) -> Self {
+    pub const fn from_theme(theme: Theme) -> Self {
         FilesCfg {
             icon_theme: ConfigStr::new(""),
             bg: theme.menu,
@@ -176,7 +176,11 @@ impl FilesCfg {
     }
 
     pub fn load(app_id: &str) -> Self {
-        let mut c = Self::from_theme(load().theme);
+        Self::load_from_theme(app_id, load().theme)
+    }
+
+    pub fn load_from_theme(app_id: &str, theme: Theme) -> Self {
+        let mut c = Self::from_theme(theme);
         let path = config_path(APPS_DIR, app_id);
         if let Some(text) = read_standalone(&path) {
             if let Err(error) = c.apply(&text) { standalone_warning(&path, &error); }
@@ -242,7 +246,7 @@ pub struct CalcCfg {
 impl CalcCfg {
     pub const fn baseline() -> Self { Self::from_theme(Theme::baseline()) }
 
-    const fn from_theme(theme: Theme) -> Self {
+    pub const fn from_theme(theme: Theme) -> Self {
         CalcCfg {
             font: ConfigStr::new(""),
             bg: theme.menu,
@@ -260,7 +264,11 @@ impl CalcCfg {
 
     /// Load `apps/<app_id>.toml`, overlaying `[calc]` onto the baseline.
     pub fn load(app_id: &str) -> Self {
-        let mut c = Self::from_theme(load().theme);
+        Self::load_from_theme(app_id, load().theme)
+    }
+
+    pub fn load_from_theme(app_id: &str, theme: Theme) -> Self {
+        let mut c = Self::from_theme(theme);
         let path = config_path(APPS_DIR, app_id);
         if let Some(text) = read_standalone(&path) {
             if let Err(error) = c.apply(&text) { standalone_warning(&path, &error); }
@@ -322,7 +330,7 @@ pub struct DemoCfg {
 impl DemoCfg {
     pub const fn baseline() -> Self { Self::from_theme(Theme::baseline()) }
 
-    const fn from_theme(theme: Theme) -> Self {
+    pub const fn from_theme(theme: Theme) -> Self {
         DemoCfg {
             font: ConfigStr::new(""),
             bg: theme.menu,
@@ -337,7 +345,11 @@ impl DemoCfg {
 
     /// Load `apps/<app_id>.toml`, overlaying `[demo]` onto the baseline.
     pub fn load(app_id: &str) -> Self {
-        let mut c = Self::from_theme(load().theme);
+        Self::load_from_theme(app_id, load().theme)
+    }
+
+    pub fn load_from_theme(app_id: &str, theme: Theme) -> Self {
+        let mut c = Self::from_theme(theme);
         let path = config_path(APPS_DIR, app_id);
         if let Some(text) = read_standalone(&path) {
             if let Err(error) = c.apply(&text) { standalone_warning(&path, &error); }
