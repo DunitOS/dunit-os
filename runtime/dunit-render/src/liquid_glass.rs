@@ -5,7 +5,7 @@
 //! pretending to be Apple's private renderer. All backdrop reads are from
 //! an immutable padded snapshot.
 use alloc::vec::Vec;
-use crate::{raster::{rr_cov,RR_ALL},blur::{box_h,box_v},Surface};
+use crate::{raster::{rr_cov,RR_ALL,RR_TOP},blur::{box_h,box_v},Surface};
 use dunit_style::{Color, shell::{GlassMaterial,GlassPreset}};
 use dunit_ui::Rect as UiRect;
 fn coverage(bg:u32,fg:u32,c:u32)->u32{
@@ -91,11 +91,11 @@ fn physical_color(src:&[u32],w:usize,h:usize,x:i32,y:i32,nx:i32,ny:i32,ray:Ray)-
 }
 
 /// Signed distance to the edge, with radial normals in rounded corners.
-fn normal(px:i32,py:i32,r:Rect,radius:i32)->(i32,i32,i32) {
+fn normal(px:i32,py:i32,r:Rect,radius:i32,open_bottom:bool)->(i32,i32,i32) {
     let (x,y,w,h)=r;
     let u=(px-x)*Q+Q/2; let v=(py-y)*Q+Q/2;
     let (dx,sx)=if u <= w*Q-u {(u,-1)} else {(w*Q-u,1)};
-    let (dy,sy)=if v <= h*Q-v {(v,-1)} else {(h*Q-v,1)};
+    let (dy,sy)=if open_bottom || v <= h*Q-v {(v,-1)} else {(h*Q-v,1)};
     let rr=radius*Q;
     if dx<rr && dy<rr {
         let a=rr-dx; let b=rr-dy;
@@ -157,10 +157,18 @@ pub fn refract(
     buf:&mut[u32],bw:usize,bh:usize,r:Rect,radius:i32,glass:Material,
     blur:i32,passes:i32,a:&mut Vec<u32>,b:&mut Vec<u32>,
 )->bool {
-    refract_region(buf,bw,bh,bw,(0,0,bw,bh),r,radius,glass,blur,passes,a,b,false)
+    refract_region(buf,bw,bh,bw,(0,0,bw,bh),r,radius,glass,blur,passes,a,b,false,false)
+}
+/// A glass header joins the body along a straight lower edge. Only top
+/// corners are rounded and the seam is not an optical bevel.
+pub fn refract_open_bottom(
+    buf:&mut[u32],bw:usize,bh:usize,r:Rect,radius:i32,glass:Material,
+    blur:i32,passes:i32,a:&mut Vec<u32>,b:&mut Vec<u32>,
+)->bool {
+    refract_region(buf,bw,bh,bw,(0,0,bw,bh),r,radius,glass,blur,passes,a,b,false,true)
 }
 fn refract_region(buf:&mut[u32],bw:usize,bh:usize,stride:usize,clip:(usize,usize,usize,usize),r:Rect,radius:i32,glass:Material,
-    blur:i32,passes:i32,a:&mut Vec<u32>,b:&mut Vec<u32>,preserve_alpha:bool)->bool{
+    blur:i32,passes:i32,a:&mut Vec<u32>,b:&mut Vec<u32>,preserve_alpha:bool,open_bottom:bool)->bool{
     if glass.strength==0 && (!glass.physical() || blur<=0 || passes<=0) {return false;}
     if stride<bw||stride.checked_mul(bh).is_none_or(|n|n>buf.len()){return false;}
     let Some((x0,y0,w,h))=clipped(r,bw,bh) else {return false;};
@@ -219,7 +227,7 @@ fn refract_region(buf:&mut[u32],bw:usize,bh:usize,stride:usize,clip:(usize,usize
     }
     let ring=radius+glass.width;
     for py in row..end {
-        let mid_y=py>=r.1+ring && py<r.1+r.3-ring;
+        let mid_y=py>=r.1+ring && (open_bottom || py<r.1+r.3-ring);
         let left=(r.0+ring).clamp(x0,x0+w);
         let right=(r.0+r.2-ring).clamp(left,x0+w);
         let di=py as usize*stride;
@@ -233,9 +241,9 @@ fn refract_region(buf:&mut[u32],bw:usize,bh:usize,stride:usize,clip:(usize,usize
         }
         let (l,rgt)=if mid_y {(left,right)}else{(x0+w,x0+w)};
         for px in (x0..l).chain(rgt..x0+w) {
-            let cov=rr_cov(px,py,r.0,r.1,r.2,r.3,radius,RR_ALL);
+            let cov=rr_cov(px,py,r.0,r.1,r.2,r.3,radius,if open_bottom{RR_TOP}else{RR_ALL});
             if cov==0{continue;}
-            let (depth,nx,ny)=normal(px,py,r,radius);
+            let (depth,nx,ny)=normal(px,py,r,radius,open_bottom);
             let color=if let Some(rays)=&rays {
                 let t=((glass.width*Q-depth)*Q/(glass.width*Q)).clamp(0,Q);
                 if t==0{a[si+(px-sx) as usize]}else{
@@ -258,9 +266,13 @@ fn refract_region(buf:&mut[u32],bw:usize,bh:usize,stride:usize,clip:(usize,usize
 /// Render directional Fresnel-like rim after tint, before content; top/left
 /// catch the light; lower/right has a darker inner contour and weaker glint.
 pub fn glint(buf:&mut[u32],bw:usize,bh:usize,r:Rect,radius:i32,glass:Material) {
-    glint_region(buf,bw,bh,bw,(0,0,bw,bh),r,radius,glass,None)
+    glint_region(buf,bw,bh,bw,(0,0,bw,bh),r,radius,glass,None,false)
 }
-fn glint_region(buf:&mut[u32],bw:usize,bh:usize,stride:usize,clip:(usize,usize,usize,usize),r:Rect,radius:i32,glass:Material,pointer:Option<(i32,i32)>){
+/// Draw the top and side optical rim, but no lower rim at a joined header.
+pub fn glint_open_bottom(buf:&mut[u32],bw:usize,bh:usize,r:Rect,radius:i32,glass:Material) {
+    glint_region(buf,bw,bh,bw,(0,0,bw,bh),r,radius,glass,None,true)
+}
+fn glint_region(buf:&mut[u32],bw:usize,bh:usize,stride:usize,clip:(usize,usize,usize,usize),r:Rect,radius:i32,glass:Material,pointer:Option<(i32,i32)>,open_bottom:bool){
     if glass.highlight==0||stride<bw||stride.checked_mul(bh).is_none_or(|n|n>buf.len()){return;}
     let Some((x,y,w,h))=clipped(r,bw,bh) else{return;};
     let x1=(x+w).min(clip.2 as i32);let y1=(y+h).min(clip.3 as i32);
@@ -271,13 +283,13 @@ fn glint_region(buf:&mut[u32],bw:usize,bh:usize,stride:usize,clip:(usize,usize,u
     let width=(glass.width/3).clamp(2,7);
     let reach=radius+width;
     for py in y..y+h {
-        let center=py>=r.1+reach&&py<r.1+r.3-reach;
+        let center=py>=r.1+reach&&(open_bottom||py<r.1+r.3-reach);
         let l=if center {(r.0+reach).clamp(x,x+w)}else{x+w};
         let rr=if center {(r.0+r.2-reach).clamp(l,x+w)}else{x+w};
         for px in (x..l).chain(rr..x+w) {
-            let cov=rr_cov(px,py,r.0,r.1,r.2,r.3,radius,RR_ALL);
+            let cov=rr_cov(px,py,r.0,r.1,r.2,r.3,radius,if open_bottom{RR_TOP}else{RR_ALL});
             if cov==0{continue;}
-            let (depth,nx,ny)=normal(px,py,r,radius);
+            let (depth,nx,ny)=normal(px,py,r,radius,open_bottom);
             if depth>=width*Q{continue;}
             let t=((width*Q-depth)/width).clamp(0,Q);
             let light=(-(nx+ny)/2).clamp(-Q,Q);
@@ -309,7 +321,7 @@ fn glint_region(buf:&mut[u32],bw:usize,bh:usize,stride:usize,clip:(usize,usize,u
 /// Recompute the same optical highlight with an optional real pointer
 /// position; only the narrow rim is affected.
 pub fn glint_interactive(buf:&mut[u32],bw:usize,bh:usize,r:Rect,radius:i32,glass:Material,pointer:Option<(i32,i32)>){
-    glint_region(buf,bw,bh,bw,(0,0,bw,bh),r,radius,glass,pointer)
+    glint_region(buf,bw,bh,bw,(0,0,bw,bh),r,radius,glass,pointer,false)
 }
 /// Read a bounded set of samples from the live backdrop for adaptive default
 /// tint. For light ink, darken bright scenes more; for dark ink, lighten dark
@@ -350,7 +362,7 @@ impl Surface<'_>{
         let ink=crate::pack_argb(ink);
         let mut a=Vec::new();let mut b=Vec::new();
         let material=Material::from_style(glass);
-        refract_region(self.pixels,self.width,self.height,self.stride,clip,geometry,radius,material,blur,2,&mut a,&mut b,true);
+        refract_region(self.pixels,self.width,self.height,self.stride,clip,geometry,radius,material,blur,2,&mut a,&mut b,true,false);
         let tint=glass.tint_argb(tint.map(crate::pack_argb).unwrap_or_else(||adaptive_tint(self.pixels,self.width,self.height,self.stride,geometry,glass,ink)));
         let color=Color::rgba((tint>>16)as u8,(tint>>8)as u8,tint as u8,(tint>>24)as u8);
         let Some((x,y,w,h))=clipped(geometry,self.width,self.height)else{return;};
@@ -360,6 +372,6 @@ impl Surface<'_>{
                 if cov>0 {self.blend(px as usize,py as usize,color,cov as u8);}
             }
         }
-        glint_region(self.pixels,self.width,self.height,self.stride,clip,geometry,radius,material,None);
+        glint_region(self.pixels,self.width,self.height,self.stride,clip,geometry,radius,material,None,false);
     }
 }
