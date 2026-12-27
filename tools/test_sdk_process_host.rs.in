@@ -24,6 +24,8 @@ pub fn spawn(_: &str) -> isize { panic!("unexpected native spawn") }
 pub fn kill(_: u32) -> isize { panic!("unexpected native kill") }
 pub fn wait(_: u32, _: &mut WaitStatus) -> isize { panic!("unexpected native wait") }
 pub fn get_pid() -> u32 { panic!("unexpected native get_pid") }
+pub const SYSCALL_GET_PID: usize = 17;
+pub fn syscall0(_: usize) -> isize { panic!("unexpected native get_pid syscall") }
 pub fn exit(_: i32) -> ! { panic!("unexpected native exit") }
 pub const SYSCALL_CLOCK_GET_TIME: usize = 0;
 pub fn syscall2(_: usize, _: usize, _: usize) -> isize { panic!("unexpected native clock") }
