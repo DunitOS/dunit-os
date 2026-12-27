@@ -167,6 +167,11 @@ fn validate_mode(text: &str, base: &crate::Applications, references_required: bo
                 .filter(|n| *n >= 1 && *n as usize <= MAX_WS)
                 .map(|_| ())
                 .ok_or("workspace count out of range")
+        } else if field == "widgets.directory" {
+            config_string(input).and_then(|path| {
+                if crate::Widgets::valid_directory(path) { Ok(()) }
+                else { Err("widget directory must be a bounded normalized absolute path") }
+            })
         } else if field == "desktop.sdk_theme" {
             config_string(input).and_then(|path| {
                 if crate::Desktop::valid_sdk_theme_path(path) { Ok(()) }

@@ -156,6 +156,7 @@ pub fn to_toml(s: &Settings) -> String {
     out.push_str("[widgets]\n");
     push_bool(&mut out, "enabled", s.widgets.enabled);
     push_int(&mut out, "corner", s.widgets.corner as i64);
+    push_string(&mut out, "directory", s.widgets.directory.as_str());
     out.push('\n');
 
     out.push_str("[display]\n");

@@ -418,8 +418,13 @@ impl WidgetCfg {
     /// Load `widgets/<name>.toml`. A missing file yields `from_file=false` with
     /// the baseline — the caller decides whether "no file" means "not present".
     pub fn load(name: &str) -> Self {
+        Self::load_from(WIDGETS_DIR, name)
+    }
+
+    /// Load a legacy widget from the selected profile catalog.
+    pub fn load_from(directory: &str, name: &str) -> Self {
         let mut c = Self::baseline();
-        let path = config_path(WIDGETS_DIR, name);
+        let path = config_path(directory, name);
         if let Some(text) = read_standalone(&path) {
             if let Err(error) = c.apply(&text) { standalone_warning(&path, &error); }
         }

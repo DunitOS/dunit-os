@@ -439,6 +439,9 @@ impl Desktop {
 /// deleting its file (single source of truth, no `[widgets] clock/monitor` bool).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Widgets {
+    /// A profile-specific, normalized absolute widget catalog path.
+    /// User widgets still overlay this catalog by id.
+    pub directory: ConfigStr,
     /// Master toggle: `false` hides the whole plasmoid regardless of per-widget files.
     pub enabled: bool,
     /// Default screen corner inherited by a widget whose file omits `corner`:
@@ -449,8 +452,15 @@ pub struct Widgets {
 impl Widgets {
     /// The built-in baseline: plasmoid on, default corner top-right. The clock and
     /// monitor widgets ship as their own `widgets/*.toml` files, not bools here.
+    pub(crate) fn valid_directory(path: &str) -> bool {
+        path.len() <= ConfigStr::CAP && path.starts_with('/') && path != "/"
+            && !path.chars().any(char::is_control)
+            && !path.split('/').skip(1).any(|p| p.is_empty() || p == "." || p == "..")
+    }
+
     pub const fn baseline() -> Self {
         Widgets {
+            directory: ConfigStr::new(WIDGETS_DIR),
             enabled: true,
             corner: 1,
         }
@@ -471,6 +481,7 @@ impl Widgets {
                     self.corner = (n as i32).clamp(0, 3);
                 }
             }
+            "directory" if Self::valid_directory(value) => self.directory.set(value),
             _ => {}
         }
     }

@@ -1,0 +1,72 @@
+[widget]
+version=2
+root="root"
+x=28
+y=242
+width=364
+height=264
+refresh_ms=1000
+anchor="top-left"
+
+[nodes.root]
+kind="column"
+class="compact"
+padding=16
+gap=6
+children=["title","subtitle","first","second","third","fourth","fifth"]
+[nodes.title]
+kind="text"
+text="Reminders"
+font_px=25
+size=32
+[nodes.subtitle]
+kind="text"
+text="Demo checklist"
+font_px=13
+size=21
+class="muted"
+
+[states.first]
+min=0
+max=1
+initial=0
+[nodes.first]
+kind="check"
+source="state:first"
+text="Review widget layouts"
+
+[states.second]
+min=0
+max=1
+initial=0
+[nodes.second]
+kind="check"
+source="state:second"
+text="Inspect dark theme"
+
+[states.third]
+min=0
+max=1
+initial=0
+[nodes.third]
+kind="check"
+source="state:third"
+text="Test native controls"
+
+[states.fourth]
+min=0
+max=1
+initial=0
+[nodes.fourth]
+kind="check"
+source="state:fourth"
+text="Check light theme"
+
+[states.fifth]
+min=0
+max=1
+initial=0
+[nodes.fifth]
+kind="check"
+source="state:fifth"
+text="Save desktop profile"

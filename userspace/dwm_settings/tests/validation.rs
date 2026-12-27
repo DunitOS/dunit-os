@@ -407,3 +407,45 @@ fn bundled_compact_profiles_are_valid_and_start_without_widgets() {
     assert!(profiles[0].same_values(&profiles[1]));
     assert_ne!(profiles[1].theme.panel,profiles[2].theme.panel);
 }
+
+#[test]
+fn profile_widget_catalog_is_bounded_and_round_trips() {
+    let base=dwm_settings::validate_document("[widgets]\nenabled=false\n").unwrap();
+    assert_eq!(base.settings.widgets.directory.as_str(),dwm_settings::WIDGETS_DIR);
+    let doc="[widgets]\ndirectory=\"/assets/dwm/profiles/iceland/widgets\"\nenabled=true\n";
+    let config=dwm_settings::validate_document(doc).unwrap();
+    assert_eq!(config.settings.widgets.directory.as_str(),"/assets/dwm/profiles/iceland/widgets");
+    let canonical=dwm_settings::to_toml(&config.settings);
+    let restored=dwm_settings::validate_document(&canonical).unwrap();
+    assert!(config.settings.same_values(&restored.settings));
+    for path in ["", "/", "relative", "/assets/../widgets", "/assets//widgets",
+                 "/assets/./widgets", "/assets/widgets/"] {
+        assert!(dwm_settings::validate_document(&format!("[widgets]\ndirectory=\"{path}\"\n")).is_err());
+    }
+    let long=format!("/{}","a".repeat(128));
+    assert!(dwm_settings::validate_document(&format!("[widgets]\ndirectory=\"{long}\"\n")).is_err());
+}
+
+#[test]
+fn bundled_iceland_profile_has_six_widgets_without_search() {
+    use std::{fs,path::Path};
+    let root=Path::new(env!("DUNIT_ROOT"));
+    let source=fs::read_to_string(root.join("assets/dwm/iceland-desktop.toml")).unwrap();
+    let config=dwm_settings::validate_document(&source).unwrap();
+    assert!(config.settings.widgets.enabled);
+    assert!(!config.settings.scripts.enabled);
+    let path=config.settings.widgets.directory.as_str();
+    assert_eq!(path,"/assets/dwm/profiles/iceland/widgets");
+    let mut names=fs::read_dir(root.join(path.trim_start_matches('/'))).unwrap()
+        .map(|entry|entry.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(names,["01-calendar.toml","02-world-clock.toml","03-reminders.toml",
+        "04-system.toml","05-photo.toml","06-clock.toml"]);
+    for name in names {
+        let doc=fs::read_to_string(root.join(path.trim_start_matches('/')).join(&name)).unwrap();
+        assert_eq!(dwm_settings::widget_tree::document_version(&doc).unwrap(),Some(2));
+        assert!(dwm_settings::widget_tree::WidgetSpec::parse(name.trim_end_matches(".toml"),&doc,|_|false).is_ok(), "{name}");
+    }
+    assert!(root.join(config.settings.desktop.wallpaper.as_str().trim_start_matches('/')).is_file());
+    assert!(root.join(config.settings.desktop.sdk_theme.as_str().trim_start_matches('/')).is_file());
+}
