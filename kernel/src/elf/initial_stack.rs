@@ -104,6 +104,8 @@ fn reserve(sp: &mut usize, lower: usize, len: usize, align: usize) -> Result<usi
 /// Planning is write-free, even when a late argument/header is malformed.
 /// Freeze borrowed string slices and their destination addresses, avoiding
 /// re-parsing or allocation inside the eventual page-writing callbacks.
+/// The x86 loader requires the verified-main entry point below.
+#[cfg(any(test, target_arch = "aarch64"))]
 pub(crate) fn plan<'a, A: AsRef<[u8]>, E: AsRef<[u8]>>(
     stack: Range<usize>,
     abi: StackAbi,
