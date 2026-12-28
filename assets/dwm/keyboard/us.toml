@@ -1,0 +1,3 @@
+# Default physical US ASCII behavior (existing kernel translation).
+[keyboard]
+layout = "us"

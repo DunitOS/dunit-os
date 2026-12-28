@@ -110,6 +110,27 @@ class ImageProfiles(unittest.TestCase):
         for path in ("/app/test_only", "/assets/images/demo.gif", "/system/services/probe.toml"):
             self.assertNotIn(path, entries)
 
+    def test_keyboard_layout_examples_ship_as_optional_desktop_assets(self):
+        source = Path(__file__).resolve().parents[1] / "assets/dwm/keyboard"
+        examples = {name: (source / name).read_bytes() for name in ("ru.toml", "us.toml")}
+        for name, payload in examples.items():
+            self.write("assets/dwm/keyboard/" + name, payload)
+        default = (self.args.assets_dir / "dwm/default.toml").read_bytes()
+        for profile in ("minimal", "dwm", "full"):
+            self.args.profile = profile
+            self.args.config = load_profile(profile)["boot_config"]
+            entries = read_archive(pack(collect(self.args)))
+            for name, payload in examples.items():
+                path = "/assets/dwm/keyboard/" + name
+                if profile == "minimal":
+                    self.assertNotIn(path, entries)
+                else:
+                    self.assertEqual(entries[path], payload)
+                # Fragments must not be activated as system profiles.
+                self.assertNotIn("/system/share/dwm/keyboard/" + name, entries)
+            if profile != "minimal":
+                self.assertEqual(entries["/system/share/dwm/default.toml"], default)
+
     def test_dwm_verifier_rejects_unavailable_registry_app(self):
         self.build_loader()
         entries = self.dwm_release_entries()

@@ -29,6 +29,7 @@ pub use render::Render;
 pub use diagnostics::Diagnostics;
 pub mod shell;
 pub mod policy;
+pub mod keyboard;
 pub mod widget_tree;
 pub use validation::{validate, ConfigError};
 pub mod appearance;
@@ -1008,6 +1009,7 @@ pub struct Config {
     pub apps: Applications,
     pub shell: shell::ShellConfig,
     pub policy: policy::PolicyConfig,
+    pub keyboard: keyboard::KeyboardConfig,
     pub valid: bool,
 }
 
@@ -1022,6 +1024,7 @@ impl Config {
             apps: Applications::baseline(),
             shell: shell::ShellConfig::default(),
             policy: policy::PolicyConfig::default(),
+            keyboard: keyboard::KeyboardConfig::default(),
             valid: false,
         }
     }
@@ -1274,6 +1277,7 @@ fn resolve_config(text: &str, mut settings: Settings, apps: Applications, saw_ap
     }
     let shell = shell::resolve(text, &settings, &apps).map_err(|error|validation::locate(text,error))?;
     let policy = policy::resolve(text, &apps).map_err(|error|validation::locate(text,error))?;
+    let keyboard = keyboard::resolve(text).map_err(|error|validation::locate(text,error))?;
     let valid = version_ok
         && apps.workspaces >= 1
         && apps.workspaces <= MAX_WS
@@ -1282,7 +1286,7 @@ fn resolve_config(text: &str, mut settings: Settings, apps: Applications, saw_ap
         && (settings.applied > 0 || saw_apps || shell.explicit);
     let diagnostics = Diagnostics::resolve(text)?;
     let render=Render::resolve(text)?;
-    Ok(Config { appearance: appearance::overrides(text, &settings), settings, apps, shell, policy, diagnostics, render, valid })
+    Ok(Config { appearance: appearance::overrides(text, &settings), settings, apps, shell, policy, keyboard, diagnostics, render, valid })
 }
 
 /// Read configurable GUI swatches using the same TOML/color dialect as Settings.
