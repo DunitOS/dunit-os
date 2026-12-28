@@ -158,6 +158,8 @@ jobs:
           /tmp/dunit-arm-switch-host
           rustc --edition=2021 --test tools/test_task_identity_host.rs -o /tmp/dunit-task-identity-host
           /tmp/dunit-task-identity-host
+          rustc --edition=2021 --test tools/test_process_lineage_host.rs -o /tmp/dunit-process-lineage-host
+          /tmp/dunit-process-lineage-host
           python3 tools/test_xhci_host.py
           rustc --edition=2021 --test -D warnings tools/test_virtio_keyboard_host.rs -o /tmp/dunit-virtio-keyboard-test
           /tmp/dunit-virtio-keyboard-test
@@ -461,11 +463,14 @@ jobs:
             --cmd-timeout 60 \
             --timeout 420
 
-      - name: Native advisory path access and existing file operations (QEMU, TCG)
+      - name: Native advisory access, file operations, lineage and workspace (QEMU, TCG)
         run: |
           python3 tools/qemu_test.py --iso build/microkernel.iso \
-            --markers-file tools/m6_pathaccess_markers.json --accel tcg \
-            --cpus 4 --boot-timeout 180 --cmd-timeout 90 --timeout 300
+            --markers-file tools/m6_git_native_contracts_markers.json --accel tcg \
+            --workdir build/native-file-contracts-ci \
+            --cpus 4 --boot-timeout 180 --cmd-timeout 90 --timeout 360
+          python3 tools/check_process_lineage_receipt.py build/native-file-contracts-ci/qemu-serial.full.log
+          python3 tools/check_native_workspace_receipt.py build/native-file-contracts-ci/qemu-serial.full.log
 
       - name: Wait-set regression (QEMU, TCG)
         run: |

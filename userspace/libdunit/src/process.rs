@@ -57,6 +57,8 @@ pub fn resolve_program(name: &str) -> Result<String, isize> {
 }
 
 pub enum SpawnAction {
+    /// Explicit one-shot supervisor-authorized helper spawn action.
+    NetHelper,
     Close(u32),
     Dup { src: u32, dst: u32 },
 }
@@ -123,6 +125,7 @@ fn spawn_actions_block<'a>(
     let strings_end = block.len();
     for action in actions {
         let (tag, fd, src) = match *action {
+            SpawnAction::NetHelper => (6u32, 0u32, 0u32),
             SpawnAction::Close(fd) => (1u32, fd, 0u32),
             SpawnAction::Dup { src, dst } => (2u32, dst, src),
         };

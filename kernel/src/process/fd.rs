@@ -13,6 +13,37 @@ impl Process {
         Ok(pfd)
     }
 
+    /// Allocate the vacant process FD first, while holding the exclusive
+    /// registered owner lock. It is not observable until that lock releases.
+    /// Then perform exactly one private workspace transaction, and either
+    /// publish its description or retire the empty entry on failure. No
+    /// workspace operation acquires a Process lock in the reverse direction.
+    pub(crate) fn open_private_workspace_fd(&mut self, flags: u32, path: String, mode: u16)
+        -> Result<Result<ProcessFd, crate::fs::vfs::VfsError>, ProcessError>
+    {
+        use crate::fs::vfs::VfsError;
+        if self.is_kernel || self.privileged || self.address_space.is_none()
+            || matches!(self.state, ProcessState::Dead | ProcessState::Reaped) {
+            return Ok(Err(VfsError::PermissionDenied));
+        }
+        let Some(actor) = self.principal else { return Ok(Err(VfsError::PermissionDenied)); };
+        let Some(slot) = self.workspace.as_ref().cloned() else { return Ok(Err(VfsError::PermissionDenied)); };
+        let mut entry = FdEntry::new(FdTarget::Workspace, flags & (3 | 16));
+        entry.cloexec = flags & 128 != 0;
+        let fd = self.allocate_fd(entry)?;
+        match slot.open(actor, path, flags & !128, mode) {
+            Ok(description) => {
+                self.fd_table.get_mut(&fd).expect("reserved fd").workspace_description = Some(description);
+                Ok(Ok(fd))
+            }
+            Err(error) => {
+                let cleanup = self.drop_fd(fd)?;
+                debug_assert!(matches!(cleanup, FdCleanup::None));
+                Ok(Err(error))
+            }
+        }
+    }
+
     /// Install a pipe end as a new process fd. The pipe's end refcount is set by
     /// `crate::pipe::create` for the two initial fds, so this does not retain.
     pub fn install_pipe_fd(&mut self, id: u64, write: bool) -> Result<ProcessFd, ProcessError> {
@@ -65,7 +96,7 @@ impl Process {
                     FdCleanup::CloseWaitSet(id)
                 }
             }
-            FdTarget::Stdin | FdTarget::Stdout | FdTarget::Stderr | FdTarget::DisplayFence { .. } => {
+            FdTarget::Workspace | FdTarget::Stdin | FdTarget::Stdout | FdTarget::Stderr | FdTarget::DisplayFence { .. } => {
                 FdCleanup::None
             }
         }
@@ -77,7 +108,8 @@ impl Process {
                 self.vfs_fd_refs.attach_local(vfs_fd);
             }
             FdTarget::Pipe { id, write } => crate::pipe::retain(id, write),
-            FdTarget::Stdin
+            FdTarget::Workspace
+            | FdTarget::Stdin
             | FdTarget::Stdout
             | FdTarget::Stderr
             | FdTarget::Packet { .. }

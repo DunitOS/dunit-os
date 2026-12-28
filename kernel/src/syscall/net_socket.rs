@@ -81,6 +81,20 @@ pub(super) fn grant(root: u64, child: u64, scope: u64) -> i64 {
     })())
 }
 
+/// NET_ROOT-only policy, separate from ordinary socket grants by design.
+pub(super) fn helper_lease(root: u64, child: u64, op: u64, digest: *const u8, len: usize, ttl: u64) -> i64 {
+    report((|| {
+        let root = u32::try_from(root).map_err(|_| EBADF)?;
+        let identity = match op {
+            1 if len == 32 => Some(copy_buffer_from_user(digest, 32)?.try_into().map_err(|_| EINVAL)?),
+            2 if digest.is_null() && len == 0 && ttl == 0 => None,
+            _ => return Err(EINVAL),
+        };
+        crate::process::helper_lease::change(root, ProcessId(child), identity, ttl)?;
+        Ok(0)
+    })())
+}
+
 pub(super) fn open(handle: u64, protocol: u64, source: *const u8, len: usize) -> i64 {
     report((|| {
         let handle = u32::try_from(handle).map_err(|_| EBADF)?;

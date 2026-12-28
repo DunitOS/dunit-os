@@ -9,6 +9,7 @@ mod packet;
 pub(crate) mod net_socket;
 mod pointer_input;
 mod file_cap;
+mod workspace;
 #[cfg(feature = "boot-smoke-tests")]
 mod irq_probe;
 mod attached_ipc;
@@ -344,6 +345,8 @@ fn dispatch_native_call(call: NativeCall) -> i64 {
         Syscall::NetDeviceGrant => packet::grant(arg0, arg1, arg2, arg3),
         Syscall::NetServiceRegister => net_socket::register(arg0, arg1 as *const u8, arg2 as usize),
         Syscall::NetConnectGrant => net_socket::grant(arg0, arg1, arg2),
+        Syscall::NetHelperLease => net_socket::helper_lease(arg0, arg1, arg2, arg3 as *const u8, arg4 as usize, arg5),
+        Syscall::NetHelperClaim => crate::process::helper_lease::claim().map(i64::from).unwrap_or_else(|e| e),
         Syscall::NetSocketOpen => net_socket::open(arg0, arg1, arg2 as *const u8, arg3 as usize),
         Syscall::NetSocketOp => net_socket::operation(
             arg0, arg1, arg2 as *const u8, arg3 as usize, arg4 as *mut u8, arg5 as usize,
@@ -387,6 +390,7 @@ fn dispatch_native_call(call: NativeCall) -> i64 {
             arg5 as *mut u32,
         ),
         Syscall::DisplayGpuOp => sys_display_gpu_op(arg0, arg1 as *const u8, arg2 as usize),
+        Syscall::WorkspaceOp => workspace::dispatch(arg0, arg1, arg2, arg3, arg4, arg5),
         Syscall::NetQueueOpen => packet::open(arg0, arg1 as *const u8, arg2 as usize),
         Syscall::HandleRead => sys_handle_read(arg0 as u32, arg1 as *mut u8, arg2 as usize),
         Syscall::HandleWrite => sys_handle_write(arg0 as u32, arg1 as *const u8, arg2 as usize),
@@ -736,6 +740,7 @@ fn sys_read(fd: u32, buf: *mut u8, count: usize) -> i64 {
         crate::process::FdTarget::WaitSet { .. } | crate::process::FdTarget::DisplayFence { .. } => {
             return EBADF
         }
+        crate::process::FdTarget::Workspace => return workspace::fd_read(&entry, buf, count),
         crate::process::FdTarget::Vfs(vfs_fd) => vfs_fd,
     };
 
@@ -869,8 +874,10 @@ fn sys_seek(fd: u32, offset: i64, whence: u32) -> i64 {
     if !is_valid_fd_number(fd) {
         return EBADF;
     }
+    let entry = match crate::process::get_fd(fd) { Some(entry) => entry, None => return EBADF };
+    if entry.target == crate::process::FdTarget::Workspace { return workspace::fd_seek(&entry, offset, whence); }
     // Only real VFS files are seekable; stdio streams return ESPIPE like a pipe.
-    let vfs_fd = match crate::process::get_fd(fd).map(|entry| entry.target) {
+    let vfs_fd = match Some(entry.target) {
         Some(crate::process::FdTarget::Vfs(vfs_fd)) => vfs_fd,
         Some(_) => return ESPIPE,
         None => return EBADF,
@@ -955,6 +962,7 @@ fn sys_write(fd: u32, buf: *const u8, count: usize) -> i64 {
             unreachable!("owner-bound write handled before copy")
         }
 
+        FdTarget::Workspace => return workspace::fd_write(&entry, data),
         crate::process::FdTarget::Vfs(vfs_fd) => vfs_fd,
     };
 
@@ -1210,7 +1218,8 @@ fn sys_fsync(fd: u32) -> i64 {
                 Err(error) => error,
             }
         }
-        crate::process::FdTarget::Pipe { .. }
+        crate::process::FdTarget::Workspace
+        | crate::process::FdTarget::Pipe { .. }
         | crate::process::FdTarget::Packet { .. }
         | crate::process::FdTarget::NetSocket { .. }
         | crate::process::FdTarget::NetService { .. }
@@ -1539,6 +1548,7 @@ fn process_error_to_errno(error: crate::process::ProcessError) -> i64 {
         crate::process::ProcessError::NotChild => ECHILD,
         crate::process::ProcessError::NotRunnable => EAGAIN,
         crate::process::ProcessError::SchedulerUnavailable => EAGAIN,
+        crate::process::ProcessError::PrincipalExhausted => EAGAIN,
         crate::process::ProcessError::ProcessAlreadyExists => EEXIST,
         crate::process::ProcessError::AddressInUse => EEXIST,
         crate::process::ProcessError::OutOfMemory => ENOMEM,
@@ -1673,6 +1683,42 @@ fn sys_receive_message_from(msg: *mut u8, len: usize, sender_out: *mut u32) -> i
 ///   2 (HAS_SYSCALL)   -> 1 if syscall number `arg` is defined, else 0
 /// Any other `query` returns ENOSYS. Selector values are mirrored by libdunit's
 /// `ABI_QUERY_*` constants.
+/// Read only the kind of an already-installed descriptor. This is not
+/// POSIX Fstat: no inode, owner, mode, size, timestamps or authority token
+/// is synthesized. The snapshot describes the binding at lookup; it does
+/// not pin a numeric FD against later close/dup2 by the caller.
+fn sys_descriptor_kind_v1(arg: usize) -> i64 {
+    use crate::{process::FdTarget, fs::vfs::FileType};
+    let Ok(fd) = u32::try_from(arg) else { return EBADF; };
+    if !is_valid_fd_number(fd) { return EBADF; }
+    let Some(entry) = crate::process::get_fd(fd) else { return EBADF; };
+    match entry.target {
+        FdTarget::Vfs(fd) => match crate::fs::vfs::pin_file(fd).and_then(|file| file.stat()) {
+            Ok(stat) => match stat.file_type {
+                FileType::File => DESCRIPTOR_KIND_REGULAR as i64,
+                FileType::Directory => DESCRIPTOR_KIND_DIRECTORY as i64,
+                FileType::Device => DESCRIPTOR_KIND_DEVICE as i64,
+            },
+            Err(error) => vfs_error_to_errno(error),
+        },
+        FdTarget::Workspace => {
+            let Some((actor, slot)) = crate::process::current_workspace() else { return EACCES; };
+            let Some(description) = entry.workspace_description.as_ref() else { return EBADF; };
+            // Only regular file leases are presently admitted. Verify the
+            // actual descriptor metadata rather than inferring a pathname.
+            match description.metadata_v1(actor, &slot) {
+                Ok(bytes) if u16::from_le_bytes([bytes[26], bytes[27]]) == 1 => DESCRIPTOR_KIND_REGULAR as i64,
+                Ok(_) => EOPNOTSUPP,
+                Err(error) => vfs_error_to_errno(error),
+            }
+        }
+        FdTarget::Pipe { .. } => DESCRIPTOR_KIND_PIPE as i64,
+        FdTarget::NetSocket { .. } => DESCRIPTOR_KIND_SOCKET as i64,
+        FdTarget::Stdin | FdTarget::Stdout | FdTarget::Stderr => DESCRIPTOR_KIND_STANDARD_STREAM as i64,
+        FdTarget::NetService { .. } | FdTarget::Packet { .. } | FdTarget::WaitSet { .. } | FdTarget::DisplayFence { .. } => EOPNOTSUPP,
+    }
+}
+
 fn sys_abi_query(query: usize, arg: usize) -> i64 {
     const ABI_VERSION: i64 = 0;
     match query {
@@ -1701,6 +1747,11 @@ fn sys_abi_query(query: usize, arg: usize) -> i64 {
                 None => ESRCH,
             }
         }
+        ABI_QUERY_PROCESS_LINEAGE => {
+            if arg != PROCESS_LINEAGE_VERSION_V1 { return EINVAL; }
+            crate::process::current_lineage_principal().unwrap_or(ESRCH)
+        }
+        ABI_QUERY_DESCRIPTOR_KIND_V1 => sys_descriptor_kind_v1(arg),
         _ => ENOSYS,
     }
 }

@@ -16,6 +16,7 @@ dunit_socket_abi = { path = "../abi/socket" }
 dunit_packet_abi = { path = "../abi/packet" }
 dunit_pointer_abi = { path = "../abi/pointer-input" }
 bitflags = "2.11"
+sha2 = { version = "=0.10.9", default-features = false, features = ["force-soft"] }
 # Shared terminal color-theme presets (single source of truth), also linked by
 # the userspace stack (dwm_settings -> gui_terminal). Pure const data, no_std.
 term_theme = { path = "../runtime/term_theme" }

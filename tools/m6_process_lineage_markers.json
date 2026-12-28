@@ -1,0 +1,6 @@
+{
+  "description": "Boot-local opaque principal: actual independent root launches, ordinary spawn, native spawn, thread owner and in-place exec.",
+  "run": {"config":"limine.conf", "cmd":["exec /app/musl_lineage", "exec /app/musl_lineage"]},
+  "required": ["[TERM-007] Starting main loop", "[LINEAGE-ROOT]", "[LINEAGE-CHILD]", "[LINEAGE-THREAD]", "[LINEAGE-PEER]", "[LINEAGE-EXEC]", "[LINEAGE-PASS]"],
+  "forbidden": ["[PANIC]", "[USER-FAULT]", "[LINEAGE-FAIL]"]
+}

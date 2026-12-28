@@ -128,3 +128,6 @@
 118	Execve
 119	DisplayGpuOp
 120	PathAccess
+121	NetHelperLease
+122	NetHelperClaim
+123	WorkspaceOp

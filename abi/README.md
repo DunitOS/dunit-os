@@ -212,7 +212,7 @@ argument six. The remaining block contains tagged action records.
 
 Each header is six little-endian u32 words: tag, target fd, source fd, native
 open flags, mode, path byte length; path bytes follow without NUL. Tags:
-1 close, 2 dup2, 3 open, 4 chdir. Unused words must be zero. Limits: 64 actions,
+1 close, 2 dup2, 3 open, 4 chdir, 6 managed network-helper authorization (all five following words zero). Tag 5 remains reserved/unsupported. Unused words must be zero. Limits: 64 actions,
 16 argv + 16 env, 128 bytes per string, bounded copied block/path. Fchdir and
 unsupported spawn attributes explicitly fail. Open mode is carried but POSIX
 ownership/permission enforcement remains an unimplemented profile capability.
@@ -224,6 +224,47 @@ child and its fd references. Filesystem effects of completed open actions are
 not rolled back (matching spawn file-action side effects); parent descriptors
 and cwd never change. Native privileged handles are not inherited through this
 POSIX fd table. Unsupported attributes are rejected before child creation.
+
+### Explicit one-attempt managed HTTPS helper launch (x86-64)
+
+`NetHelperLease` (121) takes `(NET_ROOT, direct_child_pid, op, digest_ptr,
+length, ttl_ms)`. Operation 1 issues one SHA-256 identity (32 bytes, nonzero)
+with a monotonic TTL of 1–30000 ms to a live, ordinary direct child of the
+NET_ROOT supervisor. The receiving parent has no socket authority from this
+operation. Operation 2 cancels a lease (`digest_ptr=0,length=0,ttl_ms=0`). A
+live reservation can be cancelled before the authorization commit point.
+The lease is process-local, not a handle transferable through generic IPC.
+It is not implicitly inherited, configurable by an environment variable or
+issued by ordinary applications. A second outstanding issue returns EBUSY.
+
+The parent explicitly requests SpawnArgs action 6. The first narrow profile
+permits ordinary close/dup2 actions only alongside that marker; open/chdir
+fail before execution. The kernel reserves the lease, bounds a snapshot of
+one regular executable to 8 MiB, checks its SHA-256 against the trusted digest,
+requires a static ET_EXEC with no interpreter/dynamic linking, and loads those
+exact bytes. An explicit attempt spends the lease, whether it succeeds or is
+rejected; there is no silent retry. A fresh request requires another trusted
+supervisor issue. Expiry or cancellation is checked again before commit. An
+ordinary spawn without the marker does not consume or gain this permission.
+
+Only after the prepared child and descriptors are ready does the kernel
+consume the reservation and install a real nontransferable NET_CONNECT grant
+with fixed outbound TCP scope (existing DNS API is included in TCP scope).
+No raw NIC, UDP, listeners, privileged ports or redelegation. `NetHelperClaim`
+(122, no arguments) returns this child's process-local handle exactly once;
+there is no environment grant ID or change to generic grants. The child uses
+existing `dunit_socket_use_grant` and the ordinary socket contract. The grant's
+lifetime is the exact child, not the pre-launch TTL: it is removed on close or
+child teardown. A live lease, pending claim or live handle cannot cross an
+unrelated exec replacement. A failed prepare/publish uses normal autoreap and
+no runnable network owner is left. Cancellation after the authorization commit
+point does not revoke an already accepted child grant.
+
+This is a bounded native substrate for a future managed Git launcher. It does
+not install a production supervisor policy, modify ordinary Git spawn/fetch,
+authorize terminal/package scripts or claim public networking or ARM support.
+The private local QEMU acceptance receipt verifies a real parent-launched Git
+HTTPS helper and ordinary/refusal lanes without changing stock init policy.
 
 PTY argv uses the same explicit bit-63 opt-in in its existing block-length
 argument; argument six is argv count only for opted-in calls. Old env-only
@@ -523,3 +564,149 @@ queries convey no authority, promise of later I/O success, space guarantee,
 or Unix UID/GID/mode/ACL metadata. Actual operations still enforce their
 existing authority and object-lifetime checks. Production ARM service is
 not implemented.
+
+### Boot-local native process lineage v1
+
+`AbiQuery(4, 1)` returns the positive opaque lineage value of the current
+registered userspace process owner on x86-64. An invalid version returns
+EINVAL; an absent registered userspace owner returns ESRCH. A thread observes
+its process owner, not a separate value. The kernel allocates an independent,
+non-reused lineage for each trusted root launch; ordinary native child
+creation inherits from the registered owner, and in-place exec retains it.
+No input chooses or changes lineage. An exhausted identity sequence refuses
+new roots. System-control privilege is deliberately independent of lineage.
+
+This is only a boot-local process-lineage identity (not a persistent user ID,
+UID/GID, account, credential, capability or permission). It grants no
+authority, establishes no filesystem owner, and does not implement chmod or
+POSIX identity APIs. No cross-boot comparison or production ARM service is
+qualified.
+
+### Native descriptor kind v1
+
+`AbiQuery(5, fd)` observes only the kind of the descriptor currently bound
+in the caller's own descriptor table. Returns generated
+`DESCRIPTOR_KIND_*` values: 1 actual regular file (VFS or private workspace),
+2 VFS directory, 3 VFS device, 4 actual native pipe end, 5 actual application
+socket descriptor, 6 native standard stream. Descriptor number alone is not
+authority and does not imply a kind: e.g. stdin may have been rebound to a
+regular file or pipe. The VFS cases use actual backend stat and private files
+use the real leased inode metadata. The pipe/socket results identify the
+installed target type, not connectivity, queued bytes or readiness. Missing
+or out-of-range FD returns EBADF; unsupported native descriptor kinds
+(packet queue, network service, wait set, display fence) return EOPNOTSUPP.
+The result is a snapshot of the checked local binding, not a reservation
+against future close/dup2. No size, UID/GID, mode, timestamps, account identity
+or POSIX stat structure is fabricated. Existing 16-byte Stat/Fstat ABI
+remains unchanged. x86-64 native service qualified; ARM service not claimed.
+
+### Private volatile workspace v1 (123)
+
+`WorkspaceOp(op, path_ptr, path_bytes, a, b, c)` is an explicitly admitted,
+private **non-VFS** data workspace for the current ordinary x86-64 process
+lineage. The registered owner supplies both its opaque lineage and shared
+workspace slot; callers cannot select an ID or a different workspace. Trusted
+root launches allocate empty slots immutably bound to the minted lineage,
+children inherit the same slot, threads
+resolve their owner, in-place exec retains it. Privileged/system processes
+receive EACCES; ordinary processes must explicitly admit (one bounded
+workspace per live lineage). Last slot/open-description owner release drops
+the private backend and its metadata. No ambient mount, global path, raw backend handle,
+owner/stat/UID mapping, persistent metadata, automatic elevated authority or
+production ARM service is exposed.
+
+Operation values come from `abi/workspace.abi` and generated native header.
+Admit=0 requires all other args zero and returns EEXIST if already admitted;
+unadmitted data operations return EACCES. CreateFile=1, CreateDirectory=2,
+ChangeMode=5, Access=6 take a relative path (max 255 UTF-8 bytes), a=mode
+or access mask, b=c=0. ReadAt=3 and WriteAt=4 take a relative path,
+a=buffer pointer, b=length (max 64 KiB), c=offset. Results are 0 for scalar
+operations or actual byte counts for I/O. Invalid op/fields/bits refuse.
+Only private root access may use an empty relative path; no slash-absolute,
+dot component, empty component, NUL or overlong leaf. Root mode is fixed
+0700. Actual mode checks govern owner access and directory search/parent
+mutation; only ordinary 9-bit owner/public forms with equal group/public
+bits are accepted. Regular execute/special modes and unknown groups refuse.
+Workspace limits are 128 live nodes (including unlinked leased nodes),
+4 MiB total data including unlinked data, and 256 open inode leases. All copies are
+checked and performed outside process/workspace locks. ChangeMode is this
+private service only, never POSIX chmod or ordinary VFS metadata.
+
+Open=7 takes a private relative path and native flags in a: 1 (read),
+2 (write), 4 (create), 8 (truncate), 16 (append), 32 (exclusive create),
+128 (close-on-exec). b is the explicit effective creation mode when create
+is set, otherwise zero; c=0. Only regular files. Create+exclusive refuses an
+existing name before mutation; truncate and append require write; exclusive
+requires create. New modes must grant the requested open access because this
+native service rechecks live modes. No implicit POSIX umask. The registered
+process exclusively reserves an unobservable FD slot before the workspace
+transaction; on failure the slot retires without publication. Truncate
+retains inode and mode. Append resolves current EOF and writes atomically
+under the same workspace lock, irrespective of seek or another open cursor.
+Returns a process FD usable with normal native Read, Write, Seek, Close and
+Dup/descriptor flags. Duplicates share the cursor, independent opens do not.
+Each descriptor holds a bounded stable MemFS inode lease. Directory traversal
+is checked at open, and later I/O checks the actual current owner, exact slot,
+original open mask, inode identity and live inode mode, without relying on a
+stale name. Read output copies occur outside the workspace lock; copy faults
+do not roll back a shared cursor. The last description release closes the
+backend handle and retires its unlinked node/metadata if no longer leased. The descriptor
+is owner-bound, so it is not inherited by a spawned process or exported
+through IPC, and in-place exec with such an open descriptor is unsupported.
+Existing Fstat/Ftruncate/Fsync/file-backed mapping and mutable status are
+not implemented for this target; readiness reports error. Nothing changes
+ambient path resolution or POSIX stat/identity semantics.
+
+Metadata=8 takes the same private relative path, a=output pointer, b=32,
+c=1. Returns 0 and exactly 32 little-endian bytes: inode u64 at 0,
+actual owner lineage u64 at 8, size u64 at 16, permission bits u16 at 24,
+kind u16 at 26 (1 regular, 2 directory), reserved zero u32 at 28.
+Private root inode 0, all other identities are actual MemFS node IDs.
+Owner is the real opaque native lineage, never a POSIX UID/GID.
+Traversal/actor checks precede metadata access; no user-memory copy spans
+the workspace lock. No ordinary VFS metadata or persistence implied.
+
+ReplaceFile=9 and PublishFile=12 take private regular-file source path,
+a=destination relative path pointer, b=destination length, c=0. Both parent
+directories must permit write/search. ReplaceFile atomically replaces an
+existing regular file; identical existing source/destination is a no-op.
+PublishFile atomically refuses any already-existing destination (including
+identical name) with EEXIST. Directories are not supported as rename sources
+or replacement targets. Source inode and existing destination leases retain
+their distinct bytes and cursors. UnlinkFile=10 takes a regular file path,
+a=b=c=0; existing leases retain the inode and data until last close.
+Directory rename remains outside this native scope.
+
+MetadataFd=11 uses the same fixed record as Metadata=8, but the second
+syscall argument is the process FD, third argument must be zero, a=out,
+b=32, c=1. The actual private inode and owner are returned even after unlink
+or replacement. The record's identity is not a POSIX UID/GID.
+
+ListDirectory=13 takes a private directory path (including empty private
+root), a=record buffer, b=entry capacity 1..128, c=1. Returns the complete
+child entry count, or ENOSPC for insufficient capacity with no partial output.
+The directory itself requires actual read and search permission. One snapshot
+is captured under the workspace lock; each 80-byte LE entry has actual inode
+u64 at 0, kind u16 at 8 (1 regular, 2 directory), exact UTF-8 byte name length
+u16 at 10 (1..64), reserved zero u32 at 12 and zero-padded name[64] at 16.
+Names are direct children only, ordered by actual inode creation order; no
+synthetic dot entries. The immutable snapshot's iteration cursor belongs to
+the client and never changes when the namespace mutates. Obtain a fresh
+snapshot for later changes. This operation creates no directory FD, so
+dirfd/fdopendir are not implied. RemoveDirectory=14 takes a private relative
+directory path with a=b=c=0, checks parent write/search, refuses a nonempty
+directory, a regular file, and the private root.
+
+ChangeModeFd=15 uses the process FD as the second syscall argument, third
+argument zero, a=mode, b=c=0. Only its actual owning ordinary lineage may
+change the leased inode's mode, including an unlinked or replaced inode.
+An existing name is never re-resolved by this operation. The same native
+mode restrictions and live enforcement as ChangeMode=5 apply.
+
+ReadFdAt=16 uses the process FD as the second syscall argument, third
+argument zero, a=output pointer, b=length (0..64 KiB), c=byte offset
+(0..i64::MAX). Returns actual bytes read, including zero at EOF. The original
+open mask, actual live inode mode, exact ordinary actor and slot are checked
+on the stable inode lease. It does not seek or change the shared backend
+cursor, including on failure or output-copy fault. This is native positioned
+read only, not a POSIX/global mmap service.

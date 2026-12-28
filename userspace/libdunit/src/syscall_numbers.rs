@@ -122,6 +122,9 @@ pub const SYSCALL_DISPLAY_PRESENT_SHARED: usize = 117;
 pub const SYSCALL_EXECVE: usize = 118;
 pub const SYSCALL_DISPLAY_GPU_OP: usize = 119;
 pub const SYSCALL_PATH_ACCESS: usize = 120;
+pub const SYSCALL_NET_HELPER_LEASE: usize = 121;
+pub const SYSCALL_NET_HELPER_CLAIM: usize = 122;
+pub const SYSCALL_WORKSPACE_OP: usize = 123;
 
 // AbiQuery constants from abi/queries.abi.
 pub const ABI_QUERY_VERSION: usize = 0;
@@ -131,3 +134,12 @@ pub const ABI_QUERY_PROCESS_LAUNCH: usize = 3;
 pub const PROCESS_LAUNCH_VERSION_V1: usize = 1;
 pub const PROCESS_LAUNCH_DENIED: usize = 0;
 pub const PROCESS_LAUNCH_ORDINARY: usize = 1;
+pub const ABI_QUERY_PROCESS_LINEAGE: usize = 4;
+pub const PROCESS_LINEAGE_VERSION_V1: usize = 1;
+pub const ABI_QUERY_DESCRIPTOR_KIND_V1: usize = 5;
+pub const DESCRIPTOR_KIND_REGULAR: usize = 1;
+pub const DESCRIPTOR_KIND_DIRECTORY: usize = 2;
+pub const DESCRIPTOR_KIND_DEVICE: usize = 3;
+pub const DESCRIPTOR_KIND_PIPE: usize = 4;
+pub const DESCRIPTOR_KIND_SOCKET: usize = 5;
+pub const DESCRIPTOR_KIND_STANDARD_STREAM: usize = 6;

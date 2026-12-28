@@ -113,14 +113,28 @@ mod initrd {
         None
     }
 }
+#[path = "../kernel/src/task_identity.rs"]
+mod task_identity;
+#[path = "../kernel/src/process/lineage.rs"]
+mod lineage;
+mod process {
+    pub(super) use crate::lineage::Principal as NativePrincipal;
+}
 #[path = "../kernel/src/fs/types.rs"]
 mod types;
 #[path = "../kernel/src/fs/root.rs"]
 mod root;
 #[path = "../kernel/src/fs/file_cap.rs"]
 pub mod file_cap;
-#[path = "../kernel/src/fs/memfs.rs"]
-pub mod memfs;
+// Include the unchanged production MemFS and the isolated policy as its
+// private child only in this harness. Other MemFS users never compile or
+// obtain access to the unconnected workspace policy.
+pub mod memfs {
+    include!("../kernel/src/fs/memfs.rs");
+    mod owned_workspace {
+        include!("../kernel/src/fs/owned_workspace.rs");
+    }
+}
 #[path = "../kernel/src/fs/vfs.rs"]
 pub mod vfs;
 #[path = "../kernel/src/fs/owner_refs.rs"]

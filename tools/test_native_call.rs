@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 #[path = "../kernel/src/native_call.rs"] mod native_call;
 #[path = "../userspace/libdunit/src/errno_numbers.rs"] mod userspace_errno;
+#[path = "../userspace/libdunit/src/syscall_numbers.rs"] mod user;
 use native_call::{CallSite, NativeCall, numbers::*};
 
 #[test]
@@ -15,8 +16,11 @@ fn every_manifest_id_decodes_exactly_including_reserved_holes() {
         let name=words.next().unwrap();
         assert!(defined.insert(id,name).is_none());
     }
-    assert_eq!(defined.len(),120);
+    assert_eq!(defined.len(),123);
     assert_eq!(defined.get(&120),Some(&"PathAccess"));
+    assert_eq!(defined.get(&121),Some(&"NetHelperLease"));
+    assert_eq!(defined.get(&122),Some(&"NetHelperClaim"));
+    assert_eq!(defined.get(&123),Some(&"WorkspaceOp"));
     assert_eq!(defined.get(&119),Some(&"DisplayGpuOp"));
     for id in 0..=1024 {
         let expected=defined.get(&id).copied().filter(|&name|
@@ -79,4 +83,16 @@ fn arm_non_native_or_malformed_traps_are_not_decoded_as_calls() {
     ]{
         assert!(CallSite::arm_svc(esr,spsr,pc,sp,&x).is_none());
     }
+}
+
+#[test]
+fn descriptor_kind_query_is_additive_and_uses_same_generated_values() {
+    assert_eq!(ABI_QUERY_DESCRIPTOR_KIND_V1, 5);
+    assert_eq!(ABI_QUERY_DESCRIPTOR_KIND_V1, user::ABI_QUERY_DESCRIPTOR_KIND_V1);
+    assert_eq!([DESCRIPTOR_KIND_REGULAR,DESCRIPTOR_KIND_DIRECTORY,DESCRIPTOR_KIND_DEVICE,
+                DESCRIPTOR_KIND_PIPE,DESCRIPTOR_KIND_SOCKET,DESCRIPTOR_KIND_STANDARD_STREAM],
+               [user::DESCRIPTOR_KIND_REGULAR,user::DESCRIPTOR_KIND_DIRECTORY,user::DESCRIPTOR_KIND_DEVICE,
+                user::DESCRIPTOR_KIND_PIPE,user::DESCRIPTOR_KIND_SOCKET,user::DESCRIPTOR_KIND_STANDARD_STREAM]);
+    assert_eq!([DESCRIPTOR_KIND_REGULAR,DESCRIPTOR_KIND_DIRECTORY,DESCRIPTOR_KIND_DEVICE,
+                DESCRIPTOR_KIND_PIPE,DESCRIPTOR_KIND_SOCKET,DESCRIPTOR_KIND_STANDARD_STREAM], [1,2,3,4,5,6]);
 }

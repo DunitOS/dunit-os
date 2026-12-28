@@ -5,15 +5,22 @@ pub(crate) use exec::{ExecError, ExecStart};
 mod static_tls;
 pub(crate) use static_tls::{static_tls_layout, write_static_tls};
 mod packet;
+pub(crate) mod helper_lease;
 pub(crate) use packet::{bootstrap_net_root, grant_net_connect, grant_net_device};
 mod runner;
 #[cfg(feature = "boot-smoke-tests")]
 pub(crate) mod remote_stop_smoke;
 pub use runner::{exit_current_process, request_current_user_exit, request_current_user_fault, user_fault_escape_requested, preempt_switch_requested, clear_preempt_switch, set_preemption_enabled, preemption_enabled, preemption_count, reset_preemption_count, enter_user_process};
 mod lifecycle;
+mod lineage;
+pub(crate) use lineage::Principal as NativePrincipal;
+use crate::fs::memfs::owned_workspace::{WorkspaceDescription, WorkspaceSlot};
+fn new_workspace_slot(principal: NativePrincipal) -> Result<WorkspaceSlot, ProcessError> {
+    WorkspaceSlot::new(principal).map_err(|_| ProcessError::OutOfMemory)
+}
 mod finalization;
-pub(crate) use lifecycle::{wake_wait_set_waiters, child_exit_snapshot, foreground_has_exited, is_pid_waiting_for_dispatch};
-pub use lifecycle::{allocate_pid, current_tid, current_thread_pointer, set_current_thread_pointer, set_terminal_foreground_process, set_foreground_process, current_process_output_sink, current_process_is_terminal_foreground, request_terminal_stdin_for_current, terminal_stdin_waiting_pid, provide_terminal_stdin, take_terminal_stdin_for_current, get_process_snapshots, process_stats, insert_process_record, create_user_process_record, current_is_privileged, current_ordinary_launch, current_may_kill, create_user_thread, request_thread_auto_reap, wait_thread, wake_ipc_waiters, wake_poll_waiters, terminal_input_ready, wake_pipe_waiters, wake_pipe_read_waiters, wake_pipe_write_waiters, wake_expired_waiters, is_pid_blocked, reap_process, process_exists, thread_count_for_pid, kill_process, is_pid_runnable, wait_for_child, cleanup_prepared_children, autoreap_process, snapshot_processes, init_current_kernel_process};
+pub(crate) use lifecycle::{current_workspace, wake_wait_set_waiters, child_exit_snapshot, foreground_has_exited, is_pid_waiting_for_dispatch};
+pub use lifecycle::{allocate_pid, current_tid, current_thread_pointer, set_current_thread_pointer, set_terminal_foreground_process, set_foreground_process, current_process_output_sink, current_process_is_terminal_foreground, request_terminal_stdin_for_current, terminal_stdin_waiting_pid, provide_terminal_stdin, take_terminal_stdin_for_current, get_process_snapshots, process_stats, insert_process_record, create_user_process_record, current_is_privileged, current_ordinary_launch, current_lineage_principal, current_may_kill, create_user_thread, request_thread_auto_reap, wait_thread, wake_ipc_waiters, wake_poll_waiters, terminal_input_ready, wake_pipe_waiters, wake_pipe_read_waiters, wake_pipe_write_waiters, wake_expired_waiters, is_pid_blocked, reap_process, process_exists, thread_count_for_pid, kill_process, is_pid_runnable, wait_for_child, cleanup_prepared_children, autoreap_process, snapshot_processes, init_current_kernel_process};
 use lifecycle::{process_address_space, process_record_index, log_process_transition, current_entity_id, owner_of, current_pid, release_finished_thread, cleanup_owned_threads, remove_waiter};
 pub(crate) fn thread_owner_of(entity: ProcessId) -> Option<ProcessId> {
     owner_of(entity)
@@ -116,6 +123,7 @@ pub const MAX_PROCESS_FD: ProcessFd = descriptor_slots::MAX_DESCRIPTOR_SLOTS;
 pub const DEFAULT_KERNEL_STACK_SIZE: usize = 0x40000;
 
 static NEXT_PID: crate::task_identity::IdentitySequence = crate::task_identity::IdentitySequence::new();
+static ROOT_PRINCIPALS: lineage::PrincipalSequence = lineage::PrincipalSequence::new();
 mod shared_vm;
 pub(crate) use shared_vm::{create_current as create_current_shared, Destination as SharedDestination, SharedBacking};
 #[cfg(feature = "boot-smoke-tests")]
@@ -228,6 +236,11 @@ pub struct Process {
     /// operations: killing a process that is not the caller's child, and the
     /// mutating TerminalDiag verbs (blkwrite/mkfs/mount/install).
     pub privileged: bool,
+    // Immutable boot-local lineage; only registered process owners carry one.
+    principal: Option<lineage::Principal>,
+    // Shared only by the registered process lineage. No namespace mount or
+    // externally supplied workspace ID. Last owner drops the private backend.
+    workspace: Option<WorkspaceSlot>,
     pub is_kernel: bool,
     pub(crate) cwd: crate::native_cwd::WorkingDirectory,
     pub status: Option<ProcessExitStatus>,
@@ -257,6 +270,8 @@ pub struct Process {
     tls_allocation: Option<(usize, usize)>,
     /// Таблица хэндлов процесса (capabilities с правами).
     handle_table: crate::handle::HandleTable,
+    net_helper_lease: helper_lease::Lease,
+    net_helper_claim: Option<Handle>,
     /// Счётчик доставленных, но ещё не считанных сигналов (право SIGNAL).
     pending_signals: u64,
     wait_set: wait_context::NativeWaitSlot,
@@ -311,6 +326,8 @@ impl Process {
             fs_base: 0,
             clear_child_tid: 0,
             privileged: false,
+            principal: None,
+            workspace: None,
             is_kernel,
             cwd: crate::native_cwd::WorkingDirectory::root(),
             status: None,
@@ -336,6 +353,8 @@ impl Process {
             tls_align: 1,
             tls_allocation: None,
             handle_table: crate::handle::HandleTable::new(),
+            net_helper_lease: helper_lease::Lease::new(),
+            net_helper_claim: None,
             pending_signals: 0,
             wait_set: wait_context::NativeWaitSlot::new(),
             ipc_handles_enabled: false,
@@ -350,7 +369,14 @@ impl Process {
         Self::new_without_address_space(pid, true)
     }
 
+    /// Trusted kernel-only root constructor. User-driven child creation must
+    /// take the parent's recorded lineage, through create_user_process_record.
     pub fn new_user(pid: ProcessId) -> Result<Self, ProcessError> {
+        let principal = ROOT_PRINCIPALS.mint_root().ok_or(ProcessError::PrincipalExhausted)?;
+        Self::new_user_in_lineage(pid, principal, new_workspace_slot(principal)?)
+    }
+
+    fn new_user_in_lineage(pid: ProcessId, principal: lineage::Principal, workspace: WorkspaceSlot) -> Result<Self, ProcessError> {
         let kernel_stack = Arc::new(KernelStack::new());
         let mut process = Self {
             pid,
@@ -363,6 +389,8 @@ impl Process {
             fs_base: 0,
             clear_child_tid: 0,
             privileged: false,
+            principal: Some(principal),
+            workspace: Some(workspace),
             is_kernel: false,
             cwd: crate::native_cwd::WorkingDirectory::root(),
             status: None,
@@ -390,6 +418,8 @@ impl Process {
             tls_align: 1,
             tls_allocation: None,
             handle_table: crate::handle::HandleTable::new(),
+            net_helper_lease: helper_lease::Lease::new(),
+            net_helper_claim: None,
             pending_signals: 0,
             wait_set: wait_context::NativeWaitSlot::new(),
             ipc_handles_enabled: false,
@@ -1107,6 +1137,7 @@ pub enum ProcessError {
     FdTableFull,
     NoAddressSpace,
     AddressSpaceCreateFailed,
+    PrincipalExhausted,
     NoKernelStack,
     InvalidUserContext,
     ProcessNotPrepared,
@@ -1188,6 +1219,7 @@ pub enum FdTarget {
     Stdout,
     Stderr,
     Vfs(crate::fs::vfs::FileDescriptor),
+    Workspace,
     /// One end of an anonymous pipe (see crate::pipe). `write` selects which end.
     Pipe { id: u64, write: bool },
     /// Process-local native Ethernet queue, never inherited or exported.
@@ -1207,6 +1239,7 @@ impl FdTarget {
         matches!(
             self,
             Self::Packet { .. }
+                | Self::Workspace
                 | Self::NetSocket { .. }
                 | Self::NetService { .. }
                 | Self::WaitSet { .. }
@@ -1244,6 +1277,7 @@ pub struct FdEntry {
     pub cloexec: bool,
     pub terminal: Option<Arc<crate::pty::Endpoint>>,
     status: Arc<AtomicU32>,
+    pub(crate) workspace_description: Option<Arc<WorkspaceDescription>>,
 }
 impl DescriptorBinding for FdEntry {
     fn binding(&self) -> u64 { self.identity }
@@ -1252,7 +1286,7 @@ impl DescriptorBinding for FdEntry {
 
 impl FdEntry {
     pub fn new(target: FdTarget, status: u32) -> Self {
-        Self { target, identity: descriptor_slots::fresh_binding(), cloexec: false, terminal: None, status: Arc::new(AtomicU32::new(status)) }
+        Self { target, identity: descriptor_slots::fresh_binding(), cloexec: false, terminal: None, status: Arc::new(AtomicU32::new(status)), workspace_description: None }
     }
     pub fn stdin() -> Self { Self::new(FdTarget::Stdin, 1) }
     pub fn stdout() -> Self { Self::new(FdTarget::Stdout, 2) }
@@ -1274,6 +1308,7 @@ impl FdEntry {
             cloexec,
             terminal,
             status,
+            workspace_description: None,
         }
     }
 }

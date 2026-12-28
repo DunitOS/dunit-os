@@ -239,9 +239,36 @@ pub fn create_user_process_record(
     waitable: bool,
     privileged: bool,
 ) -> Result<ProcessId, ProcessError> {
-    let pid = allocate_pid();
+    let entity = current_entity_id();
     let parent = current_pid();
-    let mut process = Process::new_user(pid)?;
+    let (origin, inherited_workspace) = match (entity, parent) {
+        (None, None) => (lineage::LaunchOrigin::KernelRoot, None),
+        (Some(_), Some(owner)) => current_access::with_process(owner, |process| {
+            if process.is_kernel {
+                (lineage::LaunchOrigin::KernelRoot, None)
+            } else if process.address_space.is_some()
+                && !matches!(process.state, ProcessState::Dead | ProcessState::Reaped) {
+                match (process.principal, process.workspace.as_ref()) {
+                    (Some(principal), Some(workspace)) =>
+                        (lineage::LaunchOrigin::Inherited(principal), Some(workspace.clone())),
+                    _ => (lineage::LaunchOrigin::MissingOwner, None),
+                }
+            } else {
+                (lineage::LaunchOrigin::MissingOwner, None)
+            }
+        }).map_err(|_| ProcessError::NoCurrentProcess)?,
+        _ => (lineage::LaunchOrigin::MissingOwner, None),
+    };
+    if matches!(origin, lineage::LaunchOrigin::MissingOwner) {
+        return Err(ProcessError::InvalidUserContext);
+    }
+    let principal = origin.principal(&ROOT_PRINCIPALS).ok_or(ProcessError::PrincipalExhausted)?;
+    let workspace = match inherited_workspace {
+        Some(workspace) => workspace,
+        None => new_workspace_slot(principal)?,
+    };
+    let pid = allocate_pid();
+    let mut process = Process::new_user_in_lineage(pid, principal, workspace)?;
     process.state = ProcessState::Prepared;
     process.privileged = privileged;
     if let Some(cwd) = with_current_process(|current| current.cwd.clone()) {
@@ -286,6 +313,25 @@ pub fn current_ordinary_launch() -> Option<bool> {
     with_current_process(|process| {
         !process.is_kernel && process.address_space.is_some() && !process.privileged
     })
+}
+
+/// Observe the registered process owner (threads resolve through current_pid).
+/// This conveys no authority and is deliberately independent of privilege.
+pub fn current_lineage_principal() -> Option<i64> {
+    with_current_process(|process| process.principal.map(lineage::Principal::wire)).flatten()
+}
+
+/// Pin the registered ordinary owner's principal and immutable workspace
+/// slot in one task scope, then release the task lock before workspace I/O.
+/// Privileged/system launch state conveys no workspace authority.
+pub(crate) fn current_workspace() -> Option<(NativePrincipal, WorkspaceSlot)> {
+    with_current_process(|process| {
+        if process.is_kernel || process.privileged || process.address_space.is_none()
+            || matches!(process.state, ProcessState::Dead | ProcessState::Reaped) {
+            return None;
+        }
+        Some((process.principal?, process.workspace.as_ref()?.clone()))
+    }).flatten()
 }
 
 /// Authorization for killing `target`: a privileged process (init and the

@@ -50,7 +50,8 @@ fn eligibility(
     {
         return Err(ExecError::Busy);
     }
-    if process.privileged || !process.handle_table.is_empty() || process.ipc_handles_enabled {
+    if process.privileged || !process.handle_table.is_empty() || process.ipc_handles_enabled
+        || process.net_helper_lease.blocks_exec(crate::clock::monotonic_ns()) || process.net_helper_claim.is_some() {
         return Err(ExecError::Authority);
     }
     if process.wait_set.is_some() || !process.shared_owned.is_empty() || !process.shared_pages.is_empty()
@@ -152,6 +153,7 @@ impl ExecStart {
                 retired_lazy: core::mem::take(&mut process.retired_lazy),
                 closed,
             };
+            process.net_helper_lease = super::helper_lease::Lease::new();
             process.fs_base = image.fs_base;
             // Do not touch the previous user TID address or wake its futex.
             process.clear_child_tid = 0;

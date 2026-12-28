@@ -31,6 +31,7 @@ pub(super) fn fcntl(fd: u32, command: u32, arg: u64) -> i64 {
         }
         DescriptorControl::GetStatus => entry.status() as i64,
         DescriptorControl::SetStatus(update) => {
+            if entry.target == crate::process::FdTarget::Workspace { return EOPNOTSUPP; }
             if entry.target.owner_bound() && !update.nonblocking() {
                 return EOPNOTSUPP;
             }
@@ -75,6 +76,7 @@ pub(crate) fn readiness_for(entry: &crate::process::FdEntry, events: u16) -> u16
     use crate::process::FdTarget;
     match entry.target {
         FdTarget::Vfs(_) => result |= events & (POLL_READ | POLL_WRITE),
+        FdTarget::Workspace => result |= POLL_ERROR,
         FdTarget::Stdout | FdTarget::Stderr => {
             let readiness = entry
                 .terminal

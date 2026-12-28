@@ -1,0 +1,6 @@
+{
+  "description": "Explicit private native workspace: ordinary lineage slot admission, real data and mode enforcement, inherited children/thread/exec, independent fresh root, privileged refusal, no ambient VFS alias.",
+  "run": {"config":"limine.conf", "cmd":["exec /app/musl_workspace", "exec /app/musl_workspace"]},
+  "required": ["[TERM-007] Starting main loop", "[WORKSPACE-ROOT]", "[WORKSPACE-ADMITTED]", "[WORKSPACE-INHERITED]", "[WORKSPACE-FD]", "[WORKSPACE-OPEN]", "[WORKSPACE-LEASE]", "[WORKSPACE-DIRECTORY]", "[WORKSPACE-PREAD]", "[WORKSPACE-THREAD]", "[WORKSPACE-POLICY]", "[WORKSPACE-EXEC]", "[WORKSPACE-PASS]"],
+  "forbidden": ["[PANIC]", "[USER-FAULT]", "[WORKSPACE-FAIL]"]
+}

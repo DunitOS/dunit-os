@@ -235,7 +235,7 @@ pub fn notify_process_exits() {
 fn source_for_descriptor(fd: u32) -> Result<(SourceKey, u64), i64> {
     let entry = process::get_fd(fd).ok_or(crate::syscall::EBADF)?;
     let src = match entry.target {
-        FdTarget::Vfs(_) => SourceKey::AlwaysReady,
+        FdTarget::Vfs(_) | FdTarget::Workspace => SourceKey::AlwaysReady,
         FdTarget::Pipe { id, .. } => SourceKey::Pipe(id),
         FdTarget::NetSocket { token } | FdTarget::NetService { token } => SourceKey::Socket(token),
         FdTarget::Packet { generation, .. } => SourceKey::Packet(generation),

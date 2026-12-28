@@ -110,6 +110,18 @@ fn read_vfs_interpreter(path: &str) -> Result<Vec<u8>, ElfError> {
     }
 }
 
+/// A managed helper has an immutable verified static ELF identity. Do not
+/// authorize a different runtime interpreter by validating its path later.
+pub(crate) fn validate_static_helper(data: &[u8]) -> Result<(), ElfError> {
+    let parser = ElfParser::parse_image(data)?;
+    let (dynamic, interpreter) = parser.linker_requirement()?;
+    if dynamic || interpreter.is_some() || parser.header().elf_type != ELF_TYPE_EXEC {
+        return Err(ElfError::UnsupportedDynamicLinking);
+    }
+    let _ = parser.load_plan(0, user_image_range(&parser)?)?;
+    Ok(())
+}
+
 /// Validate a static executable or a `PT_INTERP`-linked executable before spawning.
 pub fn validate_executable(data: &[u8]) -> Result<(), ElfError> {
     let parser = ElfParser::parse_image(data)?;

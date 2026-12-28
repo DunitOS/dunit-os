@@ -25,5 +25,6 @@
 #include <dunit/socket.h>
 #include <dunit/ui.h>
 #include <dunit/display_gpu.h>
+#include <dunit/workspace.h>
 
 #endif /* DUNIT_H */

@@ -40,7 +40,7 @@ pub(crate) fn grant_net_connect(root: Handle, child: ProcessId, scope: u32) -> R
     )
 }
 
-fn supervisor(root: Handle) -> Result<ProcessId, i64> {
+pub(super) fn supervisor(root: Handle) -> Result<ProcessId, i64> {
     with_current_process(|process| {
         process
             .handle_table

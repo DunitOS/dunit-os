@@ -36,6 +36,7 @@ pub(super) struct RetiredResources {
     pub(super) net_devices: Vec<Arc<crate::handle::NetDevice>>,
     pub(super) files: Vec<Arc<crate::fs::file_cap::FileCapability>>,
     shared_backings: Vec<Arc<SharedBacking>>,
+    workspace_descriptions: Vec<Arc<WorkspaceDescription>>,
 }
 
 impl Process {
@@ -46,6 +47,9 @@ impl Process {
     }
 
     pub(super) fn retire_fd(&mut self, mut entry: FdEntry) {
+        if let Some(description) = entry.workspace_description.take() {
+            self.retired_resources.workspace_descriptions.push(description);
+        }
         if let Some(endpoint) = entry.terminal.take() {
             self.retired_resources.endpoints.push(endpoint);
         }
@@ -84,6 +88,7 @@ impl FdResources {
                     crate::wait_set::destroy(id);
                 }
                 FdTarget::Vfs(_)
+                | FdTarget::Workspace
                 | FdTarget::Stdin
                 | FdTarget::Stdout
                 | FdTarget::Stderr

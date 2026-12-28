@@ -1,3 +1,10 @@
+// Only the native x86 kernel builds the private workspace backend. Other
+// host MemFS harnesses remain unchanged; the dedicated policy harness
+// includes it explicitly for tests.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[path = "owned_workspace.rs"]
+pub(crate) mod owned_workspace;
+
 use super::types::{
     DirEntry, FileHandle, FileStat, FileSystem, FileType, OpenFlags, PathAccess, Result, VfsError,
 };

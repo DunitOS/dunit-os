@@ -1,0 +1,56 @@
+{
+  "description": "Combined native advisory path-access, original file operations, boot-local lineage, explicit private workspace. Single disposable guest, no production Git or network authority claim.",
+  "run": {
+    "config": "limine.conf",
+    "cmd": [
+      "exec /app/musl_pathaccess",
+      "exec /app/musl_fileops",
+      "exec /app/musl_lineage",
+      "exec /app/musl_lineage",
+      "exec /app/musl_workspace",
+      "exec /app/musl_workspace"
+    ]
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[PATHACCESS] PASS",
+    "/app/musl_pathaccess returned code=0",
+    "/app/musl_fileops returned code=0",
+    "[PROCESS-RUN] VFS handles clean",
+    "[FILEOPS] access OK",
+    "[FILEOPS] ftruncate OK",
+    "[FILEOPS] mkstemp OK",
+    "[FILEOPS] fdatasync OK",
+    "[FILEOPS] DONE",
+    "[LINEAGE-ROOT]",
+    "[LINEAGE-CHILD]",
+    "[LINEAGE-THREAD]",
+    "[LINEAGE-PEER]",
+    "[LINEAGE-EXEC]",
+    "[LINEAGE-PASS]",
+    "[WORKSPACE-ROOT]",
+    "[WORKSPACE-ADMITTED]",
+    "[WORKSPACE-INHERITED]",
+    "[WORKSPACE-FD]",
+    "[WORKSPACE-OPEN]",
+    "[WORKSPACE-LEASE]",
+    "[WORKSPACE-DIRECTORY]",
+    "[WORKSPACE-PREAD]",
+    "[WORKSPACE-THREAD]",
+    "[WORKSPACE-POLICY]",
+    "[WORKSPACE-EXEC]",
+    "[WORKSPACE-PASS]"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[PATHACCESS] FAIL",
+    "[FILEOPS] access FAIL",
+    "[FILEOPS] ftruncate FAIL",
+    "[FILEOPS] ftruncate_persist FAIL",
+    "[FILEOPS] fdatasync FAIL",
+    "[FILEOPS] mkstemp FAIL",
+    "[USER-FAULT]",
+    "[LINEAGE-FAIL]",
+    "[WORKSPACE-FAIL]"
+  ]
+}

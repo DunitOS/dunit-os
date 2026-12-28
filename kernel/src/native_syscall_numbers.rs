@@ -125,6 +125,9 @@ pub enum Syscall {
     Execve = 118,
     DisplayGpuOp = 119,
     PathAccess = 120,
+    NetHelperLease = 121,
+    NetHelperClaim = 122,
+    WorkspaceOp = 123,
 }
 
 impl Syscall {
@@ -251,6 +254,9 @@ impl Syscall {
             118 => Some(Self::Execve),
             119 => Some(Self::DisplayGpuOp),
             120 => Some(Self::PathAccess),
+            121 => Some(Self::NetHelperLease),
+            122 => Some(Self::NetHelperClaim),
+            123 => Some(Self::WorkspaceOp),
             _ => None,
         }
     }
@@ -294,3 +300,12 @@ pub const ABI_QUERY_PROCESS_LAUNCH: usize = 3;
 pub const PROCESS_LAUNCH_VERSION_V1: usize = 1;
 pub const PROCESS_LAUNCH_DENIED: usize = 0;
 pub const PROCESS_LAUNCH_ORDINARY: usize = 1;
+pub const ABI_QUERY_PROCESS_LINEAGE: usize = 4;
+pub const PROCESS_LINEAGE_VERSION_V1: usize = 1;
+pub const ABI_QUERY_DESCRIPTOR_KIND_V1: usize = 5;
+pub const DESCRIPTOR_KIND_REGULAR: usize = 1;
+pub const DESCRIPTOR_KIND_DIRECTORY: usize = 2;
+pub const DESCRIPTOR_KIND_DEVICE: usize = 3;
+pub const DESCRIPTOR_KIND_PIPE: usize = 4;
+pub const DESCRIPTOR_KIND_SOCKET: usize = 5;
+pub const DESCRIPTOR_KIND_STANDARD_STREAM: usize = 6;

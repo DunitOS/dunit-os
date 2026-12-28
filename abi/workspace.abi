@@ -1,0 +1,19 @@
+# Private volatile native workspace, version 1. No ambient path service.
+[Operation]
+Admit = 0
+CreateFile = 1
+CreateDirectory = 2
+ReadAt = 3
+WriteAt = 4
+ChangeMode = 5
+Access = 6
+Open = 7
+Metadata = 8
+ReplaceFile = 9
+UnlinkFile = 10
+MetadataFd = 11
+PublishFile = 12
+ListDirectory = 13
+RemoveDirectory = 14
+ChangeModeFd = 15
+ReadFdAt = 16

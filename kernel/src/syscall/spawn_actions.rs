@@ -5,7 +5,28 @@ const EXTENDED: usize = 1usize << 63;
 const MAX_ACTIONS: usize = 64;
 const MAX_STRINGS: usize = 32;
 const HEADER: usize = 24;
-enum Action { Close(u32), Dup(u32, u32), Open(u32, u32, String), Chdir(String) }
+enum Action { Close(u32), Dup(u32, u32), Open(u32, u32, String), Chdir(String), NetHelper }
+
+/// One reserved authorization is consumed even if this explicit attempt
+/// fails. Drop clears it on every pre-commit error; after finish another
+/// supervisor issue cannot be accidentally cleared by the old transaction.
+struct ReservedHelper(bool);
+impl Drop for ReservedHelper {
+    fn drop(&mut self) {
+        if self.0 { crate::process::helper_lease::abandon(); }
+    }
+}
+fn read_verified_helper(requested: &str, digest: [u8;32]) -> Result<Vec<u8>, i64> {
+    use sha2::{Digest, Sha256};
+    if !requested.contains('/') { return Err(EINVAL); }
+    let cwd = crate::process::with_current_process(|parent| parent.cwd.clone()).ok_or(EPERM)?;
+    let (_, bytes) = crate::fs::vfs::read_exec_image(&cwd, requested, crate::process::helper_lease::MAX_IMAGE).map_err(vfs_error_to_errno)?;
+    if Sha256::digest(&bytes)[..] != digest { return Err(EPERM); }
+    // A verified helper must be a static executable, not an interpreter
+    // selector. The very same bounded snapshot is given to the ELF loader.
+    crate::elf::validate_static_helper(&bytes).map_err(|_| EPERM)?;
+    Ok(bytes)
+}
 
 fn parse_actions(bytes: &[u8]) -> Result<Vec<Action>, i64> {
     let mut result = Vec::new();
@@ -28,6 +49,7 @@ fn parse_actions(bytes: &[u8]) -> Result<Vec<Action>, i64> {
             }
             4 if fd == 0 && src == 0 && flags == 0 && mode == 0 && !path.is_empty() => Action::Chdir(path),
             5 => return Err(EOPNOTSUPP), // directory descriptors are not supported
+            6 if fd == 0 && src == 0 && flags == 0 && mode == 0 && length == 0 => Action::NetHelper,
             _ => return Err(EINVAL),
         };
         result.push(action);
@@ -55,6 +77,17 @@ pub(super) fn spawn(path: *const u8, path_len: usize, block: *const u8,
     }
     if argc == 0 || argc > 16 || argc > strings.len() || strings.len() - argc > 16 { return -7; }
     let actions = match parse_actions(&bytes[strings_end..]) { Ok(actions) => actions, Err(error) => return error };
+    let marked = actions.iter().filter(|action| matches!(action, Action::NetHelper)).count();
+    if marked > 1 { return EINVAL; }
+    // The first narrow helper profile needs only ordinary stdio close/dup.
+    // Do not perform file-open/chdir actions before exact identity verification.
+    if marked != 0 && actions.iter().any(|action| matches!(action, Action::Open(..) | Action::Chdir(..))) { return EOPNOTSUPP; }
+    let mut authorization = ReservedHelper(false);
+    let verified = if marked != 0 {
+        let identity = match crate::process::helper_lease::reserve() { Ok(value) => value, Err(error) => return error };
+        authorization.0 = true;
+        match read_verified_helper(&requested, identity) { Ok(data) => Some(data), Err(error) => return error }
+    } else { None };
     let parent_fds = match crate::process::with_current_process(|parent| parent.inheritable_fds()) { Some(value) => value, None => return EINVAL };
     let pid = match crate::process::create_user_process_record(requested.clone(), true, false) { Ok(pid) => pid, Err(error) => return process_error_to_errno(error) };
     let transaction = (|| -> Result<(), i64> {
@@ -66,10 +99,19 @@ pub(super) fn spawn(path: *const u8, path_len: usize, block: *const u8,
             .filter(|(_, entry)| entry.cloexec).map(|(fd, _)| fd).collect::<Vec<_>>())).map_err(process_error_to_errno)?;
         for fd in close { let cleanup = crate::process::with_process_mut(pid, |child| child.drop_fd(fd)).map_err(process_error_to_errno)?; apply_fd_cleanup(cleanup); }
         let cwd = crate::process::with_process_mut(pid, |child| Ok(child.cwd.clone())).map_err(process_error_to_errno)?;
-        let resolved = resolve_exec_path(&cwd, &requested)?;
-        let data = read_vfs_file(&cwd, &resolved).map_err(vfs_error_to_errno)?;
+        let data = match verified {
+            Some(data) => data,
+            None => {
+                let resolved = resolve_exec_path(&cwd, &requested)?;
+                read_vfs_file(&cwd, &resolved).map_err(vfs_error_to_errno)?
+            }
+        };
         let env: Vec<&str> = strings[argc..].iter().map(|entry| entry.as_str()).collect();
         crate::elf::prepare_process_elf_env_suspended(pid, &data, &strings[..argc], &env).map_err(|_| EIO)?;
+        if authorization.0 {
+            authorization.0 = false;
+            crate::process::helper_lease::install(pid)?;
+        }
         crate::process::mark_process_prepared_as_ready(pid).map_err(process_error_to_errno)?;
         Ok(())
     })();
@@ -81,6 +123,7 @@ pub(super) fn spawn(path: *const u8, path_len: usize, block: *const u8,
 fn apply(pid: crate::process::ProcessId, actions: &[Action]) -> Result<(), i64> {
     for action in actions {
         match action {
+            Action::NetHelper => {},
             Action::Close(fd) => {
                 if let Ok(cleanup) = crate::process::with_process_mut(pid, |child| child.drop_fd(*fd)) { apply_fd_cleanup(cleanup); }
             }
