@@ -17,6 +17,11 @@ const AT_BASE: u64 = 7;
 const AT_ENTRY: u64 = 9;
 const AT_SECURE: u64 = 23;
 const AT_RANDOM: u64 = 25;
+// Dunit-specific additive auxv ABI, x86 verified main mappings only.
+pub(crate) const AT_DUNIT_STACK_VERSION: u64 = 0x4455_0000;
+pub(crate) const AT_DUNIT_STACK_BASE: u64 = 0x4455_0001;
+pub(crate) const AT_DUNIT_STACK_SIZE: u64 = 0x4455_0002;
+pub(crate) const AT_DUNIT_STACK_GUARD: u64 = 0x4455_0003;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum StackAbi {
@@ -82,7 +87,7 @@ pub(crate) struct StackPlan<'a> {
     envp: [Option<StringSlot<'a>>; MAX_ITEMS],
     entropy: Option<(usize, &'a [u8; 16])>,
     copied_headers: Option<(usize, &'a [u8])>,
-    aux: [(u64, u64); 8],
+    aux: [(u64, u64); 12],
     aux_count: usize,
     padding: Option<usize>,
 }
@@ -106,6 +111,31 @@ pub(crate) fn plan<'a, A: AsRef<[u8]>, E: AsRef<[u8]>>(
     argv: &'a [A],
     envp: &'a [E],
     random: StackRandom<'a>,
+) -> Result<StackPlan<'a>, StackError> {
+    plan_impl(stack, abi, image, argv, envp, random, false)
+}
+
+/// Only the native x86 loader calls this after verifying every usable page
+/// and the absent lower guard in its unpublished address-space mapping.
+pub(crate) fn plan_verified_x86_main<'a, A: AsRef<[u8]>, E: AsRef<[u8]>>(
+    stack: Range<usize>,
+    image: StackImage<'a>,
+    argv: &'a [A],
+    envp: &'a [E],
+    random: StackRandom<'a>,
+) -> Result<StackPlan<'a>, StackError> {
+    if stack.start < PAGE * 2 { return Err(StackError::InvalidBounds); }
+    plan_impl(stack, StackAbi::X86_64, image, argv, envp, random, true)
+}
+
+fn plan_impl<'a, A: AsRef<[u8]>, E: AsRef<[u8]>>(
+    stack: Range<usize>,
+    abi: StackAbi,
+    image: StackImage<'a>,
+    argv: &'a [A],
+    envp: &'a [E],
+    random: StackRandom<'a>,
+    publish_verified_main: bool,
 ) -> Result<StackPlan<'a>, StackError> {
     if stack.start < PAGE
         || stack.end > USER_END
@@ -197,7 +227,7 @@ pub(crate) fn plan<'a, A: AsRef<[u8]>, E: AsRef<[u8]>>(
         // The validated strict ARM image plan requires a mapped PHDR.
         None => return Err(StackError::InvalidHeaders),
     };
-    let mut aux = [(0, 0); 8];
+    let mut aux = [(0, 0); 12];
     aux[..6].copy_from_slice(&[
         (AT_PHDR, phdr as u64),
         (AT_PHENT, image.phent as u64),
@@ -214,6 +244,15 @@ pub(crate) fn plan<'a, A: AsRef<[u8]>, E: AsRef<[u8]>>(
     if let Some(base) = image.interpreter_base {
         aux[aux_count] = (AT_BASE, base as u64);
         aux_count += 1;
+    }
+    if publish_verified_main {
+        aux[aux_count..aux_count+4].copy_from_slice(&[
+            (AT_DUNIT_STACK_VERSION, 1),
+            (AT_DUNIT_STACK_BASE, stack.start as u64),
+            (AT_DUNIT_STACK_SIZE, (stack.end-stack.start) as u64),
+            (AT_DUNIT_STACK_GUARD, PAGE as u64),
+        ]);
+        aux_count += 4;
     }
     // argc + argv + NULL + envp + NULL + auxv pairs + AT_NULL pair.
     let words = argv.len() + envp.len() + 3 + (aux_count + 1) * 2;

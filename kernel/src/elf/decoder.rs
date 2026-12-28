@@ -59,6 +59,14 @@ pub const PF_X: u32 = 0x1;
 pub const PF_W: u32 = 0x2;
 pub const PF_R: u32 = 0x4;
 pub const PAGE_SIZE: usize = 4096;
+// Versioned Dunit main-stack request note. Separate from PT_GNU_STACK's
+// standard flags/worker-stack hint; the note grants no extra authority.
+pub const DEFAULT_MAIN_STACK: usize = 64 * 1024;
+pub const MAX_MAIN_STACK: usize = 1024 * 1024;
+pub const DUNIT_STACK_NOTE_TYPE: u32 = 0x4453_544b;
+const DUNIT_STACK_NOTE_NAME: &[u8] = b"DUNIT\0";
+const DUNIT_STACK_NOTE_VERSION: u32 = 1;
+const MAX_STACK_NOTE_SEGMENT: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ElfError {
@@ -131,12 +139,14 @@ pub struct ValidatedImage<'a> {
     entry: usize,
     headers: AuxProgramHeaders<'a>,
     executable_stack: bool,
+    main_stack_request: Option<usize>,
     mapped_bytes: Option<usize>,
 }
 impl<'a> ValidatedImage<'a> {
     pub fn entry(&self)->usize { self.entry }
     pub fn program_headers(&self)->AuxProgramHeaders<'a> { self.headers }
     pub fn executable_stack(&self)->bool { self.executable_stack }
+    pub fn main_stack_request(&self)->Option<usize> { self.main_stack_request }
     pub fn mapped_bytes(&self)->Result<usize,ElfError> {
         self.mapped_bytes.ok_or(ElfError::InvalidProgramHeader)
     }
@@ -274,6 +284,84 @@ impl<'a> ElfDecoder<'a> {
     }
 
 
+    /// Scan ordinary bounded ELF note segments for the explicit Dunit v1
+    /// request. Unknown legacy notes remain inert. Malformed recognized
+    /// requests never enlarge the mapping; at most one request is legal.
+    pub fn main_stack_request(&self) -> Result<Option<usize>, ElfError> {
+        let mut request = None;
+        let mut ambiguous = false;
+        for ph in self.program_headers()?.filter(|ph| ph.p_type == PT_NOTE) {
+            // Existing legacy ELF loaders did not interpret arbitrary notes.
+            // An unmarked image can retain inert unknown notes; an image
+            // asking for a larger stack must have fully scanned note metadata
+            // so that no second request can be concealed in another segment.
+            if ph.p_filesz > MAX_STACK_NOTE_SEGMENT as u64 { ambiguous = true; continue; }
+            let Ok(bytes) = self.file_bytes(&ph) else { ambiguous = true; continue; };
+            let alignment = match ph.p_align {
+                0 | 1 | 2 | 4 => 4,
+                8 => 8,
+                _ => { ambiguous = true; 4 }
+            };
+            let align = |n: usize| n.checked_add(alignment - 1).map(|v| v & !(alignment - 1));
+            let mut cursor = 0usize;
+            while let Some(header) = bytes.get(cursor..).and_then(|b| b.get(..12)) {
+                let name_len = u32_at(header, 0) as usize;
+                let desc_len = u32_at(header, 4) as usize;
+                let kind = u32_at(header, 8);
+                let name_start = cursor + 12;
+                let Some(name_end) = name_start.checked_add(name_len) else { ambiguous = true; break; };
+                let Some(name) = bytes.get(name_start..name_end) else { ambiguous = true; break; };
+                let recognized = kind == DUNIT_STACK_NOTE_TYPE && name == DUNIT_STACK_NOTE_NAME;
+                let Some(desc_start) = align(name_end) else {
+                    if recognized { return Err(ElfError::InvalidProgramHeader); } else { ambiguous = true; break; }
+                };
+                let Some(desc_end) = desc_start.checked_add(desc_len) else {
+                    if recognized { return Err(ElfError::InvalidProgramHeader); } else { ambiguous = true; break; }
+                };
+                let Some(desc) = bytes.get(desc_start..desc_end) else {
+                    if recognized { return Err(ElfError::InvalidProgramHeader); } else { ambiguous = true; break; }
+                };
+                let Some(next) = align(desc_end).filter(|n| *n <= bytes.len()) else {
+                    if recognized { return Err(ElfError::InvalidProgramHeader); } else { ambiguous = true; break; }
+                };
+                if recognized {
+                    // ABI v1 uses a four-byte aligned note, a zero reserved
+                    // field and an exact page-multiple byte count.
+                    if request.is_some() || ph.p_align != 4 || ph.p_offset % 4 != 0
+                        || ph.p_filesz != ph.p_memsz || desc.len() != 16
+                        || u32_at(desc, 0) != DUNIT_STACK_NOTE_VERSION || u32_at(desc, 4) != 0
+                    {
+                        return Err(ElfError::InvalidProgramHeader);
+                    }
+                    let size = usize::try_from(u64_at(desc, 8))
+                        .map_err(|_| ElfError::InvalidProgramHeader)?;
+                    if size < DEFAULT_MAIN_STACK || size > MAX_MAIN_STACK || size % PAGE_SIZE != 0 {
+                        return Err(ElfError::InvalidProgramHeader);
+                    }
+                    request = Some(size);
+                }
+                cursor = next;
+            }
+            if bytes[cursor..].iter().any(|&byte|byte != 0) { ambiguous = true; }
+        }
+        // ARM's early private ELF path does not implement the v1 request yet.
+        if request.is_some() && (ambiguous || self.architecture == Architecture::Aarch64) {
+            return Err(ElfError::InvalidProgramHeader);
+        }
+        Ok(request)
+    }
+
+    /// The caller-owned high stack must have an unmapped lower guard page.
+    /// This bound is exclusive for all image LOADs (including interpreter).
+    pub fn main_stack_range(&self, top: usize) -> Result<Range<usize>, ElfError> {
+        let size = self.main_stack_request()?.unwrap_or(DEFAULT_MAIN_STACK);
+        let start = top.checked_sub(size).ok_or(ElfError::InvalidProgramHeader)?;
+        if top % PAGE_SIZE != 0 || top > USER_CEILING || start < PAGE_SIZE * 2 {
+            return Err(ElfError::InvalidProgramHeader);
+        }
+        Ok(start..top)
+    }
+
     fn rebase(&self, address:u64,bias:usize)->Result<usize,ElfError>{
         usize::try_from(address).ok().and_then(|a|bias.checked_add(a))
             .ok_or(ElfError::InvalidProgramHeader)
@@ -314,6 +402,7 @@ impl<'a> ElfDecoder<'a> {
         if bias%PAGE_SIZE!=0||(self.header.elf_type==ELF_TYPE_EXEC&&bias!=0){
             return Err(ElfError::InvalidProgramHeader);
         }
+        let main_stack_request = self.main_stack_request()?;
         let strict=self.architecture==Architecture::Aarch64;
         if strict{
             let (dynamic,interp)=self.linker_requirement()?;
@@ -365,7 +454,8 @@ impl<'a> ElfDecoder<'a> {
             mapped_bytes=mapped_bytes.and_then(|total|total.checked_add(segment.pages.len()));
         }
         if !entry_exec||(self.header.elf_type==ELF_TYPE_DYN&&entry_writable)
-            ||(strict&&(stack_headers!=1||executable_stack)){
+            ||(strict&&(stack_headers!=1||executable_stack))
+            ||(main_stack_request.is_some()&&executable_stack){
             return Err(ElfError::InvalidProgramHeader);
         }
         let mut headers=self.aux_program_headers()?;
@@ -378,7 +468,7 @@ impl<'a> ElfDecoder<'a> {
         if let Some(address)=headers.mapped_address{
             headers.mapped_address=Some(self.rebase(address,bias)? as u64);
         }
-        Ok(ValidatedImage{decoder:*self,bias,allowed,entry,headers,executable_stack,mapped_bytes})
+        Ok(ValidatedImage{decoder:*self,bias,allowed,entry,headers,executable_stack,main_stack_request,mapped_bytes})
     }
 
     /// A bounded static image and reserved non-executable stack. The caller

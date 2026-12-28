@@ -69,31 +69,34 @@ class GuardProviders(unittest.TestCase):
                 static.native_guard_receipt(self.sysroot, "nm", {})
 
     def test_exact_static_candidate_cannot_be_used_as_shared_parent(self):
-        candidate = b"exact static-only candidate"
-        self.libc.write_bytes(candidate)
-        candidate_sha = digest(candidate)
-        with patch.object(static, "GUARD_STATIC_CANDIDATE_LIBC_SHA256", candidate_sha), \
-             patch.object(static, "strong_archive_function", return_value=True) as strong:
-            static_receipt = static.native_guard_receipt(self.sysroot, "nm", {})
-            self.assertEqual(static_receipt["libc_archive_sha256"], candidate_sha)
-            self.assertIsNone(static.native_guard_receipt(self.sysroot, "nm", {}, allow_static_candidate=False))
-            self.assertEqual(strong.call_count, 1)
-            # Both a new unqualified dynamic pair and a mixed historical
-            # dynamic pair must reject this candidate static receipt.
-            args = (self.sysroot, Path("/llvm"), Path("abi.a"))
-            for pair in ({key: "0" * 64 for key in shared.GUARD_SHARED_LIBC}, shared.GUARD_SHARED_LIBC):
-                with self.assertRaisesRegex(ValueError, "unverified static parent"):
-                    shared.verify_guard_parent(*args, {static.GUARD_IDENTITY: static_receipt}, pair, "", {})
-        with patch.object(static, "GUARD_STATIC_CANDIDATE_LIBC_SHA256", candidate_sha), \
-             patch.object(static, "strong_archive_function", return_value=False):
-            with self.assertRaisesRegex(ValueError, "strong libc.a gettid"):
-                static.native_guard_receipt(self.sysroot, "nm", {})
-        # Unrelated bytes still cannot select any adaptation.
-        self.libc.write_bytes(candidate + b"drift")
-        with patch.object(static, "GUARD_STATIC_CANDIDATE_LIBC_SHA256", candidate_sha), \
-             patch.object(static, "strong_archive_function") as strong:
-            self.assertIsNone(static.native_guard_receipt(self.sysroot, "nm", {}))
-            strong.assert_not_called()
+        for candidate_name in ("GUARD_STATIC_CANDIDATE_LIBC_SHA256", "GUARD_STRICT_STACK_STATIC_LIBC_SHA256"):
+            with self.subTest(candidate_name=candidate_name):
+                candidate = b"exact static-only candidate"
+                self.libc.write_bytes(candidate)
+                candidate_sha = digest(candidate)
+                with patch.object(static, candidate_name, candidate_sha), \
+                     patch.object(static, "strong_archive_function", return_value=True) as strong:
+                    static_receipt = static.native_guard_receipt(self.sysroot, "nm", {})
+                    self.assertEqual(static_receipt["libc_archive_sha256"], candidate_sha)
+                    self.assertIsNone(static.native_guard_receipt(self.sysroot, "nm", {}, allow_static_candidate=False))
+                    self.assertEqual(strong.call_count, 1)
+                    # Both a new unqualified dynamic pair and a mixed historical
+                    # dynamic pair must reject this candidate static receipt.
+                    args = (self.sysroot, Path("/llvm"), Path("abi.a"))
+                    for pair in ({key: "0" * 64 for key in shared.GUARD_SHARED_LIBC}, shared.GUARD_SHARED_LIBC):
+                        with self.assertRaisesRegex(ValueError, "unverified static parent"):
+                            shared.verify_guard_parent(*args, {static.GUARD_IDENTITY: static_receipt}, pair, "", {})
+                with patch.object(static, candidate_name, candidate_sha), \
+                     patch.object(static, "strong_archive_function", return_value=False):
+                    with self.assertRaisesRegex(ValueError, "strong libc.a gettid"):
+                        static.native_guard_receipt(self.sysroot, "nm", {})
+                # Unrelated bytes still cannot select any adaptation.
+                self.libc.write_bytes(candidate + b"drift")
+                with patch.object(static, candidate_name, candidate_sha), \
+                     patch.object(static, "strong_archive_function") as strong:
+                    self.assertIsNone(static.native_guard_receipt(self.sysroot, "nm", {}))
+                    strong.assert_not_called()
+
 
     def test_legacy_not_adapted_and_outside_provider_rejected(self):
         self.libc.write_bytes(b"different legacy bytes")

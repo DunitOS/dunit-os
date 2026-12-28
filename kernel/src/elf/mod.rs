@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 mod exec;
 pub(crate) use exec::{prepare_exec, PreparedExec};
 mod initial_stack;
-use initial_stack::{InitialStack, StackAbi, StackImage, StackRandom};
+use initial_stack::{InitialStack, StackImage, StackRandom};
 mod interpreter;
 mod parser;
 pub use parser::*;
@@ -15,12 +15,24 @@ use crate::memory::vmm::{AddressSpace, PageFlags, VirtualAddress};
 use crate::process::{Process, ProcessId};
 use crate::task_context::{UserControlContext, UserLocation};
 
-pub const USER_STACK_SIZE: usize = 0x10000;
+pub const USER_STACK_SIZE: usize = DEFAULT_MAIN_STACK;
 pub const USER_STACK_TOP: usize = 0x00007FFF_FFFFF000;
 
 
 fn align_down(value: usize, align: usize) -> usize {
     value & !(align - 1)
+}
+
+// A single exclusive image ceiling derived from the validated requested stack.
+// The page immediately below the usable stack stays unmapped. Normal mmap,
+// munmap and mprotect ranges end far below this fixed high user stack.
+fn user_image_range(parser: &ElfParser<'_>) -> Result<core::ops::Range<usize>, ElfError> {
+    let stack = parser.main_stack_range(USER_STACK_TOP)?;
+    Ok(PAGE_SIZE..stack.start - PAGE_SIZE)
+}
+
+fn mapped_main_stack(plan: &ImageLoadPlan<'_>) -> core::ops::Range<usize> {
+    USER_STACK_TOP - plan.main_stack_size..USER_STACK_TOP
 }
 
 /// Prepare argv, env and TLS. The caller publishes the task after committing
@@ -43,7 +55,7 @@ pub(crate) struct StaticProcessImage<'a> {
 impl<'a> StaticProcessImage<'a> {
     pub(crate) fn validate(data: &'a [u8], max_mapped: usize) -> Result<Self, ElfError> {
         let parser = ElfParser::new(data)?;
-        let plan = parser.bounded_boot_plan(PAGE_SIZE..USER_STACK_TOP - USER_STACK_SIZE, max_mapped)?;
+        let plan = parser.bounded_boot_plan(user_image_range(&parser)?, max_mapped)?;
         Ok(Self { parser, plan })
     }
 
@@ -112,7 +124,7 @@ pub fn validate_executable(data: &[u8]) -> Result<(), ElfError> {
             } else {
                 0
             };
-            let _ = parser.load_plan(main_bias, PAGE_SIZE..USER_STACK_TOP - USER_STACK_SIZE)?;
+            let _ = parser.load_plan(main_bias, user_image_range(&parser)?)?;
             Ok(())
         }
         None if dynamic => Err(ElfError::UnsupportedDynamicLinking),
@@ -122,7 +134,7 @@ pub fn validate_executable(data: &[u8]) -> Result<(), ElfError> {
             } else {
                 0
             };
-            let _ = parser.load_plan(main_bias, PAGE_SIZE..USER_STACK_TOP - USER_STACK_SIZE)?;
+            let _ = parser.load_plan(main_bias, user_image_range(&parser)?)?;
             Ok(())
         }
     }
@@ -148,13 +160,13 @@ fn prepare_process_elf_env_impl(
             &interp_data,
             main_bias,
             INTERPRETER_BIAS,
-            PAGE_SIZE..USER_STACK_TOP - USER_STACK_SIZE,
+            user_image_range(&parser)?,
         )?;
         prepare_process_image(pid, &parser, &main, Some(&interpreter), argv, extra_env)
     } else if dynamic {
         Err(ElfError::UnsupportedDynamicLinking)
     } else {
-        let plan = parser.load_plan(main_bias, PAGE_SIZE..USER_STACK_TOP - USER_STACK_SIZE)?;
+        let plan = parser.load_plan(main_bias, user_image_range(&parser)?)?;
         prepare_process_image(pid, &parser, &plan, None, argv, extra_env)
     }
 }
@@ -234,9 +246,24 @@ fn prepare_initial_stack(
     let mut random = [0u8; 16];
     let random_kind = crate::entropy::fill_bootstrap_bytes(&mut random);
     let result = (|| {
-        let plan = initial_stack::plan(
-            USER_STACK_TOP - USER_STACK_SIZE..USER_STACK_TOP,
-            StackAbi::X86_64,
+        let stack = mapped_main_stack(main);
+        // Only publish the actual mapped bounds, after verifying the guard
+        // and every writable user page in the unpublished address space.
+        let guard = VirtualAddress::from_usize(stack.start - PAGE_SIZE);
+        if space.user_page_flags(guard).map_err(|_| ElfError::InvalidProgramHeader)?.is_some() {
+            return Err(ElfError::InvalidProgramHeader);
+        }
+        for page in stack.clone().step_by(PAGE_SIZE) {
+            let flags = space.user_page_flags(VirtualAddress::from_usize(page))
+                .map_err(|_| ElfError::InvalidProgramHeader)?
+                .ok_or(ElfError::InvalidProgramHeader)?;
+            if !flags.contains(PageFlags::PRESENT | PageFlags::USER | PageFlags::WRITABLE)
+                || (!main.executable_stack && !flags.contains(PageFlags::NO_EXECUTE)) {
+                return Err(ElfError::InvalidProgramHeader);
+            }
+        }
+        let plan = initial_stack::plan_verified_x86_main(
+            stack,
             StackImage {
                 entry: main.entry,
                 phent: parser.header().phentsize,
@@ -331,8 +358,17 @@ fn load_into_address_space(
     if plan.executable_stack {
         stack_flags.remove(PageFlags::NO_EXECUTE);
     }
-    for page in 1..=(USER_STACK_SIZE / PAGE_SIZE) {
-        let virt = VirtualAddress::from_usize(USER_STACK_TOP - (page * PAGE_SIZE));
+    let stack = mapped_main_stack(plan);
+    let guard = VirtualAddress::from_usize(stack.start - PAGE_SIZE);
+    if address_space.user_page_flags(guard).map_err(|_| ElfError::InvalidProgramHeader)?.is_some() {
+        return Err(ElfError::InvalidProgramHeader);
+    }
+    for page in stack.step_by(PAGE_SIZE) {
+        let virt = VirtualAddress::from_usize(page);
+        // Stack pages cannot overlap any LOAD or another mapping.
+        if address_space.user_page_flags(virt).map_err(|_| ElfError::InvalidProgramHeader)?.is_some() {
+            return Err(ElfError::InvalidProgramHeader);
+        }
         ensure_process_page(address_space, virt, stack_flags)?;
     }
 

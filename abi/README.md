@@ -485,3 +485,25 @@ supplies native CSPRNG entropy; current support does not imply signals,
 cancellation, fork/image-exec, dynamic linking, full termios, POSIX
 ownership/accounts or a frozen previous-release fixture suite.
 See [current state](../docs/architecture/current-state.md#open-gates).
+
+## Main-thread stack request (x86 candidate v1)
+
+The default usable main-thread stack is unchanged (64 KiB). Opt-in ELF
+executables may request a page-aligned usable size from 64 KiB through 1 MiB
+using `DUNIT_REQUEST_MAIN_STACK_BYTES(n)` in
+[`include/dunit/main-stack.h`](include/dunit/main-stack.h). Its dedicated
+PT_NOTE record uses name `DUNIT\0`, type 0x4453544b, a little-endian v1
+descriptor containing version 1, reserved zero and the 64-bit byte count.
+A valid request must be unique and completely verifiable; invalid recognized
+requests are rejected. The opt-in profile disallows executable stacks and
+reserves an unmapped 4 KiB guard immediately below the usable stack. An ELF
+interpreter cannot supply its own main-stack request. PT_GNU_STACK size
+semantics for workers are not changed.
+
+On x86 the initial auxv additionally provides version (0x44550000, value 1),
+usable low address (0x44550001), usable size bytes (0x44550002) and lower
+guard size bytes (0x44550003). These are actual mapping bounds, validated
+before publication, not inferred defaults. Old kernels without the complete
+metadata do not support the new musl main-thread stack query (ENOTSUP).
+Worker-stack queries remain unchanged. Marked AArch64 executables are
+currently rejected; this is not an ARM ABI enablement.

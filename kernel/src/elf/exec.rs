@@ -32,7 +32,7 @@ pub(crate) fn prepare_exec(
     envp: &[&[u8]],
 ) -> Result<PreparedExec, ElfError> {
     let parser = ElfParser::new(bytes)?;
-    let plan = parser.bounded_boot_plan(PAGE_SIZE..USER_STACK_TOP - USER_STACK_SIZE, MAX_LOAD_BYTES)?;
+    let plan = parser.bounded_boot_plan(user_image_range(&parser)?, MAX_LOAD_BYTES)?;
     let entry_page = align_down(plan.entry, PAGE_SIZE);
     // Spawn supports adjacent legacy LOADs sharing a page. For exec an NX
     // entry after the writable-wins merge is not a publishable image.

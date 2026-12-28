@@ -7,7 +7,7 @@ mod decoder;
 pub use decoder::{ElfDecoder as ElfParser, ElfHeader, ProgramHeader, ProgramHeaderIterator,
     ElfError, ELF_MAGIC, ELF_CLASS_64, ELF_DATA_LSB, ELF_MACHINE_X86_64,
     ELF_TYPE_EXEC, PT_LOAD, PT_TLS, PT_GNU_STACK, PF_X, PF_W, PF_R};
-pub(super) use decoder::{AuxProgramHeaders, LoadSegment, ELF_TYPE_DYN, PAGE_SIZE};
+pub(super) use decoder::{AuxProgramHeaders, LoadSegment, ELF_TYPE_DYN, PAGE_SIZE, DEFAULT_MAIN_STACK};
 use decoder::{Architecture,ValidatedImage};
 #[cfg(test)]
 use decoder::{PT_DYNAMIC, PT_INTERP, PT_PHDR};
@@ -17,6 +17,7 @@ pub(super) struct ImageLoadPlan<'a> {
     pub program_headers: AuxProgramHeaders<'a>,
     pub segments: Vec<LoadSegment<'a>>,
     pub executable_stack: bool,
+    pub main_stack_size: usize,
 }
 pub(super) struct InterpreterLoadPlan<'a> {
     pub image: ImageLoadPlan<'a>,
@@ -51,6 +52,7 @@ impl<'a> ElfParser<'a> {
         if interpreter.header().elf_type != ELF_TYPE_DYN
             || interpreter.linker_requirement()?.1.is_some()
             || interpreter_bias == 0
+            || interpreter.main_stack_request()?.is_some()
         {
             return Err(ElfError::InvalidProgramHeader);
         }
@@ -85,7 +87,8 @@ impl<'a> ElfParser<'a> {
             .map_err(|_|ElfError::OutOfMemory)?;
         for segment in plan.segments(){segments.push(segment?);}
         Ok(ImageLoadPlan{entry:plan.entry(),program_headers:plan.program_headers(),
-            segments,executable_stack:plan.executable_stack()})
+            segments,executable_stack:plan.executable_stack(),
+            main_stack_size:plan.main_stack_request().unwrap_or(DEFAULT_MAIN_STACK)})
     }
 
     pub(super) fn bounded_boot_plan(&self,allowed:Range<usize>,max_mapped:usize)

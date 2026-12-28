@@ -37,6 +37,8 @@ GUARD_LIBC_ARCHIVE_SHA256 = "5d7b25547537849f735c0bea1eca5dd7876480eb5d9e253a0ac
 # Candidate musl commit 3e98ba4e: exact static-only qualification.
 # Its matching shared libc and loader are not qualified here.
 GUARD_STATIC_CANDIDATE_LIBC_SHA256 = "f183d7fbd4167e97367371052d25b981a6a42ed90935dd73ff5d8c8ce6297bbc"
+# Separately qualified strict main-stack candidate; static only.
+GUARD_STRICT_STACK_STATIC_LIBC_SHA256 = "4c018503f82c25b84898206260c2347ff4b5e54f61a284d550953e2e30b3a138"
 GUARD_HEADER = "libcxxabi/src/cxa_guard_impl.h"
 GUARD_OBJECT = "cxa_guard.cpp.o"
 GUARD_SOURCE_SHA256 = "a797e74fdd91db19cfe8df5ce8a8a8b5ac1ecc0386fe9675476c786b40d34853"
@@ -127,7 +129,7 @@ def native_guard_receipt(sysroot, llvm_nm, env, *, allow_static_candidate=True):
     actual = sdk.digest(libc)
     allowed = (GUARD_LIBC_ARCHIVE_SHA256,)
     if allow_static_candidate:
-        allowed += (GUARD_STATIC_CANDIDATE_LIBC_SHA256,)
+        allowed += (GUARD_STATIC_CANDIDATE_LIBC_SHA256, GUARD_STRICT_STACK_STATIC_LIBC_SHA256)
     if actual not in allowed:
         return None  # Never adapt an unverified or mismatched lineage.
     if not strong_archive_function(llvm_nm, libc, "gettid", env):

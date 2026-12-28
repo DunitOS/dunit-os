@@ -30,12 +30,13 @@ fn run(main: &[u8], interpreter: &[u8]) -> bool {
     let Ok(parser) = ElfParser::parse_image(main) else {
         return false;
     };
+    let Ok(image_range) = user_image_range(&parser) else { return false; };
     let Ok((main, interpreter)) = parser.interpreted_load_plan(
         INTERPRETER_PATH,
         interpreter,
         0,
         INTERPRETER_BIAS,
-        PAGE_SIZE..USER_STACK_TOP - USER_STACK_SIZE,
+        image_range,
     ) else {
         return false;
     };
