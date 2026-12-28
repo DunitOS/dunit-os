@@ -507,3 +507,19 @@ before publication, not inferred defaults. Old kernels without the complete
 metadata do not support the new musl main-thread stack query (ENOTSUP).
 Worker-stack queries remain unchanged. Marked AArch64 executables are
 currently rejected; this is not an ARM ABI enablement.
+
+### Native advisory path access (120)
+
+`PathAccess(path, path_bytes, mask)` queries the existing effective native
+namespace policy without opening, creating, modifying, or reserving any
+object. A zero mask checks existence. Bits 4 (read), 2 (write) and 1
+(directory search) may be combined; other bits return EINVAL. The normalized
+path is resolved to the actual mount, using the current working directory.
+Protected structural roots never report write access. On qualified MemFS
+objects, immutable/sealed data rejects write; regular files are readable and
+directories are listable/searchable. Unknown backends, devices and regular
+file SEARCH requests return EOPNOTSUPP rather than guessing. Successful
+queries convey no authority, promise of later I/O success, space guarantee,
+or Unix UID/GID/mode/ACL metadata. Actual operations still enforce their
+existing authority and object-lifetime checks. Production ARM service is
+not implemented.

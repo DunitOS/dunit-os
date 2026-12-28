@@ -316,6 +316,7 @@ fn dispatch_native_call(call: NativeCall) -> i64 {
             arg3 as usize,
         ),
         Syscall::Stat => sys_stat(arg0 as *const u8, arg1 as usize, arg2 as *mut UserFileStat),
+        Syscall::PathAccess => sys_path_access(arg0 as *const u8, arg1 as usize, arg2),
         Syscall::ThreadCreate => sys_thread_create(arg0, arg1, arg2),
         Syscall::ThreadJoin => sys_thread_join(arg0, arg1 as *mut WaitStatus),
         Syscall::ThreadExit => {
@@ -1314,6 +1315,30 @@ fn sys_readdir(
     }
 
     count as i64
+}
+
+/// Advisory only: enforce the current normalized namespace policy and
+/// consult the actual backend under its lock. This grants no new rights.
+fn sys_path_access(path: *const u8, path_len: usize, bits: u64) -> i64 {
+    let mode = match crate::fs::vfs::PathAccess::from_wire(bits) {
+        Ok(mode) => mode,
+        Err(error) => return vfs_error_to_errno(error),
+    };
+    if path_len == 0 { return ENOENT; }
+    let path = match copy_string_from_user_len(path, path_len, MAX_USER_PATH) {
+        Ok(path) => path,
+        Err(error) => return error,
+    };
+    let mut buffer = [0; 256];
+    let abs = match normalize_current_path(&path, &mut buffer) {
+        Ok(abs) => abs,
+        Err(error) => return error,
+    };
+    if mode.write() && path_is_protected(abs) {
+        return EACCES;
+    }
+    crate::fs::vfs::on_path(abs, |fs, path| fs.path_access(path, mode))
+        .map_or_else(vfs_error_to_errno, |()| 0)
 }
 
 fn sys_stat(path: *const u8, path_len: usize, stat: *mut UserFileStat) -> i64 {

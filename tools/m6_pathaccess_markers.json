@@ -1,0 +1,31 @@
+{
+  "description": "Native advisory access: real MemFS data authority, directory traversal, protected root refusal and unchanged file content. No UID/GID or chmod claim. Also preserves the original libc file-operation regression in the same disposable guest.",
+  "run": {
+    "config": "limine.conf",
+    "cmd": [
+      "exec /app/musl_pathaccess",
+      "exec /app/musl_fileops"
+    ]
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[PATHACCESS] PASS",
+    "/app/musl_pathaccess returned code=0",
+    "/app/musl_fileops returned code=0",
+    "[PROCESS-RUN] VFS handles clean",
+    "[FILEOPS] access OK",
+    "[FILEOPS] ftruncate OK",
+    "[FILEOPS] mkstemp OK",
+    "[FILEOPS] fdatasync OK",
+    "[FILEOPS] DONE"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[PATHACCESS] FAIL",
+    "[FILEOPS] access FAIL",
+    "[FILEOPS] ftruncate FAIL",
+    "[FILEOPS] ftruncate_persist FAIL",
+    "[FILEOPS] fdatasync FAIL",
+    "[FILEOPS] mkstemp FAIL"
+  ]
+}

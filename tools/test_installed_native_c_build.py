@@ -10,7 +10,8 @@ from unittest import mock
 import build_installed_native_c as native
 
 
-RELEASE_PIN = "cd16d84424a4ee360659853b979c895868b6ecfe"
+RELEASE_PIN = "ed22de6a4e5e3f7ec34ffcf7d80d3d9d5e8fd05d"
+PREVIOUS_STACK_PIN = "cd16d84424a4ee360659853b979c895868b6ecfe"
 PREVIOUS_PIN = "3e98ba4e37c6c00854d00fa7a041c9c17851bac4"
 OLDER_PIN = "7492af8fcdc070c546769403091930f7b55add76"
 
@@ -33,7 +34,7 @@ class ProducerTests(unittest.TestCase):
             self.assertEqual(native.verify_submodule(self.root, self.env), producer)
 
     def test_refuses_wrong_gitlink_before_considering_any_compiler(self):
-        for revision in (PREVIOUS_PIN, OLDER_PIN, "f" * 40):
+        for revision in (PREVIOUS_STACK_PIN, PREVIOUS_PIN, OLDER_PIN, "f" * 40):
             with self.subTest(revision=revision), mock.patch.object(
                 native, "git", return_value=f"160000 commit {revision}\t{native.MUSL_PATH}"
             ) as git:

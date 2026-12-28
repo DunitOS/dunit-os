@@ -1,5 +1,5 @@
 use super::types::{
-    DirEntry, FileHandle, FileStat, FileSystem, FileType, OpenFlags, Result, VfsError,
+    DirEntry, FileHandle, FileStat, FileSystem, FileType, OpenFlags, PathAccess, Result, VfsError,
 };
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -802,6 +802,28 @@ impl FileSystem for MemFs {
         }
         node.data.clear()?;
         node.version = node.version.wrapping_add(1);
+        Ok(())
+    }
+
+    fn path_access(&mut self, path: &str, mode: PathAccess) -> Result<()> {
+        let kind = self.node_type(path).ok_or(VfsError::NotFound)?;
+        if mode.existence_only() { return Ok(()); }
+        // Directory SEARCH corresponds to native name traversal, not ELF
+        // execution. We do not infer file executable status from its type.
+        match kind {
+            FileType::Device => return Err(VfsError::Unsupported),
+            FileType::File if mode.search() => return Err(VfsError::Unsupported),
+            _ => {}
+        }
+        if mode.write() {
+            self.check_boot_mutation(path)?;
+            if self.node_id(path).is_some_and(|id| matches!(self.nodes[&id].data, MemData::Static(_))) {
+                return Err(VfsError::PermissionDenied);
+            }
+        }
+        // All regular MemFS files are readable, and all directories are
+        // listable/traversable in the admitted native namespace. For writes
+        // this only reports policy, never disk/memory space or a reservation.
         Ok(())
     }
 

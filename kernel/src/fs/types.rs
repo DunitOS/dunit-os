@@ -79,6 +79,26 @@ impl OpenFlags {
     }
 }
 
+/// Advisory access in the existing native namespace. Not an ownership or
+/// POSIX mode query; success does not mint a handle or reserve an operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PathAccess(u8);
+
+impl PathAccess {
+    pub const SEARCH: u8 = 1;
+    pub const WRITE: u8 = 2;
+    pub const READ: u8 = 4;
+    pub fn from_wire(bits: u64) -> Result<Self> {
+        if bits & !((Self::READ | Self::WRITE | Self::SEARCH) as u64) != 0 {
+            return Err(VfsError::InvalidInput);
+        }
+        Ok(Self(bits as u8))
+    }
+    pub const fn existence_only(self) -> bool { self.0 == 0 }
+    pub const fn write(self) -> bool { self.0 & Self::WRITE != 0 }
+    pub const fn search(self) -> bool { self.0 & Self::SEARCH != 0 }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileType {
     File,
@@ -214,6 +234,13 @@ pub trait FileSystem: Send {
     }
     fn truncate(&mut self, path: &str) -> Result<()>;
     fn stat(&mut self, path: &str) -> Result<FileStat>;
+    /// Backends explicitly qualify their own effective access policy. Mere
+    /// existence, file kind or a writable open flag cannot prove write access.
+    fn path_access(&mut self, path: &str, mode: PathAccess) -> Result<()> {
+        self.stat(path)?;
+        if mode.existence_only() { Ok(()) } else { Err(VfsError::Unsupported) }
+    }
+
 
     /// Rename/move an entry within this filesystem. Filesystems that cannot
     /// support it (device/proc/read-only backends) inherit this default.

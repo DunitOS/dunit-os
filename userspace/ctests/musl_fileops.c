@@ -1,6 +1,6 @@
 /* Static musl test for the tcc-prep file ops: access(), ftruncate(), fdatasync(), mkstemp().
  *
- * access(): existence check only; permission requests are unsupported.
+ * access(): this regression checks existence only; native advisory access is tested separately.
  * ftruncate(): shrink then grow an open file, verifying the size via fstat and
  *   that growth zero-fills.
  * mkstemp(): atomic unique temp create (relies on the new O_EXCL). */

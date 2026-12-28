@@ -363,3 +363,41 @@ fn native_cwd_path_wire_preserves_validated_bound_and_errors() {
     assert_eq!(native_cwd::copy_user_path(0, |_| Ok(vec![])).unwrap(), "");
     assert_eq!(native_cwd::copy_user_path(256, |n| Ok(vec![b'x'; n])).unwrap().len(), 256);
 }
+
+#[test]
+fn advisory_access_uses_native_memfs_inode_policy_without_mutating_it() {
+    use vfs::PathAccess;
+    let mut fs = memfs::MemFs::new();
+    fs.mkdir("/tmp/work").unwrap();
+    fs.add_file("/tmp/work/file", b"seed".to_vec());
+    fs.add_static_file("/tmp/work/frozen", b"frozen");
+    fs.mkdir("/system").unwrap();
+    fs.mkdir("/system/libexec").unwrap();
+    fs.add_file("/system/libexec/service", b"boot".to_vec());
+    fs.seal_boot_services();
+    let mode = |bits| PathAccess::from_wire(bits).unwrap();
+    assert_eq!(PathAccess::from_wire(8), Err(E::InvalidInput));
+    assert_eq!(PathAccess::from_wire(1 << 32), Err(E::InvalidInput));
+    let before = fs.stats();
+    assert_eq!(fs.path_access("/tmp/work", mode(7)), Ok(()));
+    assert_eq!(fs.path_access("/tmp/work/file", mode(6)), Ok(()));
+    assert_eq!(fs.path_access("/tmp/work/file", mode(1)), Err(E::Unsupported));
+    assert_eq!(fs.path_access("/tmp/work/frozen", mode(4)), Ok(()));
+    assert_eq!(fs.path_access("/tmp/work/frozen", mode(2)), Err(E::PermissionDenied));
+    assert_eq!(fs.path_access("/system/libexec/service", mode(6)), Err(E::PermissionDenied));
+    assert_eq!(fs.path_access("/tmp/work/missing", mode(0)), Err(E::NotFound));
+    assert_eq!(fs.path_access("/tmp/work/missing", mode(6)), Err(E::NotFound));
+    fs.add_device("/tmp/work/device");
+    assert_eq!(fs.path_access("/tmp/work/device", mode(0)), Ok(()));
+    assert_eq!(fs.path_access("/tmp/work/device", mode(4)), Err(E::Unsupported));
+    let after = fs.stats();
+    assert_eq!(before.files, after.files);
+    assert_eq!(before.bytes, after.bytes);
+    assert_eq!(before.open_handles, after.open_handles);
+    let handle = fs.open("/tmp/work/file", F::WRITE).unwrap();
+    fs.write(handle, b"live").unwrap();
+    fs.close(handle).unwrap();
+    let handle = fs.open("/tmp/work/frozen", F::WRITE).unwrap();
+    assert_eq!(fs.write(handle, b"bad"), Err(E::PermissionDenied));
+    fs.close(handle).unwrap();
+}

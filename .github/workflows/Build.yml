@@ -461,6 +461,12 @@ jobs:
             --cmd-timeout 60 \
             --timeout 420
 
+      - name: Native advisory path access and existing file operations (QEMU, TCG)
+        run: |
+          python3 tools/qemu_test.py --iso build/microkernel.iso \
+            --markers-file tools/m6_pathaccess_markers.json --accel tcg \
+            --cpus 4 --boot-timeout 180 --cmd-timeout 90 --timeout 300
+
       - name: Wait-set regression (QEMU, TCG)
         run: |
           python3 tools/qemu_test.py --markers-file tools/waitset_markers.json \
