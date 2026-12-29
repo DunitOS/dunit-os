@@ -1,0 +1,6 @@
+{
+  "description": "Native x86-64 Dunit Rust clock/Duration/sleep PAL qualification; not complete std",
+  "run": {"config":"limine_test_terminal.conf","cmd":["exec /app/rust_std_time"],"command_actions":{"exec /app/rust_std_time":[{"wait_marker":"[EXEC] /app/rust_std_time returned code=0"},{"wait_marker":"[PROCESS-RUN] VFS handles clean"}]}},
+  "required":["[TERM-007] Starting main loop","[RUST-STD-TIME] native realtime/monotonic C brackets, signed Duration bounds, EINVAL, 25ms sleep lower bound","[EXEC] /app/rust_std_time returned code=0"],
+  "forbidden":["[PANIC]",{"marker":"[USER-FAULT]","after":"[TERM-007] Starting main loop"}]
+}
