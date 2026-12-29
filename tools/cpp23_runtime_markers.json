@@ -1,0 +1,16 @@
+{
+  "description": "Explicit static SDK C++23 subset; native executable with real libc++ expected/byteswap/to_underlying and if consteval. Not on-device clang.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": ["exec /app/cpp23_runtime"],
+    "command_actions": {
+      "exec /app/cpp23_runtime": [
+        {"wait_marker": "CPP23 language=19 expected=17 byteswap=3412 enum=7"},
+        {"wait_marker": "[EXEC] /app/cpp23_runtime returned code=0"},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+      ]
+    }
+  },
+  "required": ["[TERM-007] Starting main loop", "CPP23 language=19 expected=17 byteswap=3412 enum=7", "[EXEC] /app/cpp23_runtime returned code=0", "[PROCESS-RUN] VFS handles clean"],
+  "forbidden": ["[PANIC]", {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}]
+}

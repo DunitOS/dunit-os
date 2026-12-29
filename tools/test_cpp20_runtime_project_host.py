@@ -160,16 +160,33 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(result[1], ["-std=c++17", "-fPIC"])
         result = native("-c", str(self.source), "-std=gnu11", "-fPIC", tool="cc")
         self.assertEqual(result[1], ["-std=gnu11", "-fPIC"])
+        result = native("-c", str(self.source), "-std=c++23")
+        self.assertEqual(result[1], ["-std=c++23"])
         for flags, tool in ((("-std=gnu11",), "cxx"), (("-std=c++17",), "cc"),
-                            (("-std=c++23",), "cxx"), (("-std=c++17", "-std=c++20"), "cxx"),
+                            (("-std=c++23",), "cc"), (("-std=c++26",), "cxx"),
+                            (("-std=c++23", "-std=c++20"), "cxx"), (("-std=c++17", "-std=c++20"), "cxx"),
                             (("-fPIE",), "cxx"), (("-fpic",), "cxx"), (("-fno-pic",), "cxx"),
                             (("--sysroot=/usr",), "cxx"), (("-I/usr/include",), "cxx"),
                             (("-Xclang",), "cxx"), (("-march=native",), "cxx"), (("-fno-exceptions",), "cxx")):
             with self.subTest(flags=flags, tool=tool), self.assertRaises((ValueError, FileNotFoundError)):
                 native("-c", str(self.source), *flags, tool=tool)
-        for flags in (("-fPIC",), ("-std=c++17",), ("-pie",), ("-shared", "-Wl,-soname,libx.so.1")):
+        for flags in (("-fPIC",), ("-std=c++17",), ("-std=c++23",), ("-pie",), ("-shared", "-Wl,-soname,libx.so.1")):
             with self.subTest(flags=flags), self.assertRaises(ValueError):
                 native(str(self.source), *flags)
+
+    def test_cpp23_static_explicit_and_compile_only(self):
+        def parse(*args, tool="cxx", mode="static"):
+            return project.parse_arguments(list(args), (self.root,), mode, tool=tool)
+        self.assertEqual(parse("-c", str(self.source), "-std=c++23")[1], ["-std=c++23"])
+        for args, tool, mode in [
+            (("-c", str(self.source), "-std=c++23"), "cc", "static"),
+            (("-c", str(self.source), "-std=c++23"), "cxx", "dynamic"),
+            ((str(self.source), "-std=c++23"), "cxx", "static"),
+            (("-c", str(self.source), "-std=c++20", "-std=c++23"), "cxx", "static"),
+            (("-c", str(self.source), "-std=c++23", "-std=c17"), "cxx", "static"),
+        ]:
+            with self.subTest(args=args, tool=tool, mode=mode), self.assertRaises(ValueError):
+                parse(*args, tool=tool, mode=mode)
 
     def test_cmake_exact_pinned_abi_source_is_only_external_input(self):
         inside = self.root / "source"

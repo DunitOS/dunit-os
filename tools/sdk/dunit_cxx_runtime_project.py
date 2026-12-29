@@ -32,7 +32,7 @@ CMAKE_ABI_SOURCE_SHA256 = {
 CMAKE_ABI_SOURCE = {"cc": "CMakeCCompilerABI.c", "cxx": "CMakeCXXCompilerABI.cpp"}
 CMAKE_LANGUAGE_FLAGS = {
     "cc": frozenset(("-std=c17", "-std=gnu17", "-std=gnu11")),
-    "cxx": frozenset(("-std=c++17", "-std=c++20")),
+    "cxx": frozenset(("-std=c++17", "-std=c++20", "-std=c++23")),
 }
 # Narrow actual QtCore/QtGui static module and bundled third-party compile options. The C
 # launcher alone may suppress C-only exception code and warnings requested
@@ -257,6 +257,12 @@ def parse_arguments(argv, roots, mode, *, cmake_modules=None, tool=None, predefs
                 raise ValueError(f"unsupported or conflicting CMake native language standard: {arg}")
             cmake_language = arg
             flags.append(arg)
+        elif arg == "-std=c++23" and cmake_modules is None:
+            # Opt-in, initially static only. C++20 remains the default.
+            # Do not broaden C flags, dynamic ABI or arbitrary Clang switches.
+            if mode != "static" or tool != "cxx":
+                raise ValueError("C++23 is an opt-in static C++ project compile standard")
+            flags.append(arg)
         elif cmake_modules is not None and (arg == "-fPIC" or arg in CMAKE_STATIC_COMPILE_FLAGS[tool]):
             flags.append(arg)
         elif (arg in ("-MD", "-MMD", "-MP", "-g", "-pipe", "-fpermissive", "-std=c++20", "-std=c17", "-std=gnu17")
@@ -289,6 +295,9 @@ def parse_arguments(argv, roots, mode, *, cmake_modules=None, tool=None, predefs
                 inputs.append(abi_source)
             else:
                 inputs.append(local_input(arg, roots))
+    if "-std=c++23" in flags and (not compile_only
+            or any(flag.startswith("-std=") and flag != "-std=c++23" for flag in flags)):
+        raise ValueError("C++23 is compile-only and cannot be combined with another language standard")
     if cmake_modules is not None and not compile_only and (
             abi_source in inputs or "-fPIC" in flags or cmake_language
             or any(flag in CMAKE_STATIC_COMPILE_FLAGS[tool] for flag in flags)):

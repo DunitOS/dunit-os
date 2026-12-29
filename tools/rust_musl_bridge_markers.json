@@ -1,0 +1,19 @@
+{
+  "description": "Actual host rustc custom Dunit target, native musl allocator and pipe with C CRT; not self-hosting.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": ["exec /app/rust_musl_bridge"],
+    "command_actions": {
+      "exec /app/rust_musl_bridge": [
+        {"wait_marker": "[EXEC] /app/rust_musl_bridge returned code=0"},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean"}
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[RUST-MUSL-BRIDGE] custom Dunit target; Rust alloc, sort, UTF-8 format and native pipe exact",
+    "[EXEC] /app/rust_musl_bridge returned code=0"
+  ],
+  "forbidden": ["[PANIC]", {"marker": "[USER-FAULT]", "after": "[TERM-007] Starting main loop"}]
+}
