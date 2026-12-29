@@ -1,0 +1,32 @@
+{
+  "description": "Native x86-64 Dunit Rust startup arg/env qualification; actual SpawnArgs child and CRT, not complete std",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "cmd": [
+      "exec /app/rust_std_startup"
+    ],
+    "command_actions": {
+      "exec /app/rust_std_startup": [
+        {
+          "wait_marker": "[EXEC] /app/rust_std_startup returned code=0"
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean"
+        }
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[RUST-STD-STARTUP] real SpawnArgs CRT argv/env bytes, exact bounds, immutable snapshot and live getenv exact",
+    "[RUST-STD-STARTUP] SpawnArgs invalid UTF-8/oversize refused; native spawn/wait status exact",
+    "[EXEC] /app/rust_std_startup returned code=0"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    {
+      "marker": "[USER-FAULT]",
+      "after": "[TERM-007] Starting main loop"
+    }
+  ]
+}
