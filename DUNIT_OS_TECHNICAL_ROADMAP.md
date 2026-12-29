@@ -7,6 +7,10 @@ open. The [pre-SMP source review](docs/architecture/current-state.md) records th
 earlier implementation. [Performance and SMP](DUNIT_OS_PERFORMANCE_ROADMAP.md)
 tracks OP0–OP9, and the [platform roadmap](DUNIT_OS_PLATFORM_ROADMAP.md) tracks
 the dynamic runtime, installed root and display qualification.
+The [master roadmap](DUNIT_OS_MASTER_ROADMAP.md) consolidates multi-month desktop,
+server, physical-device, language, package and container work, with a pinned
+[open-item index](docs/roadmaps/master-open-items.md). Existing acceptance
+criteria remain authoritative and unchecked items remain open.
 Historical reports are evidence for their recorded commits, not fresh verification
 of today's tree. Git history retains the superseded roadmap and vault.
 
