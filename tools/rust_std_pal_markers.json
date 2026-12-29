@@ -1,0 +1,6 @@
+{
+  "description": "Native Dunit Rust PAL allocator/raw I/O/errno qualification; not complete std",
+  "run": {"config":"limine_test_terminal.conf","cmd":["exec /app/rust_std_pal"],"command_actions":{"exec /app/rust_std_pal":[{"wait_marker":"[EXEC] /app/rust_std_pal returned code=0"},{"wait_marker":"[PROCESS-RUN] VFS handles clean"}]}},
+  "required":["[TERM-007] Starting main loop","[RUST-STD-PAL] allocation zero/grow/shrink/rollback, native UTF-8 pipe, EBADF, strerror and pthread errno exact","[EXEC] /app/rust_std_pal returned code=0"],
+  "forbidden":["[PANIC]",{"marker":"[USER-FAULT]","after":"[TERM-007] Starting main loop"}]
+}
