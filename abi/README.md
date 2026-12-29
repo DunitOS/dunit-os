@@ -51,6 +51,34 @@ Constants are generated from `abi/queries.abi` in Rust and C
 (`<dunit/abi_query.h>`).
 Handle rights attenuate on transfer and cannot widen.
 
+## Self process memory snapshot v1
+
+`ProcessMemoryStats=120` is an additive x86-64 native read-only ABI. Discover
+it with `AbiQuery(2,120)` on the production x86-64 kernel. Arguments are
+output pointer, exact output size 40 bytes, version 1. No PID, handle,
+selector of another task, or permission grant is accepted. A thread observes
+its current process owner's address space under the existing locks.
+
+The little-endian record contains u32 version=1, u32 size=40, then four u64
+byte counts: owned resident user leaf mappings, borrowed resident user leaf
+mappings, inaccessible resident mappings (a subset of the first two), and
+allocated address-space page-table frames. A reserved nonresident virtual range
+is not charged as resident. Borrowed aliases count each mapping, not unique
+physical ownership or proportional RSS. Page tables are separate from leaf
+bytes and include the root frame; inaccessible is never added a second time.
+No data bytes or physical addresses are exposed. A process-memory sample is
+point-in-time, not a limit, allocator commitment, or global process census. The
+walk is over the current owner's allocated user page-table hierarchy under
+its address-space lock; use it for periodic telemetry, not per-pixel rendering.
+
+Invalid version/size returns EINVAL without output; missing current owner
+returns ESRCH; unsupported page-table layout returns EOPNOTSUPP; failed
+encoding returns EIO; invalid output mapping returns EFAULT. The kernel uses
+the established checked output copy after releasing snapshot locks. Older
+kernels return ENOSYS. AArch64 application service is not qualified and
+this does not add ARM support. See `<dunit/process_memory.h>` and the
+`libdunit::get_process_memory_stats` wrapper.
+
 ## Process entry and ELF
 
 ```text

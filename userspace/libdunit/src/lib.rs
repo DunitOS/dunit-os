@@ -1280,6 +1280,26 @@ pub fn get_system_stats(stats: &mut SystemStats) -> isize {
     syscall1(SYSCALL_GET_SYSTEM_STATS, stats as *mut SystemStats as usize)
 }
 
+/// Version 1 of the self-only native process memory snapshot.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct ProcessMemoryStats {
+    pub version: u32,
+    pub size: u32,
+    pub owned_bytes: u64,
+    pub borrowed_bytes: u64,
+    pub inaccessible_bytes: u64,
+    pub page_table_bytes: u64,
+}
+const _: () = assert!(core::mem::size_of::<ProcessMemoryStats>() == 40);
+
+/// Read actual resident user leaf mappings of the current process owner.
+/// No PID, content access, permission, or allocation limit is changed.
+pub fn get_process_memory_stats(stats: &mut ProcessMemoryStats) -> isize {
+    syscall3(SYSCALL_PROCESS_MEMORY_STATS, stats as *mut ProcessMemoryStats as usize,
+        core::mem::size_of::<ProcessMemoryStats>(), 1)
+}
+
 pub fn chdir(path: &str) -> isize {
     syscall2(SYSCALL_CHDIR, path.as_ptr() as usize, path.len())
 }

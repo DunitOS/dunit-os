@@ -1,5 +1,6 @@
 mod display;
 mod gpu_request;
+mod process_memory;
 pub use display::FbInfo;
 use display::{sys_get_framebuffer, sys_get_terminal_cursor, sys_draw_pixel,
     sys_draw_rect, sys_fb_present, sys_set_video_mode,
@@ -309,6 +310,7 @@ fn dispatch_native_call(call: NativeCall) -> i64 {
         Syscall::Yield => sys_yield(),
         Syscall::GetTerminalCursor => sys_get_terminal_cursor(arg0 as *mut TerminalCursorInfo),
         Syscall::GetSystemStats => sys_get_system_stats(arg0 as *mut u8),
+        Syscall::ProcessMemoryStats => process_memory::report(arg0 as *mut u8, arg1, arg2),
         Syscall::Readdir => sys_readdir(
             arg0 as *const u8,
             arg1 as usize,

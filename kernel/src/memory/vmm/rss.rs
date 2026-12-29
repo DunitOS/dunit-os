@@ -1,4 +1,4 @@
-//! Point-in-time accounting of resident user leaf mappings for smoke profiles.
+//! Point-in-time accounting of resident user leaf mappings.
 
 use super::{
     page_table_from_phys, AddressSpace, AddressSpaceError, PageFlags, PageTableEntry,

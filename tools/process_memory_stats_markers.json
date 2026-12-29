@@ -1,0 +1,32 @@
+{
+  "description": "Native x86-64 self-only resident user memory snapshot, ordinary mappings and exact byte counts.",
+  "run": {
+    "cmd": [
+      "exec /app/process_memory_stats"
+    ],
+    "command_actions": {
+      "exec /app/process_memory_stats": [
+        {
+          "wait_marker": "[EXEC] /app/process_memory_stats returned code=",
+          "timeout": 30
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean",
+          "timeout": 10
+        }
+      ]
+    }
+  },
+  "required": [
+    "[SELF-MEM] nonleader thread sees current process owner PASS",
+    "[SELF-MEM] actual owned delta=12288 inaccessible delta=4096 release=0 PASS",
+    "[SELF-MEM] version and size refusal preserved output PASS",
+    "[EXEC] /app/process_memory_stats returned code=0",
+    "[PROCESS-RUN] VFS handles clean"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[SELF-MEM] FAIL",
+    "[FAIL]"
+  ]
+}

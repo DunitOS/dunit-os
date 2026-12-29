@@ -7,7 +7,6 @@ use crate::sync::SpinLock;
 
 mod range;
 pub(crate) use range::RetiredUserFrames;
-#[cfg(feature = "boot-smoke-tests")]
 mod rss;
 
 const PAGE_SIZE: usize = crate::user_vm::PAGE_SIZE;
