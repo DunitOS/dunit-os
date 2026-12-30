@@ -213,6 +213,44 @@ impl ThreadSignalState {
     }
 }
 
+/// Only the two child signal bitsets can cross the POSIX spawn boundary.
+/// No parent handler pointer, pending notification, alternate stack, or
+/// process/thread authority is copied into the new process.
+pub(crate) struct SpawnSignalState {
+    ignored: u64,
+    mask: u64,
+}
+
+impl SpawnSignalState {
+    pub(crate) fn capture(defaults: u64, mask: Option<u64>) -> Result<Self, ProcessError> {
+        // The current thread holds the owner's shared disposition table.
+        // Its own mask and the table are copied while both are locked.
+        with_current_thread(|thread| {
+            let shared = thread.shared_signals.lock();
+            let ignored = shared.actions.iter().enumerate().fold(0u64, |bits, (i, action)| {
+                if action.handler == SIG_IGN { bits | (1u64 << i) } else { bits }
+            });
+            Self {
+                ignored: ignored & !defaults & !UNMASKABLE,
+                mask: mask.unwrap_or(thread.signal_state.mask) & !UNMASKABLE,
+            }
+        }).ok_or(ProcessError::NoCurrentProcess)
+    }
+
+    /// The caller is the record constructor, before registry insertion:
+    /// the fresh child's own default dispositions and zero pending state
+    /// already exist. Preserve only explicit ignores, never their flags.
+    pub(super) fn initialize_new_child(self, child: &mut Process) {
+        child.signal_state.mask = self.mask;
+        let mut shared = child.shared_signals.lock();
+        for (i, action) in shared.actions.iter_mut().enumerate() {
+            if self.ignored & (1u64 << i) != 0 {
+                *action = SignalAction { handler: SIG_IGN, ..SignalAction::default() };
+            }
+        }
+    }
+}
+
 pub enum PreRunSignal {
     Continue,
     Delivered,

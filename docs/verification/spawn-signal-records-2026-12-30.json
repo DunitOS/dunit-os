@@ -1,0 +1,70 @@
+{
+  "date": "2026-12-30",
+  "base_commit": "734d401529847a450d260bd95e20eb71a627680f",
+  "scope": "x86_64 DunitOS extended SpawnArgs child-only signal initialization (tags 7 and 8); no privilege, network scope, FD policy or existing native behavior changes",
+  "source_sha256": {
+    "abi/README.md": "b3c482d202c08893c7f9bd2269042eaf8a6e6adbd6cf8fd3a07522df34ac537d",
+    "kernel/src/process/lifecycle.rs": "d7b7aad0513e2d3d10b3f62ef9e577bbf3106b393bf07e754668f32e25ecd50e",
+    "kernel/src/process/mod.rs": "8bf5578a4ee5577a1810395038e1a3be1ce87e676b79df5cb8fc30f11f95ce61",
+    "kernel/src/process/signal.rs": "5c1f0ae40d4920818a5dbad58e68075fc2ee480dd91dc51d7fdfb7d137380df5",
+    "kernel/src/syscall/spawn_actions.rs": "20edfe2e732e23c15db0eba17630374a89f7aa956bf0a279b46a4f9cf2465436",
+    "userspace/ctests/spawn_signal_records.c": "d94f6d8b02fdd6a7b492962aeb8cf0ce4d8679ed5ecdf1d87f2901b7734b0342",
+    "tools/spawn_signal_records_markers.json": "5f50f0f0b64040ce421af741157419e8911f0da9681f8b393e1aa3d03b1c58d4"
+  },
+  "kernel": {
+    "bytes": 4960016,
+    "sha256": "426c01a01c0ce7dd261d2808088061cf9bc4d625d9cf482f8778556e5262ade5",
+    "build": "offline locked release, vendor dependencies unchanged",
+    "cpu_layout_check": "passed",
+    "elf_check": "passed"
+  },
+  "witness": {
+    "bytes": 41672,
+    "sha256": "0ae3ff399c17fa9087da2d3bc5c711b30ef2f206ef60eabb35e4c93b86a80903",
+    "fixture_name": "/app/spawn-signals-native",
+    "source": "userspace/ctests/spawn_signal_records.c",
+    "note": "Direct native syscall 79 via unchanged C runtime; independent of new POSIX serializer."
+  },
+  "native_qemu": {
+    "machine": "q35 BIOS TCG",
+    "ram_mib": 256,
+    "nic": "none",
+    "iso_sha256": "ace77e877c0276896504172331e2f827d983dfd4e59f899784405a125aade0aa",
+    "serial_sha256": "4ca4804a2d9d499e74d266220815ab76537c6575f88b14178136232eed75826a",
+    "marker_profile_sha256": "5f50f0f0b64040ce421af741157419e8911f0da9681f8b393e1aa3d03b1c58d4",
+    "result": {
+      "ok": true,
+      "reason": "completed",
+      "missing_markers": [],
+      "forbidden_hits": [],
+      "exit_code": 0,
+      "vfs_handles_clean": true
+    },
+    "checks": {
+      "legacy_5arg_and_extended_without_signal_records": 2,
+      "correct_posix_signal_inheritance": "ignored except requested defaults; caught reset; caller mask inherited",
+      "explicit_mask": "bit 40 set; SIGKILL/SIGSTOP excluded; tag order independent",
+      "nonleader_worker_mask": "calling thread mask, not process leader mask",
+      "invalid_record_count": 8,
+      "invalid_records": "duplicate tag7, orphan tag8, duplicate tag8, reserved flags, reserved mode, truncated path, tag8 reserved flags, record count >64; each EINVAL and no waitable child",
+      "fresh_child_no_parent_pending_or_altstack": true,
+      "parent_dispositions_mask_pending_altstack_unchanged": true
+    },
+    "serial_excerpt": [
+      "[STDOUT] [SPAWN-SIGNAL] child legacy PASS",
+      "[STDOUT] [SPAWN-SIGNAL] child legacy PASS",
+      "[STDOUT] [SPAWN-SIGNAL] child inherit PASS",
+      "[STDOUT] [SPAWN-SIGNAL] child explicit PASS",
+      "[STDOUT] [SPAWN-SIGNAL] child worker PASS",
+      "[STDOUT] [SPAWN-SIGNAL] malformed records refusal PASS",
+      "[STDOUT] [SPAWN-SIGNAL] parent unchanged PASS",
+      "[EXEC] /app/spawn-signals-native returned code=0",
+      "[PROCESS-RUN] VFS handles clean"
+    ]
+  },
+  "notes": [
+    "First diagnostic boot achieved actual exit0/VFS clean; the harness missed child marker phrases split across separate printf writes. Fixed only witness output to single literal puts and replayed the same kernel, all markers passed.",
+    "Compatibility-only AT_RANDOM was observed.",
+    "No claim of full WebKit process launch, network, ARM, arbitrary POSIX attributes or security certification."
+  ]
+}

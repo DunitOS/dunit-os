@@ -1,5 +1,5 @@
 //! Bounded, versioned SpawnArgs transaction. A child is not made runnable until
-//! argv/env, file actions, cwd, ELF and TLS preparation have all succeeded.
+//! argv/env, signal-state opt-in, file actions, cwd, ELF and TLS preparation have all succeeded.
 use super::*;
 const EXTENDED: usize = 1usize << 63;
 const MAX_ACTIONS: usize = 64;
@@ -7,11 +7,23 @@ const MAX_STRINGS: usize = 32;
 const HEADER: usize = 24;
 enum Action { Close(u32), Dup(u32, u32), Open(u32, u32, String), Chdir(String) }
 
-fn parse_actions(bytes: &[u8]) -> Result<Vec<Action>, i64> {
-    let mut result = Vec::new();
+struct ParsedActions {
+    file_actions: Vec<Action>,
+    signal_defaults: Option<u64>,
+    signal_mask: Option<u64>,
+}
+
+fn parse_actions(bytes: &[u8]) -> Result<ParsedActions, i64> {
+    let mut result = ParsedActions {
+        file_actions: Vec::new(),
+        signal_defaults: None,
+        signal_mask: None,
+    };
+    let mut count = 0;
     let mut rest = bytes;
     while !rest.is_empty() {
-        if result.len() == MAX_ACTIONS || rest.len() < HEADER { return Err(EINVAL); }
+        if count == MAX_ACTIONS || rest.len() < HEADER { return Err(EINVAL); }
+        count += 1;
         let word = |at: usize| u32::from_le_bytes(rest[at..at+4].try_into().unwrap());
         let (tag, fd, src, flags, mode, length) = (word(0), word(4), word(8), word(12), word(16), word(20) as usize);
         if length > MAX_USER_PATH || HEADER + length > rest.len() { return Err(EINVAL); }
@@ -19,6 +31,17 @@ fn parse_actions(bytes: &[u8]) -> Result<Vec<Action>, i64> {
         if path_bytes.contains(&0) { return Err(EINVAL); }
         let path = String::from_utf8(path_bytes.to_vec()).map_err(|_| EINVAL)?;
         let valid_fd = |fd| fd < crate::process::MAX_PROCESS_FD;
+        // These records opt in to child-only POSIX signal initialization.
+        // Their low/high words are bitsets, not descriptor numbers.
+        if tag == 7 || tag == 8 {
+            if flags != 0 || mode != 0 || length != 0 { return Err(EINVAL); }
+            let value = u64::from(fd) | (u64::from(src) << 32);
+            let slot = if tag == 7 { &mut result.signal_defaults } else { &mut result.signal_mask };
+            if slot.is_some() { return Err(EINVAL); }
+            *slot = Some(value);
+            rest = &rest[HEADER..];
+            continue;
+        }
         let action = match tag {
             1 if valid_fd(fd) && src == 0 && flags == 0 && mode == 0 && length == 0 => Action::Close(fd),
             2 if valid_fd(fd) && valid_fd(src) && flags == 0 && mode == 0 && length == 0 => Action::Dup(src, fd),
@@ -30,8 +53,11 @@ fn parse_actions(bytes: &[u8]) -> Result<Vec<Action>, i64> {
             5 => return Err(EOPNOTSUPP), // directory descriptors are not supported
             _ => return Err(EINVAL),
         };
-        result.push(action);
+        result.file_actions.push(action);
         rest = &rest[HEADER+length..];
+    }
+    if result.signal_mask.is_some() && result.signal_defaults.is_none() {
+        return Err(EINVAL);
     }
     Ok(result)
 }
@@ -56,10 +82,20 @@ pub(super) fn spawn(path: *const u8, path_len: usize, block: *const u8,
     if argc == 0 || argc > 16 || argc > strings.len() || strings.len() - argc > 16 { return -7; }
     let actions = match parse_actions(&bytes[strings_end..]) { Ok(actions) => actions, Err(error) => return error };
     let parent_fds = match crate::process::with_current_process(|parent| parent.inheritable_fds()) { Some(value) => value, None => return EINVAL };
-    let pid = match crate::process::create_user_process_record(requested.clone(), true, false) { Ok(pid) => pid, Err(error) => return process_error_to_errno(error) };
+    let prepared = match actions.signal_defaults {
+        Some(defaults) => {
+            let state = match crate::process::signal::SpawnSignalState::capture(defaults, actions.signal_mask) {
+                Ok(state) => state,
+                Err(error) => return process_error_to_errno(error),
+            };
+            crate::process::create_user_process_record_posix_signals(requested.clone(), state)
+        }
+        None => crate::process::create_user_process_record(requested.clone(), true, false),
+    };
+    let pid = match prepared { Ok(pid) => pid, Err(error) => return process_error_to_errno(error) };
     let transaction = (|| -> Result<(), i64> {
         crate::process::inherit_process_fds(pid, &parent_fds).map_err(process_error_to_errno)?;
-        apply(pid, &actions)?;
+        apply(pid, &actions.file_actions)?;
         // CLOEXEC is applied after actions so a dup2 action can deliberately
         // preserve an otherwise close-on-exec source descriptor.
         let close = crate::process::with_process_mut(pid, |child| Ok(child.snapshot_fds().into_iter()

@@ -240,10 +240,31 @@ argument six. The remaining block contains tagged action records.
 
 Each header is six little-endian u32 words: tag, target fd, source fd, native
 open flags, mode, path byte length; path bytes follow without NUL. Tags:
-1 close, 2 dup2, 3 open, 4 chdir. Unused words must be zero. Limits: 64 actions,
-16 argv + 16 env, 128 bytes per string, bounded copied block/path. Fchdir and
-unsupported spawn attributes explicitly fail. Open mode is carried but POSIX
+1 close, 2 dup2, 3 open, 4 chdir, 7 opt in to POSIX child signal defaults,
+8 explicit child signal mask. Tag 5 (directory descriptor) and tag 6
+(unassigned in this ABI) remain rejected. Unused words must be zero. Limits:
+64 total records, 16 argv + 16 env, 128 bytes per string, bounded copied
+block/path. Fchdir and unsupported spawn attributes explicitly fail. Open mode is carried but POSIX
 ownership/permission enforcement remains an unimplemented profile capability.
+
+Signal records have no path bytes: the second and third u32 words carry the
+low and high halves of a 64-bit bitset (bit 0 = signal 1), with the last three
+words zero. Tag 7 is the set whose dispositions must be default in the
+child; an all-zero set explicitly opts in to POSIX spawn signal inheritance.
+Tag 8 supplies the child's mask; without it the calling thread's mask is
+inherited. A tag 8 without tag 7, duplicate signal records, nonzero reserved
+words or any signal-record path bytes are rejected before creating a child.
+Both metadata tags may appear in either order; FD/cwd actions retain their
+relative order and the full record list retains the original 64-record limit.
+
+The kernel snapshots the caller's own process dispositions and calling
+thread mask, preserves only explicit ignored dispositions outside the default
+set, and initializes a fresh ordinary unscheduled child before registry
+insertion. All other dispositions are default, including all caught handlers.
+SIGKILL and SIGSTOP are always default and unblocked. The child receives no
+parent handler pointers, handler flags, pending signals, alternate stack,
+or additional handles/privileges. The parent is not modified. No tag 7
+preserves the prior native SpawnArgs default signal initialization exactly.
 
 Actions run in order against a private child fd table/cwd. CLOEXEC cleanup
 runs after actions, then ELF/argv/env/TLS are prepared while unscheduled. Only

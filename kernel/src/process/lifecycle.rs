@@ -239,9 +239,30 @@ pub fn create_user_process_record(
     waitable: bool,
     privileged: bool,
 ) -> Result<ProcessId, ProcessError> {
+    create_user_process_record_impl(path, waitable, privileged, None)
+}
+
+/// Scoped opt-in constructor: same ordinary waitable child as SpawnArgs.
+/// Only its own fresh signal state is initialized before registry insertion.
+pub(crate) fn create_user_process_record_posix_signals(
+    path: String,
+    signals: signal::SpawnSignalState,
+) -> Result<ProcessId, ProcessError> {
+    create_user_process_record_impl(path, true, false, Some(signals))
+}
+
+fn create_user_process_record_impl(
+    path: String,
+    waitable: bool,
+    privileged: bool,
+    spawn_signals: Option<signal::SpawnSignalState>,
+) -> Result<ProcessId, ProcessError> {
     let pid = allocate_pid();
     let parent = current_pid();
     let mut process = Process::new_user(pid)?;
+    if let Some(signals) = spawn_signals {
+        signals.initialize_new_child(&mut process);
+    }
     process.state = ProcessState::Prepared;
     process.privileged = privileged;
     if let Some(cwd) = with_current_process(|current| current.cwd.clone()) {
