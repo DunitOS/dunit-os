@@ -179,11 +179,24 @@ pub(super) fn trim_range(
 }
 
 impl Process {
+    fn check_shared_protection(&self, start: usize, end: usize, writable: bool,
+        executable: bool) -> Result<(), ProcessError> {
+        for (_, page) in self.shared_pages.range(start..end) {
+            if let Some(max_writable) = page.ceiling {
+                if executable || (writable && !max_writable) {
+                    return Err(ProcessError::InvalidMemoryRange);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn protect_range(
         &mut self, start: usize, length: usize, writable: bool,
         executable: bool, present: bool,
     ) -> Result<(), ProcessError> {
         let end = vm_range_bounds(start, length, USER_PAGE_SIZE)?;
+        self.check_shared_protection(start, end, writable, executable)?;
         for (usable, len) in &self.guard_regions {
             if start <= *usable - USER_PAGE_SIZE && end > *usable - USER_PAGE_SIZE
                 || start <= *usable + *len && end > *usable + *len {
@@ -707,6 +720,7 @@ pub(crate) fn protect_current_range(
     let end = vm_range_bounds(start, length, USER_PAGE_SIZE)?;
     // Materialize only overlapping file-backed lazy VMAs outside Process locks.
     let mut plan = with_current_process(|process| {
+        process.check_shared_protection(start, end, writable, executable)?;
         let mut out = Vec::new();
         for vma in &process.lazy_vmas {
             let overlap = start.max(vma.start)..end.min(vma.end);

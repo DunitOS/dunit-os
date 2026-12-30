@@ -1,0 +1,20 @@
+{
+  "scope": "defensive original capability-derived maximum protection for self-owned SharedFrames mappings only; no transfer",
+  "base_commit": "974695f10c6c6fce748b58ec7d8cd9cfe09cb0c1",
+  "kernel_sha256": "fc5b5728bd3b41fc8e505c96d54d888325adecc0bfbed73ea5fcedc558472568",
+  "kernel_bytes": 4992720,
+  "elf_sha256": "8b1294c4757502e06aaa848d3ee7ad279b0f5663bd4b9988de28c66db2c6b3b9",
+  "elf_bytes": 15944,
+  "qemu_ram_mib": 256,
+  "network_interface": "none",
+  "ok": true,
+  "missing_markers": [],
+  "forbidden_hits": [],
+  "serial": "\n[EXEC] loading /app/shared_ceiling\n[ENTROPY] AT_RANDOM compatibility-only; no trusted stack entropy\n[ELF-TEST] userspace app started\n[STDOUT] SHARED_CEILING_VALID_RESTORATION_PASS\n[STDOUT] \n[STDOUT] SHARED_CEILING_OWNED_POLICY_PASS\nSHARED_CEILING_LIFETIME_PASS\n[PROCESS-RUN] exited pid=2 code=0\n[EXEC] /app/shared_ceiling returned code=0\n[PROCESS-RUN] VFS handles clean\nroot@dunit:~# ",
+  "not_qualified": [
+    "legacy raw SharedVm authorization",
+    "cross-process capability transfer",
+    "full WebKit",
+    "real sites"
+  ]
+}

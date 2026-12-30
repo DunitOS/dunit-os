@@ -595,3 +595,16 @@ The state is a snapshot, not an authority grant. Op1 and op2 send and receive
 one inline packet with the same nonblocking atomic behavior of ABI121.
 Lengths 0 through 4096 only; zero length transfers no packet. No descriptor
 attachments, public address, network socket, or foreign process query.
+
+### Capability-origin shared mapping protection
+
+Mappings of SharedFrames created through HandleMap retain the original
+capability-derived maximum protection for each admitted page. Mprotect may
+reduce protection to NONE or read-only and restore protection only within
+that original ceiling. These mappings remain non-executable. A protection
+request exceeding the ceiling fails as an invalid memory range before
+changing mapped protections. Closing the capability does not remove the
+mapping or change its ceiling; partial and complete unmap retire the
+corresponding page records. Legacy SharedVm mapping behavior is separate
+and unchanged. This does not add a recipient, transfer mechanism, new
+rights, or raw ID access.

@@ -207,6 +207,15 @@ pub struct WaitRecord {
 
 pub use crate::arch::user_context::{CpuContext, FpuState};
 
+#[derive(Clone, Copy)]
+struct SharedPage {
+    id: u64,
+    // Capability-origin mappings are permanently NX, and writable only
+    // when the original mapping capability allowed it. Legacy VM mappings
+    // have no capability ceiling here; their existing policy is separate.
+    ceiling: Option<bool>,
+}
+
 pub struct Process {
     pub pid: ProcessId,
     ready_preference: scheduler::ReadyPreference,
@@ -246,7 +255,7 @@ pub struct Process {
     vfs_fd_refs: crate::fs::owner_refs::OwnerRefs,
     next_mmap_addr: usize,
     shared_owned: Vec<u64>,
-    shared_pages: BTreeMap<usize, u64>,
+    shared_pages: BTreeMap<usize, SharedPage>,
     guard_regions: BTreeMap<usize, usize>,
     lazy_vmas: Vec<lazy_vma::LazyVma>,
     cached_pages: BTreeMap<usize, PhysicalAddress>,
@@ -706,6 +715,12 @@ impl Process {
     pub fn map_shared_vm(
         &mut self, id: u64, requested_addr: usize, writable: bool,
     ) -> Result<usize, ProcessError> {
+        self.map_shared_vm_with_ceiling(id, requested_addr, writable, None)
+    }
+
+    fn map_shared_vm_with_ceiling(
+        &mut self, id: u64, requested_addr: usize, writable: bool, ceiling: Option<bool>,
+    ) -> Result<usize, ProcessError> {
         if self.is_kernel { return Err(ProcessError::InvalidUserContext); }
         let backing = shared_vm::pin(id, shared_vm::Pin::Mapping)?;
         let frames = backing.frames();
@@ -735,7 +750,7 @@ impl Process {
         }
         drop(address_space);
         for index in 0..frames.len() {
-            self.shared_pages.insert(start + index * USER_PAGE_SIZE, id);
+            self.shared_pages.insert(start + index * USER_PAGE_SIZE, SharedPage { id, ceiling });
         }
         if requested_addr == 0 { self.next_mmap_addr = end; }
         Ok(start)
@@ -795,8 +810,8 @@ impl Process {
                 .map(|(&page, _)| page)
                 .collect();
             for page in shared_keys {
-                if let Some(id) = self.shared_pages.remove(&page) {
-                    self.retire_shared_vm(id, 1);
+                if let Some(shared) = self.shared_pages.remove(&page) {
+                    self.retire_shared_vm(shared.id, 1);
                 }
             }
         }
@@ -987,7 +1002,7 @@ impl Process {
             // в маске хэндла определяет writable-маппинг — так capability
             // разграничивает доступ (напр. сервер RO, клиент RW).
             return self
-                .map_shared_vm(id, addr, writable)
+                .map_shared_vm_with_ceiling(id, addr, writable, Some(writable))
                 .map_err(|_| HandleError::MapFailed);
         }
         self.map_memory_snapshot(handle, addr, len)

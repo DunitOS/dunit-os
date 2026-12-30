@@ -139,7 +139,7 @@ pub fn inherit_process_fds(pid: ProcessId, entries: &[(u32, FdEntry)]) -> Result
 pub(super) struct VmResources {
     pid: ProcessId,
     address_space: Option<Arc<SpinLock<AddressSpace>>>,
-    pages: BTreeMap<usize, u64>,
+    pages: BTreeMap<usize, SharedPage>,
     owned: Vec<u64>,
     handles: Vec<HandleObject>,
     cached_pages: BTreeMap<usize, PhysicalAddress>,
@@ -156,8 +156,8 @@ impl Drop for VmResources {
         }
         drop(core::mem::take(&mut self.lazy_vmas));
         drop(core::mem::take(&mut self.retired_lazy));
-        for (_, id) in core::mem::take(&mut self.pages) {
-            shared_vm_release(id, 1);
+        for (_, shared) in core::mem::take(&mut self.pages) {
+            shared_vm_release(shared.id, 1);
         }
         for id in core::mem::take(&mut self.owned) {
             shared_vm_release(id, 1);
@@ -192,8 +192,8 @@ impl Process {
             self.address_space_mut().ok_or(ProcessError::NoAddressSpace)?
                 .unmap_user_page(VirtualAddress(page))
                 .map_err(|_| ProcessError::InvalidMemoryRange)?;
-            if let Some(id) = self.shared_pages.remove(&page) {
-                self.retire_shared_vm(id, 1);
+            if let Some(shared) = self.shared_pages.remove(&page) {
+                self.retire_shared_vm(shared.id, 1);
             }
         }
         Ok(())
