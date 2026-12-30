@@ -1,0 +1,20 @@
+{
+  "scope": "native current-descriptor-only LocalPacketOp v1 metadata and typed inline I/O",
+  "base_commit": "ff6c1908a5ad69076616ced9347ddf322cc22382",
+  "kernel_sha256": "f61f9d3dec4f5cbca2b3db7c9afbe23059464ab61318d5eb7c4519bc872ae39b",
+  "kernel_bytes": 4978696,
+  "elf_sha256": "03e959180120f53facbfbc820c53f9bde0e207919e469dc87c99ce96f30f64f5",
+  "elf_bytes": 15528,
+  "qemu_ram_mib": 256,
+  "network_interface": "none",
+  "ok": true,
+  "missing_markers": [],
+  "forbidden_hits": [],
+  "serial": "\n[EXEC] loading /app/local-packet-op-witness\n[ENTROPY] AT_RANDOM compatibility-only; no trusted stack entropy\n[ELF-TEST] userspace app started\n[STDOUT] LOCAL_PACKET_TYPED_METADATA_IO_PASS\n[STDOUT] \n[PROCESS-RUN] exited pid=2 code=0\n[EXEC] /app/local-packet-op-witness returned code=0\n[PROCESS-RUN] VFS handles clean\nroot@dunit:~# ",
+  "not_qualified": [
+    "SCM_RIGHTS",
+    "shared memory transfer",
+    "external network",
+    "full WebKit"
+  ]
+}

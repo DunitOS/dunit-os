@@ -313,6 +313,7 @@ fn dispatch_native_call(call: NativeCall) -> i64 {
         Syscall::GetSystemStats => sys_get_system_stats(arg0 as *mut u8),
         Syscall::ProcessMemoryStats => process_memory::report(arg0 as *mut u8, arg1, arg2),
         Syscall::LocalSocketPair => local_packet::create(arg0, arg1, [arg2, arg3, arg4, arg5]),
+        Syscall::LocalPacketOp => local_packet::operation(arg0, arg1, arg2, arg3, arg4, arg5),
         Syscall::Readdir => sys_readdir(
             arg0 as *const u8,
             arg1 as usize,

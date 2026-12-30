@@ -54,3 +54,37 @@ pub(super) fn write(endpoint: &crate::local_packet::Endpoint, input: *const u8, 
     let copied = match copy_buffer_from_user(input, count) { Ok(data) => data, Err(e) => return e };
     endpoint.send(copied).map(|n| n as i64).unwrap_or_else(|e| e)
 }
+
+/// Only the current process's typed private packet descriptor may be queried
+/// or used by the socket facade. No ordinary-fd fallback or attachment rights.
+pub(super) fn operation(op: u64, fd: u64, ptr: u64, len: u64, flags: u64, reserved: u64) -> i64 {
+    if flags != 0 || reserved != 0 { return EINVAL; }
+    if op > 2 { return EOPNOTSUPP; }
+    let Ok(fd) = u32::try_from(fd) else { return EBADF; };
+    let Some(entry) = crate::process::get_fd(fd) else { return EBADF; };
+    if entry.target != crate::process::FdTarget::LocalPacket { return EBADF; }
+    let Some(endpoint) = entry.local_packet.as_deref() else { return EBADF; };
+    if op == 0 {
+        if len != 32 { return EINVAL; }
+        let (readable, writable, closed) = endpoint.readiness();
+        let state = u32::from(!closed)
+            | (u32::from(readable) << 1)
+            | (u32::from(writable) << 2)
+            | (u32::from(entry.status() & 64 != 0) << 3)
+            | (u32::from(entry.cloexec) << 4);
+        let fields = [1u32, 32, 1, crate::local_packet::MAX_PACKET as u32,
+            crate::local_packet::QUEUE_LIMIT as u32, state, 0, 0];
+        let mut data = [0u8; 32];
+        for (i, field) in fields.iter().enumerate() {
+            data[i * 4..(i + 1) * 4].copy_from_slice(&field.to_le_bytes());
+        }
+        return match copy_buffer_to_user(ptr as *mut u8, &data) {
+            Ok(()) => 0,
+            Err(error) => error,
+        };
+    }
+    if len > crate::local_packet::MAX_PACKET as u64 { return EMSGSIZE; }
+    if len == 0 { return 0; }
+    if op == 1 { write(endpoint, ptr as *const u8, len as usize) }
+    else { read(endpoint, ptr as *mut u8, len as usize) }
+}

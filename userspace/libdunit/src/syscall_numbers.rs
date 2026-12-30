@@ -123,6 +123,7 @@ pub const SYSCALL_EXECVE: usize = 118;
 pub const SYSCALL_DISPLAY_GPU_OP: usize = 119;
 pub const SYSCALL_PROCESS_MEMORY_STATS: usize = 120;
 pub const SYSCALL_LOCAL_SOCKET_PAIR: usize = 121;
+pub const SYSCALL_LOCAL_PACKET_OP: usize = 122;
 
 // AbiQuery constants from abi/queries.abi.
 pub const ABI_QUERY_VERSION: usize = 0;

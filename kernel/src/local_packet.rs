@@ -7,7 +7,7 @@ use crate::native_call::numbers::{EAGAIN, ENFILE, ENOMEM, EMSGSIZE, EPIPE};
 use crate::sync::SpinLock;
 
 pub(crate) const MAX_PACKET: usize = 4096;
-const QUEUE_LIMIT: usize = 8;
+pub(crate) const QUEUE_LIMIT: usize = 8;
 const PAIR_LIMIT: usize = 128;
 static LIVE_PAIRS: AtomicUsize = AtomicUsize::new(0);
 

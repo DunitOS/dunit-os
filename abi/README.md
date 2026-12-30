@@ -580,3 +580,18 @@ before EOF, sends return EPIPE. Poll indicates actual read/write readiness and
 peer HUP. Nonblocking status cannot be disabled. No ancillary data, descriptor
 transfer, permission changes, unrestricted sockets or full POSIX socket
 compatibility is implied by this contract.
+
+### Typed private packet metadata and inline I/O
+
+`LocalPacketOp=122(op, fd, ptr, len, flags, reserved)` accepts zero flags
+and reserved only. Every operation requires a current-process descriptor of
+the private packet endpoint type, including zero-length I/O; no fallback to
+ordinary descriptors or PID lookup. Operation 0 requires len=32 and copies
+eight little-endian u32 values: version=1, size=32, kind=1 (private local
+sequenced packet), maximum payload=4096, queue slots per direction=8,
+state, reserved=0, reserved=0. State bits are peer-open (1), readable or
+EOF (2), writable (4), nonblocking (8), descriptor close-on-exec (16).
+The state is a snapshot, not an authority grant. Op1 and op2 send and receive
+one inline packet with the same nonblocking atomic behavior of ABI121.
+Lengths 0 through 4096 only; zero length transfers no packet. No descriptor
+attachments, public address, network socket, or foreign process query.
