@@ -30,19 +30,27 @@ pub(crate) type SharedBacking = crate::memory::pmm::SharedBacking<'static>;
 struct SharedObject {
     backing: Arc<SharedBacking>,
     refs: usize,
+    destination: Destination,
 }
 
 pub(super) enum Pin {
     Device,
-    Mapping,
+    Mapping(Destination),
 }
 
 pub(super) fn pin(id: u64, pin: Pin) -> Result<Arc<SharedBacking>, ProcessError> {
     let mut objects = objects();
     let object = objects.get_mut(&id).ok_or(ProcessError::InvalidMemoryRange)?;
+    let required = match pin {
+        Pin::Device => Destination::Handle,
+        Pin::Mapping(origin) => origin,
+    };
+    if object.destination != required {
+        return Err(ProcessError::InvalidMemoryRange);
+    }
     let count = match pin {
         Pin::Device => 1,
-        Pin::Mapping => object.backing.frames().len(),
+        Pin::Mapping(_) => object.backing.frames().len(),
     };
     object.refs = object.refs.checked_add(count).ok_or(ProcessError::OutOfMemory)?;
     Ok(Arc::clone(&object.backing))
@@ -96,12 +104,13 @@ fn prepare(length: usize) -> Result<Arc<SharedBacking>, ProcessError> {
 }
 
 /// Register zeroed frames with one reference for the calling owner or handle.
-fn publish(backing: Arc<SharedBacking>) -> u64 {
+fn publish(backing: Arc<SharedBacking>, destination: Destination) -> u64 {
     let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
-    objects().insert(id, SharedObject { backing, refs: 1 });
+    objects().insert(id, SharedObject { backing, refs: 1, destination });
     id
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Destination {
     Vm,
     Handle,
@@ -125,7 +134,7 @@ pub(crate) fn create_current(length: usize, destination: Destination) -> Result<
         if matches!(destination, Destination::Vm) {
             process.shared_owned.try_reserve(1).map_err(|_| ProcessError::OutOfMemory)?;
         }
-        let id = publish(backing.take().unwrap());
+        let id = publish(backing.take().unwrap(), destination);
         Ok(match destination {
             Destination::Vm => {
                 process.shared_owned.push(id);
@@ -142,7 +151,7 @@ pub(crate) fn create_current(length: usize, destination: Destination) -> Result<
 #[cfg(feature = "boot-smoke-tests")]
 pub(super) fn map_probe_page(process: &mut super::Process) -> (usize, Arc<SharedBacking>) {
     let backing = prepare(USER_PAGE_SIZE).unwrap();
-    let id = publish(Arc::clone(&backing));
+    let id = publish(Arc::clone(&backing), Destination::Vm);
     let address = process.map_shared_vm(id, 0, true).unwrap();
     release(id, 1);
     (address, backing)
@@ -152,9 +161,9 @@ pub(super) fn map_probe_page(process: &mut super::Process) -> (usize, Arc<Shared
 pub(crate) fn run_lifetime_smoke() {
     let count = 129;
     let pmm = get_pmm().unwrap();
-    let id = publish(prepare(count * USER_PAGE_SIZE).unwrap());
+    let id = publish(prepare(count * USER_PAGE_SIZE).unwrap(), Destination::Handle);
     let device = pin(id, Pin::Device).unwrap();
-    let mapping = pin(id, Pin::Mapping).unwrap();
+    let mapping = pin(id, Pin::Mapping(Destination::Handle)).unwrap();
     assert!(Arc::ptr_eq(&device, &mapping));
     let available = pmm.available_memory();
 
@@ -171,7 +180,7 @@ pub(crate) fn run_lifetime_smoke() {
     assert_eq!(pmm.available_memory(), available + count * USER_PAGE_SIZE);
 
     let baseline = pmm.available_memory();
-    let id = publish(prepare(USER_PAGE_SIZE).unwrap());
+    let id = publish(prepare(USER_PAGE_SIZE).unwrap(), Destination::Handle);
     let transfer = super::TransferredHandle::new(crate::handle::HandleEntry {
         object: HandleObject::SharedFrames { id },
         rights: RIGHT_READ | RIGHT_TRANSFER,

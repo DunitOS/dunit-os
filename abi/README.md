@@ -608,3 +608,10 @@ mapping or change its ceiling; partial and complete unmap retire the
 corresponding page records. Legacy SharedVm mapping behavior is separate
 and unchanged. This does not add a recipient, transfer mechanism, new
 rights, or raw ID access.
+
+Capability-created backing and legacy SharedVm backing hold distinct origin
+tags. The kernel admits legacy mappings only for legacy-origin backing;
+HandleMap and capability device pins use only handle-origin backing.
+The check takes place under the shared registry lock before retaining a
+reference. Ordinary legacy-created buffers retain their existing mapping
+and lifetime behavior. No public number or descriptor-transfer API changes.

@@ -1,0 +1,23 @@
+{
+  "scope": "separate immutable origin metadata at shared registry; legitimate own legacy and capability mappings plus previous ceiling regression; no unauthorized raw-ID exercise",
+  "base_commit": "083a64a2ab6be2a2fb428a10d27e84cacd823de5",
+  "kernel_sha256": "64a92fcd85eb6b15ae4ff0fd8fd23afc7893f93ca46ad663796ffe10af4ec3d3",
+  "kernel_bytes": 5004648,
+  "origin_elf_sha256": "69c697bab96d4bc62c06f7c4acf2a7cd639794780a5a9ca9707559fe9e1e6c84",
+  "ceiling_elf_sha256": "8b1294c4757502e06aaa848d3ee7ad279b0f5663bd4b9988de28c66db2c6b3b9",
+  "qemu_ram_mib": 256,
+  "network_interface": "none",
+  "ok": true,
+  "missing_markers": [],
+  "forbidden_hits": [],
+  "serial": [
+    "\n[EXEC] loading /app/shared_origin\n[ENTROPY] AT_RANDOM compatibility-only; no trusted stack entropy\n[ELF-TEST] userspace app started\n[STDOUT] SHARED_ORIGIN_AUTHORIZED_LEGACY_PASS\n[STDOUT] \n[STDOUT] SHARED_ORIGIN_AUTHORIZED_CAPABILITY_PASS\n[PROCESS-RUN] exited pid=2 code=0\n[EXEC] /app/shared_origin returned code=0\n[PROCESS-RUN] VFS handles clean\nroot@dunit:~# ",
+    "\n[EXEC] loading /app/shared_ceiling\n[ELF-TEST] userspace app started\n[STDOUT] SHARED_CEILING_VALID_RESTORATION_PASS\n[STDOUT] \n[STDOUT] SHARED_CEILING_OWNED_POLICY_PASS\nSHARED_CEILING_LIFETIME_PASS\n[PROCESS-RUN] exited pid=3 code=0\n[EXEC] /app/shared_ceiling returned code=0\n[PROCESS-RUN] VFS handles clean\nroot@dunit:~# "
+  ],
+  "not_qualified": [
+    "cross-process capability transfer",
+    "unauthorized raw ID runtime testing",
+    "full WebKit",
+    "real sites"
+  ]
+}

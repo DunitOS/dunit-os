@@ -722,7 +722,12 @@ impl Process {
         &mut self, id: u64, requested_addr: usize, writable: bool, ceiling: Option<bool>,
     ) -> Result<usize, ProcessError> {
         if self.is_kernel { return Err(ProcessError::InvalidUserContext); }
-        let backing = shared_vm::pin(id, shared_vm::Pin::Mapping)?;
+        let origin = if ceiling.is_some() {
+            shared_vm::Destination::Handle
+        } else {
+            shared_vm::Destination::Vm
+        };
+        let backing = shared_vm::pin(id, shared_vm::Pin::Mapping(origin))?;
         let frames = backing.frames();
         let length = frames.len() * USER_PAGE_SIZE;
         let start = if requested_addr == 0 { self.next_mmap_addr } else { requested_addr };
