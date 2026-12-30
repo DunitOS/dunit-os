@@ -593,8 +593,23 @@ state, reserved=0, reserved=0. State bits are peer-open (1), readable or
 EOF (2), writable (4), nonblocking (8), descriptor close-on-exec (16).
 The state is a snapshot, not an authority grant. Op1 and op2 send and receive
 one inline packet with the same nonblocking atomic behavior of ABI121.
-Lengths 0 through 4096 only; zero length transfers no packet. No descriptor
-attachments, public address, network socket, or foreign process query.
+Lengths 0 through 4096 only; zero length transfers no packet. Ordinary inline operations do not transfer descriptors; no public address,
+network socket, or foreign process query.
+
+Experimental ops 3 and 4 use the sixth argument as a typed attachment
+argument instead of reserved. Flags remain zero. Both require 1..4096
+inline bytes. Op3 takes an existing current-process SealedBufferOp
+descriptor in that argument and queues the immutable object atomically with
+those bytes. Op4 takes a pointer to a writable u32 receiver descriptor
+output, disjoint from the payload output. It atomically installs one private
+read-only CLOEXEC sealed descriptor in the receiver and returns the byte
+count. EOF returns zero without an output descriptor. A wrong packet kind
+returns EOPNOTSUPP without consuming it; ordinary byte receive also refuses
+an attached packet without consuming it. Short output, invalid mappings,
+and full descriptor table leave the packet intact. Closing a receiving
+endpoint retires its queued attachments. Objects, packet size, queue and
+pair limits are unchanged. No general descriptor transfer, raw registry
+identifier, PID routing, writable shared attachment, or inheritance.
 
 ### Capability-origin shared mapping protection
 
@@ -629,7 +644,8 @@ automatic address, exact logical length, PROT_READ, MAP_SHARED, offset
 zero; mapping backing is page-rounded with a permanent RO/NX ceiling.
 Closing descriptors does not invalidate already established mappings.
 Dup retains the same immutable own-process authority; the descriptor is
-owner-bound, not inherited or exported. Generic read/write/truncate and
+owner-bound, not implicitly inherited or generically exported. Generic read/write/truncate and
 WaitSet operations are unsupported for this narrow map-only descriptor.
-No attachment, cross-process transfer, network operation, general memfd,
-or file-system integration is provided by this API.
+This API itself does not export or transfer descriptors. The separate
+private typed packet contract is the only explicit sealed-buffer attachment
+mechanism; no network operation, generic memfd or file-system integration.

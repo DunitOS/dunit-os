@@ -1,0 +1,20 @@
+{
+  "scope": "ordinary related processes, local private endpoint, one immutable sealed-buffer reference, synthetic 4097-byte data, QEMU 256 MiB with no NIC; no generic descriptor passing, network, or rights changes",
+  "baseline": "469c8aa9a904cb7948b17e384c04eeb37e7c73ae",
+  "musl": "ecf96b8b191b2ce741bdaa476242c57d4c31b1b2",
+  "kernel_sha256": "752981ede85732d4a1bfbb79ed68de74878317561032587000fe10c47981a5fb",
+  "fixture_elf_sha256": "930315c83eded9c751e07d90fa9b98b9c40a185772529c70d9b42059f1733e6f",
+  "fixture_source_sha256": "79c3d7057d0d6289fc711fb99191d4409c5e80304d9102a666b81a3ff2300c40",
+  "kernel_build": "offline locked release build and link PASS; ABI and CPU-local generated checks PASS",
+  "witness": "userspace/ctests/typed_attachment.c",
+  "markers": "tools/typed_attachment_markers.json",
+  "result": {
+    "ok": true,
+    "exit_code": 0,
+    "missing_markers": [],
+    "forbidden_hits": [],
+    "command_duration_seconds": 2.92,
+    "serial": "\n[EXEC] loading /app/typed_attachment\n[ENTROPY] AT_RANDOM compatibility-only; no trusted stack entropy\n[ELF-TEST] userspace app started\n[SYSCALL] invalid syscall number: 1145307140\n[SYSCALL] invalid syscall number: 1145307140\n[STDOUT] TYPED_ATTACHMENT_RETAIN_QUEUE_PASS\n[STDOUT] \n[STDERR] TYPED Fd=3 size=4097 flags=1 errno=22\n[STDOUT] TYPED_ATTACHMENT_CHILD_MAPPING_PASS\n[PROCESS-RUN] exited pid=3 code=0\n[WAIT] pid=3 kind=0 code=0\n[STDOUT] TYPED_ATTACHMENT_PARENT_CHILD_PASS\n[STDOUT] \n[PROCESS-RUN] exited pid=2 code=0\n[EXEC] /app/typed_attachment returned code=0\n[PROCESS-RUN] VFS handles clean\nroot@dunit:~# "
+  },
+  "limitations": "The initial fixture failed due to variadic syscall argument width; corrected fixture uses explicit long arguments, unchanged kernel. No exhaustive concurrency/FD exhaustion, complete browser or external website proof."
+}
