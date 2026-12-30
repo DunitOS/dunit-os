@@ -556,3 +556,27 @@ before publication, not inferred defaults. Old kernels without the complete
 metadata do not support the new musl main-thread stack query (ENOTSUP).
 Worker-stack queries remain unchanged. Marked AArch64 executables are
 currently rejected; this is not an ARM ABI enablement.
+
+## Private local packet pair (x86-64, bounded nonblocking v1)
+
+`LocalSocketPair=121(flags, out, 0, 0, 0, 0)` requires native flags
+`64|128` (NONBLOCK and CLOEXEC). On success `out` contains two little-endian
+u32 descriptors. Both descriptors are installed atomically. No name, PID,
+address or network authority is involved. Each endpoint can address only its
+paired peer. It is not exportable using `IpcSendFd`, and cannot be carried
+through in-place `Execve`. An ordinary spawn may only carry an endpoint via an
+explicit dup action; inherited snapshots force CLOEXEC, irrespective of its
+current descriptor flag. Dup actions may preserve that endpoint, not unrelated
+ones. Closing all references retires the endpoint and eventually the pair.
+
+Ordinary native `Read`, `Write`, `Poll`, `Fcntl`, `Dup`, and `Close` apply.
+Each nonempty write (1..4096 bytes) is one atomic packet, no partial write;
+each nonempty read returns at most one complete packet. A too-small receiving
+buffer gets EMSGSIZE without dequeue; a failed checked copyout does not consume
+a packet. Zero-length ordinary read/write transfers nothing. There are eight
+packets per direction and at most 128 live pairs; full send or empty receive
+with a living peer returns EAGAIN. After peer close, incoming packets drain
+before EOF, sends return EPIPE. Poll indicates actual read/write readiness and
+peer HUP. Nonblocking status cannot be disabled. No ancillary data, descriptor
+transfer, permission changes, unrestricted sockets or full POSIX socket
+compatibility is implied by this contract.

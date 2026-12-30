@@ -33,6 +33,7 @@ impl Drop for TransferredHandle {
 #[derive(Default)]
 pub(super) struct RetiredResources {
     pub(super) endpoints: Vec<Arc<crate::pty::Endpoint>>,
+    pub(super) local_packets: Vec<Arc<crate::local_packet::Endpoint>>,
     pub(super) net_devices: Vec<Arc<crate::handle::NetDevice>>,
     pub(super) files: Vec<Arc<crate::fs::file_cap::FileCapability>>,
     shared_backings: Vec<Arc<SharedBacking>>,
@@ -48,6 +49,9 @@ impl Process {
     pub(super) fn retire_fd(&mut self, mut entry: FdEntry) {
         if let Some(endpoint) = entry.terminal.take() {
             self.retired_resources.endpoints.push(endpoint);
+        }
+        if let Some(endpoint) = entry.local_packet.take() {
+            self.retired_resources.local_packets.push(endpoint);
         }
     }
 
@@ -84,6 +88,7 @@ impl FdResources {
                     crate::wait_set::destroy(id);
                 }
                 FdTarget::Vfs(_)
+                | FdTarget::LocalPacket
                 | FdTarget::Stdin
                 | FdTarget::Stdout
                 | FdTarget::Stderr
@@ -98,7 +103,8 @@ impl FdResources {
         let mut result = Self::default();
         for (fd, entry) in entries {
             let slot = DescriptorSlot::new(*fd).ok_or(ProcessError::InvalidFd)?;
-            if result.entries.contains_key(fd) || entry.target.owner_bound() {
+            if result.entries.contains_key(fd) || (entry.target.owner_bound()
+                && !(entry.target == FdTarget::LocalPacket && entry.cloexec && entry.local_packet.is_some())) {
                 return Err(ProcessError::InvalidFd);
             }
             if let FdTarget::Vfs(vfs_fd) = entry.target {

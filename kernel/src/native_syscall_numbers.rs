@@ -125,6 +125,7 @@ pub enum Syscall {
     Execve = 118,
     DisplayGpuOp = 119,
     ProcessMemoryStats = 120,
+    LocalSocketPair = 121,
 }
 
 impl Syscall {
@@ -251,6 +252,7 @@ impl Syscall {
             118 => Some(Self::Execve),
             119 => Some(Self::DisplayGpuOp),
             120 => Some(Self::ProcessMemoryStats),
+            121 => Some(Self::LocalSocketPair),
             _ => None,
         }
     }

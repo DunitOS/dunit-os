@@ -119,6 +119,14 @@ pub(crate) fn readiness_for(entry: &crate::process::FdEntry, events: u16) -> u16
             let ready = crate::drivers::net::packet::ready(generation) as u16;
             result |= ready & ((events & access as u16) | POLL_HUP | POLL_ERROR);
         }
+        FdTarget::LocalPacket => {
+            if let Some(endpoint) = &entry.local_packet {
+                let (readable, writable, closed) = endpoint.readiness();
+                if readable { result |= events & POLL_READ; }
+                if writable { result |= events & POLL_WRITE; }
+                if closed { result |= POLL_HUP; }
+            } else { result |= POLL_INVALID; }
+        }
         FdTarget::Pipe { id, write } => {
             let (ready, closed) = crate::pipe::readiness(id, write);
             if ready {

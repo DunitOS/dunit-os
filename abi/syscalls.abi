@@ -128,3 +128,4 @@
 118	Execve
 119	DisplayGpuOp
 120	ProcessMemoryStats
+121	LocalSocketPair

@@ -1191,6 +1191,8 @@ pub enum FdTarget {
     Vfs(crate::fs::vfs::FileDescriptor),
     /// One end of an anonymous pipe (see crate::pipe). `write` selects which end.
     Pipe { id: u64, write: bool },
+    /// An unnamed local packet endpoint, carried only by its descriptor.
+    LocalPacket,
     /// Process-local native Ethernet queue, never inherited or exported.
     Packet { generation: u64, access: u32 },
     /// Native application socket tied to the current process and service generation.
@@ -1207,7 +1209,7 @@ impl FdTarget {
     pub(crate) fn owner_bound(self) -> bool {
         matches!(
             self,
-            Self::Packet { .. }
+            Self::LocalPacket | Self::Packet { .. }
                 | Self::NetSocket { .. }
                 | Self::NetService { .. }
                 | Self::WaitSet { .. }
@@ -1244,6 +1246,7 @@ pub struct FdEntry {
     pub(crate) identity: u64,
     pub cloexec: bool,
     pub terminal: Option<Arc<crate::pty::Endpoint>>,
+    pub(crate) local_packet: Option<Arc<crate::local_packet::Endpoint>>,
     status: Arc<AtomicU32>,
 }
 impl DescriptorBinding for FdEntry {
@@ -1253,13 +1256,19 @@ impl DescriptorBinding for FdEntry {
 
 impl FdEntry {
     pub fn new(target: FdTarget, status: u32) -> Self {
-        Self { target, identity: descriptor_slots::fresh_binding(), cloexec: false, terminal: None, status: Arc::new(AtomicU32::new(status)) }
+        Self { target, identity: descriptor_slots::fresh_binding(), cloexec: false, terminal: None, local_packet: None, status: Arc::new(AtomicU32::new(status)) }
     }
     pub fn stdin() -> Self { Self::new(FdTarget::Stdin, 1) }
     pub fn stdout() -> Self { Self::new(FdTarget::Stdout, 2) }
     pub fn stderr() -> Self { Self::new(FdTarget::Stderr, 2) }
     pub fn vfs(fd: crate::fs::vfs::FileDescriptor) -> Self { Self::new(FdTarget::Vfs(fd), 3) }
     pub fn pipe(id: u64, write: bool) -> Self { Self::new(FdTarget::Pipe { id, write }, if write { 2 } else { 1 }) }
+    pub(crate) fn local_packet(endpoint: Arc<crate::local_packet::Endpoint>) -> Self {
+        let mut entry = Self::new(FdTarget::LocalPacket, 3 | 64);
+        entry.cloexec = true;
+        entry.local_packet = Some(endpoint);
+        entry
+    }
     pub fn status(&self) -> u32 { self.status.load(Ordering::SeqCst) }
     pub fn set_status(&self, status: u32) { self.status.store(status, Ordering::SeqCst); }
     pub(crate) fn status_arc(&self) -> Arc<AtomicU32> { self.status.clone() }
@@ -1274,6 +1283,7 @@ impl FdEntry {
             identity: descriptor_slots::fresh_binding(),
             cloexec,
             terminal,
+            local_packet: None,
             status,
         }
     }

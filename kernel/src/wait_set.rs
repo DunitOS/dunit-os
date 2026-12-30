@@ -16,6 +16,7 @@ pub const WAITSET_EDGE: u32 = 1u32 << 31;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SourceKey {
     Pipe(u64),
+    LocalPacket,
     Socket(u64),
     Packet(u64),
     Terminal,
@@ -30,7 +31,7 @@ impl SourceKey {
     fn is_poll_multiplexed(self) -> bool {
         matches!(
             self,
-            Self::Socket(_)
+            Self::LocalPacket | Self::Socket(_)
                 | Self::Packet(_)
                 | Self::Terminal
                 | Self::WaitSet(_)
@@ -237,6 +238,7 @@ fn source_for_descriptor(fd: u32) -> Result<(SourceKey, u64), i64> {
     let src = match entry.target {
         FdTarget::Vfs(_) => SourceKey::AlwaysReady,
         FdTarget::Pipe { id, .. } => SourceKey::Pipe(id),
+        FdTarget::LocalPacket => SourceKey::LocalPacket,
         FdTarget::NetSocket { token } | FdTarget::NetService { token } => SourceKey::Socket(token),
         FdTarget::Packet { generation, .. } => SourceKey::Packet(generation),
         FdTarget::Stdin | FdTarget::Stdout | FdTarget::Stderr => SourceKey::Terminal,

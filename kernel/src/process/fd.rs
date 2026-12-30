@@ -65,7 +65,7 @@ impl Process {
                     FdCleanup::CloseWaitSet(id)
                 }
             }
-            FdTarget::Stdin | FdTarget::Stdout | FdTarget::Stderr | FdTarget::DisplayFence { .. } => {
+            FdTarget::Stdin | FdTarget::Stdout | FdTarget::Stderr | FdTarget::DisplayFence { .. } | FdTarget::LocalPacket => {
                 FdCleanup::None
             }
         }
@@ -80,6 +80,7 @@ impl Process {
             FdTarget::Stdin
             | FdTarget::Stdout
             | FdTarget::Stderr
+            | FdTarget::LocalPacket
             | FdTarget::Packet { .. }
             | FdTarget::NetSocket { .. }
             | FdTarget::NetService { .. }
@@ -171,7 +172,14 @@ impl Process {
     }
     pub fn inheritable_fds(&self) -> Vec<(u32, FdEntry)> {
         self.fd_table.iter().filter_map(|(&fd, entry)| {
-            if entry.target.owner_bound() {
+            if entry.target == FdTarget::LocalPacket {
+                // A local endpoint may be the source of an explicit spawn
+                // dup action but may never be inherited just because a slot
+                // had its close-on-exec flag cleared in the parent.
+                let mut explicit = entry.clone();
+                explicit.cloexec = true;
+                Some((fd, explicit))
+            } else if entry.target.owner_bound() {
                 None
             } else {
                 Some((fd, entry.clone()))

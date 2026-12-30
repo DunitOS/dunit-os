@@ -1,6 +1,7 @@
 mod display;
 mod gpu_request;
 mod process_memory;
+mod local_packet;
 pub use display::FbInfo;
 use display::{sys_get_framebuffer, sys_get_terminal_cursor, sys_draw_pixel,
     sys_draw_rect, sys_fb_present, sys_set_video_mode,
@@ -311,6 +312,7 @@ fn dispatch_native_call(call: NativeCall) -> i64 {
         Syscall::GetTerminalCursor => sys_get_terminal_cursor(arg0 as *mut TerminalCursorInfo),
         Syscall::GetSystemStats => sys_get_system_stats(arg0 as *mut u8),
         Syscall::ProcessMemoryStats => process_memory::report(arg0 as *mut u8, arg1, arg2),
+        Syscall::LocalSocketPair => local_packet::create(arg0, arg1, [arg2, arg3, arg4, arg5]),
         Syscall::Readdir => sys_readdir(
             arg0 as *const u8,
             arg1 as usize,
@@ -689,6 +691,9 @@ fn sys_read(fd: u32, buf: *mut u8, count: usize) -> i64 {
         None => return EBADF,
     };
     let vfs_fd = match entry.target {
+        crate::process::FdTarget::LocalPacket => {
+            return entry.local_packet.as_deref().map_or(EBADF, |endpoint| local_packet::read(endpoint, buf, count));
+        }
         crate::process::FdTarget::Stdin => {
             // PTY slave? Drain the master→slave ring before the legacy path.
             if let Some(endpoint) = entry.terminal.as_ref() {
@@ -912,6 +917,9 @@ fn sys_write(fd: u32, buf: *const u8, count: usize) -> i64 {
     let entry = crate::process::get_fd(fd);
     use crate::process::FdTarget;
     match entry.as_ref().map(|entry| entry.target) {
+        Some(FdTarget::LocalPacket) => {
+            return entry.as_ref().and_then(|e| e.local_packet.as_deref()).map_or(EBADF, |endpoint| local_packet::write(endpoint, buf, count));
+        }
         Some(FdTarget::Packet { generation, access }) => return packet::write(generation, access, buf, count),
         Some(target @ (FdTarget::NetSocket { .. } | FdTarget::NetService { .. })) => {
             return net_socket::write(target, buf, count);
@@ -948,7 +956,8 @@ fn sys_write(fd: u32, buf: *const u8, count: usize) -> i64 {
             return sys_pipe_write(id, data, entry.status() & 64 != 0);
         }
         crate::process::FdTarget::Pipe { .. } => return EBADF, // write on read end
-        FdTarget::Packet { .. }
+        FdTarget::LocalPacket
+        | FdTarget::Packet { .. }
         | FdTarget::NetSocket { .. }
         | FdTarget::NetService { .. }
         | FdTarget::WaitSet { .. }
@@ -1212,6 +1221,7 @@ fn sys_fsync(fd: u32) -> i64 {
             }
         }
         crate::process::FdTarget::Pipe { .. }
+        | crate::process::FdTarget::LocalPacket
         | crate::process::FdTarget::Packet { .. }
         | crate::process::FdTarget::NetSocket { .. }
         | crate::process::FdTarget::NetService { .. }
