@@ -119,6 +119,7 @@ pub(crate) fn readiness_for(entry: &crate::process::FdEntry, events: u16) -> u16
             let ready = crate::drivers::net::packet::ready(generation) as u16;
             result |= ready & ((events & access as u16) | POLL_HUP | POLL_ERROR);
         }
+        FdTarget::SealedBuffer => result |= POLL_ERROR,
         FdTarget::LocalPacket => {
             if let Some(endpoint) = &entry.local_packet {
                 let (readable, writable, closed) = endpoint.readiness();
@@ -224,6 +225,17 @@ pub(super) fn map_file(
     };
     if entry.status() & READ == 0 {
         return EACCES;
+    }
+    if entry.target == crate::process::FdTarget::SealedBuffer {
+        let Some(buffer) = entry.sealed_buffer.as_deref() else { return EBADF; };
+        if flags != MAP_SHARED || addr != 0 || offset != 0 || prot != 1 || length != buffer.len() {
+            return EINVAL;
+        }
+        return crate::process::with_current_process_mut(|p| p.map_sealed_buffer(buffer))
+            .ok_or(EINVAL)
+            .and_then(|result| result.map_err(process_error_to_errno))
+            .map(|mapped| mapped as i64)
+            .unwrap_or_else(|error| error);
     }
     let vfs_fd = match entry.target {
         crate::process::FdTarget::Vfs(fd) => fd,

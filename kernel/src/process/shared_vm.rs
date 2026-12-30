@@ -114,9 +114,73 @@ fn publish(backing: Arc<SharedBacking>, destination: Destination) -> u64 {
 pub(crate) enum Destination {
     Vm,
     Handle,
+    Sealed,
+}
+
+pub(crate) const SEALED_MAX_BYTES: usize = 64 * 1024;
+const MAX_SEALED_BACKINGS: usize = 128;
+
+/// A single private registry reference owned by an Arc-backed descriptor.
+/// No raw id is returned to userspace. Mapped pages retain their own refs.
+pub(crate) struct SealedBuffer {
+    id: Option<u64>,
+    len: usize,
+}
+
+impl core::fmt::Debug for SealedBuffer {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SealedBuffer").finish_non_exhaustive()
+    }
+}
+
+impl SealedBuffer {
+    pub(crate) fn len(&self) -> usize { self.len }
+    pub(super) fn id(&self) -> Option<u64> { self.id }
+}
+
+impl Drop for SealedBuffer {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            release(id, 1);
+        }
+    }
+}
+
+/// Copy from already checked, owned kernel bytes into new zeroed backing.
+/// There is never a user-writable alias of these frames.
+pub(crate) fn create_sealed_copy(bytes: &[u8]) -> Result<Arc<SealedBuffer>, ProcessError> {
+    if bytes.is_empty() || bytes.len() > SEALED_MAX_BYTES {
+        return Err(ProcessError::InvalidMemoryRange);
+    }
+    let mut descriptor = Arc::try_new(SealedBuffer { id: None, len: bytes.len() })
+        .map_err(|_| ProcessError::OutOfMemory)?;
+    let backing = prepare(bytes.len())?;
+    for (frame, chunk) in backing.frames().iter().zip(bytes.chunks(USER_PAGE_SIZE)) {
+        // Fresh exclusively owned zeroed kernel frames are not registered or
+        // mapped into any userspace before this copy completes.
+        unsafe {
+            core::ptr::copy_nonoverlapping(chunk.as_ptr(),
+                vmm::phys_to_virt(frame.as_usize()) as *mut u8, chunk.len());
+        }
+    }
+    let id = {
+        let mut registry = objects();
+        if registry.values().filter(|o| o.destination == Destination::Sealed).count() >= MAX_SEALED_BACKINGS {
+            drop(registry);
+            return Err(ProcessError::OutOfMemory);
+        }
+        let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
+        registry.insert(id, SharedObject { backing, refs: 1, destination: Destination::Sealed });
+        id
+    };
+    Arc::get_mut(&mut descriptor).unwrap().id = Some(id);
+    Ok(descriptor)
 }
 
 pub(crate) fn create_current(length: usize, destination: Destination) -> Result<u64, ProcessError> {
+    if destination == Destination::Sealed {
+        return Err(ProcessError::InvalidMemoryRange);
+    }
     let owner = with_current_process(|process| (!process.is_kernel).then_some(process.pid))
         .ok_or(ProcessError::NoCurrentProcess)?
         .ok_or(ProcessError::InvalidMemoryRange)?;
@@ -144,6 +208,7 @@ pub(crate) fn create_current(length: usize, destination: Destination) -> Result<
                 HandleObject::SharedFrames { id },
                 RIGHT_READ | RIGHT_WRITE | RIGHT_MAP | RIGHT_TRANSFER,
             ) as u64,
+            Destination::Sealed => unreachable!("checked before publication"),
         })
     }).ok_or(ProcessError::NoCurrentProcess)?
 }

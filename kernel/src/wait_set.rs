@@ -239,6 +239,7 @@ fn source_for_descriptor(fd: u32) -> Result<(SourceKey, u64), i64> {
         FdTarget::Vfs(_) => SourceKey::AlwaysReady,
         FdTarget::Pipe { id, .. } => SourceKey::Pipe(id),
         FdTarget::LocalPacket => SourceKey::LocalPacket,
+        FdTarget::SealedBuffer => return Err(crate::syscall::EOPNOTSUPP),
         FdTarget::NetSocket { token } | FdTarget::NetService { token } => SourceKey::Socket(token),
         FdTarget::Packet { generation, .. } => SourceKey::Packet(generation),
         FdTarget::Stdin | FdTarget::Stdout | FdTarget::Stderr => SourceKey::Terminal,

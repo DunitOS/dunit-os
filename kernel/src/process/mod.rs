@@ -119,6 +119,7 @@ pub const DEFAULT_KERNEL_STACK_SIZE: usize = 0x40000;
 static NEXT_PID: crate::task_identity::IdentitySequence = crate::task_identity::IdentitySequence::new();
 mod shared_vm;
 pub(crate) use shared_vm::{create_current as create_current_shared, Destination as SharedDestination, SharedBacking};
+pub(crate) use shared_vm::{create_sealed_copy, SealedBuffer, SEALED_MAX_BYTES};
 #[cfg(feature = "boot-smoke-tests")]
 pub(crate) use shared_vm::run_lifetime_smoke as run_shared_vm_lifetime_smoke;
 use shared_vm::release as shared_vm_release;
@@ -715,18 +716,14 @@ impl Process {
     pub fn map_shared_vm(
         &mut self, id: u64, requested_addr: usize, writable: bool,
     ) -> Result<usize, ProcessError> {
-        self.map_shared_vm_with_ceiling(id, requested_addr, writable, None)
+        self.map_shared_vm_with_ceiling(id, requested_addr, writable, None, shared_vm::Destination::Vm)
     }
 
     fn map_shared_vm_with_ceiling(
         &mut self, id: u64, requested_addr: usize, writable: bool, ceiling: Option<bool>,
+        origin: shared_vm::Destination,
     ) -> Result<usize, ProcessError> {
         if self.is_kernel { return Err(ProcessError::InvalidUserContext); }
-        let origin = if ceiling.is_some() {
-            shared_vm::Destination::Handle
-        } else {
-            shared_vm::Destination::Vm
-        };
         let backing = shared_vm::pin(id, shared_vm::Pin::Mapping(origin))?;
         let frames = backing.frames();
         let length = frames.len() * USER_PAGE_SIZE;
@@ -759,6 +756,11 @@ impl Process {
         }
         if requested_addr == 0 { self.next_mmap_addr = end; }
         Ok(start)
+    }
+
+    pub(crate) fn map_sealed_buffer(&mut self, buffer: &SealedBuffer) -> Result<usize, ProcessError> {
+        let id = buffer.id().ok_or(ProcessError::InvalidMemoryRange)?;
+        self.map_shared_vm_with_ceiling(id, 0, false, Some(false), shared_vm::Destination::Sealed)
     }
 
     pub(crate) fn take_retired_lazy(&mut self) -> lazy_vma::RetiredLazy {
@@ -1007,7 +1009,7 @@ impl Process {
             // в маске хэндла определяет writable-маппинг — так capability
             // разграничивает доступ (напр. сервер RO, клиент RW).
             return self
-                .map_shared_vm_with_ceiling(id, addr, writable, Some(writable))
+                .map_shared_vm_with_ceiling(id, addr, writable, Some(writable), shared_vm::Destination::Handle)
                 .map_err(|_| HandleError::MapFailed);
         }
         self.map_memory_snapshot(handle, addr, len)
@@ -1213,6 +1215,8 @@ pub enum FdTarget {
     Pipe { id: u64, write: bool },
     /// An unnamed local packet endpoint, carried only by its descriptor.
     LocalPacket,
+    /// Private immutable data backing, map/query only; never ambient/exported.
+    SealedBuffer,
     /// Process-local native Ethernet queue, never inherited or exported.
     Packet { generation: u64, access: u32 },
     /// Native application socket tied to the current process and service generation.
@@ -1229,7 +1233,7 @@ impl FdTarget {
     pub(crate) fn owner_bound(self) -> bool {
         matches!(
             self,
-            Self::LocalPacket | Self::Packet { .. }
+            Self::LocalPacket | Self::SealedBuffer | Self::Packet { .. }
                 | Self::NetSocket { .. }
                 | Self::NetService { .. }
                 | Self::WaitSet { .. }
@@ -1267,6 +1271,7 @@ pub struct FdEntry {
     pub cloexec: bool,
     pub terminal: Option<Arc<crate::pty::Endpoint>>,
     pub(crate) local_packet: Option<Arc<crate::local_packet::Endpoint>>,
+    pub(crate) sealed_buffer: Option<Arc<SealedBuffer>>,
     status: Arc<AtomicU32>,
 }
 impl DescriptorBinding for FdEntry {
@@ -1276,7 +1281,7 @@ impl DescriptorBinding for FdEntry {
 
 impl FdEntry {
     pub fn new(target: FdTarget, status: u32) -> Self {
-        Self { target, identity: descriptor_slots::fresh_binding(), cloexec: false, terminal: None, local_packet: None, status: Arc::new(AtomicU32::new(status)) }
+        Self { target, identity: descriptor_slots::fresh_binding(), cloexec: false, terminal: None, local_packet: None, sealed_buffer: None, status: Arc::new(AtomicU32::new(status)) }
     }
     pub fn stdin() -> Self { Self::new(FdTarget::Stdin, 1) }
     pub fn stdout() -> Self { Self::new(FdTarget::Stdout, 2) }
@@ -1287,6 +1292,12 @@ impl FdEntry {
         let mut entry = Self::new(FdTarget::LocalPacket, 3 | 64);
         entry.cloexec = true;
         entry.local_packet = Some(endpoint);
+        entry
+    }
+    pub(crate) fn sealed_buffer(buffer: Arc<SealedBuffer>) -> Self {
+        let mut entry = Self::new(FdTarget::SealedBuffer, 1);
+        entry.cloexec = true;
+        entry.sealed_buffer = Some(buffer);
         entry
     }
     pub fn status(&self) -> u32 { self.status.load(Ordering::SeqCst) }
@@ -1304,6 +1315,7 @@ impl FdEntry {
             cloexec,
             terminal,
             local_packet: None,
+            sealed_buffer: None,
             status,
         }
     }

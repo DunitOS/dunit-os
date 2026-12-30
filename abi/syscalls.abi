@@ -130,3 +130,4 @@
 120	ProcessMemoryStats
 121	LocalSocketPair
 122	LocalPacketOp
+123	SealedBufferOp

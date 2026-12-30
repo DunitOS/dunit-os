@@ -1,0 +1,21 @@
+{
+  "scope": "own-process sealed-copy descriptor: immutable private fresh buffer, RO/NX, no transfer or new rights",
+  "base_commit": "e8695e3bbb88c45c8aece8c5f787c9b3ad331150",
+  "kernel_sha256": "e2738d067529861d7afad1b39445a9885d6d3b68d7526db03c7e65f04f242285",
+  "kernel_bytes": 4989784,
+  "elf_sha256": "6e07c11862cc3cda17133bc1f90a4ca483d192d6489f526ab85ba1c66dab8591",
+  "elf_bytes": 34664,
+  "qemu_ram_mib": 256,
+  "network_interface": "none",
+  "ok": true,
+  "missing_markers": [],
+  "forbidden_hits": [],
+  "serial": "\n[EXEC] loading /app/sealed_copy\n[ENTROPY] AT_RANDOM compatibility-only; no trusted stack entropy\n[ELF-TEST] userspace app started\n[SYSCALL] invalid syscall number: 1145307140\n[SYSCALL] invalid syscall number: 1145307140\n[STDOUT] SEALED_COPY_NO_AMBIENT_INHERITANCE_PASS\n[STDOUT] \n[PROCESS-RUN] exited pid=3 code=0\n[WAIT] pid=3 kind=0 code=0\n[STDOUT] SEALED_COPY_IMMUTABLE_BYTES_AND_CEILING_PASS\n[STDOUT] \n[STDOUT] SEALED_COPY_DUP_CLOSE_MAPPING_LIFETIME_PASS\n[PROCESS-RUN] exited pid=2 code=0\n[EXEC] /app/sealed_copy returned code=0\n[PROCESS-RUN] VFS handles clean\nroot@dunit:~# ",
+  "not_qualified": [
+    "cross-process capability transfer",
+    "general memfd",
+    "shared buffer attachments",
+    "full WPE",
+    "real sites"
+  ]
+}

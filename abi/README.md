@@ -615,3 +615,21 @@ HandleMap and capability device pins use only handle-origin backing.
 The check takes place under the shared registry lock before retaining a
 reference. Ordinary legacy-created buffers retain their existing mapping
 and lifetime behavior. No public number or descriptor-transfer API changes.
+
+### Private immutable sealed-copy descriptor (x86-64 initial profile)
+
+SealedBufferOp=123(op,value,length,flags,reserved1,reserved2), zero flags
+and reserved arguments. Op0 copies exactly length bytes (1 through
+65536) from the caller's validated ordinary user buffer into fresh
+zero-padded kernel backing before publishing an own-process descriptor.
+At most 128 sealed backing objects are live. Op1 takes the current
+sealed descriptor in value, length=0, and returns its logical byte size.
+No raw registry id or writable mapping is returned. A map requires
+automatic address, exact logical length, PROT_READ, MAP_SHARED, offset
+zero; mapping backing is page-rounded with a permanent RO/NX ceiling.
+Closing descriptors does not invalidate already established mappings.
+Dup retains the same immutable own-process authority; the descriptor is
+owner-bound, not inherited or exported. Generic read/write/truncate and
+WaitSet operations are unsupported for this narrow map-only descriptor.
+No attachment, cross-process transfer, network operation, general memfd,
+or file-system integration is provided by this API.

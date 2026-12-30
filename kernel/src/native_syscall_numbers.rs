@@ -127,6 +127,7 @@ pub enum Syscall {
     ProcessMemoryStats = 120,
     LocalSocketPair = 121,
     LocalPacketOp = 122,
+    SealedBufferOp = 123,
 }
 
 impl Syscall {
@@ -255,6 +256,7 @@ impl Syscall {
             120 => Some(Self::ProcessMemoryStats),
             121 => Some(Self::LocalSocketPair),
             122 => Some(Self::LocalPacketOp),
+            123 => Some(Self::SealedBufferOp),
             _ => None,
         }
     }

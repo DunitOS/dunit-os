@@ -2,6 +2,7 @@ mod display;
 mod gpu_request;
 mod process_memory;
 mod local_packet;
+mod sealed_buffer;
 pub use display::FbInfo;
 use display::{sys_get_framebuffer, sys_get_terminal_cursor, sys_draw_pixel,
     sys_draw_rect, sys_fb_present, sys_set_video_mode,
@@ -314,6 +315,7 @@ fn dispatch_native_call(call: NativeCall) -> i64 {
         Syscall::ProcessMemoryStats => process_memory::report(arg0 as *mut u8, arg1, arg2),
         Syscall::LocalSocketPair => local_packet::create(arg0, arg1, [arg2, arg3, arg4, arg5]),
         Syscall::LocalPacketOp => local_packet::operation(arg0, arg1, arg2, arg3, arg4, arg5),
+        Syscall::SealedBufferOp => sealed_buffer::operation(arg0, arg1, arg2, arg3, arg4, arg5),
         Syscall::Readdir => sys_readdir(
             arg0 as *const u8,
             arg1 as usize,
@@ -692,6 +694,7 @@ fn sys_read(fd: u32, buf: *mut u8, count: usize) -> i64 {
         None => return EBADF,
     };
     let vfs_fd = match entry.target {
+        crate::process::FdTarget::SealedBuffer => return EOPNOTSUPP,
         crate::process::FdTarget::LocalPacket => {
             return entry.local_packet.as_deref().map_or(EBADF, |endpoint| local_packet::read(endpoint, buf, count));
         }
@@ -925,7 +928,7 @@ fn sys_write(fd: u32, buf: *const u8, count: usize) -> i64 {
         Some(target @ (FdTarget::NetSocket { .. } | FdTarget::NetService { .. })) => {
             return net_socket::write(target, buf, count);
         }
-        Some(FdTarget::WaitSet { .. } | FdTarget::DisplayFence { .. }) => return EBADF,
+        Some(FdTarget::WaitSet { .. } | FdTarget::DisplayFence { .. } | FdTarget::SealedBuffer) => return EBADF,
         _ => {}
     }
 
@@ -958,6 +961,7 @@ fn sys_write(fd: u32, buf: *const u8, count: usize) -> i64 {
         }
         crate::process::FdTarget::Pipe { .. } => return EBADF, // write on read end
         FdTarget::LocalPacket
+        | FdTarget::SealedBuffer
         | FdTarget::Packet { .. }
         | FdTarget::NetSocket { .. }
         | FdTarget::NetService { .. }
@@ -1223,6 +1227,7 @@ fn sys_fsync(fd: u32) -> i64 {
         }
         crate::process::FdTarget::Pipe { .. }
         | crate::process::FdTarget::LocalPacket
+        | crate::process::FdTarget::SealedBuffer
         | crate::process::FdTarget::Packet { .. }
         | crate::process::FdTarget::NetSocket { .. }
         | crate::process::FdTarget::NetService { .. }

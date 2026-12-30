@@ -65,7 +65,7 @@ impl Process {
                     FdCleanup::CloseWaitSet(id)
                 }
             }
-            FdTarget::Stdin | FdTarget::Stdout | FdTarget::Stderr | FdTarget::DisplayFence { .. } | FdTarget::LocalPacket => {
+            FdTarget::Stdin | FdTarget::Stdout | FdTarget::Stderr | FdTarget::DisplayFence { .. } | FdTarget::LocalPacket | FdTarget::SealedBuffer => {
                 FdCleanup::None
             }
         }
@@ -81,6 +81,7 @@ impl Process {
             | FdTarget::Stdout
             | FdTarget::Stderr
             | FdTarget::LocalPacket
+            | FdTarget::SealedBuffer
             | FdTarget::Packet { .. }
             | FdTarget::NetSocket { .. }
             | FdTarget::NetService { .. }

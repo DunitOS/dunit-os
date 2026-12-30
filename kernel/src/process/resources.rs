@@ -34,6 +34,7 @@ impl Drop for TransferredHandle {
 pub(super) struct RetiredResources {
     pub(super) endpoints: Vec<Arc<crate::pty::Endpoint>>,
     pub(super) local_packets: Vec<Arc<crate::local_packet::Endpoint>>,
+    pub(super) sealed_buffers: Vec<Arc<SealedBuffer>>,
     pub(super) net_devices: Vec<Arc<crate::handle::NetDevice>>,
     pub(super) files: Vec<Arc<crate::fs::file_cap::FileCapability>>,
     shared_backings: Vec<Arc<SharedBacking>>,
@@ -52,6 +53,9 @@ impl Process {
         }
         if let Some(endpoint) = entry.local_packet.take() {
             self.retired_resources.local_packets.push(endpoint);
+        }
+        if let Some(buffer) = entry.sealed_buffer.take() {
+            self.retired_resources.sealed_buffers.push(buffer);
         }
     }
 
@@ -89,6 +93,7 @@ impl FdResources {
                 }
                 FdTarget::Vfs(_)
                 | FdTarget::LocalPacket
+                | FdTarget::SealedBuffer
                 | FdTarget::Stdin
                 | FdTarget::Stdout
                 | FdTarget::Stderr
