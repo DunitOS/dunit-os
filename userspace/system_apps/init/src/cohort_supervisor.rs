@@ -6,7 +6,7 @@ use alloc::string::String;
 use dunit::{fs,io::Read,process::Child,Error,Result};
 use libdunit::process::WingCohortLaunch;
 #[cfg(feature = "private-wing-dwm-cohort-fixture")]
-use {super::cohort_dwm_policy as dwm_policy, libdunit::private_wing_dwm_fixture as dwm_wire};
+use {super::cohort_dwm_policy as dwm_policy, super::cohort_graceful_policy as graceful, libdunit::private_wing_dwm_fixture as dwm_wire};
 
 const CATALOG:&str="/system/boot-services/native-wing-cohort.conf";
 const SELECT_TIMEOUT_MS:u64=30_000;
@@ -63,11 +63,25 @@ fn pair()->Result<[Endpoint;2]>{
  if result!=0||a==b||fds.iter().any(|&v|v<3||v==u32::MAX||matches!(v,20|21|22)){return Err(Error(libdunit::EIO));}
  Ok(ends)
 }
-struct OwnedChild{child:Child,role:&'static str,reaped:bool,kill_sent:bool}
+struct OwnedChild{child:Child,role:&'static str,reaped:bool,kill_sent:bool,
+ #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+ actual_status:Option<dunit::process::ExitStatus>,
+}
 impl OwnedChild {
- fn new(child:Child,role:&'static str)->Self{Self{child,role,reaped:false,kill_sent:false}}
+ fn new(child:Child,role:&'static str)->Self{Self{child,role,reaped:false,kill_sent:false,
+  #[cfg(feature = "private-wing-dwm-cohort-fixture")] actual_status:None}}
  fn id(&self)->u32{self.child.id()}
- fn observe(&mut self)->Result<bool>{if self.reaped{return Ok(true);}if let Some(status)=self.child.try_wait()?{self.reaped=true;let mut msg=String::from("WING-COHORT: reaped role=");msg.push_str(self.role);msg.push_str(" kind=");push_i32(&mut msg,status.kind());msg.push_str(" code=");push_i32(&mut msg,status.raw_code());log(&msg);}Ok(self.reaped)}
+ fn observe(&mut self)->Result<bool>{if self.reaped{return Ok(true);}if let Some(status)=self.child.try_wait()?{self.reaped=true;
+  #[cfg(feature = "private-wing-dwm-cohort-fixture")] {self.actual_status=Some(status);}
+  let mut msg=String::from("WING-COHORT: reaped role=");msg.push_str(self.role);msg.push_str(" kind=");push_i32(&mut msg,status.kind());msg.push_str(" code=");push_i32(&mut msg,status.raw_code());log(&msg);}Ok(self.reaped)}
+ #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+ fn graceful_observation(&mut self)->graceful::Observation{
+  match self.observe(){
+   Ok(false)=>graceful::Observation::Live,
+   Ok(true)=>self.actual_status.map_or(graceful::Observation::WaitError,|s|graceful::Observation::Exited{kind:s.kind(),code:s.raw_code()}),
+   Err(_)=>graceful::Observation::WaitError,
+  }
+ }
  fn retire(&mut self)->Result<bool>{if self.observe()?{return Ok(true);}if !self.kill_sent {self.child.kill()?;self.kill_sent=true;}self.observe()}
 }
 fn spawn(role:&'static str,path:&str,launch:WingCohortLaunch)->Result<OwnedChild>{
@@ -136,6 +150,8 @@ pub struct Supervisor {
  ui:Option<OwnedChild>,web:Option<OwnedChild>,network:Option<OwnedChild>,
  #[cfg(feature = "private-wing-dwm-cohort-fixture")]
  dwm:Option<DwmOwner>,
+ #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+ graceful:Option<graceful::GracefulRetirement>,
  deadline:u64,terminal_reply:Option<[u8;policy::FRAME_LEN]>,terminal_sent:bool,failed_sent:bool,retire_started:Option<u64>,retire_timeout_reported:bool,done:bool,
 }
 impl Supervisor {
@@ -159,7 +175,7 @@ impl Supervisor {
   let deadline=now_ms()?.checked_add(SELECT_TIMEOUT_MS).ok_or(Error(libdunit::EIO))?;
   // Prepare all ownership state BEFORE real spawn, so a later close/send
   // failure cannot drop a live child. Only these three initial UIs ends.
-  let mut result=Self{catalog,policy:policy::Policy::new(),control,ui_control,ui_web,ui_net,web_ui,net_ui,web_net,net_web,ui:None,web:None,network:None,#[cfg(feature = "private-wing-dwm-cohort-fixture")] dwm:None,deadline,terminal_reply:None,terminal_sent:false,failed_sent:false,retire_started:None,retire_timeout_reported:false,done:false};
+  let mut result=Self{catalog,policy:policy::Policy::new(),control,ui_control,ui_web,ui_net,web_ui,net_ui,web_net,net_web,ui:None,web:None,network:None,#[cfg(feature = "private-wing-dwm-cohort-fixture")] dwm:None,#[cfg(feature = "private-wing-dwm-cohort-fixture")] graceful:None,deadline,terminal_reply:None,terminal_sent:false,failed_sent:false,retire_started:None,retire_timeout_reported:false,done:false};
   let child=spawn("UI",&result.catalog.ui,WingCohortLaunch::Ui([result.ui_control.fd()?,result.ui_web.fd()?,result.ui_net.fd()?]))?;
   result.ui=Some(child);
   if result.ui_control.close().is_err()||result.ui_web.close().is_err()||result.ui_net.close().is_err(){result.policy.retire(policy::PROTOCOL);}
@@ -196,7 +212,7 @@ impl Supervisor {
   let [control,ui_control]=pair()?;let [ui_web,web_ui]=pair()?;let [ui_net,net_ui]=pair()?;let [web_net,net_web]=pair()?;
   let [report,passed_report]=pair()?;
   let deadline=now_ms()?.checked_add(DWM_READY_TIMEOUT_MS).ok_or(Error(libdunit::EIO))?;
-  let mut result=Self{catalog,policy:policy::Policy::new(),control,ui_control,ui_web,ui_net,web_ui,net_ui,web_net,net_web,ui:None,web:None,network:None,dwm:None,deadline,terminal_reply:None,terminal_sent:false,failed_sent:false,retire_started:None,retire_timeout_reported:false,done:false};
+  let mut result=Self{catalog,policy:policy::Policy::new(),control,ui_control,ui_web,ui_net,web_ui,net_ui,web_net,net_web,ui:None,web:None,network:None,dwm:None,graceful:None,deadline,terminal_reply:None,terminal_sent:false,failed_sent:false,retire_started:None,retire_timeout_reported:false,done:false};
   let child=spawn("DWM",dwm_wire::DWM,WingCohortLaunch::Dwm([result.ui_control.fd()?,result.ui_web.fd()?,result.ui_net.fd()?,passed_report.fd()?]))?;
   let pid=child.id();
   // Retain the actual DWM child plus both report owners before any later
@@ -320,7 +336,92 @@ impl Supervisor {
    if n as usize<=b.len(){let action=self.policy.grant_ack(sender,attachment!=0,&b[..n as usize]);self.action(action);}
   }
  }
+ #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+ fn graceful_owner_live(&self)->bool{
+  self.dwm.as_ref().is_some_and(|owner|owner.tracker.ready_for_select()
+   && !owner.child.reaped&&!owner.report_ended&&!owner.report_unreadable&&!owner.wait_failed
+   && owner.report.peer_open()==Ok(true)&&self.control.peer_open()==Ok(true))
+ }
+ #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+ fn begin_graceful(&mut self,packet:&[u8],now:u64){
+  // Latch the preexisting phase before draining anything: a queued grant
+  // ACK may not retroactively legitimize a premature graceful request.
+  if self.policy.phase!=policy::Phase::Running||self.dwm.is_none()||self.graceful.is_some(){
+   self.policy.retire(policy::PROTOCOL);log("WING-DWM-COHORT: premature or duplicate graceful retirement refused");return;
+  }
+  // Ordinary/old direct path never calls this. Reobserve both real children
+  // and actual DWM/report/control immediately before acknowledging grace.
+  self.dwm_reports(now);self.ack();
+  let both_live=matches!(self.web.as_mut().map(OwnedChild::graceful_observation),Some(graceful::Observation::Live))
+     && matches!(self.network.as_mut().map(OwnedChild::graceful_observation),Some(graceful::Observation::Live));
+  let running=self.policy.phase==policy::Phase::Running&&self.dwm.is_some()&&self.graceful.is_none();
+  let Some(ids)=self.policy.ids else{self.policy.retire(policy::PROTOCOL);return;};
+  let actual_ids=self.web.as_ref().is_some_and(|c|c.id()==self.policy.web_pid)
+    &&self.network.as_ref().is_some_and(|c|c.id()==self.policy.network_pid);
+  let state=match graceful::GracefulRetirement::begin(packet,ids,self.policy.web_pid,self.policy.network_pid,
+      running,self.graceful_owner_live(),both_live&&actual_ids,now){
+   Ok(v)=>v,Err(reason)=>{self.policy.retire(reason);log("WING-DWM-COHORT: graceful retirement admission refused; canceling actual roles");return;}
+  };
+  let checked_now=now_ms().unwrap_or(u64::MAX);
+  if let graceful::Decision::Abort(reason)=state.check(checked_now,self.graceful_owner_live(),true,graceful::Observation::Live,graceful::Observation::Live){
+   self.policy.retire(reason);return;
+  }
+  let ready=state.ready_packet();self.graceful=Some(state);
+  if self.control.send(&ready)!=ready.len() as isize{
+   self.policy.retire(policy::PROTOCOL);log("WING-DWM-COHORT: graceful READY delivery failed; canceling actual roles");return;
+  }
+  log("WING-DWM-COHORT: authenticated graceful retirement admitted; actual children live; bounded READY sent");
+ }
+ #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+ fn step_graceful(&mut self,now:u64){
+  // Any additional UI control packet or EOF during the one-shot graceful
+  // phase is a nonzero abort; RETIRE still cancels immediately, never turns
+  // forced cleanup into a clean graceful receipt. Existing Net grant ACK
+  // receiver remains active to reject duplicates on its actual sender.
+  let mut packet=[0u8;policy::FRAME_LEN];let quiet=self.control.read(&mut packet)==libdunit::EAGAIN;
+  self.ack();
+  if self.policy.phase!=policy::Phase::Running {self.graceful=None;self.retire(now);return;}
+  let web=self.web.as_mut().map_or(graceful::Observation::WaitError,OwnedChild::graceful_observation);
+  let network=self.network.as_mut().map_or(graceful::Observation::WaitError,OwnedChild::graceful_observation);
+  // Recheck actual DWM/control after polling real waits. Expiry never extends.
+  let checked_now=match now_ms(){Ok(v)=>v,Err(_)=>u64::MAX};
+  self.dwm_reports(checked_now);
+  if self.policy.phase!=policy::Phase::Running{self.graceful=None;self.retire(checked_now);return;}
+  let state=self.graceful.as_ref().unwrap();
+  match state.check(checked_now,self.graceful_owner_live(),quiet,web,network){
+   graceful::Decision::Wait=>{},
+   graceful::Decision::Abort(reason)=>{
+    self.graceful=None;self.policy.retire(reason);
+    log("WING-DWM-COHORT: graceful retirement failed; canceling remaining actual roles");self.retire(checked_now);
+   },
+   graceful::Decision::ReportClean=>{
+    // Catch a real abort queued during the last owner/child observations as
+    // well. No claim of atomic liveness; only a quiet live control and
+    // successful exact send can publish the clean receipt.
+    let mut last=[0u8;policy::FRAME_LEN];
+    let last_quiet=self.control.read(&mut last)==libdunit::EAGAIN;
+    if let graceful::Decision::Abort(reason)=state.check(now_ms().unwrap_or(u64::MAX),self.graceful_owner_live(),last_quiet,web,network){
+     self.graceful=None;self.policy.retire(reason);self.retire(checked_now);return;
+    }
+    let retired=state.retired_packet();let sent=self.control.send(&retired);
+    if sent==libdunit::EAGAIN{return;} // retry within same absolute deadline
+    self.graceful=None;
+    if sent!=retired.len() as isize{
+     self.policy.retire(policy::PROTOCOL);log("WING-DWM-COHORT: clean RETIRED delivery failed; closing actual owners without success receipt");self.retire(checked_now);return;
+    }
+    // Both actual WaitStatus kinds/codes are zero and the exact authenticated
+    // control receipt was accepted. Existing cleanup sees real reaped workers
+    // and does not kill/re-send. DWM independently owns the UI's actual reap.
+    self.policy.retire(0);self.terminal_reply=self.policy.reaped();self.terminal_sent=true;
+    self.deadline=checked_now.saturating_add(UI_EXIT_GRACE_MS);
+    log("WING-DWM-COHORT: graceful actual Web and Network reaps kind=0 code=0; authenticated RETIRED sent");
+    self.retire(checked_now);
+   },
+  }
+ }
  fn retire(&mut self,now:u64){
+  #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+  {self.graceful=None;}
   let started=*self.retire_started.get_or_insert(now);
   if !self.retire_timeout_reported && now.saturating_sub(started)>=RETIRE_TIMEOUT_MS {
    self.retire_timeout_reported=true;
@@ -393,6 +494,8 @@ impl Supervisor {
    self.dwm_reports(now);
   }
   if matches!(self.policy.phase,policy::Phase::Retiring|policy::Phase::Reaped){self.retire(now);return;}
+  #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+  if self.graceful.is_some(){self.step_graceful(now);return;}
   if self.member_exit(){self.policy.retire(policy::MEMBER_EXIT);self.retire(now);return;}
   if !matches!(self.policy.phase,policy::Phase::Running)&&now>=self.deadline{self.policy.retire(policy::TIMEOUT);self.retire(now);return;}
   #[cfg(feature = "private-wing-dwm-cohort-fixture")]
@@ -407,7 +510,11 @@ impl Supervisor {
   // fails closed and cannot be interpreted as a role launch.
   let mut b=[0u8;policy::FRAME_LEN];let n=self.control.read(&mut b);
   if n==0{self.policy.retire(policy::PROTOCOL);}
-  else if n!=libdunit::EAGAIN{if n!=b.len() as isize{self.policy.retire(policy::PROTOCOL);}else{let action=self.policy.control(&b);self.action(action);}}
+  else if n!=libdunit::EAGAIN{if n!=b.len() as isize{self.policy.retire(policy::PROTOCOL);}else{
+   #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+   if self.dwm.is_some()&&graceful::is_graceful_request(&b){self.begin_graceful(&b,now);return;}
+   let action=self.policy.control(&b);self.action(action);
+  }}
   if matches!(self.policy.phase,policy::Phase::AwaitGrant|policy::Phase::Running){self.ack();}
  }
 }

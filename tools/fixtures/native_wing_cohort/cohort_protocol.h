@@ -16,6 +16,13 @@
 #define WING_COHORT_RETIRE 3 /* UI->PID1; zero all body fields */
 #define WING_COHORT_RETIRED 4 /* PID1->UI; both auxiliary children actually reaped; UI must retire */
 #define WING_COHORT_FAILED 5 /* PID1->UI; no valid connection */
+/* Selected DWM-owned active cohort only. Same original exact IDs; no new
+ * grant or child. Legacy RETIRE remains immediate cancellation (old direct
+ * fixture does not admit these two opcodes). UI obtains both actual role
+ * prepare replies before initiating graceful retirement. */
+#define WING_COHORT_GRACEFUL_RETIRE 6 /* UI->PID1; exact selected IDs, all other fields zero */
+#define WING_COHORT_GRACEFUL_READY 7 /* PID1->UI; exact selected IDs+actual STARTED PIDs, status/reserved zero */
+#define WING_COHORT_GRACEFUL_DEADLINE_MS 15000
 #define WING_COHORT_WEB_CORE_OFFSET 8
 #define WING_COHORT_NET_CORE_OFFSET 16
 #define WING_COHORT_WEB_PID_OFFSET 24

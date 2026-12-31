@@ -44,6 +44,8 @@ mod cohort_policy;
 mod cohort_supervisor;
 #[cfg(feature = "private-wing-dwm-cohort-fixture")]
 mod cohort_dwm_policy;
+#[cfg(feature = "private-wing-dwm-cohort-fixture")]
+mod cohort_graceful_policy;
 
 const SERVICES_DIR: &str = "/system/services";
 const BOOT_SERVICES_DIR: &str = "/system/boot-services";

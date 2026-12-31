@@ -1,0 +1,22 @@
+[package]
+name = "wing_graceful_ui_fixture"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+dunit = { path = "../../../../runtime/dunit", features = ["gui", "private-wing-dwm-cohort-fixture"] }
+libdunit = { path = "../../../../userspace/libdunit", features = ["private-wing-dwm-cohort-fixture"] }
+dunit_socket_abi = {path = "../../../../abi/socket"}
+gui_protocol_v1 = {path = "../../../../protocols/gui-v1"}
+
+[[bin]]
+name = "wing_graceful_ui_fixture"
+path = "src/main.rs"
+
+[features]
+negative-net-exit = []
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1

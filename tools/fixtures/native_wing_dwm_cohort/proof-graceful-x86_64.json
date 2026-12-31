@@ -1,0 +1,432 @@
+{
+  "guest": {
+    "accel": "tcg",
+    "cases": {
+      "legacy-retire": {
+        "actual_child_wait_status": {
+          "DwmOwnedUI": {
+            "code": 0,
+            "kind": 0
+          },
+          "Network": {
+            "code": -9,
+            "kind": 0
+          },
+          "Web": {
+            "code": -9,
+            "kind": 0
+          }
+        },
+        "authentic_network_ack_count": 1,
+        "changed_from_reference": [
+          "/app/init"
+        ],
+        "closed_ppm_sha256": "442929cb844fb9bbfd077c5508f0790eda95879649b632f4cd931139bf8cae50",
+        "composition_receipt_sha256": "2286e4bac91c04056834cfe6d6e737e74b1336bf47fe88ba05058c3a8af81a3c",
+        "diagnostics": {
+          "compatibility_only_at_random_count": 1,
+          "invalid_syscall_numbers": {
+            "1145307140": 4
+          }
+        },
+        "durable_qemu_receipt_bundle_sha256": "614d307f93619d49109082f9eac73dc1073f7032ce2aa028e52c3879138dc059",
+        "embedded_exact_inventory_sha256": "bb681a25d6859ffd7bbcaed6d00d477fbf7064f7dc9d71e8ccd0ef1fa07a0c5a",
+        "exact_embedded_inventory_entries": 117,
+        "exact_overlay_entries": 111,
+        "forbidden_hits": 0,
+        "forbidden_markers": 28,
+        "full_serial_sha256": "910e3c2f09b495abe0f690942da6ba36fdd8d60b6d7d945b19526157a15ca177",
+        "independent_result": {
+          "actual_boot_pid": 2,
+          "actual_color_samples": [
+            [
+              14400,
+              [
+                92,
+                56,
+                330,
+                294
+              ]
+            ],
+            [
+              14400,
+              [
+                332,
+                56,
+                570,
+                294
+              ]
+            ]
+          ],
+          "actual_conn": 1,
+          "actual_dwm_pid": 3,
+          "actual_network_exit": -9,
+          "actual_ui_pid": 6,
+          "actual_web_exit": -9,
+          "all_roles_actual_reaped": true,
+          "closed_ppm_sha256": "442929cb844fb9bbfd077c5508f0790eda95879649b632f4cd931139bf8cae50",
+          "mapped_ppm_sha256": "282a4290814a7848b53d776e890b775725cdab752f7ce47ad26be46fb1f53db3",
+          "mode": "legacy-retire",
+          "note": "SDK fixture only; not WebKit or public screenshot",
+          "owner_ui_reap": 0
+        },
+        "independent_verifier_exit": 0,
+        "independent_verifier_json_sha256": "93f9280023cbc1187beabd4ab41486e15587c16b7e05e086f5cdeb9009c47fa0",
+        "iso_sha256": "f7f71ebca900763ae32d54408e85fee7f8fa39b07ddda2b58512ccc917d140c6",
+        "kernel_sha256": "77d4868ee278825228198bf43b0bd8a1735fb07f1a959fcb6c2a580bd9ebd3af",
+        "mapped_ppm_sha256": "282a4290814a7848b53d776e890b775725cdab752f7ce47ad26be46fb1f53db3",
+        "missing_markers": 0,
+        "normalized_serial_sha256": "1c5282543173cde10506f960958d59a9637b37604e3bb9c1a741b03db17f7f76",
+        "official_command_sha256": "2b788b8072987a616c2087f6bd0c08dff3b6694614fa57e3c4b442c4c5efed39",
+        "official_harness_exit": 0,
+        "official_harness_json_sha256": "ca534db34a77c6037497186a6f0bb37e2de5835e4f16582dfdfa10965993b41c",
+        "overlay_manifest_sha256": "5a110d4ad1c4937d929c0888317761a191fe7a37ad4ffa696ce8070dcf1a1890",
+        "required_markers": 42,
+        "role_and_service_input_sha256": {
+          "/app/gui_shbuf_peer": {
+            "bytes": 4496,
+            "sha256": "f57f381c742f8b958621f1764e96e4a2425256d92990b9756744bce465cc5bf5"
+          },
+          "/app/init": {
+            "bytes": 140928,
+            "sha256": "063c0acd4a519be1aed675dc28eb0b67735e7b6058d2da0600f56f57a5a60a3b"
+          },
+          "/system/boot-services/native-wing-dwm-cohort.conf": {
+            "bytes": 167,
+            "sha256": "043f50bae26ceb67fc12c7f0f072d46e84212b23e769dd8ccda1e33c7492f41d"
+          },
+          "/system/libexec/netd": {
+            "bytes": 379992,
+            "sha256": "76aecdc64e9530d1fcabfa927886b60ace181e834c59da5a471d1d789b74f022"
+          },
+          "/system/libexec/wing-native-dwm": {
+            "bytes": 2501264,
+            "sha256": "fa570b00f4ad75af2b59b22d4d6b0ef3099a43552e5360036c2ab2a23749f197"
+          },
+          "/system/libexec/wing-native-network": {
+            "bytes": 72400,
+            "sha256": "4a9e0f076777210f507c195c602f73e5600424a10322b1f895f9004814e1d9f5"
+          },
+          "/system/libexec/wing-native-ui": {
+            "bytes": 151848,
+            "sha256": "1e08c2b62dbadf2bdc34d4acea644f4353caac784f2463cdfe819cd7455f68b9"
+          },
+          "/system/libexec/wing-native-web": {
+            "bytes": 72216,
+            "sha256": "e2b568055c136295c3688ae31ab9b13225b16a5b628c943a05b30279e23265a0"
+          }
+        },
+        "root_archive_sha256": "95468ae0ee780b3a46bd94f92687e0b50a2cb59b5129baf9b093d1cb0b37e706",
+        "scope2_delivery_count": 1,
+        "strict_markers_sha256": "361a268464ff140a8b89a12b022698357830f128381a02afbed5a0258aa62b91",
+        "unchanged_minimal_extras": {
+          "/app/calc": "030db9dc6d49658ba23f4f22d166ca1ba022c407ecd58dcb0491aa8ce5d4c1ee",
+          "/app/dsh": "f6e361ae51c939a9c1a8557ee02d1a6bf475b250e08ec5979d0e6fa46df999ee",
+          "/app/dufetch": "f97d8660922a5595733443f89f7bd2f22d05129f262b25f3a64e81d2c90d8ff8",
+          "/app/fsck_dunit": "9b36edced76b2ece8d0f9fc9e5166328b381085e6331cae02c656818703bbc3d",
+          "/assets/exec-path": "0912ec3982593ce020bba53ceba58f7d99388c3bb809cd24ae563f92a44180b7",
+          "/system/share/dunit-image.json": "753de34ee029e86545d059bc898e60347ba6c7f697d1a4b0d377fb187e1e2fb7"
+        }
+      },
+      "nonzero-network": {
+        "actual_child_wait_status": {
+          "DwmOwnedUI": {
+            "code": 0,
+            "kind": 0
+          },
+          "Network": {
+            "code": 1,
+            "kind": 0
+          },
+          "Web": {
+            "code": -9,
+            "kind": 0
+          }
+        },
+        "authentic_network_ack_count": 1,
+        "changed_from_reference": [
+          "/app/init",
+          "/system/libexec/wing-native-network",
+          "/system/libexec/wing-native-ui",
+          "/system/libexec/wing-native-web"
+        ],
+        "closed_ppm_sha256": "442929cb844fb9bbfd077c5508f0790eda95879649b632f4cd931139bf8cae50",
+        "composition_receipt_sha256": "86d45373b1e5e1e1d03d8b646c5c2fe9ff0f879d0cc3b96efcef697fd3f8ce0e",
+        "diagnostics": {
+          "compatibility_only_at_random_count": 1,
+          "invalid_syscall_numbers": {
+            "1145307140": 4
+          }
+        },
+        "durable_qemu_receipt_bundle_sha256": "cfef8749d2a9c4767ad6a2c317b1f95b40389a507ef17626f5b7e12ef3a55b22",
+        "embedded_exact_inventory_sha256": "ab964a978a676921e07a614cc707236f3a1368ebb85f37a1142dc76bf44ee949",
+        "exact_embedded_inventory_entries": 117,
+        "exact_overlay_entries": 111,
+        "forbidden_hits": 0,
+        "forbidden_markers": 32,
+        "full_serial_sha256": "92663448b6974107029bce950802747d4426dd1b7bd523866b58d0cbfa2d3ffa",
+        "independent_result": {
+          "actual_boot_pid": 2,
+          "actual_conn": 1,
+          "actual_dwm_pid": 3,
+          "actual_network_exit": 1,
+          "actual_ui_pid": 6,
+          "actual_web_exit": -9,
+          "all_roles_actual_reaped": true,
+          "mode": "nonzero-network",
+          "note": "Actual SDK/OS fixture only; not WebKit or public screenshot",
+          "owner_ui_reap": 0,
+          "pinned_closed_ppm_sha256": "442929cb844fb9bbfd077c5508f0790eda95879649b632f4cd931139bf8cae50",
+          "pinned_mapped_ppm_sha256": "282a4290814a7848b53d776e890b775725cdab752f7ce47ad26be46fb1f53db3"
+        },
+        "independent_verifier_exit": 0,
+        "independent_verifier_json_sha256": "9e814b61b80e72c8a47404fbc85a25467f3df55ae81c27e599a5b85ef01907c0",
+        "iso_sha256": "c84961fc30ce3c06f756f7e278e6d208a5a253c8e0cf85efc9e882a82b4f31bd",
+        "kernel_sha256": "77d4868ee278825228198bf43b0bd8a1735fb07f1a959fcb6c2a580bd9ebd3af",
+        "mapped_ppm_sha256": "282a4290814a7848b53d776e890b775725cdab752f7ce47ad26be46fb1f53db3",
+        "missing_markers": 0,
+        "normalized_serial_sha256": "228fb218810544492089cbb0cc34d3bc2fb8ef3f0c9f93df10a432abc1bd878f",
+        "official_command_sha256": "e7c1c615872886dbfd6d821eb0bea2ce3f6e3a5b985240d5603103b9c767a693",
+        "official_harness_exit": 0,
+        "official_harness_json_sha256": "843d1d064ff23cfcba9391add4266d22f15423a494476e2c992313462aa06363",
+        "overlay_manifest_sha256": "32c8946654e7bbdce22005fa3a9732329c6f66aa8a9e3d8cbb02a3c9b784f996",
+        "required_markers": 50,
+        "role_and_service_input_sha256": {
+          "/app/gui_shbuf_peer": {
+            "bytes": 4496,
+            "sha256": "f57f381c742f8b958621f1764e96e4a2425256d92990b9756744bce465cc5bf5"
+          },
+          "/app/init": {
+            "bytes": 140928,
+            "sha256": "063c0acd4a519be1aed675dc28eb0b67735e7b6058d2da0600f56f57a5a60a3b"
+          },
+          "/system/boot-services/native-wing-dwm-cohort.conf": {
+            "bytes": 167,
+            "sha256": "043f50bae26ceb67fc12c7f0f072d46e84212b23e769dd8ccda1e33c7492f41d"
+          },
+          "/system/libexec/netd": {
+            "bytes": 379992,
+            "sha256": "76aecdc64e9530d1fcabfa927886b60ace181e834c59da5a471d1d789b74f022"
+          },
+          "/system/libexec/wing-native-dwm": {
+            "bytes": 2501264,
+            "sha256": "fa570b00f4ad75af2b59b22d4d6b0ef3099a43552e5360036c2ab2a23749f197"
+          },
+          "/system/libexec/wing-native-network": {
+            "bytes": 72208,
+            "sha256": "581e0f685949636fd96d4a32b231e8166e63071a79f9c65ff01b515117b798c7"
+          },
+          "/system/libexec/wing-native-ui": {
+            "bytes": 152896,
+            "sha256": "9f347e819fbd956b5e5b19db620e2a526c48fecd70b45a1b5d6949ee2bdcd113"
+          },
+          "/system/libexec/wing-native-web": {
+            "bytes": 72032,
+            "sha256": "bdbdf7a2d57e1c3fbd1fbca5e8ec93b896c7d7701b0361be944e14c7ee91e3cb"
+          }
+        },
+        "root_archive_sha256": "5c0bf38a1f6f038708f2ea4d6a3d37bb42b006f6abe83fd5433c29a9402b98f4",
+        "scope2_delivery_count": 1,
+        "strict_markers_sha256": "b9930401085fbd2d338512d49e32d0730e8fc1e4d7134441b8073ff1f9e773e9",
+        "unchanged_minimal_extras": {
+          "/app/calc": "030db9dc6d49658ba23f4f22d166ca1ba022c407ecd58dcb0491aa8ce5d4c1ee",
+          "/app/dsh": "f6e361ae51c939a9c1a8557ee02d1a6bf475b250e08ec5979d0e6fa46df999ee",
+          "/app/dufetch": "f97d8660922a5595733443f89f7bd2f22d05129f262b25f3a64e81d2c90d8ff8",
+          "/app/fsck_dunit": "9b36edced76b2ece8d0f9fc9e5166328b381085e6331cae02c656818703bbc3d",
+          "/assets/exec-path": "0912ec3982593ce020bba53ceba58f7d99388c3bb809cd24ae563f92a44180b7",
+          "/system/share/dunit-image.json": "753de34ee029e86545d059bc898e60347ba6c7f697d1a4b0d377fb187e1e2fb7"
+        }
+      },
+      "positive": {
+        "actual_child_wait_status": {
+          "DwmOwnedUI": {
+            "code": 0,
+            "kind": 0
+          },
+          "Network": {
+            "code": 0,
+            "kind": 0
+          },
+          "Web": {
+            "code": 0,
+            "kind": 0
+          }
+        },
+        "authentic_network_ack_count": 1,
+        "changed_from_reference": [
+          "/app/init",
+          "/system/libexec/wing-native-network",
+          "/system/libexec/wing-native-ui",
+          "/system/libexec/wing-native-web"
+        ],
+        "closed_ppm_sha256": "e14a90586d9fe618acd913b17b7e8202a6bd9bfbc99fd26cfdf339cf09090025",
+        "composition_receipt_sha256": "dba8e529103ca478c0f1fcb8a4d5bb6410c4c835e68c38fe193e60bfe5e9dd6a",
+        "diagnostics": {
+          "compatibility_only_at_random_count": 1,
+          "invalid_syscall_numbers": {
+            "1145307140": 4
+          }
+        },
+        "durable_qemu_receipt_bundle_sha256": "46ab65ef454d3d385ce0ee0662d069cf38a47411e1796141617f3f1771e31781",
+        "embedded_exact_inventory_sha256": "04e103932bc25cfecd39665e04e38658b54e725237189a150dd88a0151dd589e",
+        "exact_embedded_inventory_entries": 117,
+        "exact_overlay_entries": 111,
+        "forbidden_hits": 0,
+        "forbidden_markers": 33,
+        "full_serial_sha256": "cd0b97d9266bb551b0b942d3aae2ae345771efca7a96b0427c5f3e2470ade51f",
+        "independent_result": {
+          "actual_boot_pid": 2,
+          "actual_conn": 1,
+          "actual_dwm_pid": 3,
+          "actual_network_exit": 0,
+          "actual_ui_pid": 6,
+          "actual_web_exit": 0,
+          "all_roles_actual_reaped": true,
+          "mode": "positive",
+          "note": "Actual SDK/OS fixture only; not WebKit or public screenshot",
+          "owner_ui_reap": 0,
+          "pinned_closed_ppm_sha256": "e14a90586d9fe618acd913b17b7e8202a6bd9bfbc99fd26cfdf339cf09090025",
+          "pinned_mapped_ppm_sha256": "45ea95cbc066f597be81196d432c2db2d8405b25f6a101ce680b3f399e8c2656"
+        },
+        "independent_verifier_exit": 0,
+        "independent_verifier_json_sha256": "a15179d6e81bbae5e29c516274552bb34848cdfe76dcd9a345811e733e89e5e1",
+        "iso_sha256": "c1e8cb66526ce0896397c7fcdf364906f26f777ebe589b93abf60c9f9db4fe39",
+        "kernel_sha256": "77d4868ee278825228198bf43b0bd8a1735fb07f1a959fcb6c2a580bd9ebd3af",
+        "mapped_ppm_sha256": "45ea95cbc066f597be81196d432c2db2d8405b25f6a101ce680b3f399e8c2656",
+        "missing_markers": 0,
+        "normalized_serial_sha256": "e65a5c3c742704311e5aa753ba4252dc7ffd8e88bff1c5b5882ba41930427b51",
+        "official_command_sha256": "849221947fdf667ea5fc2b8370d264b44d94924f83797f10f9b820312f0e2622",
+        "official_harness_exit": 0,
+        "official_harness_json_sha256": "161a8fc38564c5c1958d4ab0a11bf5eba17032ed69e9b82112aecf045fe8cb1a",
+        "overlay_manifest_sha256": "3dfb3b5c75e7ddf6c34ceaadb02ff0b6acf14473db6cc02bfd965d53cde068ba",
+        "required_markers": 51,
+        "role_and_service_input_sha256": {
+          "/app/gui_shbuf_peer": {
+            "bytes": 4496,
+            "sha256": "f57f381c742f8b958621f1764e96e4a2425256d92990b9756744bce465cc5bf5"
+          },
+          "/app/init": {
+            "bytes": 140928,
+            "sha256": "063c0acd4a519be1aed675dc28eb0b67735e7b6058d2da0600f56f57a5a60a3b"
+          },
+          "/system/boot-services/native-wing-dwm-cohort.conf": {
+            "bytes": 167,
+            "sha256": "043f50bae26ceb67fc12c7f0f072d46e84212b23e769dd8ccda1e33c7492f41d"
+          },
+          "/system/libexec/netd": {
+            "bytes": 379992,
+            "sha256": "76aecdc64e9530d1fcabfa927886b60ace181e834c59da5a471d1d789b74f022"
+          },
+          "/system/libexec/wing-native-dwm": {
+            "bytes": 2501264,
+            "sha256": "fa570b00f4ad75af2b59b22d4d6b0ef3099a43552e5360036c2ab2a23749f197"
+          },
+          "/system/libexec/wing-native-network": {
+            "bytes": 72208,
+            "sha256": "c1334b3e26104651e327b2d6ad27d671a7c3f0c894562e798818f1e5a250eb53"
+          },
+          "/system/libexec/wing-native-ui": {
+            "bytes": 152584,
+            "sha256": "4adb0389676ee3818edadb78c89f2fc552edc99fe2f85c66925c955aa91a9518"
+          },
+          "/system/libexec/wing-native-web": {
+            "bytes": 72032,
+            "sha256": "bdbdf7a2d57e1c3fbd1fbca5e8ec93b896c7d7701b0361be944e14c7ee91e3cb"
+          }
+        },
+        "root_archive_sha256": "b1b13105a19e00766a0a319102b8c982dc3d6beeedd3a8054b992bb4d235fff6",
+        "scope2_delivery_count": 1,
+        "strict_markers_sha256": "a791d0647a77add7015d6efe0c9c1b70f28e0a683cc56428f85efb48ac4c7945",
+        "unchanged_minimal_extras": {
+          "/app/calc": "030db9dc6d49658ba23f4f22d166ca1ba022c407ecd58dcb0491aa8ce5d4c1ee",
+          "/app/dsh": "f6e361ae51c939a9c1a8557ee02d1a6bf475b250e08ec5979d0e6fa46df999ee",
+          "/app/dufetch": "f97d8660922a5595733443f89f7bd2f22d05129f262b25f3a64e81d2c90d8ff8",
+          "/app/fsck_dunit": "9b36edced76b2ece8d0f9fc9e5166328b381085e6331cae02c656818703bbc3d",
+          "/assets/exec-path": "0912ec3982593ce020bba53ceba58f7d99388c3bb809cd24ae563f92a44180b7",
+          "/system/share/dunit-image.json": "753de34ee029e86545d059bc898e60347ba6c7f697d1a4b0d377fb187e1e2fb7"
+        }
+      }
+    },
+    "config": "limine_dwm.conf",
+    "cpus": 2,
+    "image_profile": "minimal (reduced developer live-only composition)",
+    "mem": "1G",
+    "official_harness_source_sha256": "8cccc0fbf4e8f1a2340fc4e2c454159b689e1c33ec8e8e57c89a0ba2f54d9a07",
+    "pack_initrd_source_sha256": "df2cb25e6a0f0734473a2ce23fb0210e23ffc95cbee2f3f20cd5da10dccca471",
+    "qemu_version": "10.0.13",
+    "reference_iso_sha256": "b725f6809bf88158d388b7b6f56d47a4fecb0800aa8f4b0c84a030901a45376b",
+    "reference_kernel_sha256": "77d4868ee278825228198bf43b0bd8a1735fb07f1a959fcb6c2a580bd9ebd3af",
+    "reference_root_archive_sha256": "02f95ef37c100288042e842d3e58d9f2aa1a64040ccabc456394e2a38691f3ee",
+    "run_flags": "--iso <exact developer ISO> --image-profile minimal --config limine_dwm.conf --markers-file <exact> --ready-marker 'gui_server: desktop ready' --accel tcg --cpus 2 --mem 1G --qmp-transport stdio --qemu-arg=-L --qemu-arg=<firmware> --qemu-arg=-nic --qemu-arg=user,model=e1000 --boot-timeout 180 --timeout 420 --cmd-timeout 90 --post-boot-delay 1 --settle 4 --linger 20 --workdir <fresh> --json"
+  },
+  "host_checks": {
+    "abi_manifest": {
+      "errno": 29,
+      "passed": true,
+      "rights": 11,
+      "syscalls": 123
+    },
+    "actual_pure_policy_tests": {
+      "failed": 0,
+      "new_grace": 7,
+      "original_legacy": 10,
+      "passed": 17,
+      "total": 17
+    },
+    "default_and_old_feature_native_compile_pass": true,
+    "default_native_elf_sha256": "4e7edcc664f0741665a856bbe45feb2350b037a29cab558de6cbc9b662cb0639",
+    "elf_checks": 8,
+    "legacy_feature_native_elf_sha256": "7419d123f7e2ea00caf0974e56937cf5aa97e4128abb3a5a14ddc5b11a68e14a",
+    "no_byte_equality_claim_to_previous_absolute_build_paths": true
+  },
+  "limitations": [
+    "Native negative actual Network returns1, not fake exit; supervisor actual remaining Web-9. Legacy forced cancellation deliberately -9/-9. Positive actual Web and Network kind0/code0 only.",
+    "Actual native scope2 selected Network opens/closes TCP and rejects UDP; UI/Web denied, no new grant during grace. No external website/TLS tested in this fixture.",
+    "Native runtime malformed/early/EOF/deadline cases exercised by actual pure policy host tests; these fault cases were not replayed separately in guest. Full real WPE role cleanup is a separate acceptance gate.",
+    "Existing unsupported musl brk sentinel 1145307140=0x44440004 emits ENOSYS diagnostics; AT_RANDOM compatibility-only, no trusted entropy qualification.",
+    "Native ISO repacks exact 117-entry developer live root from previously proven kernel/assets and 111 overlay files. Reference installer payload retained, not an installer pairing or release qualification."
+  ],
+  "native_inputs_sha256": {
+    "graceful-dwm-init.elf": "063c0acd4a519be1aed675dc28eb0b67735e7b6058d2da0600f56f57a5a60a3b",
+    "net-negative.elf": "581e0f685949636fd96d4a32b231e8166e63071a79f9c65ff01b515117b798c7",
+    "net.elf": "c1334b3e26104651e327b2d6ad27d671a7c3f0c894562e798818f1e5a250eb53",
+    "ui-negative.elf": "9f347e819fbd956b5e5b19db620e2a526c48fecd70b45a1b5d6949ee2bdcd113",
+    "ui.elf": "4adb0389676ee3818edadb78c89f2fc552edc99fe2f85c66925c955aa91a9518",
+    "web.elf": "bdbdf7a2d57e1c3fbd1fbca5e8ec93b896c7d7701b0361be944e14c7ee91e3cb"
+  },
+  "protocol": {
+    "RETIRED_opcode": 4,
+    "WNGC_version": 1,
+    "WNGN_unchanged": true,
+    "bytes": 40,
+    "deadline_ms": 15000,
+    "grace_request_opcode": 6,
+    "legacy_RETIRE_opcode": 3,
+    "ready_opcode": 7
+  },
+  "scope": "Actual native OS-only default-OFF existing selected DWM graceful lifecycle; real static auxiliary protocol fixture and actual SDK GUI/input/pixels only. Not WPE/WebKit, public browser, TLS, trusted entropy, general role replacement, ordinary service, release or installer qualification.",
+  "sdk": {
+    "native_grant_helper_sha256": "3896f861c53bfc4c33416a8813007e912b4db6d87f2d5549725e1d2d9c442011",
+    "native_libc_a_sha256": "eb29b923b8aa88ef19c141c26805a790a09a7e25929e4aa4237f76b35d2fcd53",
+    "native_musl_commit": "ecf96b8b191b2ce741bdaa476242c57d4c31b1b2",
+    "rust": "1.103.0 nightly 86e1353db",
+    "socket_pic_archive_sha256": "d084a83b287e9150adede7ef4a42ea5063c04cdd9c07194d5adccaaf2a6155a5",
+    "target": "x86_64-unknown-none Dunit native SDK for Rust; native Dunit musl for C x86_64"
+  },
+  "source_base_dunit_os": "821d808d5701a4f0cd996497fe7c384cfc6aa225",
+  "source_dunit_wm": "a1891a155810a71b8cb94b620b862724be0184ec",
+  "source_postimages_sha256": {
+    "tools/fixtures/native_wing_cohort/cohort_protocol.h": "90f265359d886f6252df04f6e39fe9ef0f5d5a375dd2cfcedfb4b063bea3c1d2",
+    "tools/fixtures/native_wing_cohort/graceful-role.c": "e5b5a1b421bbd33ea7cb15d95311d0fd3e603ce5b115705eed500a8de9ca0800",
+    "tools/fixtures/native_wing_cohort/graceful-ui/Cargo.lock": "d7da673e52fccd43367a6c4f73dc16ad1e8681c8804b92d8327e16c3d67c178f",
+    "tools/fixtures/native_wing_cohort/graceful-ui/Cargo.toml": "8542282b734944e120565933128a6acf1fc4842d54c30924878cb47bcfaee59b",
+    "tools/fixtures/native_wing_cohort/graceful-ui/src/main.rs": "9d2c363714eddfbe3f11d2b968b0cb85e6ef574454be356630cf46f49a800d69",
+    "tools/fixtures/native_wing_dwm_cohort/GRACEFUL.md": "a8e168980883e3b30b31a4cc90c37d1da74427ddbe1c7baa020f9745039ecad3",
+    "tools/fixtures/native_wing_dwm_cohort/graceful_policy_host.rs": "3b361e602a014a51eea7cb5db58e8571b36c94f3b369eeb9161c2c9f7a4ea856",
+    "tools/fixtures/native_wing_dwm_cohort/stage_graceful.py": "f0ce3e0faad2a0995f3650edffcca1cf736681096a9ab0fbed6d1bfe396633d7",
+    "tools/fixtures/native_wing_dwm_cohort/verify_graceful.py": "4185a5712e47fed5408823a2b0539605cb392a327c7949c680cf5f9d567947a4",
+    "userspace/system_apps/init/src/cohort_graceful_policy.rs": "4067040b1ee00eeaca0e2ce4d16ab3403e69844461e578f0fa2b0c3967ad1636",
+    "userspace/system_apps/init/src/cohort_supervisor.rs": "77fd941222f66c9878a3c4c0e63cd8f6a1b9103241730de7b515e8abb45d09e6",
+    "userspace/system_apps/init/src/main.rs": "c7b1d5849865198d75a2132c2d75c193ffe025d33dd98d58ec479b890b0c97eb"
+  }
+}
