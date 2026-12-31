@@ -74,3 +74,28 @@ The [dual-NIC developer fixture](../../tools/net_ipv6_markers.json) also require
 numeric scope round-trip and link-local UDP echo on the specified second NIC,
 alongside the existing IPv6 DNS and ordinary TCP/UDP checks. This is not a
 stock-profile grant or Internet test.
+
+The opt-in archive can coexist with musl's existing private AF_UNIX sequenced
+packet pairs in the same process. It distinguishes actual native descriptor
+types using the existing `LocalPacketOp` query, reuses the pinned musl private
+packet metadata implementation and uses typed local packet I/O. It does not
+change socketpair creation, local packet framing, descriptor inheritance or
+network authority. Generic ancillary transfer remains unsupported. Ordinary
+IPv4/IPv6 creation without an explicit selected grant remains denied. Native
+network `sendmsg`/`recvmsg` vector semantics are not established by this
+coexistence gate.
+
+`tools/ensure_posix_sockets.py` consumes the private local packet helper from
+the pinned musl checkout directly; the output's developer-SDK
+`.dunit-posix-sockets-source.json` records exact source, SDK and archive hashes.
+The archive is rebuilt on every invocation. Rebuild the musl SDK from the
+pinned submodule before building this archive; a source receipt is not a
+standalone compatibility or network qualification claim.
+
+The Full developer `net_socket_coexistence` C fixture checks actual private
+metadata, packet boundaries, EOF, and both ungranted IP families. It does not
+add a boot service or grant. Use `tools/net_socket_coexistence_markers.json`
+with the official QEMU development Full terminal harness. The separate
+`net_socket_posix_markers.json` still checks authorized ordinary UDP/TCP.
+
+See [native coexistence and scalar regression evidence](../verification/posix-socket-coexistence-2026-12-31.json).

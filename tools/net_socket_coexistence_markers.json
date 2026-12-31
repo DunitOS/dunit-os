@@ -1,0 +1,20 @@
+{
+  "description": "Native opt-in POSIX sockets coexist with real unprivileged private packet pairs",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "ready_marker": "[TERM-007] Starting main loop",
+    "cmd": ["exec /app/net_socket_coexistence"],
+    "command_actions": {
+      "exec /app/net_socket_coexistence": [
+        {"wait_marker": "[EXEC] /app/net_socket_coexistence returned code=0", "timeout": 60}
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "SOCKET_COEX_PASS native AF_UNIX metadata framing EOF; IPv4/IPv6 grant denied",
+    "[EXEC] /app/net_socket_coexistence returned code=0",
+    "[PROCESS-RUN] VFS handles clean"
+  ],
+  "forbidden": ["SOCKET_COEX_FAIL", "[PANIC]", "[USER-FAULT]", "[PROCESS-RUN] VFS handles leaked"]
+}

@@ -72,6 +72,14 @@ static long native_call(long number, uintptr_t first, uintptr_t second, uintptr_
     return result;
 }
 
+/* Local AF_UNIX packet handling remains owned by the exact pinned musl
+ * helper. Probe the actual descriptor type, never a remembered FD number.
+ * A different descriptor still reaches the native NET_SOCKET_OP path. */
+#include <dunit_local_packet.h>
+#undef __syscall
+_Static_assert(DUNIT_LOCAL_PACKET_OP == SYS_LOCAL_PACKET_OP,
+               "musl private packet operation must match native ABI");
+
 static long fail(int error)
 {
     errno = error;
@@ -478,6 +486,13 @@ int connect(int fd, const struct sockaddr *address, socklen_t length)
 
 ssize_t send(int fd, const void *buffer, size_t length, int flags)
 {
+    struct dunit_local_info local;
+    if (dunit_local_query(fd, &local)) {
+        if (flags & ~(MSG_DONTWAIT | MSG_NOSIGNAL))
+            return fail(EOPNOTSUPP);
+        return result(native_call(SYS_LOCAL_PACKET_OP, 1, fd,
+                                  (uintptr_t)buffer, length, 0, 0));
+    }
     if (flags & ~(MSG_DONTWAIT | MSG_NOSIGNAL))
         return fail(EOPNOTSUPP);
     if (length && !buffer)
@@ -529,6 +544,9 @@ ssize_t sendto(int fd, const void *buffer, size_t length, int flags,
 {
     if (!address && !address_length)
         return send(fd, buffer, length, flags);
+    struct dunit_local_info local;
+    if (dunit_local_query(fd, &local))
+        return fail(EOPNOTSUPP);
     if (flags & ~(MSG_DONTWAIT | MSG_NOSIGNAL))
         return fail(EOPNOTSUPP);
     if (length > DUNIT_SOCKET_MAX_PAYLOAD)
@@ -564,6 +582,14 @@ ssize_t sendto(int fd, const void *buffer, size_t length, int flags,
 ssize_t recvfrom(int fd, void *buffer, size_t length, int flags,
                  struct sockaddr *address, socklen_t *address_length)
 {
+    struct dunit_local_info local;
+    if (dunit_local_query(fd, &local)) {
+        if (address || address_length || (flags & ~(MSG_DONTWAIT | MSG_NOSIGNAL)))
+            return fail(EOPNOTSUPP);
+        size_t capacity = length > DUNIT_LOCAL_PACKET_MAX ? DUNIT_LOCAL_PACKET_MAX : length;
+        return result(native_call(SYS_LOCAL_PACKET_OP, 2, fd,
+                                  (uintptr_t)buffer, capacity, 0, 0));
+    }
     if (flags & ~(MSG_DONTWAIT | MSG_TRUNC))
         return fail(EOPNOTSUPP);
     if ((length && !buffer) || (address && !address_length))
@@ -658,6 +684,9 @@ int shutdown(int fd, int how)
 
 static int socket_name(int fd, struct sockaddr *address, socklen_t *length, int remote)
 {
+    struct dunit_local_info local;
+    if (dunit_local_query(fd, &local))
+        return (int)result(dunit_local_name(&local, remote, address, length));
     if (!address || !length)
         return (int)fail(EFAULT);
     struct dunit_socket_endpoints6 endpoints;
@@ -730,6 +759,9 @@ static int write_int_opt(int val, void *data, socklen_t *length)
 
 int getsockopt(int fd, int level, int option, void *data, socklen_t *length)
 {
+    struct dunit_local_info local;
+    if (dunit_local_query(fd, &local))
+        return (int)result(dunit_local_option(level, option, data, length));
     struct dunit_socket_endpoints6 endpoints;
     long ep_res = query_endpoints(fd, &endpoints);
     if (ep_res < 0)

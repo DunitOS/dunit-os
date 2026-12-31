@@ -49,7 +49,7 @@ LUA_FULL_SOURCES = $(addprefix third_party/lua/src/,$(addsuffix .c,$(LUA_FULL_UN
 
 MUSL_CTESTS = dwm_lua_test musl_io musl_hello musl_stdio musl_malloc musl_file musl_thread musl_read musl_stat musl_dir musl_cwd musl_time musl_fsmgmt wc_demo musl_child musl_spawn fault_child musl_harden nx_child musl_wx slow_child musl_reap cap_child musl_cap musl_cond musl_lseek musl_fstat musl_dup musl_pipe musl_direxcl musl_fileops musl_profile musl_terminal musl_native_fd musl_mmap_cache musl_scale_oom musl_persist musl_thread_stress musl_signal ipc_fd_pass musl_epoll
 MUSL_CTESTS += musl_disk_ldso musl_disk_pressure process_memory_stats
-MUSL_SOCKET_CTESTS = net_socket_posix net_dns_posix net_listen_posix net_ipv6_posix
+MUSL_SOCKET_CTESTS = net_socket_posix net_dns_posix net_listen_posix net_ipv6_posix net_socket_coexistence
 MUSL_DSO_TESTS = musl_ldso musl_ldso_nopie musl_disk_pressure_worker
 
 # Dunit TinyCC port (M6 capstone): the x86_64-dunit tcc fork lives in the

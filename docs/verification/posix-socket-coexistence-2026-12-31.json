@@ -1,0 +1,708 @@
+{
+  "authorized_scalar": {
+    "controlled_peer": {
+      "bytes": 7417,
+      "errors": [],
+      "ok": true,
+      "packets": 37,
+      "protocols": [
+        "ARP",
+        "UDP",
+        "TCP"
+      ],
+      "responses": 30,
+      "socket_stages": [
+        "udp_datagram",
+        "tcp_syn_retry_after_egress",
+        "tcp_reset_challenged_and_delivered",
+        "tcp_zero_window_reopened",
+        "tcp_partial_ack_retried_suffix",
+        "tcp_stream",
+        "tcp_reordered_reply_and_fin",
+        "tcp_fin",
+        "address_conflict_injected"
+      ],
+      "tcp_bytes": 5000,
+      "tcp_delayed_arp_requests": 3,
+      "tcp_syn_retry_seconds": 1.0124313970000003,
+      "transport": "localhost-tcp-qemu-socket",
+      "udp_reply_bytes": 24
+    },
+    "embedded_exact_files": {
+      "/app/gui_client": {
+        "sha256": "ae3ef5b8dc739660ca48d3c04e37c2d41ee76165e35a07ff8d514e302e4629a5",
+        "size": 928704
+      },
+      "/app/gui_server": {
+        "sha256": "4be94e91c1f4e972d8b2cea73c89c8f682b49a19ab211a28aafd833f766f0957",
+        "size": 2111856
+      },
+      "/app/init": {
+        "sha256": "c08842dbac52ff5d168c41039a22deec8e2f0a33d697c0755447aa0ecbc89469",
+        "size": 94536
+      },
+      "/assets/dwm/apps/gui_calc.toml": {
+        "sha256": "aab4ad6524e52564fb7d5d5212756faecd5fd07008423bc4d6c09bb29c44ef8c",
+        "size": 195
+      },
+      "/assets/dwm/apps/gui_demo.toml": {
+        "sha256": "e38203b8512dc9a29db40b2dcb35701f1ca6d263051ca850c4673c34c5409dad",
+        "size": 195
+      },
+      "/assets/dwm/apps/gui_files.toml": {
+        "sha256": "425b9b0361fa8119bc622973e9a2268880324433e02c76aaf6463ebe918deb34",
+        "size": 191
+      },
+      "/assets/dwm/apps/gui_terminal.toml": {
+        "sha256": "1abc09968913eff7fcf1d6c0b6e9665ea95a603d1eb7d84ad7b13d86ccf8a25a",
+        "size": 1782
+      },
+      "/assets/dwm/apps/kernel_terminal.toml": {
+        "sha256": "22f0f608e6bb85d9b2cb71ee3fea346a78b9268f6852005def0166e4a41846f1",
+        "size": 787
+      },
+      "/assets/dwm/apps/test/gui_calc.toml": {
+        "sha256": "285ff8ce75ac3a80d0c8679278f2f84479ee513b178beb0bcb5484798da7cae1",
+        "size": 1208
+      },
+      "/assets/dwm/apps/test/gui_files.toml": {
+        "sha256": "4278f6eed0a89b2d18aa1801d77f9c57690e9c030284f94103b5378bf4dc9dd2",
+        "size": 1077
+      },
+      "/assets/dwm/cursor.txt": {
+        "sha256": "ecf1513e36fcacf2e692605b6186ba03bdaea90fe94704414ec65b7284908219",
+        "size": 306
+      },
+      "/assets/dwm/default.toml": {
+        "sha256": "ed1ac7acd7b0c5d5d97593fc99c3e7753894ebe159ac072ae0a2de15a582ec32",
+        "size": 4837
+      },
+      "/assets/dwm/iceland-desktop.toml": {
+        "sha256": "e8407b7436cc40c6dc1c4239cb60b65c5c8d516fbf8c5de902b371c0833ff86b",
+        "size": 7687
+      },
+      "/assets/dwm/keyboard/ru.toml": {
+        "sha256": "7eeb883d5c161e75b75f808fbef90bddf1423b4a32e7696dbb2d4728766847db",
+        "size": 1883
+      },
+      "/assets/dwm/keyboard/us.toml": {
+        "sha256": "39baa5a86216391cfca67abae4f15260d40f24f60cb9d6e388222e5229b53bd8",
+        "size": 93
+      },
+      "/assets/dwm/light-desktop.toml": {
+        "sha256": "d568486635af177b900429d73841b1791400600e7b83392960f8808ba087df7b",
+        "size": 4831
+      },
+      "/assets/dwm/night-desktop.toml": {
+        "sha256": "6cf964b3f955c9d25ce75276d92dedd079028707e7414d1be4f323cbcfaab1f8",
+        "size": 4830
+      },
+      "/assets/dwm/palettes/default.toml": {
+        "sha256": "40545b9d46613009be24b8c813ab8782836d8d6be525d0b5a318f65edfdb027b",
+        "size": 520
+      },
+      "/assets/dwm/profiles/iceland/photo.bmp": {
+        "sha256": "a2c11f4ec56aacbd337650cc47885da52cf6398294fa8ccb9cff0ad56ce2e52b",
+        "size": 371766
+      },
+      "/assets/dwm/profiles/iceland/widgets/01-calendar.toml": {
+        "sha256": "0a59773590ac1688dcae21fb54e2e06edae22dffae7b0fef83fae3bfd93016da",
+        "size": 239
+      },
+      "/assets/dwm/profiles/iceland/widgets/02-world-clock.toml": {
+        "sha256": "5d2b8590b9008c7b0476418c1f0c56047db1f485c5c0a2547dc2859f0cbc03b9",
+        "size": 1625
+      },
+      "/assets/dwm/profiles/iceland/widgets/03-reminders.toml": {
+        "sha256": "5e1a750ee15509d182f9237116db1d727a8820a0f29cf19bafe6c8c3e547dd82",
+        "size": 948
+      },
+      "/assets/dwm/profiles/iceland/widgets/04-system.toml": {
+        "sha256": "7f28bbcd569b3930021926e4d8963e81ba012bc0d8010355bb3ba03125f1d77d",
+        "size": 757
+      },
+      "/assets/dwm/profiles/iceland/widgets/05-photo.toml": {
+        "sha256": "0a066f28f9f0be1420b7ad001a9913b3906319d0ca01a0d71b6619675b664483",
+        "size": 483
+      },
+      "/assets/dwm/profiles/iceland/widgets/06-clock.toml": {
+        "sha256": "acc698f51ca133612877b501040ed48ae08da140fc7fe2937a700859683e8295",
+        "size": 231
+      },
+      "/assets/dwm/scripts/columns.lua": {
+        "sha256": "957ea62c79205c08d25e27bcaaabf7d5a43b01e425ccfcb7ba164f825537bbb2",
+        "size": 514
+      },
+      "/assets/dwm/scripts/events/macos.lua": {
+        "sha256": "8eb979b88db692feb30c301c1e7954834780540543123a3f53a0423b88844055",
+        "size": 2027
+      },
+      "/assets/dwm/scripts/frost.lua": {
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "size": 0
+      },
+      "/assets/dwm/scripts/monocle.lua": {
+        "sha256": "3075d54f8ac3b631e7148b4f4b27b84bd65b8dd05b9ab0567a9c2e7a579105d1",
+        "size": 313
+      },
+      "/assets/dwm/scripts/tests/error-events.lua": {
+        "sha256": "e6bfe3648e97f5a5a39a5eddd210093b97a9844574dc7560d74afce117fa02c9",
+        "size": 100
+      },
+      "/assets/dwm/scripts/tests/event-bindings.lua": {
+        "sha256": "43947e6115b167d539a736d64eb2c13c73f5558dcc2a32546b7af6f290f0f086",
+        "size": 623
+      },
+      "/assets/dwm/scripts/tests/event-commands.lua": {
+        "sha256": "ee7fbaf2172f44c87fbca38d2eeb51bda320b9767fdb4126d86ac009e639bbdf",
+        "size": 164
+      },
+      "/assets/dwm/scripts/tests/event-component.lua": {
+        "sha256": "d829c0554a6ef668a4ae29a515ade61b352f9f7ceafeebd35c25290be8a22861",
+        "size": 208
+      },
+      "/assets/dwm/scripts/tests/event-invalid-command.lua": {
+        "sha256": "02c96637d07b7bb9ceb607cd3c3722166d406e88219c1eed6c055bc7ce2c8d44",
+        "size": 136
+      },
+      "/assets/dwm/scripts/tests/event-invalid-property.lua": {
+        "sha256": "3d7e166c2d25f58e5f289a6315b46e2295bbb323a232a14777206090c556e0f2",
+        "size": 178
+      },
+      "/assets/dwm/scripts/tests/event-invalid-widget.lua": {
+        "sha256": "ad612b2d3bc3379a4a98e8ccd80918e3ae5ca8f4cd2d418c58a6c2ac287ba5ed",
+        "size": 118
+      },
+      "/assets/dwm/scripts/tests/event-invalid.lua": {
+        "sha256": "db618b395f1ce1ce2fe71cb440880a5bd54cc132098d6ee9aa8b86944f7e5d76",
+        "size": 230
+      },
+      "/assets/dwm/scripts/tests/event-navigation.lua": {
+        "sha256": "43c73d1a3504d62f8437793703f3156338529a61eb2f4138fe7cafc66f966262",
+        "size": 145
+      },
+      "/assets/dwm/scripts/tests/event-properties.lua": {
+        "sha256": "0dade1c1e7aff2ba19a9160c7f8fc6f2e43639dcb64b8d2c9d60933493db4fe3",
+        "size": 572
+      },
+      "/assets/dwm/scripts/tests/event-property.lua": {
+        "sha256": "7acbb63d345b1ea5f1857988b5d84459ce064bbb5445b2b15e32ecd193e1c484",
+        "size": 351
+      },
+      "/assets/dwm/scripts/tests/event-spring.lua": {
+        "sha256": "c97aeec8d333f84bacb30b39b9ab8e62a6557892d6433bbede9384f45d095064",
+        "size": 271
+      },
+      "/assets/dwm/scripts/tests/event-state.lua": {
+        "sha256": "b2c6ff022f17cf456864eafe7f14c656dd8e740ae7115fc0a2fd1e647d68660c",
+        "size": 147
+      },
+      "/assets/dwm/scripts/tests/event-widget.lua": {
+        "sha256": "a081fefda9a9a2c53234249bd585a08643eefa5f131a34faa37cb9f6e29d8d5b",
+        "size": 198
+      },
+      "/assets/dwm/scripts/tests/events.lua": {
+        "sha256": "bdf3c16f47db29298613d08c5b889ddaa2ac38cf4ec66b10a490ed5c75334330",
+        "size": 490
+      },
+      "/assets/dwm/scripts/tests/failure.lua": {
+        "sha256": "80f75b4f0b4703c9c5a87b9d58413f5da4dac417b5e051fa814e89234497fcbd",
+        "size": 116
+      },
+      "/assets/dwm/scripts/tests/geometry-context.lua": {
+        "sha256": "3bfefaf7d0d22d0da773106b9ff2104610228ddba0fa477409e7efa4f8e6cd3c",
+        "size": 478
+      },
+      "/assets/dwm/scripts/tests/geometry-gesture.lua": {
+        "sha256": "4fba21fca22b02c00acc6b9e5d14a166810314c45e36573d14c92956041e7e69",
+        "size": 803
+      },
+      "/assets/dwm/scripts/tests/libraries.lua": {
+        "sha256": "25f056f06263bdb46e71ca5da38138bc03e9f984317e5181f425780b0404ec58",
+        "size": 607
+      },
+      "/assets/dwm/scripts/tests/memory.lua": {
+        "sha256": "afcb7bfa39c11478121188b8017275e5f2d72580e5378dca0375fbd0865abc14",
+        "size": 74
+      },
+      "/assets/dwm/scripts/tests/missing.lua": {
+        "sha256": "1492a963cb6c8b7331dcea42bb09396df91339c1954f57c2f52a0c669f333c4a",
+        "size": 75
+      },
+      "/assets/dwm/scripts/tests/outside.lua": {
+        "sha256": "2730bd76997051dd2c2804733095bbfc8252db493d7d513e5745e06b80d94a79",
+        "size": 127
+      },
+      "/assets/dwm/scripts/tests/quota.lua": {
+        "sha256": "422c84684bbeb2dae7fd9f7f61eb5eba108ce1f31e3ba756083ffcb71a5b50fd",
+        "size": 18
+      },
+      "/assets/dwm/scripts/tests/syntax.lua": {
+        "sha256": "d07fa189f7d35dc2a8918c3d093742974a362e22ced0597187714707b1a54568",
+        "size": 24
+      },
+      "/assets/dwm/sdk/base.dss": {
+        "sha256": "878e01880527c86c4c47ea0fded8f7baf8e609268956e8839e636ea0b2847131",
+        "size": 9853
+      },
+      "/assets/dwm/sdk/cards.dss": {
+        "sha256": "1842c231b97cfe30b94fcf9b8da3747bf3d27d6da42c189a57f1953c83378f32",
+        "size": 311
+      },
+      "/assets/dwm/sdk/dark.dss": {
+        "sha256": "84bffb2addf348dcec4b59d2817e4155c7779e5926f192455fd36bfc93d56aa2",
+        "size": 1787
+      },
+      "/assets/dwm/sdk/glass.dss": {
+        "sha256": "5579fb2d98f993996cc583c9462a2fdd5bedb4829a47ce7450ad032e01727711",
+        "size": 582
+      },
+      "/assets/dwm/sdk/iceland-dark.dss": {
+        "sha256": "30b9854309835e88644f443e89c49f33a76863674f8ff9cc8bb207bc478bf38a",
+        "size": 4160
+      },
+      "/assets/dwm/sdk/iris/dark.dss": {
+        "sha256": "fe61e640e30c14dcc92df074ac72ca2807cffb9720a108fbdd3c282c2583acb9",
+        "size": 1899
+      },
+      "/assets/dwm/sdk/iris/light.dss": {
+        "sha256": "e53d14358ad91be0fceda1fe3550f3c3f5d7d9c04a28cb6c2e21e8c239ddafce",
+        "size": 1896
+      },
+      "/assets/dwm/sdk/light.dss": {
+        "sha256": "a1eec73599c6afe7cd170dd6f71b0491e44916e708bc410db22039bd570f2cda",
+        "size": 1784
+      },
+      "/assets/dwm/sdk/motion.dss": {
+        "sha256": "369afc03c8c555d25bfdc89470ad49f8f5ffbfe036de35b5503a985e06906181",
+        "size": 608
+      },
+      "/assets/dwm/sdk/shell.dss": {
+        "sha256": "7f39317947fcb26d904cae9a91c5ffaf23f5e057c79ae28eadc79592f912f1a0",
+        "size": 5948
+      },
+      "/assets/dwm/session.toml": {
+        "sha256": "13571ce4bd08947478459767fc861607369268ea0d38e2f223cf3019be0b072e",
+        "size": 78
+      },
+      "/assets/dwm/styles/frost.dss": {
+        "sha256": "62ff7e153865d5d8221a297199f65581f09abf62358164dbab66667fe092e508",
+        "size": 333
+      },
+      "/assets/dwm/styles/iceland.dss": {
+        "sha256": "19ab496e003bb6a6f3c55f4d0a85b4beb5be4337849db204613dd0ef61b19066",
+        "size": 1797
+      },
+      "/assets/dwm/styles/iris.dss": {
+        "sha256": "789988710084ac23b3ade72d35d862eed186d9cfee2aa0b44304e5b13e6e98b9",
+        "size": 248
+      },
+      "/assets/dwm/test.toml": {
+        "sha256": "bf0b756633cb38102cec1962f1ab015878389cabd5b4247991cac5674de32ff6",
+        "size": 11652
+      },
+      "/assets/dwm/tests/engine-v2.toml": {
+        "sha256": "e5b3ded116c20880422f72733277b1ef0ffb7a10575393280e5af2c2a40bf53e",
+        "size": 11735
+      },
+      "/assets/dwm/tests/frost-desktop.toml": {
+        "sha256": "0bf604443f3c448d47c9b3260a905ed5ccf4f60365388fec470b96bfa52e0d55",
+        "size": 11940
+      },
+      "/assets/dwm/tests/invalid-events-desktop.toml": {
+        "sha256": "448ca7ac45fa814bd7efe87a217750de4c68a9ffce6b8f7e26b68686faf56d09",
+        "size": 11741
+      },
+      "/assets/dwm/tests/sdk-catalog.toml": {
+        "sha256": "94987b08260986bb0f910d659e564538a937261fadbf03dfe3e67bdd20c07156",
+        "size": 242
+      },
+      "/assets/dwm/tests/sdk-waitset.toml": {
+        "sha256": "7dd129bd484cd3ab90ab473541c9269ba2b94d73ef7d2ed92249e54d7c26d0a6",
+        "size": 221
+      },
+      "/assets/dwm/themes/Dunit-Frost.toml": {
+        "sha256": "628e161785829a83f88b805e37f5ebf7fcd914e1ae99537c24f21aa1b56e9ef3",
+        "size": 1451
+      },
+      "/assets/dwm/themes/catalog.toml": {
+        "sha256": "ad93299a05831df8c3eb8a214e393d5b8050df458f7df99acb7092fee6c8b039",
+        "size": 906
+      },
+      "/assets/dwm/themes/green-tea.toml": {
+        "sha256": "bd12d0a198439020729e89ba240ead69135838be430f33caa03e83b2c41934fc",
+        "size": 2079
+      },
+      "/assets/dwm/themes/macos-light.toml": {
+        "sha256": "d059e7aff72224a49d8ca6d20c1a2aed5c67762151b1fcd3b3322b8cd3fbc409",
+        "size": 1046
+      },
+      "/assets/dwm/themes/mojave-dark.toml": {
+        "sha256": "95a8acfb06fa924714b09e09fc161609730a64a8e54515e4ae0b401c3bf5a1c6",
+        "size": 1043
+      },
+      "/assets/dwm/themes/nord.toml": {
+        "sha256": "c3854b53d7ed8b9a1022bd153bfaa88e7f1fef13692e3f77721322e7a3782679",
+        "size": 1027
+      },
+      "/assets/dwm/themes/symbolic-dark.toml": {
+        "sha256": "d35cd9d044ab4bf3b76dbf99fd5cd26e466411f512a1c65d2f295a2bb8d133c6",
+        "size": 117
+      },
+      "/assets/dwm/widgets/clock.toml": {
+        "sha256": "50ab10a6f3eb07846530337974f8aa570b39c3f03598a4f1ca7f8a49739933f7",
+        "size": 617
+      },
+      "/assets/dwm/widgets/monitor.toml": {
+        "sha256": "210dab27010dfeaa8ead261b2abc5a775b14d7b258a3214e413df37ea5b1b60c",
+        "size": 627
+      },
+      "/assets/fonts/.gitkeep": {
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "size": 0
+      },
+      "/assets/fonts/DejaVu-LICENSE.txt": {
+        "sha256": "7a083b136e64d064794c3419751e5c7dd10d2f64c108fe5ba161eae5e5958a93",
+        "size": 8816
+      },
+      "/assets/fonts/DejaVuSans.ttf": {
+        "sha256": "6038a160b491e121c1f12c7bccb4a9c8730296e3adc1086a059404ed84b7451c",
+        "size": 759720
+      },
+      "/assets/fonts/DejaVuSansMono.ttf": {
+        "sha256": "b5babc084554ebdd142fe099d8b7c573ff161738bca913723d3e84f5c3df1c78",
+        "size": 343140
+      },
+      "/assets/icons/breeze/LICENSE": {
+        "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+        "size": 35149
+      },
+      "/assets/icons/breeze/NOTICE.md": {
+        "sha256": "2b347214cff54f11bc940c1bf0ae211e28c138c115faf2679fbfa3af559435eb",
+        "size": 2339
+      },
+      "/assets/icons/breeze/gui_calc.rgba": {
+        "sha256": "97b4c9d310e0654582e9487ba0a2e152157b00636004ca0256f16ea5c58f7954",
+        "size": 4096
+      },
+      "/assets/icons/breeze/gui_client.rgba": {
+        "sha256": "0b3246bbec7fa29dbdb177339974df6bc3e1a0ba4866b63c693d5bf2bbd744c2",
+        "size": 4096
+      },
+      "/assets/icons/breeze/gui_files.rgba": {
+        "sha256": "7a5a8d1bc334f799d0c14655171735d35195022434e227286c5b87cdd8990cc6",
+        "size": 4096
+      },
+      "/assets/icons/breeze/gui_settings.rgba": {
+        "sha256": "1877c45d7a280032719552497990005302fcb9600e03b33361183e18eb7a7679",
+        "size": 4096
+      },
+      "/assets/icons/breeze/gui_stat.rgba": {
+        "sha256": "5d3945858b9e7c4f0e91c0e8fa2a5cf8e24b96b015e539b442eb68ccdf5f392e",
+        "size": 4096
+      },
+      "/assets/icons/breeze/gui_terminal.rgba": {
+        "sha256": "fce0c7fd028372b343e210a6eb03300f7598f4f7dbe5c2b1928d4eb64772e715",
+        "size": 4096
+      },
+      "/assets/icons/breeze/mime_archive.rgba": {
+        "sha256": "9936afc2c5a2b29af8ca9216b1bf90dce51c2d86b33b5bf38393bd9e3f8bb669",
+        "size": 4096
+      },
+      "/assets/icons/breeze/mime_exec.rgba": {
+        "sha256": "be500e805a949fd38fbe60e769bea845b486c2fadca437b9ac5937df3301c38c",
+        "size": 4096
+      },
+      "/assets/icons/breeze/mime_folder.rgba": {
+        "sha256": "a563beb49437065c605d6ebbfe37c9c85148a5becf1bfa39bfa662bc13643bac",
+        "size": 4096
+      },
+      "/assets/icons/breeze/mime_image.rgba": {
+        "sha256": "6c77046b4e7132e67752fd998fdf04415d03ab6aabcaa27f7ad4d023b8936c95",
+        "size": 4096
+      },
+      "/assets/icons/breeze/mime_text.rgba": {
+        "sha256": "39eb4d6399b55630c78432a57e06624b67ee285327665c2d8b799c0593a1fda3",
+        "size": 4096
+      },
+      "/assets/icons/breeze/mime_unknown.rgba": {
+        "sha256": "cfbc3628f749a6122eadef0be598bfd7ad232a8ce8145dfcc9c8319cf3b29c39",
+        "size": 4096
+      },
+      "/assets/images/logo.rgba": {
+        "sha256": "01aa3880d6ceef426dec4f4cb74dbb77041efa0f38bc200ed3e7b7197a689026",
+        "size": 4096
+      },
+      "/assets/wallpapers/wallpaper.bmp": {
+        "sha256": "7e52fe899ecc130bc166195f15b37d79e4e1d4e3c9f87baf1cfb576dd31b993f",
+        "size": 6220854
+      },
+      "/system/boot-services/net-socket-posix.toml": {
+        "sha256": "32cd3ac6816c2ba3b89163ed6389272d282c048567ba63c36473275715b6e55a",
+        "size": 102
+      },
+      "/system/boot-services/netd-ipv4.conf": {
+        "sha256": "23427ce0555e061896e0b563130163be5ad4b6a319ee5fac569c7a74b3a2b4ca",
+        "size": 14
+      },
+      "/system/boot-services/netd.toml": {
+        "sha256": "a1caf9c20fbe6809173a8272f29789ffe558ecd97b0c2d83f8835cd419635a32",
+        "size": 211
+      },
+      "/system/libexec/net_socket_posix": {
+        "sha256": "815c6aafa1f963934c127dfaffafe8f103f762a4b105d097dbc74dd47a0f348d",
+        "size": 79064
+      },
+      "/system/libexec/netd": {
+        "sha256": "76aecdc64e9530d1fcabfa927886b60ace181e834c59da5a471d1d789b74f022",
+        "size": 379992
+      },
+      "/system/services/gui-server.toml": {
+        "sha256": "f893d0aa7b774abdba6d4e4be2a4d2ad6489e270224b665d25c68ae85d9ca1ca",
+        "size": 794
+      },
+      "/system/share/dwm/apps/gui_calc.toml": {
+        "sha256": "285ff8ce75ac3a80d0c8679278f2f84479ee513b178beb0bcb5484798da7cae1",
+        "size": 1208
+      },
+      "/system/share/dwm/apps/gui_demo.toml": {
+        "sha256": "e38203b8512dc9a29db40b2dcb35701f1ca6d263051ca850c4673c34c5409dad",
+        "size": 195
+      },
+      "/system/share/dwm/apps/gui_files.toml": {
+        "sha256": "4278f6eed0a89b2d18aa1801d77f9c57690e9c030284f94103b5378bf4dc9dd2",
+        "size": 1077
+      },
+      "/system/share/dwm/apps/gui_terminal.toml": {
+        "sha256": "1abc09968913eff7fcf1d6c0b6e9665ea95a603d1eb7d84ad7b13d86ccf8a25a",
+        "size": 1782
+      },
+      "/system/share/dwm/apps/kernel_terminal.toml": {
+        "sha256": "22f0f608e6bb85d9b2cb71ee3fea346a78b9268f6852005def0166e4a41846f1",
+        "size": 787
+      },
+      "/system/share/dwm/default.toml": {
+        "sha256": "bf0b756633cb38102cec1962f1ab015878389cabd5b4247991cac5674de32ff6",
+        "size": 11652
+      },
+      "/system/share/dwm/session.toml": {
+        "sha256": "13571ce4bd08947478459767fc861607369268ea0d38e2f223cf3019be0b072e",
+        "size": 78
+      },
+      "/system/share/dwm/widgets/clock.toml": {
+        "sha256": "50ab10a6f3eb07846530337974f8aa570b39c3f03598a4f1ca7f8a49739933f7",
+        "size": 617
+      },
+      "/system/share/dwm/widgets/monitor.toml": {
+        "sha256": "210dab27010dfeaa8ead261b2abc5a775b14d7b258a3214e413df37ea5b1b60c",
+        "size": 627
+      },
+      "/system/share/network/defaults.toml": {
+        "sha256": "cb825b92919aacbd5eef19442662d3a87967670a285df96090482d9e3e394cb5",
+        "size": 125
+      }
+    },
+    "forbidden_hits": [],
+    "guest_exit": 0,
+    "guest_pid": 63,
+    "harness": "tools/qemu_test.py",
+    "harness_exit": 0,
+    "iso_sha256": "b8503af17e16eade61aeb8c172aad738d6247d9538583ca16fb9d197b9eeb377",
+    "kernel_sha256": "cf84458d5ff8885cee5af3105f3378bf380e66e19d5ab8ad60371850cbed5f28",
+    "missing_required_markers": [],
+    "observed_markers": [
+      "[STDOUT] [INIT] net-socket-posix: registered",
+      "[STDOUT] [INIT] net-socket-posix: network grant delivered",
+      "[STDOUT] [INIT] net-socket-posix: spawn pid=63",
+      "[STDOUT] [POSIX-SOCKET] blocking socket options and SO_RCVTIMEO passed",
+      "[STDOUT] gui_server: served two untrusted clients OK",
+      "[STDOUT] gui_server: desktop ready",
+      "[STDOUT] [POSIX-SOCKET] grant and descriptor stay with owner",
+      "[POSIX-SOCKET] UDP sendto/recvfrom truncation and poll passed",
+      "[POSIX-SOCKET] TCP reset woke poll and returned EPIPE",
+      "[POSIX-SOCKET] TCP connect, partial I/O, endpoints and EOF passed",
+      "[POSIX-SOCKET] revoked socket woke poll and returned EPIPE",
+      "[POSIX-SOCKET] complete",
+      "[PROCESS-RUN] exited pid=63 code=0"
+    ],
+    "required_marker_manifest_sha256": "e18266f0e1407f9a220699aab9c2ababa494d788c10092bc9d934c8ef1b90635",
+    "root_archive_sha256": "fd2fd152767ad0728d7506b34a4100370afc3afbf8b13d4d05a4aa4ff8dc6172",
+    "scope": "Focused developer Minimal + stock smoke GUI; not Full or release qualification.",
+    "serial_sha256": "7715bb1b0e43cb29b004c61343824e816f457aced5b3f18465809cac75ea13d7",
+    "unrelated_preinit_smoke_failures": [
+      "[FAIL] Timer preemption smoke failed",
+      "[FAIL] Thread smoke failed",
+      "[FAIL] Wait queue smoke failed",
+      "[FAIL] VM mapping smoke failed",
+      "[FAIL] TLS ABI smoke failed",
+      "[FAIL] PTY endpoint smoke failed",
+      "[FAIL] dsh/calc terminal-program smoke failed"
+    ]
+  },
+  "date": "2026-12-31",
+  "final_producer_local_and_gio": {
+    "embedded_exact_files": {
+      "/app/cpp20_cxxabi_shared": {
+        "sha256": "0c2e07380378e262f8bf3b85950527dc86b5e9cb8e76cc2916dfa92588a580c4",
+        "size": 15688
+      },
+      "/app/cpp20_guard_pie": {
+        "sha256": "beb1cb240e6e28a34bd5fe1507b472d7a21e5220a2a30ce654327c959c0ef674",
+        "size": 15800
+      },
+      "/app/cpp20_guard_static": {
+        "sha256": "39f8bff5f0f5a89d460be57e8868890a32eca131e21bdd4a6ac3984b300ae4b4",
+        "size": 434096
+      },
+      "/app/cpp20_native_tls_pie": {
+        "sha256": "3bef0546dc4daf179716621c1815f622bd0e15bb8a3cb899b9079b351beecba5",
+        "size": 26240
+      },
+      "/app/cpp20_native_tls_static": {
+        "sha256": "8ec77d1fb456ce11877a6c2851a71543abfefba30e01d2e477f76d9d52622cfc",
+        "size": 537536
+      },
+      "/app/gio-coexistence": {
+        "sha256": "aa59c4d78ca3c72113bebfdf928fc9de9b9d91008f0545db4097c36069df5266",
+        "size": 4012104
+      },
+      "/app/large_dso_probe": {
+        "sha256": "f1982c2f8435b38ab2fe938002113a85c93eb6a2adaef39f3bae2114787e241d",
+        "size": 14592
+      },
+      "/app/net_socket_coexistence": {
+        "sha256": "a659542d003f9775a0acdaaeb479397c493000a9318df6c3b9f47937b5883e17",
+        "size": 67840
+      },
+      "/system/lib/ld-musl-x86_64.so.1": {
+        "sha256": "bfdebe880cbda8b236e682292ee58cb67a23a4846770dea78d2459f13ddfc216",
+        "size": 803112
+      },
+      "/system/lib/libc++.so.1": {
+        "sha256": "e4b43fb3b56105e20c1eba3c04c6766b524eaeaa25a3ba03835f179f33bb7b5a",
+        "size": 1021256
+      },
+      "/system/lib/libc++abi.so.1": {
+        "sha256": "a4dd7c8cce47a73f96bfb0edb740f39da62382c43275eb38e4b391084bb6955b",
+        "size": 408368
+      },
+      "/system/lib/libc.so": {
+        "sha256": "bfdebe880cbda8b236e682292ee58cb67a23a4846770dea78d2459f13ddfc216",
+        "size": 803112
+      },
+      "/system/lib/libdunit_cxxabi_bridge.so.1": {
+        "sha256": "80b3de122bd796b54febf20fbec196403c6251ab9872b433b030d12c1f304910",
+        "size": 15712
+      },
+      "/system/lib/libdunit_large_probe.so": {
+        "sha256": "4a3d2ce267b635b70b41f876e03152968a4d7a348ab7b0a0917e3a7abbb45c28",
+        "size": 20985184
+      },
+      "/system/lib/libdunit_native_cxx_tls.so.1": {
+        "sha256": "29d8bbf9d3ed3a892494ed6bb827e8289ecc6a41ea90e3a7aea48c1e5d5e7b38",
+        "size": 15576
+      },
+      "/system/lib/libunwind.so.1": {
+        "sha256": "aae9ea3540f0cc445297e66fc3ceb35334b6247075f6e886afebc36db484fc03",
+        "size": 64032
+      }
+    },
+    "forbidden_hits": [],
+    "guest_exits": {
+      "/app/gio-coexistence": 0,
+      "/app/net_socket_coexistence": 0
+    },
+    "harness": "tools/qemu_test.py",
+    "harness_exit": 0,
+    "iso_sha256": "98a58199d5319cc17f0478b40717ae425a0b57398b92774cc5703aa088b89b57",
+    "kernel_sha256": "77d4868ee278825228198bf43b0bd8a1735fb07f1a959fcb6c2a580bd9ebd3af",
+    "missing_required_markers": [],
+    "observed_markers": [
+      "REQUIRED: [TERM-007] Starting main loop",
+      "REQUIRED: LARGE_DSO_PASS real mapped 20MiB readonly payload and dlclose",
+      "REQUIRED: [EXEC] /app/large_dso_probe returned code=0",
+      "REQUIRED: [PROCESS-RUN] VFS handles clean",
+      "REQUIRED: GIO_SOCKET_COEX_PASS real GIO AF_UNIX framing readiness EOF ancillary refused; network denied",
+      "REQUIRED: [EXEC] /app/gio-coexistence returned code=0",
+      "REQUIRED: SOCKET_COEX_PASS native AF_UNIX metadata framing EOF; IPv4/IPv6 grant denied",
+      "REQUIRED: [EXEC] /app/net_socket_coexistence returned code=0"
+    ],
+    "required_marker_manifest_sha256": "ae145eef2a3f56e53e50e1abfd1d84a1ae5d71879d2db94d27c0c1123845582a",
+    "root_archive_sha256": "fe9bfccaf4745e922a4a24216d20453a836a9b13e528658dee3d24b281d739a3",
+    "serial_sha256": "32c7d35cc1bf9ead5b87bed86e29026419761584195074e99d27386dc2ed6dea"
+  },
+  "format": 1,
+  "inputs": {
+    "gcc": "14.2.0",
+    "helper_identity": "Checked actual OS gitlink and musl checkout HEAD, hashed git show <gitlink>:src/network/dunit_local_packet.h, compared checkout and compiled copied helper; identical.",
+    "limine": "aad3edd370955449717a334f0289dee10e2c5f01",
+    "musl_gitlink": "ecf96b8b191b2ce741bdaa476242c57d4c31b1b2",
+    "os_source_base": "11dba33a6b84521d70632439bb29e1238e294103",
+    "pinned_helper_sha256": "976c3af9e40fa9e67517fd413f14d0c964045e0dd4b2961962d22ce083cb2e16",
+    "qemu": "10.0.13 TCG",
+    "rustc": "1.103.0-nightly (86e1353db)"
+  },
+  "limitations": [
+    "The local combined gate ran with OS source 2ff3d5028911496d131727843ffe0f39a142b391 plus focused test overlay. Four unsupported brk sentinel diagnostics remained; no ABI change.",
+    "The unchanged authorized scalar fixture linked the independently built current musl libc.a 411980edf0ab979b360ab4167e1f3d46389daf9dd6a0e2fc8ec20257676f8428, whereas final local GIO/raw gates linked stock libc.a eb29b923b8aa88ef19c141c26805a790a09a7e25929e4aa4237f76b35d2fcd53. All 1355 archive members in same order; only version.lo differs (standalone tag visibility), 1354 members byte-identical. The tested scalar facade object is byte-identical to final producer archive member.",
+    "Only the documented private AF_UNIX metadata/I/O and authorized ordinary scalar UDP/TCP are qualified. No arbitrary ancillary transfer, generic socket semantics, Full release or WebKit qualification."
+  ],
+  "musl_sdk_source_fingerprint": "481c7b92a74a1cf8fe2f492a2ea19388784d5eb1c6a13d0d228265e71e09b2a6",
+  "native_local_test_source_sha256": "078f35c2fd66a99b036c57b06031032a4e4e831758a0f2f1021585e998fcef76",
+  "producer": {
+    "archive_sha256": "759ae3e8a2b958db21e04bd577f5b227bf339ec0703cf63402fc77075548fd72",
+    "format": 1,
+    "sdk_sha256": {
+      "bin/dunit-cc": "57ae6db6d3ccd89ac83403fca4ce9cea41cbb9d65acf09a55b34158661513932",
+      "include/dunit/socket.h": "3f38a9d2bcc5a79edf504809feaa5dad448837b08da1d82925c97b6c8b2a66a2",
+      "include/dunit/syscall.h": "1027d9dea622b04c09ec1808d46b591739860cbd644fbd20174deecd8587835a",
+      "lib/libc.a": "eb29b923b8aa88ef19c141c26805a790a09a7e25929e4aa4237f76b35d2fcd53"
+    },
+    "source_sha256": {
+      "runtime/dunit-posix-sockets/dns_transaction.h": "3ba998ac23780ba5387042bb4f571a6231b22e231b990c62b4bc058f9514c1be",
+      "runtime/dunit-posix-sockets/include/dunit/posix-sockets.h": "470170ca7882cb31eb63775994136c231009fb01a3b01a3427a16245487fb938",
+      "runtime/dunit-posix-sockets/musl-header-adapter/syscall.h": "fb37c4b55b2f012a838630ada24d9b2b39b2d83ae8654fa52405547a46c9dd5e",
+      "runtime/dunit-posix-sockets/numeric_ipv6.h": "0348e1c25f682db1ccf8c41e87c7f4a01abe9506356b23a8957e79c12aecbed8",
+      "runtime/dunit-posix-sockets/socket.c": "0642471a61db717dfa25e438ac1cab0e30619f44794801bf232c68f1f9f392fd",
+      "toolchains/dunit-musl/src/network/dunit_local_packet.h": "976c3af9e40fa9e67517fd413f14d0c964045e0dd4b2961962d22ce083cb2e16",
+      "tools/ensure_posix_sockets.py": "56106a94f292dbda1f8087f945695adf0822c8590c96af41a9b59434d5359083"
+    }
+  },
+  "producer_object_identical_to_tested_scalar": true,
+  "producer_object_sha256": "a85507b90ddeb3cedee53e8fc2dbec5a929f34f9aa902b7750277dfd87f38421",
+  "producer_rebuild": "Two rebuilds produced the same archive SHA256.",
+  "reproduction": {
+    "embedded_exact_files": {
+      "socket-coexistence-fixed": {
+        "sha256": "331bd944433346b0eca0bfcd637fc6d8b6b67d79f458730101901f39fb4ebbbe",
+        "size": 67832
+      },
+      "socket-coexistence-repro": {
+        "sha256": "cca6030f860c646746632d8461aaebe8ff59441346c98f0860bd30e73d2365e4",
+        "size": 67800
+      }
+    },
+    "forbidden_hits": [],
+    "guest_exits": {
+      "/app/socket-coexistence-fixed": 0,
+      "/app/socket-coexistence-repro": 0
+    },
+    "harness": "tools/qemu_test.py",
+    "harness_exit": 0,
+    "iso_sha256": "8c0afbda3833a2d6cabcb9496677a65a0f5d16de1ca646151635ebe1770960bf",
+    "missing_required_markers": [],
+    "observed_markers": [
+      "REQUIRED: [TERM-007] Starting main loop",
+      "REQUIRED: SOCKET_COEX_REPRO native AF_UNIX metadata and send/recv shadowed; grant denied",
+      "REQUIRED: [EXEC] /app/socket-coexistence-repro returned code=0",
+      "REQUIRED: SOCKET_COEX_PASS native AF_UNIX metadata framing EOF; IPv4/IPv6 grant denied",
+      "REQUIRED: [EXEC] /app/socket-coexistence-fixed returned code=0",
+      "REQUIRED: [PROCESS-RUN] VFS handles clean"
+    ],
+    "required_marker_manifest_sha256": "d771979ecd1d0ce60098e35706e9b35c1f52843b81d4b0bb0882452a887e6c2c",
+    "root_archive_sha256": "bec0787d7d520f7a7c129b58dd10bc53e4c593040569390444eb3a71dbe4df1d",
+    "serial_sha256": "a6e28dcf1b6e339f80de9e7e39a04af7c368efbd0eef389f44d779a2897a9a35"
+  },
+  "scope": "Native opt-in facade AF_UNIX coexistence; no extra authority or ABI. Bounded developer tests, no public Internet or full browser proof.",
+  "status": "passed"
+}
