@@ -1,0 +1,23 @@
+{
+  "description": "Disposable live MemFS closure negative: native static ordinary child modifies only prepacked dummy in /system/lib; sealed libexec dummy denies write. No browser privileges or genuine runtime artifacts touched.",
+  "run": {
+    "config": "limine_minimal.conf",
+    "cmd": ["exec /app/wing_mutability_probe live"],
+    "command_actions": {
+      "exec /app/wing_mutability_probe live": [
+        {"wait_marker": "[EXEC] /app/wing_mutability_probe returned code=0", "timeout": 40}
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[BOOT] Starting terminal mode",
+    "WING_MUTABILITY ordinary child TCP denied",
+    "WING_MUTABILITY live sealed libexec dummy unchanged EACCES",
+    "WING_MUTABILITY live system lib dummy changed by ordinary child",
+    "WING_MUTABILITY parent reaped ordinary child Exit0",
+    "[EXEC] /app/wing_mutability_probe returned code=0",
+    "[PROCESS-RUN] VFS handles clean"
+  ],
+  "forbidden": ["[PANIC]", "[USER-FAULT]", "WING_MUTABILITY_FAIL", "[DUNIT-ROOT] installed", "[DUNIT-ROOT] recovery", "WING_MUTABILITY installed", "scope=2 delivered"]
+}

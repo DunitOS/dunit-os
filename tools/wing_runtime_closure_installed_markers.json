@@ -1,0 +1,22 @@
+{
+  "description": "Legacy installed Minimal readonly System: same ordinary native static child cannot O_RDWR existing dummy under /system/lib; bytes unchanged. No cohort, no installed privileged runtime claim.",
+  "run": {
+    "config": "limine_minimal.conf",
+    "cmd": ["exec /app/wing_mutability_probe installed"],
+    "command_actions": {
+      "exec /app/wing_mutability_probe installed": [
+        {"wait_marker": "[EXEC] /app/wing_mutability_probe returned code=0", "timeout": 40}
+      ]
+    }
+  },
+  "required": [
+    "[BOOT] initrd payload OK", "[BOOT] installer payload unavailable", "[BOOT] BIOS payload unavailable",
+    "[DUNIT-ROOT] installed system=read-only data=/persist tmp=volatile",
+    "[TERM-007] Starting main loop",
+    "WING_MUTABILITY ordinary child TCP denied",
+    "WING_MUTABILITY installed system lib dummy unchanged EACCES",
+    "WING_MUTABILITY parent reaped ordinary child Exit0",
+    "[EXEC] /app/wing_mutability_probe returned code=0"
+  ],
+  "forbidden": ["[PANIC]", "[USER-FAULT]", "WING_MUTABILITY_FAIL", "[DUNIT-ROOT] recovery", "[BOOT] installer payload OK", "[BOOT] BIOS payload OK", "WING_MUTABILITY live", "scope=2 delivered"]
+}
