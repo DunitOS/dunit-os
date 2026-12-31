@@ -10,8 +10,8 @@ from unittest import mock
 import build_installed_native_c as native
 
 
-RELEASE_PIN = "cd16d84424a4ee360659853b979c895868b6ecfe"
-PREVIOUS_PIN = "3e98ba4e37c6c00854d00fa7a041c9c17851bac4"
+RELEASE_PIN = "ecf96b8b191b2ce741bdaa476242c57d4c31b1b2"
+PREVIOUS_PIN = "cd16d84424a4ee360659853b979c895868b6ecfe"
 OLDER_PIN = "7492af8fcdc070c546769403091930f7b55add76"
 
 
@@ -21,6 +21,13 @@ class ProducerTests(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name).resolve()
         self.env = native.build_environment()
+
+    def test_release_lock_matches_repository_gitlink(self):
+        # A reviewed gitlink update must also update the explicit release lock;
+        # mocked producer tests alone cannot detect a stale lock in the tree.
+        self.assertEqual(native.MUSL_COMMIT, RELEASE_PIN)
+        gitlink = native.git(native.ROOT, "ls-tree", "HEAD", "--", str(native.MUSL_PATH), env=self.env)
+        self.assertEqual(gitlink, f"160000 commit {RELEASE_PIN}\t{native.MUSL_PATH}")
 
     def test_accepts_the_exact_current_release_gitlink(self):
         producer = self.root / native.MUSL_PATH / "tools/dunit/build-libc.sh"
