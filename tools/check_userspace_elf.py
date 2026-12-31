@@ -49,16 +49,37 @@ def check(data, allowed_osabi=(0,), allow_dynamic=False, *, architecture="x86_64
         require(entry % 4 == 0, "AArch64 entry is not instruction-aligned")
     require(ehsize == 64 and phsize == 56 and 0 < phnum < 65535,
             "invalid/extended program-header layout")
-    region(phoff, phsize * phnum)
+    phbytes = phsize * phnum
+    region(phoff, phbytes)
+    # Match the common kernel ElfDecoder::program_header_bytes bounds. Keep
+    # the stricter release profile above (e.g. no empty/extended table).
+    require(phoff % 8 == 0 and phnum <= 256,
+            "program-header table alignment or count outside kernel profile")
+    phend = phoff + phbytes
+    u64_max = (1 << 64) - 1
     entry_ok = kind == 3 and entry == 0
     stack = False
     has_dynamic = False
+    has_interp = False
+    # Match ElfDecoder::aux_program_headers: an optional PT_PHDR must
+    # describe exactly the real table and its file-backed LOAD mapping.
+    # Without a declaration a static executable may copy AT_PHDR to its
+    # initial stack; an interpreted executable needs a mapped table.
+    declared_phdr = None
+    mapped_phdr = None
     loads = 0
     for i in range(phnum):
         typ, pf, off, va, _, fs, ms, align = struct.unpack_from("<IIQQQQQQ", data, phoff+i*56)
         region(off, fs)
         if typ == 2:
             has_dynamic = True
+        if typ == 3:
+            has_interp = True
+        if typ == 6:
+            require(declared_phdr is None, "duplicate PT_PHDR")
+            require(off == phoff and fs == phbytes and ms == fs,
+                    "PT_PHDR does not describe the exact program-header table")
+            declared_phdr = va
         if not allow_dynamic:
             require(typ != 3, "PT_INTERP is outside the static profile")
             require(typ != 2, "PT_DYNAMIC/NEEDED is outside the static profile")
@@ -77,6 +98,17 @@ def check(data, allowed_osabi=(0,), allow_dynamic=False, *, architecture="x86_64
             require(va < (1 << 47) and ms <= (1 << 47)-va, "LOAD outside userspace")
             if pf & 1 and va <= entry < va + fs:
                 entry_ok = True
+            if off <= phoff and off + fs >= phend:
+                address = va + (phoff - off)
+                require(address <= u64_max and phbytes <= u64_max - address,
+                        "mapped program-header address overflows")
+                require(mapped_phdr is None or mapped_phdr == address,
+                        "ambiguous program-header LOAD mappings")
+                mapped_phdr = address
+    require(declared_phdr is None or declared_phdr == mapped_phdr,
+            "PT_PHDR is not the file-backed program-header LOAD mapping")
+    require(not has_interp or mapped_phdr is not None,
+            "interpreted executable has no mapped program-header table")
     require(loads and entry_ok, "entry is not in a file-backed executable LOAD")
     require(stack, "missing explicit non-executable GNU_STACK")
     if shoff == 0:
