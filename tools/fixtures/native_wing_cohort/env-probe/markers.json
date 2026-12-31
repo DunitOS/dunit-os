@@ -26,7 +26,8 @@
     "WING_ENV exact replacement actual three children reaped",
     "WING_ENV_PASS ordinary parent actual env replaced not inherited",
     "[EXEC] /app/wing-env-probe returned code=0",
-    "[PROCESS-RUN] VFS handles clean"
+    "[PROCESS-RUN] VFS handles clean",
+    "WING_ENV invalid same or reserved selected peer rejected"
   ],
   "forbidden": [
     "WING_ENV_FAIL",

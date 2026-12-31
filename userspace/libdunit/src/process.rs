@@ -116,8 +116,8 @@ pub fn spawn_with_fixture_env(
 #[doc(hidden)]
 pub enum WingCohortLaunch {
     Ui([u32; 3]),
-    Web { core_id: u64, fds: [u32; 2] },
-    Network { core_id: u64, fds: [u32; 2] },
+    Web { core_id: u64, peer_core_id: u64, fds: [u32; 2] },
+    Network { core_id: u64, peer_core_id: u64, fds: [u32; 2] },
 }
 
 /// Existing extended SpawnArgs wire with an exact replacement environment, no
@@ -135,6 +135,8 @@ pub fn spawn_with_wing_role(path: &str, role: WingCohortLaunch) -> isize {
             && !matches!(fd, 20 | 21 | 22) && !fds[..i].contains(&fd))
     };
     if !valid_path { return crate::EINVAL; }
+    let valid_ids = |core_id: u64, peer_core_id: u64| core_id > 0 && core_id < u64::MAX - 1
+        && peer_core_id > 0 && peer_core_id < u64::MAX - 1 && core_id != peer_core_id;
     let blank = ["DUNIT_NET_ROOT=", "DUNIT_NET_SUPERVISOR=", "DUNIT_NET_COUNT="];
     match role {
         WingCohortLaunch::Ui(fds) if valid_fds(&fds) => {
@@ -143,20 +145,22 @@ pub fn spawn_with_wing_role(path: &str, role: WingCohortLaunch) -> isize {
                 SpawnAction::Dup { src: fds[2], dst: 22 }];
             spawn_actions_block(path, &[path, "--dunit-private-cohort"], blank.into_iter(), &actions)
         }
-        WingCohortLaunch::Web { core_id, fds }
-            if core_id > 0 && core_id < u64::MAX - 1 && valid_fds(&fds) => {
+        WingCohortLaunch::Web { core_id, peer_core_id, fds }
+            if valid_ids(core_id, peer_core_id) && valid_fds(&fds) => {
             let id = format!("{core_id}");
+            let peer = format!("{peer_core_id}");
             let actions = [SpawnAction::Dup { src: fds[0], dst: 20 },
                 SpawnAction::Dup { src: fds[1], dst: 21 }];
-            spawn_actions_block(path, &[path, &id, "20"], blank.into_iter(), &actions)
+            spawn_actions_block(path, &[path, &id, "20", &peer], blank.into_iter(), &actions)
         }
-        WingCohortLaunch::Network { core_id, fds }
-            if core_id > 0 && core_id < u64::MAX - 1 && valid_fds(&fds) => {
+        WingCohortLaunch::Network { core_id, peer_core_id, fds }
+            if valid_ids(core_id, peer_core_id) && valid_fds(&fds) => {
             let Ok(pid) = u32::try_from(crate::syscall0(crate::SYSCALL_GET_PID)) else {
                 return crate::EIO;
             };
             if pid == 0 { return crate::EIO; }
             let id = format!("{core_id}");
+            let peer = format!("{peer_core_id}");
             let sender = format!("DUNIT_NET_SUPERVISOR={pid}");
             let actions = [SpawnAction::Dup { src: fds[0], dst: 20 },
                 SpawnAction::Dup { src: fds[1], dst: 21 }];
@@ -165,7 +169,7 @@ pub fn spawn_with_wing_role(path: &str, role: WingCohortLaunch) -> isize {
             // path or TLS configuration is supplied by a caller.
             let exact = ["DUNIT_NET_ROOT=", &sender, "DUNIT_NET_COUNT=1",
                 "GIO_MODULE_DIR=/system/boot-services/wing-trust/no-dynamic-modules"];
-            spawn_actions_block(path, &[path, &id, "20"], exact.into_iter(), &actions)
+            spawn_actions_block(path, &[path, &id, "20", &peer], exact.into_iter(), &actions)
         }
         _ => crate::EINVAL,
     }

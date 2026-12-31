@@ -18,8 +18,8 @@ int main(int argc,char **argv,char **environ)
 {
     CHECK(syscall(SYS_ABI_QUERY,3L,1L,0L,0L,0L,0L)==1);
     int ui=argc==2&&!strcmp(argv[1],"--dunit-private-cohort");
-    int web=argc==3&&!strcmp(argv[1],"101")&&!strcmp(argv[2],"20");
-    int net=argc==3&&!strcmp(argv[1],"102")&&!strcmp(argv[2],"20");
+    int web=argc==4&&!strcmp(argv[1],"101")&&!strcmp(argv[2],"20")&&!strcmp(argv[3],"102");
+    int net=argc==4&&!strcmp(argv[1],"102")&&!strcmp(argv[2],"20")&&!strcmp(argv[3],"101");
     CHECK(ui+web+net==1&&typed(20)&&typed(21));
     if(ui) CHECK(typed(22)); else CHECK(fcntl(22,F_GETFD)==-1&&errno==EBADF);
     struct pollfd p={20,POLLIN,0};uint32_t supervisor=0;

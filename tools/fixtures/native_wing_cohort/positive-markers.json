@@ -31,7 +31,9 @@
     "WING_COHORT_FIXTURE UI observed real auxiliary reaping",
     "WING_COHORT_FIXTURE UI exact replacement environment",
     "WING_COHORT_FIXTURE WEB exact replacement environment",
-    "WING_COHORT_FIXTURE NET exact replacement environment"
+    "WING_COHORT_FIXTURE NET exact replacement environment",
+    "WING_COHORT_FIXTURE WEB actual selected peer identity",
+    "WING_COHORT_FIXTURE NET actual selected peer identity"
   ],
   "forbidden": [
     "WING_COHORT_FIXTURE_FAIL",

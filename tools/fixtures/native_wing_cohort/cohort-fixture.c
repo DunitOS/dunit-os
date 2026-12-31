@@ -99,14 +99,16 @@ int main(int argc,char **argv,char **env){
  MARK("WING_COHORT_FIXTURE UI observed real auxiliary reaping");return 0;
 #endif
 #elif WING_ROLE == WEB
- CHECK(argc==3&&!strcmp(argv[1],"101")&&!strcmp(argv[2],"20"));
+ CHECK(argc==4&&!strcmp(argv[1],"101")&&!strcmp(argv[2],"20")&&!strcmp(argv[3],"102"));
  CHECK(raw_local(WING_CHILD_UI_FD)&&raw_local(WING_CHILD_DATA_FD));CHECK(fcntl(WING_UI_NETWORK_FD,F_GETFD)==-1&&errno==EBADF);CHECK(deny_network());
  MARK("WING_COHORT_FIXTURE WEB own two typed endpoints, network denied");
- CHECK(write_packet(WING_CHILD_DATA_FD,"WEB-NET")&&equal_packet(WING_CHILD_DATA_FD,"NET-WEB"));
+ char own[64],peer[64];CHECK(snprintf(own,sizeof own,"%s:%s",argv[1],argv[3])>0&&snprintf(peer,sizeof peer,"%s:%s",argv[3],argv[1])>0);
+ CHECK(write_packet(WING_CHILD_DATA_FD,own)&&equal_packet(WING_CHILD_DATA_FD,peer));
+ MARK("WING_COHORT_FIXTURE WEB actual selected peer identity");
  CHECK(equal_packet(WING_CHILD_UI_FD,"UI-WEB")&&write_packet(WING_CHILD_UI_FD,"WEB-UI"));
  MARK("WING_COHORT_FIXTURE WEB actual network peer framing");
 #elif WING_ROLE == NET
- CHECK(argc==3&&!strcmp(argv[1],"102")&&!strcmp(argv[2],"20"));
+ CHECK(argc==4&&!strcmp(argv[1],"102")&&!strcmp(argv[2],"20")&&!strcmp(argv[3],"101"));
  CHECK(raw_local(WING_CHILD_UI_FD)&&raw_local(WING_CHILD_DATA_FD));CHECK(fcntl(WING_UI_NETWORK_FD,F_GETFD)==-1&&errno==EBADF);
  uint32_t grant=0,supervisor=0;CHECK(dunit_curl_network(&grant)==0&&grant&&dunit_curl_number(getenv("DUNIT_NET_SUPERVISOR"),&supervisor)==0);
  CHECK(syscall(SYS_HANDLE_RIGHTS,(long)grant,0L,0L,0L,0L,0L)==DUNIT_RIGHT_NET_CONNECT);
@@ -128,7 +130,9 @@ int main(int argc,char **argv,char **env){
  unsigned char ack[WING_NETWORK_ACK_BYTES]={0};memcpy(ack,WING_NETWORK_ACK_MAGIC,4);put16(ack+4,WING_COHORT_VERSION);put16(ack+6,WING_NETWORK_ACK_OP);put64(ack+8,102);
  CHECK(syscall(SYS_SEND_MESSAGE,(long)supervisor,(long)ack,(long)sizeof ack,0L,0L,0L)==(long)sizeof ack);
  MARK("WING_COHORT_FIXTURE NET actual scoped grant accepted, UDP denied, ACK sent");
- CHECK(equal_packet(WING_CHILD_DATA_FD,"WEB-NET")&&write_packet(WING_CHILD_DATA_FD,"NET-WEB"));
+ char own[64],peer[64];CHECK(snprintf(own,sizeof own,"%s:%s",argv[1],argv[3])>0&&snprintf(peer,sizeof peer,"%s:%s",argv[3],argv[1])>0);
+ CHECK(equal_packet(WING_CHILD_DATA_FD,peer)&&write_packet(WING_CHILD_DATA_FD,own));
+ MARK("WING_COHORT_FIXTURE NET actual selected peer identity");
  CHECK(equal_packet(WING_CHILD_UI_FD,"UI-NET")&&write_packet(WING_CHILD_UI_FD,"NET-UI"));
  MARK("WING_COHORT_FIXTURE NET actual web peer framing");
 #else

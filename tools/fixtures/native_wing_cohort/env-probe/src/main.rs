@@ -53,10 +53,17 @@ fn one_role(role: u32) {
     let c = if role == 1 { Some(local_pair()) } else { None };
     let launch=match (role,c) {
         (1,Some(p)) => WingCohortLaunch::Ui([a[1],b[1],p[1]]),
-        (2,None) => WingCohortLaunch::Web{core_id:101,fds:[a[1],b[1]]},
-        (3,None) => WingCohortLaunch::Network{core_id:102,fds:[a[1],b[1]]},
+        (2,None) => WingCohortLaunch::Web{core_id:101,peer_core_id:102,fds:[a[1],b[1]]},
+        (3,None) => WingCohortLaunch::Network{core_id:102,peer_core_id:101,fds:[a[1],b[1]]},
         _ => {check(false,"invalid fixture role"); unreachable!();}
     };
+    if role!=1 {
+        let same=WingCohortLaunch::Web{core_id:101,peer_core_id:101,fds:[a[1],b[1]]};
+        let reserved=WingCohortLaunch::Network{core_id:102,peer_core_id:u64::MAX-1,fds:[a[1],b[1]]};
+        check(Child::spawn_private_wing_role(ROLE,same).is_err(),"same peer invalid");
+        check(Child::spawn_private_wing_role(ROLE,reserved).is_err(),"reserved peer invalid");
+        mark("WING_ENV invalid same or reserved selected peer rejected");
+    }
     let child=Child::spawn_private_wing_role(ROLE,launch).unwrap_or_else(|_| {
         mark("WING_ENV_FAIL actual exact spawn"); libdunit::exit(2)
     });

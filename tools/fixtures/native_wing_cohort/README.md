@@ -77,3 +77,30 @@ The producer's rebuilt genuine stock netd ELF differs from the earlier exact
 stock netd in these guest runs; the inert static UI/Web inputs to the dynamic
 denial control were from the prior fixture and never launched. The receipt
 records both lineages, without claiming a byte-identical whole ISO.
+
+## Exact selected peer core identifier
+
+The selected static private auxiliary application protocol now has exactly
+four argv entries: sealed executable path, own nonzero decimal core ID,
+literal `20` (the existing UI control descriptor), and the opposite selected
+nonzero decimal peer core ID. PID1 obtains both from its already checked
+one-shot SELECT and supplies them in role-specific reverse order. Invalid,
+equal or reserved IDs fail before spawn. The peer core ID is consistency
+metadata, not a kernel PID, handle or capability. UI argv, fixed data FD21,
+exact replacement environment, sealed static role guard, grant scope,
+authenticated ACK and actual child ownership/reaping are unchanged.
+
+The actual fixture checks the complete selected argv and exchanges the
+selected `own:peer` identities through the actual inherited private typed
+Web↔Network pair, requiring the opposite exact values. The ordinary poison
+control additionally verifies equal/reserved IDs refused by the fixed
+role helper, then verifies the valid exact roles and actual denial of IP
+authority. See [exact peer-core receipt](proof-peer-core-2026-12-31.json).
+These are bounded static developer fixtures, not a real WebKit status
+protocol, dynamic NetworkProcess, browser activation or public TLS test.
+
+The unchanged published producer was independently replayed successfully;
+all active fixture ELF bytes and the denied dynamic input matched the tested
+counterparts. The receipt records the different genuine rebuilt stock netd
+and the earlier inert UI/Web files in dynamic denial; it does not claim an
+identical whole ISO.

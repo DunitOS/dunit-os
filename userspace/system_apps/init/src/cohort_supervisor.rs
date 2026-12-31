@@ -103,9 +103,9 @@ impl Supervisor {
  }
  fn launch(&mut self,ids:policy::Ids)->Result<()> {
   let root=dunit::env::var("DUNIT_NET_ROOT")?.as_deref().and_then(parse_u32).filter(|x|*x!=0).ok_or(Error(libdunit::EACCES))?;
-  let web=spawn("Web",&self.catalog.web,WingCohortLaunch::Web{core_id:ids.web,fds:[self.web_ui.fd()?,self.web_net.fd()?]})?;
+  let web=spawn("Web",&self.catalog.web,WingCohortLaunch::Web{core_id:ids.web,peer_core_id:ids.network,fds:[self.web_ui.fd()?,self.web_net.fd()?]})?;
   self.web=Some(web);self.web_ui.close()?;self.web_net.close()?;
-  let network=spawn("Network",&self.catalog.network,WingCohortLaunch::Network{core_id:ids.network,fds:[self.net_ui.fd()?,self.net_web.fd()?]})?;
+  let network=spawn("Network",&self.catalog.network,WingCohortLaunch::Network{core_id:ids.network,peer_core_id:ids.web,fds:[self.net_ui.fd()?,self.net_web.fd()?]})?;
   let network_pid=network.id();self.network=Some(network);self.net_ui.close()?;self.net_web.close()?;
   let grant=libdunit::net_connect_grant(root,network_pid,policy::SCOPE_TCP_DNS);
   let Some(grant)=u32::try_from(grant).ok().filter(|x|*x!=0) else{self.policy.retire(policy::GRANT);return Err(Error(libdunit::EACCES));};
