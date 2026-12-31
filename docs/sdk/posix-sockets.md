@@ -81,9 +81,20 @@ types using the existing `LocalPacketOp` query, reuses the pinned musl private
 packet metadata implementation and uses typed local packet I/O. It does not
 change socketpair creation, local packet framing, descriptor inheritance or
 network authority. Generic ancillary transfer remains unsupported. Ordinary
-IPv4/IPv6 creation without an explicit selected grant remains denied. Native
-network `sendmsg`/`recvmsg` vector semantics are not established by this
-coexistence gate.
+IPv4/IPv6 creation without an explicit selected grant remains denied. Network
+`sendmsg` and `recvmsg` gather/scatter at the existing opt-in scalar bridge. A send accepts at most 1024 mapped vectors totaling 65536
+bytes. A TCP send above this aggregate bound returns EMSGSIZE, rather than
+claiming unrestricted writev support. UDP retains its native single-datagram
+bound and reports oversize without splitting. TCP reports actual partial bytes. Receives copy at most
+the native payload cap and preserve actual UDP source/length/truncation;
+`MSG_TRUNC` returns the original UDP length. Supported send flags are
+`MSG_DONTWAIT` and `MSG_NOSIGNAL`; receive flags are `MSG_DONTWAIT`,
+`MSG_TRUNC` for UDP and `MSG_CMSG_CLOEXEC` (no ancillary descriptors returned).
+Unsupported flags and outgoing ancillary data fail explicitly. Local private
+packet vectors are still the exact musl helper and its separate bounds. The
+existing authorized Ethernet regression includes actual vector payload,
+truncation, partial stream data, EOF, and refusal checks; this does not
+establish full libsoup or WebKit Internet compatibility.
 
 `tools/ensure_posix_sockets.py` consumes the private local packet helper from
 the pinned musl checkout directly; the output's developer-SDK
@@ -99,3 +110,5 @@ with the official QEMU development Full terminal harness. The separate
 `net_socket_posix_markers.json` still checks authorized ordinary UDP/TCP.
 
 See [native coexistence and scalar regression evidence](../verification/posix-socket-coexistence-2026-12-31.json).
+
+See [native vector network regression evidence](../verification/posix-socket-vectors-2026-12-31.json).

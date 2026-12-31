@@ -50,6 +50,14 @@
       "source": "userspace/ctests/net_socket_posix.c"
     },
     {
+      "marker": "[POSIX-VECTOR] UDP gather/scatter truncation and ancillary rejection passed",
+      "source": "userspace/ctests/net_socket_posix.c"
+    },
+    {
+      "marker": "[POSIX-VECTOR] TCP partial gather/scatter and EOF passed",
+      "source": "userspace/ctests/net_socket_posix.c"
+    },
+    {
       "marker": "[POSIX-SOCKET] complete",
       "source": "userspace/ctests/net_socket_posix.c"
     },

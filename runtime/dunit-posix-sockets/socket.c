@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
+#include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -29,6 +30,8 @@ enum {
     OPEN_TIMEOUT_MS = 5000,
     MAX_TRACKED_FDS = 1024,
     MAX_DNS_WIRE_LEN = 2 + 16 * 22,
+    MAX_SOCKET_VECTORS = 1024,
+    MAX_SOCKET_VECTOR_SEND_BYTES = 65536,
 };
 
 struct sock_state {
@@ -579,9 +582,12 @@ ssize_t sendto(int fd, const void *buffer, size_t length, int flags,
     }
 }
 
-ssize_t recvfrom(int fd, void *buffer, size_t length, int flags,
-                 struct sockaddr *address, socklen_t *address_length)
+static ssize_t recvfrom_impl(int fd, void *buffer, size_t length, int flags,
+                             struct sockaddr *address, socklen_t *address_length,
+                             int *message_flags)
 {
+    if (message_flags)
+        *message_flags = 0;
     struct dunit_local_info local;
     if (dunit_local_query(fd, &local)) {
         if (address || address_length || (flags & ~(MSG_DONTWAIT | MSG_NOSIGNAL)))
@@ -652,13 +658,130 @@ ssize_t recvfrom(int fd, void *buffer, size_t length, int flags,
             memcpy(buffer, record.payload, copied);
         if (address)
             put_address(&record.header.source, address, address_length);
+        if (message_flags && copied < record.header.full_len)
+            *message_flags |= MSG_TRUNC;
         return flags & MSG_TRUNC ? (ssize_t)record.header.full_len : (ssize_t)copied;
     }
+}
+
+ssize_t recvfrom(int fd, void *buffer, size_t length, int flags,
+                 struct sockaddr *address, socklen_t *address_length)
+{
+    return recvfrom_impl(fd, buffer, length, flags, address, address_length, NULL);
 }
 
 ssize_t recv(int fd, void *buffer, size_t length, int flags)
 {
     return recvfrom(fd, buffer, length, flags, NULL, NULL);
+}
+
+/* The network bridge is still scalar. Gather/scatter at this same opt-in
+ * userspace boundary, using the existing typed network descriptor operations.
+ * Do not infer protocol from an FD number (dup/reuse), split a datagram, or
+ * manufacture ancillary data. Native stream read/write returns actual partial
+ * byte counts; native datagrams retain the single-operation boundary. */
+static int vector_length(const struct msghdr *msg, size_t *total)
+{
+    if (!msg)
+        return EFAULT;
+    if (msg->msg_iovlen < 0 || msg->msg_iovlen > MAX_SOCKET_VECTORS)
+        return EINVAL;
+    if (msg->msg_iovlen && !msg->msg_iov)
+        return EFAULT;
+    if (!msg->msg_name && msg->msg_namelen)
+        return EINVAL;
+    size_t sum = 0;
+    for (int i = 0; i < msg->msg_iovlen; ++i) {
+        const struct iovec *v = &msg->msg_iov[i];
+        if (v->iov_len && !v->iov_base)
+            return EFAULT;
+        if (v->iov_len > (size_t)SSIZE_MAX - sum)
+            return EINVAL;
+        sum += v->iov_len;
+    }
+    *total = sum;
+    return 0;
+}
+
+ssize_t sendmsg(int fd, const struct msghdr *msg, int flags)
+{
+    struct dunit_local_info local;
+    if (dunit_local_query(fd, &local))
+        return result(dunit_local_message(fd, (struct msghdr *)msg, flags, 0));
+    size_t total;
+    int error = vector_length(msg, &total);
+    if (error)
+        return fail(error);
+    if (msg->msg_controllen || (flags & ~(MSG_DONTWAIT | MSG_NOSIGNAL)))
+        return fail(EOPNOTSUPP);
+    if (total > MAX_SOCKET_VECTOR_SEND_BYTES)
+        return fail(EMSGSIZE);
+    // Real descriptor query rejects a regular file before any allocation/copy.
+    struct dunit_socket_endpoints6 ep;
+    long value = query_endpoints(fd, &ep);
+    if (value < 0)
+        return result(value);
+    unsigned char stack[DUNIT_SOCKET_MAX_PAYLOAD];
+    unsigned char *data = total <= sizeof stack ? stack : malloc(total);
+    if (!data)
+        return fail(ENOMEM);
+    size_t offset = 0;
+    for (int i = 0; i < msg->msg_iovlen; ++i) {
+        size_t n = msg->msg_iov[i].iov_len;
+        if (n)
+            memcpy(data + offset, msg->msg_iov[i].iov_base, n);
+        offset += n;
+    }
+    // One contiguous send; native UDP rejects oversize rather than splitting,
+    // native TCP can report actual partial bytes. Socket alias type is not guessed.
+    ssize_t sent = sendto(fd, data, total, flags, msg->msg_name, msg->msg_namelen);
+    if (data != stack) {
+        int saved = errno;
+        free(data);
+        errno = saved;
+    }
+    return sent;
+}
+
+ssize_t recvmsg(int fd, struct msghdr *msg, int flags)
+{
+    struct dunit_local_info local;
+    if (dunit_local_query(fd, &local))
+        return result(dunit_local_message(fd, msg, flags, 1));
+    size_t total;
+    int error = vector_length(msg, &total);
+    if (error)
+        return fail(error);
+    if (msg->msg_controllen && !msg->msg_control)
+        return fail(EFAULT);
+    if (flags & ~(MSG_DONTWAIT | MSG_TRUNC | MSG_CMSG_CLOEXEC))
+        return fail(EOPNOTSUPP);
+    unsigned char data[DUNIT_SOCKET_MAX_PAYLOAD];
+    size_t capacity = total < sizeof data ? total : sizeof data;
+    socklen_t name_length = msg->msg_namelen;
+    int out_flags = 0;
+    // No ancillary data is returned, so MSG_CMSG_CLOEXEC has no action.
+    // recvfrom_impl derives truncation only from actual UDP full_len; TCP
+    // uses its existing scalar stream path and returns no invented flags.
+    ssize_t received = recvfrom_impl(fd, data, capacity, flags & ~MSG_CMSG_CLOEXEC,
+                                    msg->msg_name, msg->msg_name ? &name_length : NULL,
+                                    &out_flags);
+    if (received < 0)
+        return received;
+    size_t copied = (size_t)received < capacity ? (size_t)received : capacity;
+    size_t offset = 0;
+    for (int i = 0; i < msg->msg_iovlen && offset < copied; ++i) {
+        size_t n = msg->msg_iov[i].iov_len;
+        if (n > copied - offset)
+            n = copied - offset;
+        if (n)
+            memcpy(msg->msg_iov[i].iov_base, data + offset, n);
+        offset += n;
+    }
+    msg->msg_namelen = msg->msg_name ? name_length : 0;
+    msg->msg_controllen = 0;
+    msg->msg_flags = out_flags;
+    return received;
 }
 
 int shutdown(int fd, int how)

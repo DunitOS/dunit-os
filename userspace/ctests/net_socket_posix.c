@@ -14,6 +14,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -161,9 +162,24 @@ static int exercise_udp(uint32_t grant)
     check(close(original) == 0, "close original UDP alias");
 
     struct sockaddr_in peer = endpoint("192.0.2.1", UDP_PORT);
+    struct iovec request_parts[] = {{.iov_base=(void*)udp_request,.iov_len=7},
+                                   {.iov_base=(void*)(udp_request+7),.iov_len=sizeof udp_request-8}};
+    struct msghdr request_msg = {.msg_name=&peer,.msg_namelen=sizeof peer,
+                                 .msg_iov=request_parts,.msg_iovlen=2};
+    // Real unsupported ancillary and invalid vectors must not enqueue data.
+    unsigned char control[CMSG_SPACE(sizeof(int))]={0};
+    request_msg.msg_control=control;request_msg.msg_controllen=sizeof control;
+    check(sendmsg(fd,&request_msg,MSG_DONTWAIT)==-1 && errno==EOPNOTSUPP,"UDP sendmsg ancillary refused");
+    request_msg.msg_control=NULL;request_msg.msg_controllen=0;
+    void *saved=request_parts[0].iov_base;request_parts[0].iov_base=NULL;
+    check(sendmsg(fd,&request_msg,MSG_DONTWAIT)==-1 && errno==EFAULT,"UDP NULL iov refused");
+    request_parts[0].iov_base=saved;
+    size_t saved_len=request_parts[0].iov_len;
+    request_parts[0].iov_len=65537;
+    check(sendmsg(fd,&request_msg,MSG_DONTWAIT)==-1 && errno==EMSGSIZE,"UDP oversized vector refused before copy");
+    request_parts[0].iov_len=saved_len;
     for (;;) {
-        ssize_t count = sendto(fd, udp_request, sizeof udp_request - 1, MSG_DONTWAIT,
-                               (const struct sockaddr *)&peer, sizeof peer);
+        ssize_t count = sendmsg(fd,&request_msg,MSG_DONTWAIT);
         if (count >= 0) {
             check((size_t)count == sizeof udp_request - 1, "UDP sendto length");
             break;
@@ -184,12 +200,14 @@ static int exercise_udp(uint32_t grant)
     check(close(pair[0]) == 0 && close(pair[1]) == 0, "close mixed poll pipe");
     char data[5];
     struct sockaddr_in source;
-    socklen_t length = sizeof source;
-    check(recvfrom(fd, data, sizeof data, MSG_DONTWAIT | MSG_TRUNC,
-                   (struct sockaddr *)&source, &length) == (ssize_t)(sizeof udp_reply - 1),
-          "UDP MSG_TRUNC original length");
-    check(length == sizeof source && same_endpoint(&source, &peer) &&
-          memcmp(data, udp_reply, sizeof data) == 0, "UDP source and truncated payload");
+    struct iovec rx_parts[]={{.iov_base=data,.iov_len=2},{.iov_base=data+2,.iov_len=3}};
+    struct msghdr reply_msg={.msg_name=&source,.msg_namelen=sizeof source,.msg_iov=rx_parts,.msg_iovlen=2,
+                             .msg_control=control,.msg_controllen=sizeof control};
+    check(recvmsg(fd,&reply_msg,MSG_PEEK)==-1&&errno==EOPNOTSUPP,"UDP MSG_PEEK refused without consume");
+    check(recvmsg(fd,&reply_msg,MSG_DONTWAIT|MSG_TRUNC|MSG_CMSG_CLOEXEC)==(ssize_t)(sizeof udp_reply-1),"UDP recvmsg MSG_TRUNC original length");
+    check(reply_msg.msg_namelen==sizeof source&&same_endpoint(&source,&peer)&&memcmp(data,udp_reply,sizeof data)==0&&
+          reply_msg.msg_flags==MSG_TRUNC&&reply_msg.msg_controllen==0,"UDP recvmsg boundary source flags and truncated payload");
+    puts("[POSIX-VECTOR] UDP gather/scatter truncation and ancillary rejection passed");
     check(recvfrom(fd, data, sizeof data, 0, NULL, NULL) == -1 && errno == EAGAIN,
           "UDP datagram consumed exactly once");
     puts("[POSIX-SOCKET] UDP sendto/recvfrom truncation and poll passed");
@@ -282,18 +300,25 @@ static void exercise_tcp(void)
     for (size_t i = 0; i < sizeof request; i++)
         request[i] = i % 251;
     check(dunit_socket_set_nonblocking(fd, 1) == 0, "switch TCP socket nonblocking");
-    ssize_t first = send(fd, request, sizeof request, MSG_NOSIGNAL);
-    check(first > 0 && (size_t)first < sizeof request, "TCP partial send");
-    check(dunit_socket_set_nonblocking(fd, 0) == 0, "switch TCP socket blocking");
-    check(send(fd, request + first, sizeof request - (size_t)first, MSG_NOSIGNAL) ==
-          (ssize_t)(sizeof request - (size_t)first), "TCP blocking send full remainder");
+    struct iovec parts[]={{.iov_base=request,.iov_len=2000},{.iov_base=request+2000,.iov_len=2000},{.iov_base=request+4000,.iov_len=1000}};
+    struct msghdr request_msg={.msg_iov=parts,.msg_iovlen=3};
+    ssize_t first=sendmsg(fd,&request_msg,MSG_NOSIGNAL);
+    check(first>0&&(size_t)first<sizeof request,"TCP vectored partial send");
+    check(dunit_socket_set_nonblocking(fd,0)==0,"switch TCP socket blocking");
+    size_t remaining=sizeof request-(size_t)first,half=remaining/2;
+    parts[0]=(struct iovec){.iov_base=request+first,.iov_len=half};
+    parts[1]=(struct iovec){.iov_base=request+first+half,.iov_len=remaining-half};
+    request_msg.msg_iovlen=2;
+    check(sendmsg(fd,&request_msg,MSG_NOSIGNAL)==(ssize_t)remaining,"TCP vectored blocking full remainder");
 
     size_t received = 0, chunks = 0;
     for (;;) {
         char data[7];
-        ssize_t count = recv(fd, data, sizeof data, 0);
-        if (count == 0)
-            break;
+        struct iovec rx[]={{.iov_base=data,.iov_len=3},{.iov_base=data+3,.iov_len=4}};
+        struct msghdr rx_msg={.msg_iov=rx,.msg_iovlen=2};
+        ssize_t count=recvmsg(fd,&rx_msg,MSG_CMSG_CLOEXEC);
+        check(rx_msg.msg_flags==0&&rx_msg.msg_controllen==0,"TCP stream cannot invent datagram flags or ancillary data");
+        if(count==0)break;
         check(count > 0 && (size_t)count <= sizeof data &&
               received + (size_t)count < sizeof tcp_reply, "TCP blocking read");
         check(memcmp(data, tcp_reply + received, (size_t)count) == 0, "TCP stream data");
@@ -301,6 +326,7 @@ static void exercise_tcp(void)
         chunks++;
     }
     check(received == sizeof tcp_reply - 1 && chunks > 1, "TCP partial reads and EOF");
+    puts("[POSIX-VECTOR] TCP partial gather/scatter and EOF passed");
     int nodelay = 0;
     socklen_t nlen = sizeof nodelay;
     check(getsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, &nlen) == 0 && nodelay == 1,
