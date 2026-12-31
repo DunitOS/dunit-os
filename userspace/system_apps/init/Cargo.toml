@@ -3,6 +3,10 @@ name = "init"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+# Explicit developer-only profile; ordinary stock init never activates it.
+private-wing-cohort-fixture = []
+
 [dependencies]
 dunit = { path = "../../../runtime/dunit" }
 libdunit = { path = "../../libdunit" }

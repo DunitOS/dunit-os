@@ -1,0 +1,45 @@
+{
+  "description": "Isolated native PID1 static-closure-guard and bounded real socket readiness candidate private-cohort malformed control; actual selected local endpoints and scoped grant, not WebKit/final dynamic browser",
+  "run": {
+    "actions": [
+      {
+        "wait_marker": "[INIT] WING-COHORT: reaped actual roles=1; private endpoints closed",
+        "timeout": 120
+      }
+    ]
+  },
+  "required": [
+    "[GUI] launching /app/init",
+    "[INIT] start: PID 1 userspace service manager",
+    "[NET] packet queue driver=e1000",
+    "[INIT] netd: network grant delivered",
+    "[NETD] nic0 DHCPv4 enabled",
+    "[INIT] WING-COHORT: sealed UI started; awaits exact selection",
+    "WING_COHORT_FIXTURE UI own three typed endpoints, network denied",
+    "[INIT] WING-COHORT: reaped role=UI kind=0 code=0",
+    "[INIT] WING-COHORT: reaped actual roles=1; private endpoints closed",
+    "WING_COHORT_FIXTURE malformed selected PID denied; no child success"
+  ],
+  "forbidden": [
+    "WING_COHORT_FIXTURE_FAIL",
+    "[PANIC]",
+    "[USER-FAULT]",
+    "[INIT] PANIC in init",
+    "[INIT] netd: faulted",
+    "[INIT] netd: restart",
+    "WING-COHORT: endpoint close failed; retaining owner for retry",
+    "retirement deadline exceeded; retaining actual child ownership for cleanup",
+    "DYNAMIC_ROLE_MUST_NOT_RUN",
+    "WING-COHORT: static sealed role closure required; no launch or grant",
+    "WING-COHORT: two actual auxiliary children started",
+    "WING-COHORT: authentic Network role ACK",
+    "WING-COHORT: reaped role=Web",
+    "WING-COHORT: reaped role=Network",
+    "WING_COHORT_FIXTURE WEB",
+    "WING_COHORT_FIXTURE NET",
+    "WING_COHORT_FIXTURE UI actual selected auxiliary replies",
+    "WING_COHORT_FIXTURE UI observed real auxiliary reaping",
+    "scope=2 delivered only to NetworkProcess role",
+    "WING-COHORT: reaped actual roles=3"
+  ]
+}

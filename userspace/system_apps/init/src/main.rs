@@ -38,6 +38,10 @@ use dunit::{
 
 mod installed;
 mod installed_policy;
+#[cfg(feature = "private-wing-cohort-fixture")]
+mod cohort_policy;
+#[cfg(feature = "private-wing-cohort-fixture")]
+mod cohort_supervisor;
 
 const SERVICES_DIR: &str = "/system/services";
 const BOOT_SERVICES_DIR: &str = "/system/boot-services";
@@ -584,11 +588,15 @@ pub extern "C" fn _start(argc: usize, argv: libdunit::RawArgv, envp: libdunit::R
         log(&m);
     }
     boot_services.extend(services);
+    #[cfg(feature = "private-wing-cohort-fixture")]
+    let mut wing_cohort = cohort_supervisor::Supervisor::load();
 
     loop {
         for svc in &mut boot_services {
             step(svc);
         }
+        #[cfg(feature = "private-wing-cohort-fixture")]
+        if let Some(cohort) = wing_cohort.as_mut() { cohort.step(); }
         let _ = time::sleep(Duration::from_millis(POLL_INTERVAL_MS));
     }
 }

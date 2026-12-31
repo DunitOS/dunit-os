@@ -1,0 +1,32 @@
+{
+  "description": "Isolated native PID1 static-closure-guard and bounded real socket readiness candidate private-cohort absent control; actual selected local endpoints and scoped grant, not WebKit/final dynamic browser",
+  "run": {
+    "actions": [
+      {
+        "wait_marker": "[NETD] DHCP bound 10.0.2.15",
+        "timeout": 120
+      }
+    ]
+  },
+  "required": [
+    "[GUI] launching /app/init",
+    "[INIT] start: PID 1 userspace service manager",
+    "[NET] packet queue driver=e1000",
+    "[INIT] netd: network grant delivered",
+    "[NETD] nic0 DHCPv4 enabled",
+    "[NETD] DHCP bound 10.0.2.15"
+  ],
+  "forbidden": [
+    "WING_COHORT_FIXTURE_FAIL",
+    "[PANIC]",
+    "[USER-FAULT]",
+    "[INIT] PANIC in init",
+    "[INIT] netd: faulted",
+    "[INIT] netd: restart",
+    "WING-COHORT: endpoint close failed; retaining owner for retry",
+    "retirement deadline exceeded; retaining actual child ownership for cleanup",
+    "DYNAMIC_ROLE_MUST_NOT_RUN",
+    "WING-COHORT:",
+    "WING_COHORT_FIXTURE"
+  ]
+}

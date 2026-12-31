@@ -1,0 +1,49 @@
+{
+  "description": "Isolated native PID1 static-closure-guard and bounded real socket readiness candidate private-cohort positive control; actual selected local endpoints and scoped grant, not WebKit/final dynamic browser",
+  "run": {
+    "actions": [
+      {
+        "wait_marker": "[INIT] WING-COHORT: reaped actual roles=3; private endpoints closed",
+        "timeout": 120
+      }
+    ]
+  },
+  "required": [
+    "[GUI] launching /app/init",
+    "[INIT] start: PID 1 userspace service manager",
+    "[NET] packet queue driver=e1000",
+    "[INIT] netd: network grant delivered",
+    "[NETD] nic0 DHCPv4 enabled",
+    "[INIT] WING-COHORT: sealed UI started; awaits exact selection",
+    "WING_COHORT_FIXTURE UI own three typed endpoints, network denied",
+    "[INIT] WING-COHORT: reaped role=UI kind=0 code=0",
+    "[INIT] WING-COHORT: reaped actual roles=3; private endpoints closed",
+    "[INIT] WING-COHORT: two actual auxiliary children started; scope=2 delivered only to NetworkProcess role",
+    "WING_COHORT_FIXTURE WEB own two typed endpoints, network denied",
+    "WING_COHORT_FIXTURE NET actual TCP socket opened and closed",
+    "WING_COHORT_FIXTURE NET actual scoped grant accepted, UDP denied, ACK sent",
+    "[INIT] WING-COHORT: authentic Network role ACK; selected children ready",
+    "WING_COHORT_FIXTURE WEB actual network peer framing",
+    "WING_COHORT_FIXTURE NET actual web peer framing",
+    "WING_COHORT_FIXTURE UI actual selected auxiliary replies",
+    "[INIT] WING-COHORT: reaped role=Web kind=0 code=-9",
+    "[INIT] WING-COHORT: reaped role=Network kind=0 code=-9",
+    "WING_COHORT_FIXTURE UI observed real auxiliary reaping"
+  ],
+  "forbidden": [
+    "WING_COHORT_FIXTURE_FAIL",
+    "[PANIC]",
+    "[USER-FAULT]",
+    "[INIT] PANIC in init",
+    "[INIT] netd: faulted",
+    "[INIT] netd: restart",
+    "WING-COHORT: endpoint close failed; retaining owner for retry",
+    "retirement deadline exceeded; retaining actual child ownership for cleanup",
+    "DYNAMIC_ROLE_MUST_NOT_RUN",
+    "WING-COHORT: static sealed role closure required; no launch or grant",
+    "WING-COHORT: partial launch or grant failure; retiring",
+    "WING_COHORT_FIXTURE NET TCP unavailable errno=",
+    "WING_COHORT_FIXTURE malformed selected PID denied; no child success",
+    "WING-COHORT: reaped actual roles=1"
+  ]
+}
