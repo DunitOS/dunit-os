@@ -9,6 +9,7 @@ crate-type = ["rlib"]
 
 [features]
 private-viewer-fixture = []
+private-wing-cohort-fixture = []
 
 [dependencies]
 dunit_file_cap_abi = { path = "../../abi/file-cap" }

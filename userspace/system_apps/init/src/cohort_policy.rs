@@ -4,11 +4,6 @@
 extern crate alloc;
 use alloc::string::String;
 
-pub const CONTROL_FD: u32 = 20;
-pub const UI_WEB_FD: u32 = 21;
-pub const UI_NETWORK_FD: u32 = 22;
-pub const CHILD_UI_FD: u32 = 20;
-pub const CHILD_DATA_FD: u32 = 21;
 pub const FRAME_LEN: usize = 40;
 pub const ACK_LEN: usize = 16;
 pub const SELECT: u16 = 1;

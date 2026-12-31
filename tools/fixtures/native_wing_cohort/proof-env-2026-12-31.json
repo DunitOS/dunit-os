@@ -1,0 +1,342 @@
+{
+  "actual_os_kernel_sha256": "77d4868ee278825228198bf43b0bd8a1735fb07f1a959fcb6c2a580bd9ebd3af",
+  "authority_scope": [
+    "Ordinary SpawnArgs parent actually inherited all 13 poison values. Actual helper-generated role env checked complete exact whitelist in all three children, genuine parent PID metadata, and both IPv4/IPv6 creation denied; all three and outer actual exit zero.",
+    "Actual direct PID1 children: UI/Web no authority; Network only existing TCP/DNS, UDP denied, actual TCP open/close before authenticated ACK, actual Web/Network code -9 and UI code0 reaped. Malformed only UI code0; absent stock DHCP/no cohort; dynamic input rejected before any launch or grant.",
+    "Fixed GIO_MODULE_DIR=/system/boot-services/wing-trust/no-dynamic-modules is exact selected Network env only. Separate CA/config/init order proof needed; this receipt alone does not establish TLS trust or browser runtime."
+  ],
+  "cases": {
+    "absent": {
+      "embedded_exact_files": {
+        "/app/init": {
+          "sha256": "0d73d424e1d5da204e9c30793679e8604374dc99603398073f2138615e3dc520",
+          "size": 115584
+        },
+        "/boot/kernel.elf": {
+          "sha256": "77d4868ee278825228198bf43b0bd8a1735fb07f1a959fcb6c2a580bd9ebd3af",
+          "size": 4997728
+        },
+        "/system/boot-services/netd.toml": {
+          "sha256": "a1caf9c20fbe6809173a8272f29789ffe558ecd97b0c2d83f8835cd419635a32",
+          "size": 211
+        },
+        "/system/libexec/netd": {
+          "sha256": "76aecdc64e9530d1fcabfa927886b60ace181e834c59da5a471d1d789b74f022",
+          "size": 379992
+        },
+        "/system/share/network/defaults.toml": {
+          "sha256": "cb825b92919aacbd5eef19442662d3a87967670a285df96090482d9e3e394cb5",
+          "size": 125
+        }
+      },
+      "forbidden_hits": [],
+      "harness_exit": 0,
+      "iso_sha256": "5fd7e62ab7332a66b2bb3ffebc91d90b47a6fc462a25c1fd1f22f941b17269d0",
+      "kernel_sha256": "77d4868ee278825228198bf43b0bd8a1735fb07f1a959fcb6c2a580bd9ebd3af",
+      "markers_sha256": "4344cc1905bc4b03a8ee1e89990bd09fbc51b17aad76201ae23c5f9045540812",
+      "missing_markers": [],
+      "observed_markers": [
+        "[STDOUT] [NETD] DHCP bound 10.0.2.15"
+      ],
+      "root_archive_sha256": "81518d2c9726ae1960a11940b022cf4c6552bfeceb9d3b98a652bb8b505ebbfa",
+      "serial_sha256": "e78268be157253e926205c0429dc2fd48aecb3822517ab01eb05f89ee352d1bf"
+    },
+    "dynamic-denial": {
+      "embedded_exact_files": {
+        "/app/init": {
+          "sha256": "0d73d424e1d5da204e9c30793679e8604374dc99603398073f2138615e3dc520",
+          "size": 115584
+        },
+        "/boot/kernel.elf": {
+          "sha256": "77d4868ee278825228198bf43b0bd8a1735fb07f1a959fcb6c2a580bd9ebd3af",
+          "size": 4997728
+        },
+        "/system/boot-services/native-wing-cohort.conf": {
+          "sha256": "326e87a67e635b8bc5de94810119137527f8f34d4bda505940a147725dc454e3",
+          "size": 128
+        },
+        "/system/boot-services/netd.toml": {
+          "sha256": "a1caf9c20fbe6809173a8272f29789ffe558ecd97b0c2d83f8835cd419635a32",
+          "size": 211
+        },
+        "/system/libexec/netd": {
+          "sha256": "76aecdc64e9530d1fcabfa927886b60ace181e834c59da5a471d1d789b74f022",
+          "size": 379992
+        },
+        "/system/libexec/wing-fixture-net": {
+          "sha256": "a6095facaed4ccbdd706e921122db14ccc302c75a73dd40c3de78894f1e67fb4",
+          "size": 14256
+        },
+        "/system/libexec/wing-fixture-ui": {
+          "sha256": "fc734aa811d23e65570c590261f31db4241c5e9c2b0444536c62b959689e00d3",
+          "size": 67936
+        },
+        "/system/libexec/wing-fixture-web": {
+          "sha256": "075c8363cd80f6c1dd215fce544706aa51df9a7cbab6c7118933f9837f173ae4",
+          "size": 67840
+        },
+        "/system/share/network/defaults.toml": {
+          "sha256": "cb825b92919aacbd5eef19442662d3a87967670a285df96090482d9e3e394cb5",
+          "size": 125
+        }
+      },
+      "forbidden_hits": [],
+      "harness_exit": 0,
+      "iso_sha256": "4a266db71ecd8d6e44e6b9bc4273e563005fe101cb088d852a8b0eab1ba5dec0",
+      "kernel_sha256": "77d4868ee278825228198bf43b0bd8a1735fb07f1a959fcb6c2a580bd9ebd3af",
+      "markers_sha256": "54ce723727a205169636a98951f3b9b1dbb13d0b62273be0a3ddfc2a04f5238c",
+      "missing_markers": [],
+      "observed_markers": [
+        "[STDOUT] [INIT] WING-COHORT: static sealed role closure required; no launch or grant",
+        "[STDOUT] [NETD] DHCP bound 10.0.2.15"
+      ],
+      "root_archive_sha256": "89c8efaacbc658f01ebddd7b3985e46f006d70becb3402d693ec8ccf4c3add86",
+      "serial_sha256": "92b73a612a6aeffa71cdac47b2539f18c942c446fca78704e5d81f8e6b335f3f"
+    },
+    "malformed": {
+      "embedded_exact_files": {
+        "/app/init": {
+          "sha256": "0d73d424e1d5da204e9c30793679e8604374dc99603398073f2138615e3dc520",
+          "size": 115584
+        },
+        "/boot/kernel.elf": {
+          "sha256": "77d4868ee278825228198bf43b0bd8a1735fb07f1a959fcb6c2a580bd9ebd3af",
+          "size": 4997728
+        },
+        "/system/boot-services/native-wing-cohort.conf": {
+          "sha256": "326e87a67e635b8bc5de94810119137527f8f34d4bda505940a147725dc454e3",
+          "size": 128
+        },
+        "/system/boot-services/netd.toml": {
+          "sha256": "a1caf9c20fbe6809173a8272f29789ffe558ecd97b0c2d83f8835cd419635a32",
+          "size": 211
+        },
+        "/system/libexec/netd": {
+          "sha256": "76aecdc64e9530d1fcabfa927886b60ace181e834c59da5a471d1d789b74f022",
+          "size": 379992
+        },
+        "/system/libexec/wing-fixture-net": {
+          "sha256": "b3a0cb4c16b9ed2c24b2bf02f732c2e7b18453d538ff3b4f1815d03eab9c1fef",
+          "size": 72368
+        },
+        "/system/libexec/wing-fixture-ui": {
+          "sha256": "a8b8d28df40934b3f361a957aa732b24063ab3091f81a542e462f176dd6da979",
+          "size": 67952
+        },
+        "/system/libexec/wing-fixture-web": {
+          "sha256": "e801ccf59a7e7070238c86f1ef945a4c05d8d019a0ccea969a8ce8acd1074193",
+          "size": 72184
+        },
+        "/system/share/network/defaults.toml": {
+          "sha256": "cb825b92919aacbd5eef19442662d3a87967670a285df96090482d9e3e394cb5",
+          "size": 125
+        }
+      },
+      "forbidden_hits": [],
+      "harness_exit": 0,
+      "iso_sha256": "e2b0b0de94ca6db0d90b3830faf88425e37e1c3b6aa0c3d9a187a7e89ddf550d",
+      "kernel_sha256": "77d4868ee278825228198bf43b0bd8a1735fb07f1a959fcb6c2a580bd9ebd3af",
+      "markers_sha256": "ca257002eb2472bb347fbbed02260c6a974a7b67f2aa65a439a0ad39f0748dae",
+      "missing_markers": [],
+      "observed_markers": [
+        "[STDOUT] [INIT] WING-COHORT: sealed UI started; awaits exact selection",
+        "[STDOUT] WING_COHORT_FIXTURE UI exact replacement environment",
+        "[STDOUT] WING_COHORT_FIXTURE UI own three typed endpoints, network denied",
+        "[STDOUT] WING_COHORT_FIXTURE malformed selected PID denied; no child success",
+        "[WAIT] pid=3 kind=0 code=0",
+        "[STDOUT] [INIT] WING-COHORT: reaped role=UI kind=0 code=0",
+        "[STDOUT] [INIT] WING-COHORT: reaped actual roles=1; private endpoints closed",
+        "[STDOUT] [NETD] DHCP bound 10.0.2.15"
+      ],
+      "root_archive_sha256": "295e1187af8ae78653062435a0c1cee41855162c715bb644c8e3d676fd5bda25",
+      "serial_sha256": "9a65265010a1044a9ec99c82a443cede50b17f7cc66b6f0ec01049bce815d9f2"
+    },
+    "poison": {
+      "embedded_exact_files": {
+        "/app/wing-env-probe": {
+          "sha256": "8e27eaabc262b9a31656204073af0d8c160d4372a037c883c71bbdac05ea468a",
+          "size": 46968
+        },
+        "/boot/kernel.elf": {
+          "sha256": "77d4868ee278825228198bf43b0bd8a1735fb07f1a959fcb6c2a580bd9ebd3af",
+          "size": 4997728
+        },
+        "/system/libexec/wing-env-role": {
+          "sha256": "b93112af66ebd75edb0ab58d5e2ddb697728da629e0c7b05815968bde222a989",
+          "size": 67792
+        }
+      },
+      "forbidden_hits": [],
+      "harness_exit": 0,
+      "iso_sha256": "0cc89a4e7d4d69c735622c517421c0833b0becaf377892fb8dafd26d8bbf06c9",
+      "kernel_sha256": "77d4868ee278825228198bf43b0bd8a1735fb07f1a959fcb6c2a580bd9ebd3af",
+      "markers_sha256": "fd96341eec42bad996ae7a4da60555de6ad5fb531aa54a6168ab4bfbb4fc97c8",
+      "missing_markers": [],
+      "observed_markers": [
+        "[STDOUT] WING_ENV actual ordinary launcher inherited all 13 poison values",
+        "[STDOUT] WING_ENV UI exact whitelist no grant",
+        "[WAIT] pid=4 kind=0 code=0",
+        "[STDOUT] WING_ENV Web exact whitelist no grant",
+        "[WAIT] pid=5 kind=0 code=0",
+        "[STDOUT] WING_ENV Network exact whitelist actual parent PID no grant",
+        "[WAIT] pid=6 kind=0 code=0",
+        "[STDOUT] WING_ENV exact replacement actual three children reaped",
+        "[WAIT] pid=3 kind=0 code=0",
+        "[STDOUT] WING_ENV_PASS ordinary parent actual env replaced not inherited",
+        "[PROCESS-RUN] VFS handles clean"
+      ],
+      "root_archive_sha256": "aeceedad35c7a3719d42baca286c5f0caf5bb20e0bb14f354819914442d2632d",
+      "serial_sha256": "43b73796e0ae62a748998814a1ef11f4dcfaecc0ee7f0d039e7a25161f5dafd7"
+    },
+    "positive": {
+      "embedded_exact_files": {
+        "/app/init": {
+          "sha256": "0d73d424e1d5da204e9c30793679e8604374dc99603398073f2138615e3dc520",
+          "size": 115584
+        },
+        "/boot/kernel.elf": {
+          "sha256": "77d4868ee278825228198bf43b0bd8a1735fb07f1a959fcb6c2a580bd9ebd3af",
+          "size": 4997728
+        },
+        "/system/boot-services/native-wing-cohort.conf": {
+          "sha256": "326e87a67e635b8bc5de94810119137527f8f34d4bda505940a147725dc454e3",
+          "size": 128
+        },
+        "/system/boot-services/netd.toml": {
+          "sha256": "a1caf9c20fbe6809173a8272f29789ffe558ecd97b0c2d83f8835cd419635a32",
+          "size": 211
+        },
+        "/system/libexec/netd": {
+          "sha256": "76aecdc64e9530d1fcabfa927886b60ace181e834c59da5a471d1d789b74f022",
+          "size": 379992
+        },
+        "/system/libexec/wing-fixture-net": {
+          "sha256": "b3a0cb4c16b9ed2c24b2bf02f732c2e7b18453d538ff3b4f1815d03eab9c1fef",
+          "size": 72368
+        },
+        "/system/libexec/wing-fixture-ui": {
+          "sha256": "7d7e8bb643f453af28391ad4f8806b0d42c4e888096c0fe8baff19e0081da58a",
+          "size": 72280
+        },
+        "/system/libexec/wing-fixture-web": {
+          "sha256": "e801ccf59a7e7070238c86f1ef945a4c05d8d019a0ccea969a8ce8acd1074193",
+          "size": 72184
+        },
+        "/system/share/network/defaults.toml": {
+          "sha256": "cb825b92919aacbd5eef19442662d3a87967670a285df96090482d9e3e394cb5",
+          "size": 125
+        }
+      },
+      "forbidden_hits": [],
+      "harness_exit": 0,
+      "iso_sha256": "8f0159cf95ae9a3ccd9dd31e5356b96d4779ec3a951cb77ca5fc3c9fa1366026",
+      "kernel_sha256": "77d4868ee278825228198bf43b0bd8a1735fb07f1a959fcb6c2a580bd9ebd3af",
+      "markers_sha256": "eb12a4a72c2413b4676897b6be8ccb62c9f9cbf0f5c5a07a03bca4dd50fc8172",
+      "missing_markers": [],
+      "observed_markers": [
+        "[STDOUT] [INIT] WING-COHORT: sealed UI started; awaits exact selection",
+        "[STDOUT] WING_COHORT_FIXTURE UI exact replacement environment",
+        "[STDOUT] WING_COHORT_FIXTURE UI own three typed endpoints, network denied",
+        "[STDOUT] [INIT] WING-COHORT: two actual auxiliary children started; scope=2 delivered only to NetworkProcess role",
+        "[STDOUT] WING_COHORT_FIXTURE WEB exact replacement environment",
+        "[STDOUT] WING_COHORT_FIXTURE WEB own two typed endpoints, network denied",
+        "[STDOUT] WING_COHORT_FIXTURE NET exact replacement environment",
+        "[STDOUT] WING_COHORT_FIXTURE NET actual TCP socket opened and closed",
+        "[STDOUT] WING_COHORT_FIXTURE NET actual scoped grant accepted, UDP denied, ACK sent",
+        "[STDOUT] [INIT] WING-COHORT: authentic Network role ACK; selected children ready",
+        "[STDOUT] WING_COHORT_FIXTURE WEB actual network peer framing",
+        "[STDOUT] WING_COHORT_FIXTURE NET actual web peer framing",
+        "[STDOUT] WING_COHORT_FIXTURE UI actual selected auxiliary replies",
+        "[WAIT] pid=5 kind=0 code=-9",
+        "[STDOUT] [INIT] WING-COHORT: reaped role=Web kind=0 code=-9",
+        "[WAIT] pid=6 kind=0 code=-9",
+        "[STDOUT] [INIT] WING-COHORT: reaped role=Network kind=0 code=-9",
+        "[STDOUT] WING_COHORT_FIXTURE UI observed real auxiliary reaping",
+        "[WAIT] pid=3 kind=0 code=0",
+        "[STDOUT] [INIT] WING-COHORT: reaped role=UI kind=0 code=0",
+        "[STDOUT] [INIT] WING-COHORT: reaped actual roles=3; private endpoints closed",
+        "[STDOUT] [NETD] DHCP bound 10.0.2.15"
+      ],
+      "root_archive_sha256": "2e997d1f6cd036357b7581169cab7179531252b2cd3755a54d484216ee8c7bcb",
+      "serial_sha256": "e9f0c3cbdcce01936802cf6b35615f06e50f47b7108e37f0a21523f99d44c75b"
+    }
+  },
+  "date": "2026-12-31",
+  "feature_disabled_init_sha256": "d933b35c89dbf1157b64bd821bcdbc5955d54c965578d105115e7cb1258a1b2c",
+  "feature_disabled_no_cohort_strings": true,
+  "feature_enabled_init_sha256": "0d73d424e1d5da204e9c30793679e8604374dc99603398073f2138615e3dc520",
+  "format": 1,
+  "musl_gitlink": "ecf96b8b191b2ce741bdaa476242c57d4c31b1b2",
+  "native_sdk_libc_sha256": "eb29b923b8aa88ef19c141c26805a790a09a7e25929e4aa4237f76b35d2fcd53",
+  "publication_base": "9559d466d6aeef90bed4158e7785ebf7296dd432",
+  "scope": "Private static developer-only Wing exact role replacement env using existing unprivileged SpawnArgs; no new grant, general environment API, kernel/ABI or production browser activation. Feature remains default OFF.",
+  "source_producer_replay": {
+    "actual_stock_netd_in_guest_sha256": "76aecdc64e9530d1fcabfa927886b60ace181e834c59da5a471d1d789b74f022",
+    "all_native_elf_checks": true,
+    "exact_rebuilt_files": {
+      "absent": [
+        "app/init"
+      ],
+      "dynamic-denial": [
+        "app/init",
+        "system/boot-services/native-wing-cohort.conf",
+        "system/libexec/wing-fixture-net"
+      ],
+      "malformed": [
+        "app/init",
+        "system/boot-services/native-wing-cohort.conf",
+        "system/libexec/wing-fixture-net",
+        "system/libexec/wing-fixture-ui",
+        "system/libexec/wing-fixture-web"
+      ],
+      "poison": [
+        "app/wing-env-probe",
+        "system/libexec/wing-env-role"
+      ],
+      "positive": [
+        "app/init",
+        "system/boot-services/native-wing-cohort.conf",
+        "system/libexec/wing-fixture-net",
+        "system/libexec/wing-fixture-ui",
+        "system/libexec/wing-fixture-web"
+      ]
+    },
+    "exit": 0,
+    "limitation": "Rebuilt genuine stock netd ELF differs from historical exact stock netd used in these guest runs; raw equality or new guest qualification of rebuilt netd is not claimed. Dynamic denial used prior inert UI/Web static ELFs that never executed, while producer rebuilt current versions. Init, actual positive/malformed active roles, denied dynamic input, and both actual poison ELFs match byte-for-byte.",
+    "pure_policy_host_tests": {
+      "failed": 0,
+      "passed": 8
+    },
+    "rebuild_netd_sha256": "8cb7a8d030c7c6fadd7cd5d004c806e19e6f09d5ff5931d910a3a63821c9d46a",
+    "replay_differences": {
+      "dynamic-denial/system/libexec/wing-fixture-ui": {
+        "actual_guest_overlay_sha256": "fc734aa811d23e65570c590261f31db4241c5e9c2b0444536c62b959689e00d3",
+        "independent_rebuild_sha256": "7d7e8bb643f453af28391ad4f8806b0d42c4e888096c0fe8baff19e0081da58a"
+      },
+      "dynamic-denial/system/libexec/wing-fixture-web": {
+        "actual_guest_overlay_sha256": "075c8363cd80f6c1dd215fce544706aa51df9a7cbab6c7118933f9837f173ae4",
+        "independent_rebuild_sha256": "e801ccf59a7e7070238c86f1ef945a4c05d8d019a0ccea969a8ce8acd1074193"
+      }
+    }
+  },
+  "source_sha256": {
+    "runtime/dunit/Cargo.toml": "88caddc51655a211381acda23455f7cfc9b0a2b9d666b8c1a6f2362f04fc889b",
+    "runtime/dunit/src/process.rs": "c0a609143c108175dd3492f130b1be37810d69640cea6dad4402dff6444440a4",
+    "tools/fixtures/native_wing_cohort/build.sh": "3872b0ae2d43085ee13408e6d569b22e608f4ed99807b765879cc1e17351e06e",
+    "tools/fixtures/native_wing_cohort/cohort-fixture.c": "cbb922f93fe574e9b6e73b6354a5eabc6a9853318a14480c366c831be8575ebe",
+    "tools/fixtures/native_wing_cohort/env-probe/Cargo.lock": "ae05516ceaf8ace0dacff29eb861817e571c67576b4cc2cd2ba4a9abe1a0d5fb",
+    "tools/fixtures/native_wing_cohort/env-probe/Cargo.toml": "877514c312834fd87078fd3d995dca720db9a366c3c04ea8c38e90b63a842906",
+    "tools/fixtures/native_wing_cohort/env-probe/markers.json": "fd96341eec42bad996ae7a4da60555de6ad5fb531aa54a6168ab4bfbb4fc97c8",
+    "tools/fixtures/native_wing_cohort/env-probe/role.c": "743eb056979511d3f1e6c497e8d70e7e9cd184015dd1e33c56ffafaaa3d6f14c",
+    "tools/fixtures/native_wing_cohort/env-probe/src/main.rs": "e8a247b182fbd10c8195541b86272cdf206c76809eefac8d71761e9f5732c8f3",
+    "tools/fixtures/native_wing_cohort/malformed-markers.json": "ca257002eb2472bb347fbbed02260c6a974a7b67f2aa65a439a0ad39f0748dae",
+    "tools/fixtures/native_wing_cohort/positive-markers.json": "eb12a4a72c2413b4676897b6be8ccb62c9f9cbf0f5c5a07a03bca4dd50fc8172",
+    "userspace/libdunit/Cargo.toml": "411ef48ce242972b90a759ff77d1a27bba3e569a831967f5dc544a762338d6a7",
+    "userspace/libdunit/src/process.rs": "e10d9a5814443d00aa98d0b7fa41f5512ee89b7c2d312bf842494a6722ebb1b1",
+    "userspace/system_apps/init/Cargo.toml": "77e0a6e9b56430f117fa552dff489e725001f06a331d0dcb623efe98cf95a0fd",
+    "userspace/system_apps/init/src/cohort_policy.rs": "94de4dffbb258eb3e5ce7cb67ec0143aba7a4c473d3ab4f7cfaa15783a2835ff",
+    "userspace/system_apps/init/src/cohort_supervisor.rs": "f55a6bacc8386a06c2ef24ea21f4e3f275ea4d4915c3adbd8d3938117283ca66"
+  },
+  "status": "passed",
+  "vector_facade_object_sha256": "55a8b733db8fbc343a6f9fad69dc69de117ebb58ebdadf1963991e7d8d7c58b5"
+}

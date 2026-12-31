@@ -2,9 +2,9 @@
 //! local pairs + explicit initial dup and existing direct-child grant only.
 //! No ordinary service launch path, public registry or transferable authority.
 use super::{cohort_policy as policy,log,parse_u32,push_u32,push_i32};
-use alloc::{string::{String,ToString},vec::Vec};
+use alloc::string::String;
 use dunit::{fs,io::Read,process::Child,Error,Result};
-use libdunit::process::SpawnAction;
+use libdunit::process::WingCohortLaunch;
 
 const CATALOG:&str="/system/boot-services/native-wing-cohort.conf";
 const SELECT_TIMEOUT_MS:u64=30_000;
@@ -12,7 +12,6 @@ const GRANT_TIMEOUT_MS:u64=20_000;
 const UI_EXIT_GRACE_MS:u64=5_000;
 const RETIRE_TIMEOUT_MS:u64=15_000;
 const PRIVATE_FLAGS:usize=64|128;
-const CLEAN_ENV:[&str;3]=["DUNIT_NET_ROOT=","DUNIT_NET_SUPERVISOR=","DUNIT_NET_COUNT="];
 
 // Live MemFS currently does not seal /system/lib's dynamic closure. For
 // this developer qualification admit only actual sealed static ET_EXEC roles;
@@ -55,17 +54,16 @@ impl OwnedChild {
  fn observe(&mut self)->Result<bool>{if self.reaped{return Ok(true);}if let Some(status)=self.child.try_wait()?{self.reaped=true;let mut msg=String::from("WING-COHORT: reaped role=");msg.push_str(self.role);msg.push_str(" kind=");push_i32(&mut msg,status.kind());msg.push_str(" code=");push_i32(&mut msg,status.raw_code());log(&msg);}Ok(self.reaped)}
  fn retire(&mut self)->Result<bool>{if self.observe()?{return Ok(true);}if !self.kill_sent {self.child.kill()?;self.kill_sent=true;}self.observe()}
 }
-fn spawn(role:&'static str,path:&str,args:&[&str],env:&[&str],fds:&[(&Endpoint,u32)])->Result<OwnedChild>{
+fn spawn(role:&'static str,path:&str,launch:WingCohortLaunch)->Result<OwnedChild>{
  // Actual owner-bound pairs are CLOEXEC. Refuse any other ambient
  // non-stdio descriptor before spawning a privileged-profile child.
  // Native fcntl command 0 returns descriptor CLOEXEC bit (not POSIX cmd 1).
  for fd in 3..1024 {
   match libdunit::syscall3(libdunit::SYSCALL_FCNTL,fd,0,0){libdunit::EBADF|1=>{},_=>return Err(Error(libdunit::EACCES))}
  }
- let mut actions=Vec::new();for (endpoint,dst) in fds{actions.push(SpawnAction::Dup{src:endpoint.fd()?,dst:*dst});}
  // Only typed private endpoints were created here and each is CLOEXEC in
  // inherited snapshots; explicit Dup actions preserve only the selected ends.
- Ok(OwnedChild::new(Child::spawn_with_actions(path,args,env,&actions)?,role))
+ Ok(OwnedChild::new(Child::spawn_private_wing_role(path,launch)?,role))
 }
 fn cleanup_endpoint(endpoint:&mut Endpoint){if endpoint.close().is_err(){log("WING-COHORT: endpoint close failed; retaining owner for retry");}}
 
@@ -98,18 +96,16 @@ impl Supervisor {
   // Prepare all ownership state BEFORE real spawn, so a later close/send
   // failure cannot drop a live child. Only these three initial UIs ends.
   let mut result=Self{catalog,policy:policy::Policy::new(),control,ui_control,ui_web,ui_net,web_ui,net_ui,web_net,net_web,ui:None,web:None,network:None,deadline,terminal_reply:None,terminal_sent:false,failed_sent:false,retire_started:None,retire_timeout_reported:false,done:false};
-  let child=spawn("UI",&result.catalog.ui,&[&result.catalog.ui,"--dunit-private-cohort"],&CLEAN_ENV,&[(&result.ui_control,policy::CONTROL_FD),(&result.ui_web,policy::UI_WEB_FD),(&result.ui_net,policy::UI_NETWORK_FD)])?;
+  let child=spawn("UI",&result.catalog.ui,WingCohortLaunch::Ui([result.ui_control.fd()?,result.ui_web.fd()?,result.ui_net.fd()?]))?;
   result.ui=Some(child);
   if result.ui_control.close().is_err()||result.ui_web.close().is_err()||result.ui_net.close().is_err(){result.policy.retire(policy::PROTOCOL);}
   log("WING-COHORT: sealed UI started; awaits exact selection");Ok(result)
  }
  fn launch(&mut self,ids:policy::Ids)->Result<()> {
   let root=dunit::env::var("DUNIT_NET_ROOT")?.as_deref().and_then(parse_u32).filter(|x|*x!=0).ok_or(Error(libdunit::EACCES))?;
-  let web_id=ids.web.to_string();let net_id=ids.network.to_string();
-  let web=spawn("Web",&self.catalog.web,&[&self.catalog.web,&web_id,"20"],&CLEAN_ENV,&[(&self.web_ui,policy::CHILD_UI_FD),(&self.web_net,policy::CHILD_DATA_FD)])?;
+  let web=spawn("Web",&self.catalog.web,WingCohortLaunch::Web{core_id:ids.web,fds:[self.web_ui.fd()?,self.web_net.fd()?]})?;
   self.web=Some(web);self.web_ui.close()?;self.web_net.close()?;
-  let mut supervisor=String::from("DUNIT_NET_SUPERVISOR=");push_u32(&mut supervisor,dunit::process::id());
-  let network=spawn("Network",&self.catalog.network,&[&self.catalog.network,&net_id,"20"],&["DUNIT_NET_ROOT=",&supervisor,"DUNIT_NET_COUNT=1"],&[(&self.net_ui,policy::CHILD_UI_FD),(&self.net_web,policy::CHILD_DATA_FD)])?;
+  let network=spawn("Network",&self.catalog.network,WingCohortLaunch::Network{core_id:ids.network,fds:[self.net_ui.fd()?,self.net_web.fd()?]})?;
   let network_pid=network.id();self.network=Some(network);self.net_ui.close()?;self.net_web.close()?;
   let grant=libdunit::net_connect_grant(root,network_pid,policy::SCOPE_TCP_DNS);
   let Some(grant)=u32::try_from(grant).ok().filter(|x|*x!=0) else{self.policy.retire(policy::GRANT);return Err(Error(libdunit::EACCES));};

@@ -18,7 +18,8 @@
     "WING_COHORT_FIXTURE UI own three typed endpoints, network denied",
     "[INIT] WING-COHORT: reaped role=UI kind=0 code=0",
     "[INIT] WING-COHORT: reaped actual roles=1; private endpoints closed",
-    "WING_COHORT_FIXTURE malformed selected PID denied; no child success"
+    "WING_COHORT_FIXTURE malformed selected PID denied; no child success",
+    "WING_COHORT_FIXTURE UI exact replacement environment"
   ],
   "forbidden": [
     "WING_COHORT_FIXTURE_FAIL",

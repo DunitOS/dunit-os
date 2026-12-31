@@ -58,3 +58,12 @@ CATALOG
     (cd "$OUT_DIR"; find "$mode-overlay" -type f -print0 | sort -z | xargs -0 sha256sum) > "$OUT_DIR/$mode-overlay.sha256"
 done
 sha256sum "$DUNIT_SYSROOT/lib/libc.a" "$M/dunit_local_packet.h" "$OUT_DIR/init.elf" "$OUT_DIR/netd.elf" "$OUT_DIR/roles/"* > "$OUT_DIR/input-output.sha256"
+
+# Separate ordinary parent, actual inherited poisoned environment and exact
+# role-specific replacement. No NetRoot grant or NIC; never stock image.
+(cd "$here/env-probe"; "${CARGO:-cargo}" build --locked --release --target "$root/userspace/x86_64-unknown-none.json" -Z build-std=core,alloc -Z build-std-features=compiler-builtins-mem -Z json-target-spec) > "$OUT_DIR/logs/env-probe.log" 2>&1
+mkdir -p "$OUT_DIR/env-poison-overlay/app" "$OUT_DIR/env-poison-overlay/system/libexec"
+cp "$CARGO_TARGET_DIR/x86_64-unknown-none/release/wing_env_probe" "$OUT_DIR/env-poison-overlay/app/wing-env-probe"
+"$cc" "${flags[@]}" "$here/env-probe/role.c" "$OUT_DIR/socket.o" -o "$OUT_DIR/env-poison-overlay/system/libexec/wing-env-role"
+python3 "$root/tools/check_userspace_elf.py" "$OUT_DIR/env-poison-overlay/app/wing-env-probe" "$OUT_DIR/env-poison-overlay/system/libexec/wing-env-role"
+(cd "$OUT_DIR"; find env-poison-overlay -type f -print0 | sort -z | xargs -0 sha256sum)> "$OUT_DIR/env-poison-overlay.sha256"

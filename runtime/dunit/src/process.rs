@@ -63,6 +63,14 @@ impl Child {
     ) -> Result<Self> {
         Self::from_spawned(libdunit::process::spawn_with_fixture_env(path, args, &[], actions))
     }
+    #[cfg(feature = "private-wing-cohort-fixture")]
+    #[doc(hidden)]
+    pub fn spawn_private_wing_role(
+        path: &str,
+        role: libdunit::process::WingCohortLaunch,
+    ) -> Result<Self> {
+        Self::from_spawned(libdunit::process::spawn_with_wing_role(path, role))
+    }
     pub(crate) fn from_spawned(result: isize) -> Result<Self> {
         let pid = checked(result)?;
         if pid == 0 {

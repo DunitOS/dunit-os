@@ -28,7 +28,10 @@
     "WING_COHORT_FIXTURE UI actual selected auxiliary replies",
     "[INIT] WING-COHORT: reaped role=Web kind=0 code=-9",
     "[INIT] WING-COHORT: reaped role=Network kind=0 code=-9",
-    "WING_COHORT_FIXTURE UI observed real auxiliary reaping"
+    "WING_COHORT_FIXTURE UI observed real auxiliary reaping",
+    "WING_COHORT_FIXTURE UI exact replacement environment",
+    "WING_COHORT_FIXTURE WEB exact replacement environment",
+    "WING_COHORT_FIXTURE NET exact replacement environment"
   ],
   "forbidden": [
     "WING_COHORT_FIXTURE_FAIL",

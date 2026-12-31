@@ -47,8 +47,33 @@ static int deny_network(void){return dunit_socket_use_grant(0)==0&&socket(AF_INE
 #if WING_ROLE == UI
 static void frame(unsigned char b[WING_COHORT_PACKET_BYTES],uint16_t op,uint64_t w,uint64_t n){memset(b,0,WING_COHORT_PACKET_BYTES);memcpy(b,WING_COHORT_MAGIC,4);put16(b+4,WING_COHORT_VERSION);put16(b+6,op);put64(b+8,w);put64(b+16,n);}
 #endif
-int main(int argc,char **argv){
- CHECK(no_root());
+static int exact_env(char **env)
+{
+    char sender[80];
+#if WING_ROLE == NET
+    const char *pid=getenv("DUNIT_NET_SUPERVISOR");uint32_t supervisor=0;
+    if(!pid||dunit_curl_number(pid,&supervisor)!=0||!supervisor)return 0;
+    if(snprintf(sender,sizeof sender,"DUNIT_NET_SUPERVISOR=%u",supervisor)<=0)return 0;
+    const char *expected[]={"DUNIT_NET_ROOT=",sender,"DUNIT_NET_COUNT=1",
+        "GIO_MODULE_DIR=/system/boot-services/wing-trust/no-dynamic-modules"};
+#else
+    (void)sender;
+    const char *expected[]={"DUNIT_NET_ROOT=","DUNIT_NET_SUPERVISOR=","DUNIT_NET_COUNT="};
+#endif
+    size_t i=0;
+    for(;env[i];++i)
+        if(i>=sizeof expected/sizeof expected[0]||strcmp(env[i],expected[i]))return 0;
+    return i==sizeof expected/sizeof expected[0];
+}
+int main(int argc,char **argv,char **env){
+ CHECK(no_root()&&exact_env(env));
+#if WING_ROLE == UI
+ MARK("WING_COHORT_FIXTURE UI exact replacement environment");
+#elif WING_ROLE == WEB
+ MARK("WING_COHORT_FIXTURE WEB exact replacement environment");
+#else
+ MARK("WING_COHORT_FIXTURE NET exact replacement environment");
+#endif
 #if WING_ROLE == UI
  CHECK(argc==2&&!strcmp(argv[1],"--dunit-private-cohort"));
  CHECK(raw_local(WING_SUPERVISOR_FD)&&raw_local(WING_UI_WEB_FD)&&raw_local(WING_UI_NETWORK_FD));CHECK(deny_network());

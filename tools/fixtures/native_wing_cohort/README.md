@@ -35,3 +35,45 @@ done
 ```
 
 The positive mode requires actual private pair framing through all roles, scope-2 Network ACK/TCP open, no UI/Web network authority, exact auxiliary kill/reap and UI exit0, actual roles=3 and clean endpoint closure. Malformed incoming PID must result in only UI actual exit0/roles=1, no Web/Network launch/grant. Absent catalog retains normal stock DHCP and no cohort activity. The real dynamic Network input is refused before launch/grant; stock netd still obtains DHCP. No test makes a real public website request. See [exact feature-enabled guest receipt](proof.json). Host parser tests alone do not attest guest authority or actual process cleanup.
+
+## Exact role replacement environment
+
+Ordinary `Child::spawn_with_actions` deliberately inherits parent environment
+values except explicit overrides. It must not be used as a replacement-env
+contract. The feature-scoped Wing helper uses the same existing extended
+SpawnArgs wire with an exact fixed role environment and fixed endpoint slots;
+no arbitrary environment or file-action parameters are exposed. UI/Web have
+three empty DUNIT_NET_* entries. Network has the actual spawning PID, scope
+bootstrap count 1, empty root and a fixed sealed deliberately absent GIO
+module directory. No grant is issued by this helper; the static catalog and
+actual PID1 child/grant lifetime remain unchanged.
+
+The producer also prepares `env-poison-overlay`, a separate no-NIC developer
+terminal control. An actual ordinary SpawnArgs child first verifies that all
+13 arbitrary environment values reached its real kernel entry environment,
+then uses the same fixed role helper to spawn three sealed static roles with
+actual typed private endpoint pairs. Each checks all of its process-entry
+environment values, exact parent PID metadata where relevant, and denied
+IPv4/IPv6 creation. The outer launcher checks each actual child exit.
+
+```sh
+python3 tools/qemu_test.py --build --image-profile minimal \
+  --config limine_minimal.conf --initrd-overlay "$OUT_DIR/env-poison-overlay" \
+  --markers-file tools/fixtures/native_wing_cohort/env-probe/markers.json \
+  --accel tcg --qmp-transport stdio --qemu-arg=-nic --qemu-arg=none \
+  --boot-timeout 180 --timeout 360 --cmd-timeout 120 \
+  --workdir "$OUT_DIR/env-poison-run"
+```
+
+This only qualifies the fixed private developer launch profile. It does not
+change ordinary environment semantics, TLS trust closure, or production
+NetworkProcess authorization.
+
+See [actual exact environment replacement receipt](proof-env-2026-12-31.json)
+for all five QEMU gates. The producer was independently run successfully:
+corrected init, actual active roles, denied dynamic input and both ordinary
+environment probe ELFs were byte-identical to their tested counterparts.
+The producer's rebuilt genuine stock netd ELF differs from the earlier exact
+stock netd in these guest runs; the inert static UI/Web inputs to the dynamic
+denial control were from the prior fixture and never launched. The receipt
+records both lineages, without claiming a byte-identical whole ISO.

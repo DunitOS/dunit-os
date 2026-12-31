@@ -1,0 +1,37 @@
+{
+  "description": "Actual ordinary native parent with inherited poison env, exact private Wing role SpawnArgs replacement; no authority or NIC",
+  "run": {
+    "cmd": [
+      "exec /app/wing-env-probe"
+    ],
+    "command_actions": {
+      "exec /app/wing-env-probe": [
+        {
+          "wait_marker": "WING_ENV_PASS ordinary parent actual env replaced not inherited",
+          "timeout": 120
+        },
+        {
+          "wait_marker": "[EXEC] /app/wing-env-probe returned code=0",
+          "timeout": 30
+        }
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "WING_ENV actual ordinary launcher inherited all 13 poison values",
+    "WING_ENV UI exact whitelist no grant",
+    "WING_ENV Web exact whitelist no grant",
+    "WING_ENV Network exact whitelist actual parent PID no grant",
+    "WING_ENV exact replacement actual three children reaped",
+    "WING_ENV_PASS ordinary parent actual env replaced not inherited",
+    "[EXEC] /app/wing-env-probe returned code=0",
+    "[PROCESS-RUN] VFS handles clean"
+  ],
+  "forbidden": [
+    "WING_ENV_FAIL",
+    "[PANIC]",
+    "[USER-FAULT]",
+    "[PROCESS-RUN] VFS handles leaked"
+  ]
+}

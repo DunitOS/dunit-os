@@ -1,0 +1,12 @@
+[package]
+name = "wing_env_probe"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+dunit = { path = "../../../../runtime/dunit", features = ["private-wing-cohort-fixture"] }
+libdunit = { path = "../../../../userspace/libdunit", features = ["private-wing-cohort-fixture"] }
+
+[[bin]]
+name = "wing_env_probe"
+path = "src/main.rs"

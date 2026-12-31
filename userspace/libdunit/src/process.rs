@@ -109,6 +109,68 @@ pub fn spawn_with_fixture_env(
     spawn_actions_block(path, argv, env.iter().copied(), actions)
 }
 
+/// Exact private Wing cohort role shape. This developer-only helper carries no
+/// grant or inherent authority; the sealed PID1 caller owns validated static
+/// role paths, private endpoints and the actual child/grant lifetime.
+#[cfg(feature = "private-wing-cohort-fixture")]
+#[doc(hidden)]
+pub enum WingCohortLaunch {
+    Ui([u32; 3]),
+    Web { core_id: u64, fds: [u32; 2] },
+    Network { core_id: u64, fds: [u32; 2] },
+}
+
+/// Existing extended SpawnArgs wire with an exact replacement environment, no
+/// arbitrary env or file action parameters. Do not copy RUNTIME_ENVP. The
+/// ordinary spawn_args_env_actions contract deliberately retains inheritance.
+#[cfg(feature = "private-wing-cohort-fixture")]
+#[doc(hidden)]
+pub fn spawn_with_wing_role(path: &str, role: WingCohortLaunch) -> isize {
+    use alloc::format;
+    let valid_path = path.strip_prefix("/system/libexec/").is_some_and(|b|
+        !b.is_empty() && b.len() <= 96 && b != "." && b != ".."
+            && b.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_')));
+    let valid_fds = |fds: &[u32]| {
+        fds.iter().enumerate().all(|(i, &fd)| fd >= 3 && fd < 1024
+            && !matches!(fd, 20 | 21 | 22) && !fds[..i].contains(&fd))
+    };
+    if !valid_path { return crate::EINVAL; }
+    let blank = ["DUNIT_NET_ROOT=", "DUNIT_NET_SUPERVISOR=", "DUNIT_NET_COUNT="];
+    match role {
+        WingCohortLaunch::Ui(fds) if valid_fds(&fds) => {
+            let actions = [SpawnAction::Dup { src: fds[0], dst: 20 },
+                SpawnAction::Dup { src: fds[1], dst: 21 },
+                SpawnAction::Dup { src: fds[2], dst: 22 }];
+            spawn_actions_block(path, &[path, "--dunit-private-cohort"], blank.into_iter(), &actions)
+        }
+        WingCohortLaunch::Web { core_id, fds }
+            if core_id > 0 && core_id < u64::MAX - 1 && valid_fds(&fds) => {
+            let id = format!("{core_id}");
+            let actions = [SpawnAction::Dup { src: fds[0], dst: 20 },
+                SpawnAction::Dup { src: fds[1], dst: 21 }];
+            spawn_actions_block(path, &[path, &id, "20"], blank.into_iter(), &actions)
+        }
+        WingCohortLaunch::Network { core_id, fds }
+            if core_id > 0 && core_id < u64::MAX - 1 && valid_fds(&fds) => {
+            let Ok(pid) = u32::try_from(crate::syscall0(crate::SYSCALL_GET_PID)) else {
+                return crate::EIO;
+            };
+            if pid == 0 { return crate::EIO; }
+            let id = format!("{core_id}");
+            let sender = format!("DUNIT_NET_SUPERVISOR={pid}");
+            let actions = [SpawnAction::Dup { src: fds[0], dst: 20 },
+                SpawnAction::Dup { src: fds[1], dst: 21 }];
+            // This sealed, deliberately absent path prevents scanning the
+            // mutable default /system/lib/gio module cache. No dynamic module
+            // path or TLS configuration is supplied by a caller.
+            let exact = ["DUNIT_NET_ROOT=", &sender, "DUNIT_NET_COUNT=1",
+                "GIO_MODULE_DIR=/system/boot-services/wing-trust/no-dynamic-modules"];
+            spawn_actions_block(path, &[path, &id, "20"], exact.into_iter(), &actions)
+        }
+        _ => crate::EINVAL,
+    }
+}
+
 fn spawn_actions_block<'a>(
     resolved: &str,
     argv: &[&'a str],
