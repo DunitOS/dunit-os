@@ -110,4 +110,16 @@ mod tests {
     #[test] fn duplicate_ack_retires(){let mut p=Policy::new();p.control(&selection());p.children_spawned(7,8);p.grant_ack(8,false,&ack(44));assert_eq!(p.grant_ack(8,false,&ack(44)),Action::Retire(GRANT));}
     #[test] fn invalid_children(){let mut p=Policy::new();p.control(&selection());assert_eq!(p.children_spawned(8,8),Action::Retire(SPAWN));}
     #[test] fn initial_cancel(){let mut p=Policy::new();assert_eq!(p.control(&reply(RETIRE,None,0,0,0)),Action::Retire(0));assert_eq!(p.reaped(),Some(reply(RETIRED,None,0,0,0)));}
+    #[test] fn queued_retire_before_grant_preserves_clean_status(){
+        let mut p=Policy::new();assert_eq!(p.control(&selection()),Action::Launch(IDS));assert_eq!(p.phase,Phase::Starting);
+        assert_eq!(p.control(&reply(RETIRE,None,0,0,0)),Action::Retire(0));assert_eq!(p.phase,Phase::Retiring);assert_eq!(p.status,0);
+        assert_eq!(p.grant_ack(8,false,&ack(44)),Action::Ignore);assert_eq!(p.web_pid,0);assert_eq!(p.network_pid,0);
+        assert_eq!(p.reaped(),Some(reply(RETIRED,Some(IDS),0,0,0)));
+    }
+    #[test] fn queued_nonretire_before_grant_rejected(){
+        for packet in [&selection()[..],&selection()[..39],&reply(STARTED,Some(IDS),7,8,0)[..]]{
+            let mut p=Policy::new();p.control(&selection());assert_eq!(p.control(packet),Action::Retire(PROTOCOL));assert_eq!(p.phase,Phase::Retiring);
+            assert_eq!(p.grant_ack(8,false,&ack(44)),Action::Ignore);assert_eq!(p.web_pid,0);assert_eq!(p.network_pid,0);
+        }
+    }
 }

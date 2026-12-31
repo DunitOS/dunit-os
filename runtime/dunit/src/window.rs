@@ -260,6 +260,20 @@ impl Window {
             |if format==PixelFormat::Argb8888{FEATURE_ARGB8888}else{0};
         Self::connect_features(features,format)
     }
+    /// Developer-only selected Wing UI. The narrow private spawn helper
+    /// derives this expected PID from its actual DWM parent; the UI validates
+    /// its exact private argv. It is an additional receiver-side filter, not
+    /// a capability/registry or a request to attach to an arbitrary PID.
+    #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+    #[doc(hidden)]
+    pub fn connect_private_wing(format: PixelFormat, expected_dwm_pid: u32) -> Result<WindowConnection> {
+        if expected_dwm_pid <= 1 || expected_dwm_pid == u32::MAX || expected_dwm_pid == libdunit::get_pid() {
+            return Err(Error(libdunit::EINVAL));
+        }
+        let features = FEATURE_INPUT_LIFECYCLE | FEATURE_DATA_TRANSFER | FEATURE_POINTER_MODE | FEATURE_SCREEN_INFO_V1
+            | if format == PixelFormat::Argb8888 { FEATURE_ARGB8888 } else { 0 };
+        Self::connect_required_peer(features, 0, format, Some(expected_dwm_pid))
+    }
     /// Most recent authenticated geometry, independent of the window size.
     pub fn screen_info(&self)->Option<ScreenInfo>{self.screen_info}
     /// Whether the compositor negotiated pointer-mode support.
@@ -315,6 +329,9 @@ impl Window {
         Self::connect_required(offered,0,format)
     }
     fn connect_required(offered:u64,required:u64,format:PixelFormat)->Result<WindowConnection> {
+        Self::connect_required_peer(offered, required, format, None)
+    }
+    fn connect_required_peer(offered:u64,required:u64,format:PixelFormat,expected_dwm:Option<u32>)->Result<WindowConnection> {
         if STARTED.swap(true, Ordering::AcqRel) {
             return Err(Error(libdunit::EBUSY));
         }
@@ -358,11 +375,15 @@ impl Window {
                 .receive(&mut bytes, start, TRANSACTION)?
                 .ok_or(Error(libdunit::EAGAIN))?;
             if attachment.is_some() { continue; }
-            if Bootstrap::decode(&bytes[..n])
-                .is_some_and(|intro| intro.compositor == sender && sender != 0)
-            {
+            if let Some(intro) = Bootstrap::decode(&bytes[..n]) {
+                if intro.compositor != sender || sender == 0 { continue; }
+                if expected_dwm.is_some_and(|expected| sender != expected) {
+                    #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+                    libdunit::println(&alloc::format!("[WING-SDK] rejected authenticated wrong Bootstrap sender={} expected={}",sender,expected_dwm.unwrap()));
+                    continue;
+                }
                 window.peer = sender;
-                window.launch_id=Bootstrap::decode(&bytes[..n]).unwrap().client;
+                window.launch_id=intro.client;
                 window.transfer = Some(dunit_transfer::Client::new(sender, 0));
                 break;
             }
@@ -390,6 +411,10 @@ impl Window {
         }
         if window.features & FEATURE_SCREEN_INFO_V1 != 0 {
             window.until(|header,event|header.object==0 && matches!(event,Event::ScreenInfo(_)))?;
+        }
+        #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+        if let Some(expected) = expected_dwm {
+            libdunit::println(&alloc::format!("[WING-SDK] connected expected DWM pid={expected}"));
         }
         Ok(WindowConnection { window })
     }

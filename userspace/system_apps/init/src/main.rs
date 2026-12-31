@@ -42,6 +42,8 @@ mod installed_policy;
 mod cohort_policy;
 #[cfg(feature = "private-wing-cohort-fixture")]
 mod cohort_supervisor;
+#[cfg(feature = "private-wing-dwm-cohort-fixture")]
+mod cohort_dwm_policy;
 
 const SERVICES_DIR: &str = "/system/services";
 const BOOT_SERVICES_DIR: &str = "/system/boot-services";
@@ -588,8 +590,25 @@ pub extern "C" fn _start(argc: usize, argv: libdunit::RawArgv, envp: libdunit::R
         log(&m);
     }
     boot_services.extend(services);
-    #[cfg(feature = "private-wing-cohort-fixture")]
+    #[cfg(all(feature = "private-wing-cohort-fixture", not(feature = "private-wing-dwm-cohort-fixture")))]
     let mut wing_cohort = cohort_supervisor::Supervisor::load();
+    #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+    let mut wing_cohort = if cohort_supervisor::dwm_catalog_present() {
+        use libdunit::private_wing_dwm_fixture as wire;
+        let conflicts = |path: &str| {
+            matches!(path, "/app/gui_server" | "gui_server" | wire::DWM)
+                || libdunit::process::resolve_program(path).ok().as_deref().is_some_and(|p| matches!(p, "/app/gui_server" | wire::DWM))
+        };
+        if cohort_supervisor::stock_gui_manifest_present() || boot_services.iter().any(|svc|
+            svc.name == "gui-server" || conflicts(&svc.exec) || svc.fallback.as_deref().is_some_and(conflicts)) {
+            log("WING-DWM-COHORT: existing GUI service conflicts; no private launch or grant; ordinary services preserved");
+            None
+        } else {
+            cohort_supervisor::Supervisor::load_dwm()
+        }
+    } else {
+        cohort_supervisor::Supervisor::load()
+    };
 
     loop {
         for svc in &mut boot_services {

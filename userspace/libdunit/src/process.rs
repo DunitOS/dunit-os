@@ -116,6 +116,10 @@ pub fn spawn_with_fixture_env(
 #[doc(hidden)]
 pub enum WingCohortLaunch {
     Ui([u32; 3]),
+    #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+    Dwm([u32; 4]),
+    #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+    DwmUi,
     Web { core_id: u64, peer_core_id: u64, fds: [u32; 2] },
     Network { core_id: u64, peer_core_id: u64, fds: [u32; 2] },
 }
@@ -139,6 +143,39 @@ pub fn spawn_with_wing_role(path: &str, role: WingCohortLaunch) -> isize {
         && peer_core_id > 0 && peer_core_id < u64::MAX - 1 && core_id != peer_core_id;
     let blank = ["DUNIT_NET_ROOT=", "DUNIT_NET_SUPERVISOR=", "DUNIT_NET_COUNT="];
     match role {
+        #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+        WingCohortLaunch::Dwm(fds) => {
+            use crate::private_wing_dwm_fixture as wire;
+            if path != wire::DWM || !valid_fds(&fds) || fds.iter().any(|&fd| matches!(fd, 30..=33)) { return crate::EINVAL; }
+            if !private_dwm_boot_authority() { return crate::EACCES; }
+            if !fds.iter().copied().all(private_packet_ready) { return crate::EBADF; }
+            if !no_ambient_spawn_fds() { return crate::EBUSY; }
+            let actions = [SpawnAction::Dup { src: fds[0], dst: 30 },
+                SpawnAction::Dup { src: fds[1], dst: 31 },
+                SpawnAction::Dup { src: fds[2], dst: 32 },
+                SpawnAction::Dup { src: fds[3], dst: wire::REPORT_FD }];
+            spawn_actions_block(path, &[path, wire::DWM_ARG], core::iter::empty::<&str>(), &actions)
+        }
+        #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+        WingCohortLaunch::DwmUi => {
+            use crate::private_wing_dwm_fixture as wire;
+            if path != wire::UI { return crate::EINVAL; }
+            if crate::process_launch_state_v1() != crate::PROCESS_LAUNCH_ORDINARY as isize { return crate::EACCES; }
+            if !wire::UI_SOURCES.iter().copied().all(private_packet_ready) || !private_packet_ready(wire::REPORT_FD) { return crate::EBADF; }
+            if !no_ambient_spawn_fds() { return crate::EBUSY; }
+            let Ok(dwm_pid) = u32::try_from(crate::syscall0(crate::SYSCALL_GET_PID)) else {
+                return crate::EIO;
+            };
+            if dwm_pid <= 1 || dwm_pid == u32::MAX { return crate::EACCES; }
+            let expected = format!("{dwm_pid}");
+            let actions = [SpawnAction::Dup { src: wire::UI_SOURCES[0], dst: 20 },
+                SpawnAction::Dup { src: wire::UI_SOURCES[1], dst: 21 },
+                SpawnAction::Dup { src: wire::UI_SOURCES[2], dst: 22 }];
+            // The report remains CLOEXEC; no DWM authority or other endpoint
+            // is copied. The selected GUI checks the actual Bootstrap sender
+            // against this spawning process, not arbitrary supplied metadata.
+            spawn_actions_block(path, &[path, wire::UI_ARG, &expected], blank.into_iter(), &actions)
+        }
         WingCohortLaunch::Ui(fds) if valid_fds(&fds) => {
             let actions = [SpawnAction::Dup { src: fds[0], dst: 20 },
                 SpawnAction::Dup { src: fds[1], dst: 21 },
@@ -173,6 +210,39 @@ pub fn spawn_with_wing_role(path: &str, role: WingCohortLaunch) -> isize {
         }
         _ => crate::EINVAL,
     }
+}
+
+#[cfg(feature = "private-wing-dwm-cohort-fixture")]
+fn private_dwm_boot_authority() -> bool {
+    // Logical boot supervisor "PID 1" is not numeric kernel task ID 1.
+    // Observe the actual existing boot-injected handle and reject ordinary
+    // launch. Rights query alone is not a type/identity attestation; only
+    // the kernel's later NetRoot/direct-child grant transaction can grant.
+    let Ok(pid) = u32::try_from(crate::syscall0(crate::SYSCALL_GET_PID)) else { return false; };
+    if pid == 0 || pid == u32::MAX || crate::process_launch_state_v1() != crate::PROCESS_LAUNCH_DENIED as isize {
+        return false;
+    }
+    let Some(root) = crate::getenv("DUNIT_NET_ROOT").and_then(|v| v.parse::<u32>().ok()).filter(|&v| v != 0) else { return false; };
+    crate::handle_rights(root) == crate::RIGHT_NET_CONTROL as isize
+}
+
+#[cfg(feature = "private-wing-dwm-cohort-fixture")]
+fn private_packet_ready(fd: u32) -> bool {
+    let mut info = [0u8; 32];
+    if crate::syscall6(crate::SYSCALL_LOCAL_PACKET_OP, 0, fd as usize,
+        info.as_mut_ptr() as usize, info.len(), 0, 0) != 0 { return false; }
+    let fields = |i: usize| u32::from_le_bytes(info[i * 4..i * 4 + 4].try_into().unwrap());
+    let state = fields(5);
+    fields(0) == 1 && fields(1) == 32 && fields(2) == 1
+        && fields(6) == 0 && fields(7) == 0 && state & !31 == 0
+        && state & (1 | 8 | 16) == (1 | 8 | 16)
+}
+
+#[cfg(feature = "private-wing-dwm-cohort-fixture")]
+fn no_ambient_spawn_fds() -> bool {
+    // Native FCNTL command 0 gets the CLOEXEC bit. This is intentionally a
+    // stricter private-profile gate, not a change to ordinary spawn policy.
+    (3..1024).all(|fd| matches!(crate::syscall3(crate::SYSCALL_FCNTL, fd, 0, 0), crate::EBADF | 1))
 }
 
 fn spawn_actions_block<'a>(

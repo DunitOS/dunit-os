@@ -1,0 +1,94 @@
+#![no_std]
+#![no_main]
+//! Actual native SDK-window fixture, not a WebKit renderer.
+use core::panic::PanicInfo;
+use dunit::{time::{Duration,Instant},window::{PixelFormat,Window,WindowEvent}};
+use dunit_socket_abi::{Options,PROTO_TCP,VERSION_V2};
+use libdunit::{self as sys,private_wing_dwm_fixture as wire};
+use sys::wait_set::{self,Event,Interest,READ};
+
+fn check(ok:bool,what:&str) {
+    if !ok { sys::println("WING_DWM_UI_FIXTURE_FAIL");sys::println(what);sys::exit(1); }
+}
+#[panic_handler] fn panic(_: &PanicInfo)->!{sys::println("WING_DWM_UI_FIXTURE_FAIL panic");sys::exit(101)}
+fn exact_env(env:sys::RawEnvp)->bool {
+    let v=["DUNIT_NET_ROOT=","DUNIT_NET_SUPERVISOR=","DUNIT_NET_COUNT="];
+    !env.is_null() && (0..v.len()).all(|i| unsafe { sys::env_get(env,i) }==Some(v[i]))
+        && unsafe { (*env.add(v.len())).is_null() }
+}
+fn local(fd:usize)->bool {
+    let mut b=[0u8;32];
+    let rc=sys::syscall3(sys::SYSCALL_FCNTL,fd,1,1);
+    let q=sys::syscall6(sys::SYSCALL_LOCAL_PACKET_OP,0,fd,b.as_mut_ptr() as usize,b.len(),0,0);
+    let field=|i:usize|u32::from_le_bytes(b[i*4..i*4+4].try_into().unwrap());
+    rc==0 && q==0 && field(0)==1 && field(1)==32 && field(2)==1
+       && field(3)==4096 && field(4)==8 && field(5)&25==25
+       && field(5)&!31==0 && field(6)==0 && field(7)==0
+}
+fn no_net() -> bool {
+    let v=sys::net_socket_open(0,PROTO_TCP,&Options::encode_version(VERSION_V2));
+    if v>=0 { let _=sys::close(v as usize); return false; }
+    matches!(v,sys::EACCES|sys::EPERM|sys::EBADF)
+}
+fn packet(op:u16,web:u64,net:u64)->[u8;40] {
+    let mut b=[0u8;40];b[..4].copy_from_slice(b"WNGC");b[4..6].copy_from_slice(&1u16.to_le_bytes());
+    b[6..8].copy_from_slice(&op.to_le_bytes());b[8..16].copy_from_slice(&web.to_le_bytes());
+    b[16..24].copy_from_slice(&net.to_le_bytes());b
+}
+fn recv(fd:u32,b:&mut[u8])->isize {
+    let interest=Interest::descriptor(fd,READ,0);
+    let mut event=[Event::default()];
+    if wait_set::wait(&[interest],&mut event,10_000_000_000)!=Ok(1) { return sys::EAGAIN; }
+    sys::read(fd as usize,b)
+}
+fn same(fd:u32,expected:&[u8])->bool {
+    let mut b=[0u8;64];let n=recv(fd,&mut b);
+    n==expected.len() as isize && b[..expected.len()]==*expected
+}
+fn u32at(b:&[u8],i:usize)->u32 {u32::from_le_bytes(b[i..i+4].try_into().unwrap())}
+fn ready(fd:u32)->bool {
+    let mut b=[0u8;40];if recv(fd,&mut b)!=40{return false;}
+    b[..24]==packet(2,101,102)[..24] && u32at(&b,24)>1 && u32at(&b,28)>1
+      && u32at(&b,24)!=u32at(&b,28) && b[32..].iter().all(|&v|v==0)
+}
+
+#[no_mangle] pub extern "C" fn _start(argc:usize,argv:sys::RawArgv,env:sys::RawEnvp)->! {
+    sys::init_runtime(argc,argv,env);
+    check(sys::process_launch_state_v1()==sys::PROCESS_LAUNCH_ORDINARY as isize,"actual ordinary selected UI launch");
+    check(argc==3 && sys::arg(0)==Some(wire::UI) && sys::arg(1)==Some(wire::UI_ARG) && exact_env(env),"exact private DWM argv/env");
+    let expected=sys::arg(2).unwrap_or("");
+    let pid=expected.parse::<u32>().ok().filter(|&p|p>1 && p!=u32::MAX && p!=sys::get_pid());
+    check(pid.is_some() && !expected.starts_with('0') && expected.bytes().all(|c|c.is_ascii_digit()),"canonical real DWM metadata");
+    check((20..=22).all(local) && (3..1024).filter(|fd|!(20..=22).contains(fd)).all(|fd|sys::syscall3(sys::SYSCALL_FCNTL,fd,0,0)==sys::EBADF),"only selected typed UI endpoints");
+    check(no_net(),"no direct network grant");
+    sys::println("WING_DWM_UI_FIXTURE actual own three typed UI endpoints; report absent; network denied");
+    let connection=Window::connect_private_wing(PixelFormat::Argb8888,pid.unwrap()).unwrap_or_else(|_|{ check(false,"actual expected DWM SDK connect");unreachable!() });
+    check(connection.screen_info().is_some(),"actual DWM ScreenInfo");
+    let mut window=connection.create(480,240).unwrap_or_else(|_|{check(false,"actual surface creation");unreachable!()});
+    check(window.draw(|frame| {
+        let (w,h)=frame.size();let pixels=frame.pixels_mut();
+        for y in 0..h as usize { for x in 0..w as usize {
+            pixels[y*w as usize+x]=if x < w as usize/2 {0xff176c9c} else {0xffeb9a24};
+        } }
+    }).is_ok(),"actual SDK draw/frame callback");
+    sys::println("WING_DWM_UI_FIXTURE actual SDK ARGB draw and acknowledged frame");
+    check(sys::write(20,&packet(1,101,102))==40 && ready(20),"selected actual auxiliaries");
+    check(sys::write(21,b"UI-WEB")==6 && sys::write(22,b"UI-NET")==6
+        && same(21,b"WEB-UI") && same(22,b"NET-UI"),"actual auxiliary data replies");
+    sys::println("WING_DWM_UI_FIXTURE actual selected Web/Network replies; awaits real close input");
+    let start=Instant::now().unwrap_or_else(|_|sys::exit(1));
+    loop {
+        check(start.elapsed().is_ok_and(|d|d<Duration::from_secs(10)),"real close input deadline");
+        match window.next_event(Duration::from_millis(100)) {
+            Ok(Some(WindowEvent::CloseRequested))=>break,
+            Ok(_)=>{},
+            Err(_)=>{check(false,"actual SDK close event");}
+        }
+    }
+    sys::println("WING_DWM_UI_FIXTURE actual DWM close request");
+    check(sys::write(20,&packet(3,0,0))==40 && same(20,&packet(4,101,102)),"actual retired auxiliary receipt");
+    check(window.close().is_ok(),"actual SDK disconnect");
+    check((20..=22).all(|fd|sys::close(fd)==0),"close owned role endpoints");
+    sys::println("WING_DWM_UI_FIXTURE_PASS actual GUI close and auxiliary retire");
+    sys::exit(0)
+}

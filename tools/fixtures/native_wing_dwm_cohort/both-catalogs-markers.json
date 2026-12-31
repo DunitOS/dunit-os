@@ -1,0 +1,47 @@
+{
+  "description": "Two valid private catalogs must refuse all private launch while genuine ordinary netd continues.",
+  "run": {
+    "actions": [
+      {
+        "wait_marker": "[NETD] DHCP bound 10.0.2.15",
+        "timeout": 120
+      }
+    ]
+  },
+  "required": [
+    "[GUI] launching /app/init",
+    "[INIT] start: PID 1 userspace service manager",
+    "[NET] packet queue driver=e1000",
+    "[INIT] netd: network grant delivered",
+    "[NETD] nic0 DHCPv4 enabled",
+    "[NETD] DHCP bound 10.0.2.15",
+    "WING-DWM-COHORT: both private catalogs present; no private launch or grant"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[USER-FAULT]",
+    "[INIT] PANIC in init",
+    "[INIT] netd: faulted",
+    "[INIT] netd: restart",
+    "WING-COHORT: endpoint close failed; retaining owner for retry",
+    "retirement deadline exceeded; retaining actual child ownership for cleanup",
+    "WING_DWM_NEGATIVE_FAIL",
+    "WING_COHORT_FIXTURE",
+    "WING-COHORT: sealed UI started; awaits exact selection",
+    "WING-COHORT: two actual auxiliary children started; scope=2 delivered only to NetworkProcess role",
+    "WING-COHORT: authentic Network role ACK",
+    "WING-COHORT: reaped role=Web",
+    "WING-COHORT: reaped role=Network",
+    "WING-DWM-COHORT: authenticated actual DWM-owned UI child pid=",
+    "WING-DWM-COHORT: authenticated DWM Bootstrap sent and registered UI pid=",
+    "WING-DWM-COHORT: authenticated actual DWM UI reap pid=",
+    "WING-COHORT: reaped actual roles=",
+    "WING-DWM-COHORT: actual sealed DWM child started pid=",
+    "WING_DWM_NEGATIVE exact DWM typed 30..33; empty env; no IP authority",
+    "WING-DWM-COHORT: malformed, duplicate or wrong-owner report; no further selection",
+    "WING-DWM-COHORT: phase deadline expired; selection permanently closed",
+    "WING-DWM-COHORT: DWM confirmed no UI child; reaped actual auxiliaries=0; private endpoints closed",
+    "WING-DWM-COHORT: UI reap unconfirmed; reaped actual auxiliaries=0; private endpoints closed",
+    "WING-DWM-COHORT: authenticated DWM READY; awaits one selected launch"
+  ]
+}

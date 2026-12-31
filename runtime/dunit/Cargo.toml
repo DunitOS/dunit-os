@@ -22,4 +22,5 @@ dwm_settings = { path = "../../userspace/dwm_settings", optional = true }
 [features]
 private-viewer-fixture = ["libdunit/private-viewer-fixture"]
 private-wing-cohort-fixture = ["libdunit/private-wing-cohort-fixture"]
+private-wing-dwm-cohort-fixture = ["private-wing-cohort-fixture", "libdunit/private-wing-dwm-cohort-fixture"]
 gui = ["dep:dunit_render", "dep:dunit_text", "dep:gui_protocol_v1", "dep:dunit_transfer", "dep:dunit_component", "dep:dwm_settings"]

@@ -1,0 +1,51 @@
+{
+  "description": "Developer-only static malformed DWM report rejects wrong actual READY identity, no real UI spawn, no auxiliary authority; not compositor proof.",
+  "run": {
+    "actions": [
+      {
+        "wait_marker": "WING-DWM-COHORT: UI reap unconfirmed; reaped actual auxiliaries=0; private endpoints closed",
+        "timeout": 120
+      }
+    ]
+  },
+  "required": [
+    "[GUI] launching /app/init",
+    "[INIT] start: PID 1 userspace service manager",
+    "[NET] packet queue driver=e1000",
+    "[INIT] netd: network grant delivered",
+    "[NETD] nic0 DHCPv4 enabled",
+    "[NETD] DHCP bound 10.0.2.15",
+    "WING-DWM-COHORT: actual boot supervisor pid=",
+    "; native NET_CONTROL handle verified",
+    "WING-DWM-COHORT: actual sealed DWM child started pid=",
+    "WING_DWM_NEGATIVE exact DWM typed 30..33; empty env; no IP authority; ordinary SpawnArgs",
+    "WING_DWM_NEGATIVE wrong READY identity sent",
+    "WING-DWM-COHORT: malformed, duplicate or wrong-owner report; no further selection",
+    "WING-DWM-COHORT: cancel sent to actual DWM owner",
+    "WING_DWM_NEGATIVE actual private CANCEL received; no child launched",
+    "WING-DWM-COHORT: UI reap unconfirmed; reaped actual auxiliaries=0; private endpoints closed",
+    "WING-COHORT: reaped role=DWM kind=0 code=0"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[USER-FAULT]",
+    "[INIT] PANIC in init",
+    "[INIT] netd: faulted",
+    "[INIT] netd: restart",
+    "WING-COHORT: endpoint close failed; retaining owner for retry",
+    "retirement deadline exceeded; retaining actual child ownership for cleanup",
+    "WING_DWM_NEGATIVE_FAIL",
+    "WING_COHORT_FIXTURE",
+    "WING-COHORT: sealed UI started; awaits exact selection",
+    "WING-COHORT: two actual auxiliary children started; scope=2 delivered only to NetworkProcess role",
+    "WING-COHORT: authentic Network role ACK",
+    "WING-COHORT: reaped role=Web",
+    "WING-COHORT: reaped role=Network",
+    "WING-DWM-COHORT: authenticated actual DWM-owned UI child pid=",
+    "WING-DWM-COHORT: authenticated DWM Bootstrap sent and registered UI pid=",
+    "WING-DWM-COHORT: authenticated actual DWM UI reap pid=",
+    "WING-COHORT: reaped actual roles=",
+    "WING-DWM-COHORT: DWM confirmed no UI child; reaped actual auxiliaries=0; private endpoints closed",
+    "WING-DWM-COHORT: phase deadline expired; selection permanently closed"
+  ]
+}

@@ -5,6 +5,8 @@ use super::{cohort_policy as policy,log,parse_u32,push_u32,push_i32};
 use alloc::string::String;
 use dunit::{fs,io::Read,process::Child,Error,Result};
 use libdunit::process::WingCohortLaunch;
+#[cfg(feature = "private-wing-dwm-cohort-fixture")]
+use {super::cohort_dwm_policy as dwm_policy, libdunit::private_wing_dwm_fixture as dwm_wire};
 
 const CATALOG:&str="/system/boot-services/native-wing-cohort.conf";
 const SELECT_TIMEOUT_MS:u64=30_000;
@@ -12,6 +14,12 @@ const GRANT_TIMEOUT_MS:u64=20_000;
 const UI_EXIT_GRACE_MS:u64=5_000;
 const RETIRE_TIMEOUT_MS:u64=15_000;
 const PRIVATE_FLAGS:usize=64|128;
+#[cfg(feature = "private-wing-dwm-cohort-fixture")]
+const DWM_READY_TIMEOUT_MS:u64=60_000;
+#[cfg(feature = "private-wing-dwm-cohort-fixture")]
+const DWM_LAUNCH_TIMEOUT_MS:u64=120_000;
+#[cfg(feature = "private-wing-dwm-cohort-fixture")]
+const DWM_BOOTSTRAP_TIMEOUT_MS:u64=15_000;
 
 // Live MemFS currently does not seal /system/lib's dynamic closure. For
 // this developer qualification admit only actual sealed static ET_EXEC roles;
@@ -38,6 +46,14 @@ impl Endpoint {
  fn close(&mut self)->Result<()> {if let Some(fd)=self.0 {let v=libdunit::close(fd as usize);if v<0 && v!=libdunit::EBADF{return Err(Error(v));}self.0=None;}Ok(())}
  fn read(&self,data:&mut[u8])->isize{self.0.map_or(libdunit::EBADF,|fd|libdunit::read(fd as usize,data))}
  fn send(&self,data:&[u8])->isize{self.0.map_or(libdunit::EBADF,|fd|libdunit::write(fd as usize,data))}
+ #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+ fn peer_open(&self)->Result<bool>{
+  let mut info=[0u8;32];let r=libdunit::syscall6(libdunit::SYSCALL_LOCAL_PACKET_OP,0,self.fd()? as usize,info.as_mut_ptr() as usize,info.len(),0,0);
+  if r!=0{return Err(Error(if r<0{r}else{libdunit::EIO}));}
+  let u32at=|i:usize|u32::from_le_bytes(info[i*4..i*4+4].try_into().unwrap());
+  if u32at(0)!=1||u32at(1)!=32||u32at(2)!=1||u32at(6)!=0||u32at(7)!=0||u32at(5)&!31!=0{return Err(Error(libdunit::EIO));}
+  Ok(u32at(5)&1!=0)
+ }
 }
 impl Drop for Endpoint{fn drop(&mut self){let _=self.close();}}
 fn pair()->Result<[Endpoint;2]>{
@@ -67,11 +83,59 @@ fn spawn(role:&'static str,path:&str,launch:WingCohortLaunch)->Result<OwnedChild
 }
 fn cleanup_endpoint(endpoint:&mut Endpoint){if endpoint.close().is_err(){log("WING-COHORT: endpoint close failed; retaining owner for retry");}}
 
+#[cfg(feature = "private-wing-dwm-cohort-fixture")]
+struct DwmOwner {
+ child:OwnedChild, report:Endpoint, passed_report:Endpoint, tracker:dwm_policy::Tracker,
+ report_ended:bool, report_unreadable:bool, wait_failed:bool, cancel_sent:bool,
+}
+#[cfg(feature = "private-wing-dwm-cohort-fixture")]
+impl DwmOwner {
+ fn new(child:OwnedChild,report:Endpoint,passed_report:Endpoint)->Self{
+  let tracker=dwm_policy::Tracker::new(child.id());
+  Self{child,report,passed_report,tracker,report_ended:false,report_unreadable:false,wait_failed:false,cancel_sent:false}
+ }
+ fn read_report(&mut self)->Option<dwm_policy::Event>{
+  if self.report_ended{return None;}
+  if self.report_unreadable {
+   // An oversized or attached native packet remains at queue head. Never
+   // interpret it as a valid report, nor claim a UI reap from peer closure.
+   if self.report.peer_open()!=Ok(true){self.report_ended=true;}
+   return None;
+  }
+  let mut bytes=[0u8;dwm_wire::FRAME_LEN];
+  let n=self.report.read(&mut bytes);
+  if n==0{self.report_ended=true;return None;}
+  if n==libdunit::EAGAIN{return None;}
+  if n<0||n as usize>bytes.len(){self.report_unreadable=true;return Some(dwm_policy::Event::Invalid);}
+  Some(self.tracker.accept(&bytes[..n as usize]))
+ }
+ fn cancel(&mut self){
+  if self.cancel_sent||self.report_ended{return;}
+  let packet=dwm_wire::Frame::new(dwm_wire::CANCEL,self.tracker.ui_pid().unwrap_or(0),0,0,0).encode();
+  let sent=self.report.send(&packet);
+  if sent==packet.len() as isize{self.cancel_sent=true;log("WING-DWM-COHORT: cancel sent to actual DWM owner");}
+  else if sent==libdunit::EPIPE||sent==libdunit::EBADF{self.report_ended=true;}
+  else if sent!=libdunit::EAGAIN{log("WING-DWM-COHORT: cancel delivery failed; keeping DWM child ownership");}
+ }
+}
+
+#[cfg(feature = "private-wing-dwm-cohort-fixture")]
+fn path_present(path:&str)->bool{
+ !matches!(fs::metadata(path),Err(Error(libdunit::ENOENT)))
+}
+#[cfg(feature = "private-wing-dwm-cohort-fixture")]
+pub fn dwm_catalog_present()->bool{path_present(dwm_wire::CATALOG)}
+#[cfg(feature = "private-wing-dwm-cohort-fixture")]
+pub fn stock_gui_manifest_present()->bool{path_present("/system/services/gui-server.toml")}
+
+
 pub struct Supervisor {
  catalog:policy::Catalog, policy:policy::Policy,
  control:Endpoint, ui_control:Endpoint, ui_web:Endpoint, ui_net:Endpoint,
  web_ui:Endpoint, net_ui:Endpoint, web_net:Endpoint, net_web:Endpoint,
  ui:Option<OwnedChild>,web:Option<OwnedChild>,network:Option<OwnedChild>,
+ #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+ dwm:Option<DwmOwner>,
  deadline:u64,terminal_reply:Option<[u8;policy::FRAME_LEN]>,terminal_sent:bool,failed_sent:bool,retire_started:Option<u64>,retire_timeout_reported:bool,done:bool,
 }
 impl Supervisor {
@@ -95,18 +159,138 @@ impl Supervisor {
   let deadline=now_ms()?.checked_add(SELECT_TIMEOUT_MS).ok_or(Error(libdunit::EIO))?;
   // Prepare all ownership state BEFORE real spawn, so a later close/send
   // failure cannot drop a live child. Only these three initial UIs ends.
-  let mut result=Self{catalog,policy:policy::Policy::new(),control,ui_control,ui_web,ui_net,web_ui,net_ui,web_net,net_web,ui:None,web:None,network:None,deadline,terminal_reply:None,terminal_sent:false,failed_sent:false,retire_started:None,retire_timeout_reported:false,done:false};
+  let mut result=Self{catalog,policy:policy::Policy::new(),control,ui_control,ui_web,ui_net,web_ui,net_ui,web_net,net_web,ui:None,web:None,network:None,#[cfg(feature = "private-wing-dwm-cohort-fixture")] dwm:None,deadline,terminal_reply:None,terminal_sent:false,failed_sent:false,retire_started:None,retire_timeout_reported:false,done:false};
   let child=spawn("UI",&result.catalog.ui,WingCohortLaunch::Ui([result.ui_control.fd()?,result.ui_web.fd()?,result.ui_net.fd()?]))?;
   result.ui=Some(child);
   if result.ui_control.close().is_err()||result.ui_web.close().is_err()||result.ui_net.close().is_err(){result.policy.retire(policy::PROTOCOL);}
   log("WING-COHORT: sealed UI started; awaits exact selection");Ok(result)
  }
+ #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+ pub fn load_dwm()->Option<Self>{
+  if path_present(CATALOG){log("WING-DWM-COHORT: both private catalogs present; no private launch or grant");return None;}
+  let mut file=match fs::File::open(dwm_wire::CATALOG){Ok(v)=>v,Err(_)=>return None};
+  let mut bytes=[0u8;513];let mut len=0;
+  loop{if len==bytes.len(){log("WING-DWM-COHORT: oversized sealed catalog; no launch");return None;}
+   match file.read(&mut bytes[len..]){Ok(0)=>break,Ok(n)=>len+=n,Err(_)=>return None,}}
+  if file.close().is_err(){return None;}
+  let Ok(text)=core::str::from_utf8(&bytes[..len]) else{return None;};
+  if !dwm_policy::exact_catalog(text){log("WING-DWM-COHORT: invalid exact sealed catalog; no launch");return None;}
+  if [dwm_wire::DWM,dwm_wire::UI,dwm_wire::WEB,dwm_wire::NETWORK].iter().any(|path|static_role(path).is_err()){
+   log("WING-DWM-COHORT: static sealed DWM and three role closures required; no launch or grant");return None;
+  }
+  let Some(root)=dunit::env::var("DUNIT_NET_ROOT").ok().flatten().as_deref().and_then(parse_u32).filter(|x|*x!=0) else{
+   log("WING-DWM-COHORT: no supervisor NetRoot; no launch");return None;
+  };
+  if libdunit::handle_rights(root)!=libdunit::RIGHT_NET_CONTROL as isize
+      ||libdunit::process_launch_state_v1()!=libdunit::PROCESS_LAUNCH_DENIED as isize{
+   log("WING-DWM-COHORT: existing boot supervisor authority precheck refused; no launch");return None;
+  }
+  let mut msg=String::from("WING-DWM-COHORT: actual boot supervisor pid=");push_u32(&mut msg,dunit::process::id());msg.push_str("; native NET_CONTROL handle verified");log(&msg);
+  let catalog=policy::Catalog{ui:String::from(dwm_wire::UI),web:String::from(dwm_wire::WEB),network:String::from(dwm_wire::NETWORK)};
+  match Self::prepare_dwm(catalog){Ok(s)=>Some(s),Err(error)=>{
+   let mut msg=String::from("WING-DWM-COHORT: preparation failed rc=");push_i32(&mut msg,i32::try_from(error.0).unwrap_or(libdunit::EIO as i32));msg.push_str("; no launch");log(&msg);None
+  }}
+ }
+ #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+ fn prepare_dwm(catalog:policy::Catalog)->Result<Self>{
+  let [control,ui_control]=pair()?;let [ui_web,web_ui]=pair()?;let [ui_net,net_ui]=pair()?;let [web_net,net_web]=pair()?;
+  let [report,passed_report]=pair()?;
+  let deadline=now_ms()?.checked_add(DWM_READY_TIMEOUT_MS).ok_or(Error(libdunit::EIO))?;
+  let mut result=Self{catalog,policy:policy::Policy::new(),control,ui_control,ui_web,ui_net,web_ui,net_ui,web_net,net_web,ui:None,web:None,network:None,dwm:None,deadline,terminal_reply:None,terminal_sent:false,failed_sent:false,retire_started:None,retire_timeout_reported:false,done:false};
+  let child=spawn("DWM",dwm_wire::DWM,WingCohortLaunch::Dwm([result.ui_control.fd()?,result.ui_web.fd()?,result.ui_net.fd()?,passed_report.fd()?]))?;
+  let pid=child.id();
+  // Retain the actual DWM child plus both report owners before any later
+  // fallible cleanup. The parent never gets a Child for the UI grandchild.
+  result.dwm=Some(DwmOwner::new(child,report,passed_report));
+  let mut close_failed=false;
+  for ep in [&mut result.ui_control,&mut result.ui_web,&mut result.ui_net,&mut result.dwm.as_mut().unwrap().passed_report] {
+   if ep.close().is_err(){close_failed=true;}
+  }
+  if close_failed{result.policy.retire(policy::PROTOCOL);}
+  let mut msg=String::from("WING-DWM-COHORT: actual sealed DWM child started pid=");push_u32(&mut msg,pid);msg.push_str("; no network grant; awaiting authenticated READY");log(&msg);
+  Ok(result)
+ }
+ #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+ fn dwm_reports(&mut self,now:u64){
+  let Some(owner)=self.dwm.as_mut() else{return;};
+  if matches!(self.policy.phase,policy::Phase::Retiring|policy::Phase::Reaped){owner.tracker.close_selection();}
+  for _ in 0..8 {
+   let Some(event)=owner.read_report() else{break;};
+   let active=!matches!(self.policy.phase,policy::Phase::Retiring|policy::Phase::Reaped);
+   match event {
+    dwm_policy::Event::Ready=>{
+     if active{self.deadline=now.saturating_add(DWM_LAUNCH_TIMEOUT_MS);}
+     if active{log("WING-DWM-COHORT: authenticated DWM READY; awaits one selected launch");}
+     else{log("WING-DWM-COHORT: late DWM READY during retirement; selection denied");}
+    },
+    dwm_policy::Event::Spawned(pid)=>{
+     if active{self.deadline=now.saturating_add(DWM_BOOTSTRAP_TIMEOUT_MS);}
+     let mut msg=String::from("WING-DWM-COHORT: authenticated actual DWM-owned UI child pid=");push_u32(&mut msg,pid);log(&msg);
+    },
+    dwm_policy::Event::Bootstrapped(pid)=>{
+     if active{self.deadline=now.saturating_add(SELECT_TIMEOUT_MS);}
+     let mut msg=String::from("WING-DWM-COHORT: authenticated DWM Bootstrap sent and registered UI pid=");push_u32(&mut msg,pid);if active{msg.push_str("; SELECT permitted only now");}else{msg.push_str("; late during retirement; selection denied");}log(&msg);
+    },
+    dwm_policy::Event::Reaped{pid,kind,code}=>{
+     let mut msg=String::from("WING-DWM-COHORT: authenticated actual DWM UI reap pid=");push_u32(&mut msg,pid);msg.push_str(" kind=");push_i32(&mut msg,kind);msg.push_str(" code=");push_i32(&mut msg,code);msg.push_str("; window and connection closed");log(&msg);
+     if active{self.policy.retire(policy::MEMBER_EXIT);}
+    },
+    dwm_policy::Event::FailedNoUi(code)=>{
+     let mut msg=String::from("WING-DWM-COHORT: DWM reports no UI child; failure code=");push_i32(&mut msg,code);log(&msg);self.policy.retire(policy::SPAWN);
+    },
+    dwm_policy::Event::FailedOwned{pid,code}=>{
+     let mut msg=String::from("WING-DWM-COHORT: DWM reports UI launch/Bootstrap failure pid=");push_u32(&mut msg,pid);msg.push_str(" code=");push_i32(&mut msg,code);log(&msg);self.policy.retire(policy::SPAWN);
+    },
+    dwm_policy::Event::Invalid=>{log("WING-DWM-COHORT: malformed, duplicate or wrong-owner report; no further selection");self.policy.retire(policy::PROTOCOL);},
+   }
+  }
+  // Drain report first, so an exiting DWM may still have queued its real
+  // final reap. PID1 waits on only its actual DWM Child, never the UI PID.
+  match owner.child.observe(){
+   Ok(true)=>{if !owner.tracker.finished(){self.policy.retire(policy::MEMBER_EXIT);}},
+   Ok(false)=>{},
+   Err(_)=>{self.policy.retire(policy::MEMBER_EXIT);if !owner.wait_failed{log("WING-DWM-COHORT: actual DWM wait error; preserving child owner");}owner.wait_failed=true;},
+  }
+  if owner.report_ended&&!owner.tracker.finished(){self.policy.retire(policy::PROTOCOL);}
+ }
  fn launch(&mut self,ids:policy::Ids)->Result<()> {
+  #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+  if self.dwm.as_ref().is_some_and(|d|!d.tracker.ready_for_select()||d.report_ended||d.child.reaped){return Err(Error(libdunit::EACCES));}
   let root=dunit::env::var("DUNIT_NET_ROOT")?.as_deref().and_then(parse_u32).filter(|x|*x!=0).ok_or(Error(libdunit::EACCES))?;
   let web=spawn("Web",&self.catalog.web,WingCohortLaunch::Web{core_id:ids.web,peer_core_id:ids.network,fds:[self.web_ui.fd()?,self.web_net.fd()?]})?;
   self.web=Some(web);self.web_ui.close()?;self.web_net.close()?;
   let network=spawn("Network",&self.catalog.network,WingCohortLaunch::Network{core_id:ids.network,peer_core_id:ids.web,fds:[self.net_ui.fd()?,self.net_web.fd()?]})?;
   let network_pid=network.id();self.network=Some(network);self.net_ui.close()?;self.net_web.close()?;
+  #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+  if self.dwm.is_some(){
+   // Both real children now exist, but granting must still fail closed if
+   // the authenticated owner retired/died while these static ELFs loaded.
+   // Keep the actual Child objects for retirement even when refusing grant.
+   let now=now_ms()?;
+   if now>=self.deadline{self.policy.retire(policy::TIMEOUT);}
+   self.dwm_reports(now);
+   let owner=self.dwm.as_ref().unwrap();
+   if self.policy.phase!=policy::Phase::Starting||!owner.tracker.ready_for_select()
+       ||owner.report_ended||owner.child.reaped||owner.report.peer_open()!=Ok(true)
+       ||self.control.peer_open()!=Ok(true){
+    self.policy.retire(policy::PROTOCOL);
+    log("WING-DWM-COHORT: owner no longer live/admitted at grant gate; retiring auxiliary children without grant");
+    return Err(Error(libdunit::EACCES));
+   }
+   // A selected UI may have queued a RETIRE while the real static children
+   // were loading, without closing its endpoint. The original SELECT was
+   // already consumed. A single bounded nonblocking read catches actual
+   // queued cancellation, duplicate/malformed data, or EOF before granting.
+   let mut pending=[0u8;policy::FRAME_LEN];let n=self.control.read(&mut pending);
+   if n!=libdunit::EAGAIN{
+    if n==pending.len() as isize{let _=self.policy.control(&pending);}
+    else{self.policy.retire(policy::PROTOCOL);}
+    log("WING-DWM-COHORT: control cancellation or malformed packet queued at grant gate; retiring auxiliary children without grant");
+    // Deliberate RETIRE keeps status 0. Caller must not turn it into SPAWN
+    // failure merely because the requested grant was intentionally refused.
+    return Ok(());
+   }
+  }
   let grant=libdunit::net_connect_grant(root,network_pid,policy::SCOPE_TCP_DNS);
   let Some(grant)=u32::try_from(grant).ok().filter(|x|*x!=0) else{self.policy.retire(policy::GRANT);return Err(Error(libdunit::EACCES));};
   if libdunit::ipc_send(network_pid,&grant.to_le_bytes())!=4{self.policy.retire(policy::GRANT);return Err(Error(libdunit::EIO));}
@@ -148,11 +332,40 @@ impl Supervisor {
    if n==packet.len() as isize||n==libdunit::EPIPE||n==libdunit::EBADF{self.failed_sent=true;}
   }
   for ep in [&mut self.ui_control,&mut self.ui_web,&mut self.ui_net,&mut self.web_ui,&mut self.net_ui,&mut self.web_net,&mut self.net_web]{cleanup_endpoint(ep);}
+  #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+  if let Some(owner)=self.dwm.as_mut(){
+   owner.tracker.close_selection();
+   cleanup_endpoint(&mut owner.passed_report);
+   if (!owner.tracker.bootstrap_reported()||owner.report_unreadable||owner.wait_failed)&&!owner.tracker.finished(){owner.cancel();}
+  }
   let mut workers_done=true;for child in [&mut self.web,&mut self.network].into_iter().flatten(){if !child.retire().unwrap_or(false){workers_done=false;}}
   if !workers_done{return;}
   if self.terminal_reply.is_none(){self.terminal_reply=self.policy.reaped();self.deadline=now.saturating_add(UI_EXIT_GRACE_MS);}
   if !self.terminal_sent {
    if let Some(packet)=self.terminal_reply.as_ref(){let n=self.control.send(packet);if n==packet.len() as isize||n==libdunit::EPIPE||n==libdunit::EBADF{self.terminal_sent=true;}}
+  }
+  #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+  if let Some(owner)=self.dwm.as_mut(){
+   if !owner.tracker.finished()&&!owner.report_ended&&!owner.child.reaped{
+    // Give the genuine UI the existing auxiliary-retired reply and grace.
+    // A report failure before Bootstrap is canceled promptly above.
+    if now>=self.deadline||owner.report_unreadable||owner.wait_failed{owner.cancel();cleanup_endpoint(&mut self.control);}
+    return;
+   }
+   cleanup_endpoint(&mut self.control);cleanup_endpoint(&mut owner.report);cleanup_endpoint(&mut owner.passed_report);
+   if self.control.0.is_none()&&owner.report.0.is_none()&&owner.passed_report.0.is_none()
+     &&[&self.ui_control,&self.ui_web,&self.ui_net,&self.web_ui,&self.net_ui,&self.web_net,&self.net_web].iter().all(|e|e.0.is_none()){
+    let aux=u32::from(self.web.is_some())+u32::from(self.network.is_some());
+    if owner.tracker.ui_reaped(){
+     let mut msg=String::from("WING-COHORT: reaped actual roles=");push_u32(&mut msg,1+aux);msg.push_str("; private endpoints closed (UI actual DWM reap report)");log(&msg);
+    }else if owner.tracker.no_ui(){
+     let mut msg=String::from("WING-DWM-COHORT: DWM confirmed no UI child; reaped actual auxiliaries=");push_u32(&mut msg,aux);msg.push_str("; private endpoints closed");log(&msg);
+    }else{
+     let mut msg=String::from("WING-DWM-COHORT: UI reap unconfirmed; reaped actual auxiliaries=");push_u32(&mut msg,aux);msg.push_str("; private endpoints closed");log(&msg);
+    }
+    self.done=true;
+   }
+   return;
   }
   if let Some(ui)=self.ui.as_mut(){
    if !ui.observe().unwrap_or(false){if now<self.deadline{return;}if !ui.retire().unwrap_or(false){return;}}
@@ -163,11 +376,33 @@ impl Supervisor {
   }
  }
  pub fn step(&mut self){
-  if self.done{return;}
+  if self.done{
+   #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+   if let Some(owner)=self.dwm.as_mut(){let _=owner.child.observe();}
+   return;
+  }
   let now=match now_ms(){Ok(v)=>v,Err(_)=>{self.policy.retire(policy::TIMEOUT);u64::MAX}};
+  #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+  {
+   // A late READY/SPAWNED/BOOTSTRAPPED packet may describe actual owners for
+   // cleanup, but may never extend an expired launch/selection deadline.
+   if self.dwm.is_some()&&!matches!(self.policy.phase,policy::Phase::Running|policy::Phase::Retiring|policy::Phase::Reaped)&&now>=self.deadline{
+    self.policy.retire(policy::TIMEOUT);
+    log("WING-DWM-COHORT: phase deadline expired; selection permanently closed");
+   }
+   self.dwm_reports(now);
+  }
   if matches!(self.policy.phase,policy::Phase::Retiring|policy::Phase::Reaped){self.retire(now);return;}
   if self.member_exit(){self.policy.retire(policy::MEMBER_EXIT);self.retire(now);return;}
   if !matches!(self.policy.phase,policy::Phase::Running)&&now>=self.deadline{self.policy.retire(policy::TIMEOUT);self.retire(now);return;}
+  #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+  if self.dwm.as_ref().is_some_and(|d|!d.tracker.ready_for_select()){
+   // Bootstrap and report are separate authenticated channels. Never consume
+   // a queued SELECT until the exact DWM owner has registered and reported
+   // the actual UI Bootstrap. Inspect only native peer-open metadata meanwhile.
+   if self.control.peer_open()!=Ok(true){self.policy.retire(policy::PROTOCOL);self.retire(now);}
+   return;
+  }
   // No blocking waits on private packets. EOF or oversized/malformed packet
   // fails closed and cannot be interpreted as a role launch.
   let mut b=[0u8;policy::FRAME_LEN];let n=self.control.read(&mut b);

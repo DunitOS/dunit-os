@@ -1530,3 +1530,5 @@ fn letter(lower: char, upper: bool) -> char {
 #[cfg(feature = "private-viewer-fixture")]
 #[doc(hidden)]
 pub mod private_viewer_fixture;
+#[cfg(feature = "private-wing-dwm-cohort-fixture")]
+pub mod private_wing_dwm_fixture;

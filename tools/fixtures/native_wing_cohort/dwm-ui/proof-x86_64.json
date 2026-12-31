@@ -1,0 +1,196 @@
+{
+  "actual_observation": {
+    "actual_auxiliary_wait_statuses": "normal-kind code -9 via existing intentional supervisor retirement; not a graceful exit claim",
+    "actual_dwm_pid": 3,
+    "actual_ui_pid": 6,
+    "actual_ui_wait_status_code": 0,
+    "actual_ui_wait_status_kind": 0,
+    "actual_wrong_sender_pid": 7,
+    "at_random_compatibility_only": true,
+    "explicit_authenticated_wrong_self_claim_rejected_then_genuine_dwm_sdk_connected": true,
+    "musl_brk_sentinel_0x44440004_count_per_run": 4,
+    "same_real_mapped_and_closed_ppm_hashes_between_both_gates": true,
+    "wrong_forged_claim_and_valid_self_claim_sent_then_actual_test_child_reaped_before_genuine_dwm_bootstrap": true,
+    "wrong_forged_claim_discarded_by_original_bootstrap_sender_check_no_separate_log": true
+  },
+  "build": {
+    "actual_native_ui_and_wrong_sender_build_pass": true,
+    "all_role_inputs_static_elf64_x86_64_et_exec_no_interp_dynamic": true,
+    "build_flags": "cargo build --locked --offline --release --target <os>/userspace/x86_64-unknown-none.json -Z build-std=core,alloc -Z build-std-features=compiler-builtins-mem -Z json-target-spec",
+    "default_dwm_native_cargo_check_pass": true,
+    "final_native_positive_and_test_dwm_builds_pass": true,
+    "final_replay_wrong_sender_dwm_and_attacker_byte_identical": true,
+    "final_runtime_role_sha256": {
+      "gui_shbuf_peer": "f57f381c742f8b958621f1764e96e4a2425256d92990b9756744bce465cc5bf5",
+      "init": "88694103e715ee044ef51f803a659408973f4e17c2f36ccab3bc3ec4dd384055",
+      "netd": "76aecdc64e9530d1fcabfa927886b60ace181e834c59da5a471d1d789b74f022",
+      "network": "4a9e0f076777210f507c195c602f73e5600424a10322b1f895f9004814e1d9f5",
+      "positive_dwm": "fa570b00f4ad75af2b59b22d4d6b0ef3099a43552e5360036c2ab2a23749f197",
+      "ui": "1e08c2b62dbadf2bdc34d4acea644f4353caac784f2463cdfe819cd7455f68b9",
+      "web": "e2b568055c136295c3688ae31ab9b13225b16a5b628c943a05b30279e23265a0",
+      "wrong_sender": "684ff15354f5d32736bc349a1e45cdfc18edfe17c294a9cb71b54ba94188dc41",
+      "wrong_sender_dwm": "88497f4f49b25b12b336c1c0a98045efe931af9d82f5ce5567d9007657b643c4"
+    },
+    "old_private_viewer_native_cargo_check_pass": true,
+    "prior_partial_source_positive_dwm_and_ui_replay_changed_hashes_use_final_only": true,
+    "rustc": "1.103.0-nightly 86e1353db4c8212dfaf83a171a1202b20ee1cbe6 nightly-2026-12-30",
+    "target_json_sha256": "99016bcfce389d6ce03df774a1cd0e453604d305e60f450766a3a4b6848fa0d2"
+  },
+  "fixture_config": {
+    "launcher_index": 0,
+    "no_competing_gui_service": true,
+    "no_ui_autostart": true,
+    "portable_stage_replay_compared_exact_positive_wrong_overlay_file_manifests": true,
+    "same_actual_launch_profile_at_assets_and_system_sha256": "d19bf368b447f4fe17072ce3b294c1491e2cdf7e202c4012f73f7cfa8c850204",
+    "sealed_catalog_sha256": "043f50bae26ceb67fc12c7f0f072d46e84212b23e769dd8ccda1e33c7492f41d"
+  },
+  "next_gate": "Real static Wing WebKit UI/Web/Network links and runtime local HTML/CSS/JS then independently strict HTTPS/public visual proof. Do not activate developer feature in stock image; DWM source commit must exist remotely before parent OS gitlink points at it.",
+  "positive": {
+    "actual_qemu": "x86_64 SeaBIOS TCG, 2 vCPU, 1 GiB, q35, real e1000 user DHCP, QMP stdio, linger 20s",
+    "actual_verifier": {
+      "actual_boot_pid": 2,
+      "actual_color_samples": [
+        [
+          14400,
+          [
+            92,
+            56,
+            330,
+            294
+          ]
+        ],
+        [
+          14400,
+          [
+            332,
+            56,
+            570,
+            294
+          ]
+        ]
+      ],
+      "actual_conn": 1,
+      "actual_dwm_pid": 3,
+      "actual_ui_pid": 6,
+      "all_roles_actual_reaped": true,
+      "closed_ppm_sha256": "442929cb844fb9bbfd077c5508f0790eda95879649b632f4cd931139bf8cae50",
+      "mapped_ppm_sha256": "282a4290814a7848b53d776e890b775725cdab752f7ce47ad26be46fb1f53db3",
+      "note": "SDK fixture only; not WebKit or public screenshot",
+      "owner_ui_reap": 0
+    },
+    "dhcp_observed_after_actual_ui_close": true,
+    "embedded_overlay_entries_exact": 111,
+    "embedded_root_archive_bytes": 11420552,
+    "embedded_root_archive_entries": 117,
+    "embedded_root_archive_sha256": "02f95ef37c100288042e842d3e58d9f2aa1a64040ccabc456394e2a38691f3ee",
+    "executed_markers_sha256": "16bb2bbd01d8fe256e03c1fc80487b117e816034c4d81123db095ba4da727fce",
+    "forbidden_markers_including_cli_underscore": 24,
+    "full_guest_serial_sha256": "d31647b88f8cce22cc3e57eb643e6e3f4169dfdd26669b4cf8d8d0ea6b9326b0",
+    "independent_verifier_sha256": "3615ef0a432761e522a4dc51f12aff06fcfe89767ed114d6d6ecb6ce13310a2b",
+    "iso_bytes": 87404544,
+    "iso_sha256": "b725f6809bf88158d388b7b6f56d47a4fecb0800aa8f4b0c84a030901a45376b",
+    "kernel_bytes": 4997728,
+    "kernel_sha256": "77d4868ee278825228198bf43b0bd8a1735fb07f1a959fcb6c2a580bd9ebd3af",
+    "legacy_cohort_catalog_absent": true,
+    "missing_or_forbidden": 0,
+    "official_harness_exit": 0,
+    "overlay_file_sha_manifest_sha256": "6d93e544b32fbf31181f67d6eebed3f7db0b23a4f0e52654bb5ea3b80515ffb7",
+    "raw_guest_serial_sha256": "e9f206ec1ec60db064d206bded4f82c6ce0ccd71938b8f091047c68de6a2f5d0",
+    "required_markers": 42,
+    "stock_gui_service_absent": true
+  },
+  "positive_initial_failure": {
+    "correction": "No source or marker alteration. Replay same ISO with only --linger 20 to collect actual DHCP lease.",
+    "executed_markers_sha256": "16bb2bbd01d8fe256e03c1fc80487b117e816034c4d81123db095ba4da727fce",
+    "forbidden_hits": 0,
+    "full_guest_serial_sha256": "8ffd6709fde673315d0af92bcdfed8809384fec02d936d4df27eb53d53fceef8",
+    "independent_actual_gui_lifecycle_and_pixels_passed": true,
+    "missing_only": "[NETD] DHCP bound 10.0.2.15",
+    "same_iso_sha256": "b725f6809bf88158d388b7b6f56d47a4fecb0800aa8f4b0c84a030901a45376b",
+    "strict_harness_exit": 1
+  },
+  "schema": "dunit-native-selected-wing-dwm-sdk-fixture-v1",
+  "scope": "Real selected DWM SDK window, actual fixed typed endpoint cohort and owner-bound wrong Bootstrap rejection. Not WebKit, public page, TLS, release or media proof.",
+  "source": {
+    "dwm_preimage_gitlink": "12d77026e72b013d04a655b91c6554957f420747",
+    "dwm_source_patch_sha256": "263f456caf2a4529b8dc8e0b218db6808c19a7509b26ba6af0536edb281b1931",
+    "dwm_source_postimages_sha256": {
+      "Cargo.toml": "6fe7f4a26ce68b8fdb19bfefa2d355b48646b4f7d4f6f9f393282de82082a43f",
+      "src/bringup.rs": "daf4f3c436fabb6b6162cc53fb789c56be6c3cb6b30ac77ac6c4c2e89a8dc8cc",
+      "src/compact_desktop.rs": "a978018bd60338ab3960acf5d378e567e9bb2a3ccd6071f45f5074bad5b851cb",
+      "src/desktop_painter.rs": "8d88a5d0a73d583c576314e66c64467abee8a2c1ab7014021b46e37ac1bc16e3",
+      "src/main.rs": "b2c281ed9bf1aebec7df11fd2357bb5862c932952a316a84c60948dd7b63eeac",
+      "src/private_wing_dwm.rs": "32f4bd7c39436bdd6cfbca0f3177bb20a6b987a59f1e6f55cdd9640f9a80b339",
+      "src/protocol_runtime.rs": "a23c57d3ded7ead8d1946d32b5742ccd41dce6f9f232e86e619d6aba8a6bf10d",
+      "src/window_lifecycle.rs": "1f2742fe959e2cb2896c84f97b7cfbc814c5d34ae993a470eb08b7ddcae45c74"
+    },
+    "fixture_source_sha256": {
+      "Cargo.lock": "408dbb794ccef1ca6b2369b9adeef1e385fe5b86d065bf6f876be0496058df9c",
+      "Cargo.toml": "8093fc17cc92ae21eb9f583ab1e58e21bd09686d6b6f572bf551c71a2b543ae3",
+      "README.md": "6ea141d281cd9e9ab87e82d49ea13db716e36a5525d71f6a7f4d6833ee82ef82",
+      "src/main.rs": "3c560a4636154eab098c11178ae40e42ee0571fa26bf4764c0f4c7d05055e3b7",
+      "src/wrong_sender.rs": "4f470d9c124867c93df6e3b5d3e7a7b27c7296fa9f6e0faa71ec231020e022d3",
+      "stage-fixtures.py": "1455a085c057463f931f9b8d563f27e94908a92a72fa8b59a6143d07e40748ef",
+      "verify-fixture.py": "3615ef0a432761e522a4dc51f12aff06fcfe89767ed114d6d6ecb6ce13310a2b"
+    },
+    "libdunit_private_wgd1_sha256": "c992cccaeb794d96ac38556b1e8ccbcd763b1a0a5ee772da14ad83bbde786e9b",
+    "libdunit_process_sha256": "751870b232121fbc875f9c2eb670b8dae253f45c98aeee2849aa2a5eb958e392",
+    "os_preimage": "868e9823d0c42a07306f1f6e85285a196ccbe063",
+    "runtime_dunit_window_sha256": "9e1b3cae1ed5def0061db68f86a0aaa871d9e0eebf5b7d1d88077d1938b566ea"
+  },
+  "wrong_sender": {
+    "actual_qemu": "x86_64 SeaBIOS TCG, 2 vCPU, 1 GiB, q35, real e1000 user DHCP, QMP stdio, linger 20s",
+    "actual_verifier": {
+      "actual_boot_pid": 2,
+      "actual_color_samples": [
+        [
+          14400,
+          [
+            92,
+            56,
+            330,
+            294
+          ]
+        ],
+        [
+          14400,
+          [
+            332,
+            56,
+            570,
+            294
+          ]
+        ]
+      ],
+      "actual_conn": 1,
+      "actual_dwm_pid": 3,
+      "actual_ui_pid": 6,
+      "all_roles_actual_reaped": true,
+      "closed_ppm_sha256": "442929cb844fb9bbfd077c5508f0790eda95879649b632f4cd931139bf8cae50",
+      "mapped_ppm_sha256": "282a4290814a7848b53d776e890b775725cdab752f7ce47ad26be46fb1f53db3",
+      "note": "SDK fixture only; not WebKit or public screenshot",
+      "owner_ui_reap": 0,
+      "wrong_sender_actual_pid": 7
+    },
+    "dhcp_observed_after_actual_ui_close": true,
+    "embedded_overlay_entries_exact": 112,
+    "embedded_root_archive_bytes": 11426947,
+    "embedded_root_archive_entries": 118,
+    "embedded_root_archive_sha256": "f3c77277928a88c574db62f524e00ab09a212cd583d178cc913726de312e662d",
+    "executed_markers_sha256": "d3d7fef47eedf6e9245547998450e33332b368aac492d2833c669af6e0a0249f",
+    "forbidden_markers_including_cli_underscore": 21,
+    "full_guest_serial_sha256": "9c709a348938aa3e204ae6de26c3e0eeabfa757815f05f89ce6dc7c688ed5955",
+    "independent_verifier_sha256": "3615ef0a432761e522a4dc51f12aff06fcfe89767ed114d6d6ecb6ce13310a2b",
+    "iso_bytes": 87410688,
+    "iso_sha256": "4f4fce0217c7fb650db4dca0b42f4cb41b16e9f412e974863913d87996f7267e",
+    "kernel_bytes": 4997728,
+    "kernel_sha256": "77d4868ee278825228198bf43b0bd8a1735fb07f1a959fcb6c2a580bd9ebd3af",
+    "legacy_cohort_catalog_absent": true,
+    "missing_or_forbidden": 0,
+    "official_harness_exit": 0,
+    "overlay_file_sha_manifest_sha256": "07254b6aed830ac82ce702403c3053bb281e3498b9a6ec87ab12317755b19431",
+    "raw_guest_serial_sha256": "299ac83e0519e3254864482c4c37a60f8e6367d56ef0de36e51419745b14cb19",
+    "required_markers": 45,
+    "stock_gui_service_absent": true
+  }
+}
