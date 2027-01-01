@@ -77,42 +77,38 @@ pub(crate) fn handle_bsp_lapic_timer() -> bool {
 
 pub fn handle_keyboard(_frame: &InterruptFrame) {
     unsafe {
-        let status: u8;
-        core::arch::asm!("in al, dx", out("al") status, in("dx") 0x64u16, options(nomem, nostack));
-
-        if (status & 0x01) != 0 && (status & 0x20) == 0 {
-            let scancode: u8;
-            core::arch::asm!("in al, dx", out("al") scancode, in("dx") 0x60u16, options(nomem, nostack));
-            crate::drivers::keyboard::push_scancode(scancode);
-            crate::process::scheduler::record_wake();
+        if crate::drivers::i8042::allowed() {
+            let status = crate::hal::hal_inb(0x64);
+            if status != u8::MAX && status & 0x01 != 0 && status & 0x20 == 0 {
+                let scancode = crate::hal::hal_inb(0x60);
+                crate::drivers::keyboard::push_scancode(scancode);
+                crate::process::scheduler::record_wake();
+            }
         }
-
-        core::arch::asm!("out dx, al", in("dx") 0x20u16, in("al") 0x20u8, options(nomem, nostack));
+        // Even a spurious legacy interrupt must retire at the PIC.
+        crate::hal::hal_outb(0x20, 0x20);
     }
 }
 
 pub fn handle_mouse(_frame: &InterruptFrame) {
     unsafe {
-        for _ in 0..64 {
-            let status: u8;
-            core::arch::asm!("in al, dx", out("al") status, in("dx") 0x64u16, options(nomem, nostack));
-
-            if (status & 0x01) == 0 {
-                break;
+        if crate::drivers::i8042::allowed() {
+            for _ in 0..64 {
+                let status = crate::hal::hal_inb(0x64);
+                if status == u8::MAX || status & 0x01 == 0 {
+                    break;
+                }
+                let byte = crate::hal::hal_inb(0x60);
+                if status & 0x20 != 0 {
+                    crate::drivers::mouse::push_packet_byte(byte);
+                } else {
+                    crate::drivers::keyboard::push_scancode(byte);
+                }
             }
-
-            let byte: u8;
-            core::arch::asm!("in al, dx", out("al") byte, in("dx") 0x60u16, options(nomem, nostack));
-            if (status & 0x20) != 0 {
-                crate::drivers::mouse::push_packet_byte(byte);
-            } else {
-                crate::drivers::keyboard::push_scancode(byte);
-            }
+            crate::process::scheduler::record_wake();
         }
-
-        crate::process::scheduler::record_wake();
-        core::arch::asm!("out dx, al", in("dx") 0xA0u16, in("al") 0x20u8, options(nomem, nostack));
-        core::arch::asm!("out dx, al", in("dx") 0x20u16, in("al") 0x20u8, options(nomem, nostack));
+        crate::hal::hal_outb(0xa0, 0x20);
+        crate::hal::hal_outb(0x20, 0x20);
     }
 }
 

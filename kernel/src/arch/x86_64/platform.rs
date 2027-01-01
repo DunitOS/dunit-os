@@ -18,8 +18,9 @@ pub unsafe extern "C" fn hal_init(){
     for (port,value) in [
         (0x20,0x11),(0xa0,0x11),(0x21,0x20),(0xa1,0x28),
         (0x21,0x04),(0xa1,0x02),(0x21,0x01),(0xa1,0x01),
-        // Only PS/2 keyboard IRQ needed this early; all other paths remain masked.
-        (0x21,0xfd),(0xa1,0xff),
+        // Input routing is not known until the checked FADT is available.
+        // Leave both PICs masked until kernel hardware initialization.
+        (0x21,0xff),(0xa1,0xff),
     ] {hal_outb(port,value);}
     local_irq::enable();
 }

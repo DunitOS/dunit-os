@@ -72,15 +72,19 @@ pub fn reboot() {
         hal::hal_outb(0xCF9, 0x02);
         hal::hal_outb(0xCF9, 0x06);
         hal::hal_outb(0xCF9, 0x0E);
-        // i8042: wait for the input buffer to drain, then pulse the CPU reset.
-        for _ in 0..100_000u32 {
-            if (hal::hal_inb(0x64) & 0x02) == 0 {
-                break;
-            }
+    }
+    if crate::drivers::i8042::allowed() {
+        // Only pulse the CPU reset if the controller accepted the legacy
+        // route and reports an available input buffer.
+        let ready = (0..100_000u32).any(|_| {
+            let status = unsafe { hal::hal_inb(0x64) };
+            status != u8::MAX && status & 0x02 == 0
+        });
+        if ready {
+            crate::memory::serial_write("[POWER] reboot method=legacy-i8042\r\n");
+            unsafe { hal::hal_outb(0x64, 0xFE) };
         }
     }
-    crate::memory::serial_write("[POWER] reboot method=legacy-i8042\r\n");
-    unsafe { hal::hal_outb(0x64, 0xFE) };
     settle();
     crate::sync::enable_interrupts();
     crate::memory::serial_write("[POWER] reboot FAILED (unsupported platform)\r\n");

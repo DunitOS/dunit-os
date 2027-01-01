@@ -42,6 +42,10 @@ pub(crate) fn hpet_address() -> Option<u64> {
     tables::hpet_address(rsdp_physical()?, firmware_bytes)
 }
 
+pub(crate) fn i8042_present() -> Option<bool> {
+    tables::i8042_present(rsdp_physical()?, firmware_bytes)
+}
+
 pub(crate) fn reset_register() -> Option<ResetRegister> {
     tables::reset_register(rsdp_physical()?, firmware_bytes)
 }

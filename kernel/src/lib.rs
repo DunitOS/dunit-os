@@ -660,8 +660,12 @@ pub extern "C" fn kernel_main(
         serial_write("[DRV] Calling drivers::init()...\r\n");
         drivers::init();
         serial_write("[DRV] drivers::init() returned\r\n");
-        screen_log("[ OK ] Keyboard driver ready", false);
-        screen_log("[ OK ] Mouse input driver ready", false);
+        if drivers::i8042::allowed() {
+            screen_log("[ OK ] Keyboard driver ready", false);
+            screen_log("[ OK ] Mouse input driver ready", false);
+        } else {
+            screen_log("[ .. ] Legacy PS/2 controller not present; non-PS/2 input only", false);
+        }
     }
 
     #[cfg(feature = "boot-smoke-tests")]
@@ -709,28 +713,33 @@ pub extern "C" fn kernel_main(
     #[cfg(not(feature = "boot-smoke-tests"))]
     let mask_pit = false;
 
+    let legacy_input = drivers::i8042::allowed();
+    let (master_mask, slave_mask) = drivers::i8042::pic_masks(mask_pit, legacy_input);
     unsafe {
-        // Keep the PIT hardware running. The diagnostic masks only its IRQ0.
-        hal::hal_outb(0x21, if mask_pit { 0xF9 } else { 0xF8 });
-        hal::hal_outb(0xA1, 0xEF);
+        hal::hal_outb(0x21, master_mask);
+        hal::hal_outb(0xA1, slave_mask);
     }
     if mask_pit {
         serial_write("[CLOCK-PROBE] PIT IRQ0 masked for BSP LAPIC watchdog\r\n");
         screen_log("[ OK ] IRQ 0: PIT masked for timer smoke test", false);
     } else {
-        serial_write(if terminal_mode == 0 {
+        serial_write(if !legacy_input {
+            "[IRQ] IRQ0 PIT enabled; IRQ1 and IRQ12 masked (firmware)\r\n"
+        } else if terminal_mode == 0 {
             "[IRQ] GUI: IRQ0 PIT, IRQ1 keyboard, IRQ12 mouse enabled\r\n"
         } else {
             "[IRQ] Terminal: IRQ0 PIT, IRQ1 keyboard, IRQ12 mouse enabled\r\n"
         });
         screen_log("[ OK ] IRQ 0: PIT timer enabled (~100 Hz)", false);
     }
-    screen_log("[ OK ] IRQ 1: Keyboard interrupt enabled", false);
-    screen_log(if terminal_mode == 0 {
-        "[ OK ] IRQ 12: PS/2 mouse interrupt enabled"
-    } else {
-        "[ OK ] IRQ 12: PS/2 mouse wheel interrupt enabled"
-    }, false);
+    if legacy_input {
+        screen_log("[ OK ] IRQ 1: Keyboard interrupt enabled", false);
+        screen_log(if terminal_mode == 0 {
+            "[ OK ] IRQ 12: PS/2 mouse interrupt enabled"
+        } else {
+            "[ OK ] IRQ 12: PS/2 mouse wheel interrupt enabled"
+        }, false);
+    }
     screen_log("[ OK ] Hardware interrupts configured", false);
 
     // The HAL boot stack stays live, and the compiler may use SSE to copy the
@@ -869,12 +878,13 @@ pub extern "C" fn kernel_main(
                     let shell = &mut *SHELL.0.get();
                     shell.input_len = 0;
 
-                    for _ in 0..16 {
-                        let status: u8;
-                        core::arch::asm!("in al, dx", out("al") status, in("dx") 0x64u16, options(nomem, nostack));
-                        if (status & 0x01) != 0 {
-                            let _: u8;
-                            core::arch::asm!("in al, dx", out("al") _, in("dx") 0x60u16, options(nomem, nostack));
+                    if drivers::i8042::allowed() {
+                        for _ in 0..16 {
+                            let status = hal::hal_inb(0x64);
+                            if status == u8::MAX || status & 0x01 == 0 {
+                                break;
+                            }
+                            let _ = hal::hal_inb(0x60);
                         }
                     }
                 }

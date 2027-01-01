@@ -176,6 +176,24 @@ pub(super) fn hpet_address(
     (address != 0 && address & 7 == 0 && address < (1u64 << 52)).then_some(address)
 }
 
+/// The IA-PC boot architecture's 8042 bit is defined starting with FADT
+/// revision 3 (ACPI 2.0).
+/// A clear 8042 bit in a checked later FADT explicitly removes legacy I/O
+/// ports 0x60/0x64 from our boot path. Older/unknown firmware is not evidence
+/// of absence.
+pub(super) fn i8042_present(
+    rsdp: u64,
+    read: impl FnMut(u64, usize) -> Option<Vec<u8>>,
+) -> Option<bool> {
+    let bytes = find_table(rsdp, b"FACP", read)?;
+    // Older layouts do not define bit 1. Do not mask their legacy path.
+    if bytes.len() < 116 || bytes[8] < 3 {
+        return None;
+    }
+    let flags = u16::from_le_bytes(bytes[109..111].try_into().ok()?);
+    Some(flags & (1 << 1) != 0)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ResetRegister {
     pub(crate) port: u16,

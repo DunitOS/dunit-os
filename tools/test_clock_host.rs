@@ -92,6 +92,34 @@ fn acpi_discovery_checks_root_and_device_without_guessing_addresses() {
     }
 }
 
+fn find_i8042(tables: &std::collections::BTreeMap<u64, Vec<u8>>) -> Option<bool> {
+    acpi_tables::i8042_present(0x1000, |addr, size| {
+        Some(tables.get(&addr)?.get(..size)?.to_vec())
+    })
+}
+
+#[test]
+fn fadt_i8042_requires_valid_later_firmware_and_the_actual_flag() {
+    for xsdt in [false, true] {
+        for (flags, expected) in [(0u16, false), (1, false), (2, true), (3, true), (0x20, false)] {
+            let mut fadt = sdt(b"FACP", 116);
+            fadt[8] = 3;
+            fadt[109..111].copy_from_slice(&flags.to_le_bytes());
+            let mut tables = acpi_fixture(xsdt, fadt);
+            assert_eq!(find_i8042(&tables), Some(expected), "flags={flags:#x}");
+            tables.get_mut(&0x3000).unwrap()[109] ^= 2;
+            assert_eq!(find_i8042(&tables), None);
+        }
+        for (len, revision) in [(116, 1), (116, 2), (110, 3), (36, 3)] {
+            let mut fadt = sdt(b"FACP", len);
+            fadt[8] = revision;
+            assert_eq!(find_i8042(&acpi_fixture(xsdt, fadt)), None);
+        }
+        assert_eq!(find_i8042(&acpi_fixture(xsdt, sdt(b"HPET", 116))), None);
+    }
+    assert_eq!(acpi::i8042_present(), None);
+}
+
 fn reset_fadt() -> Vec<u8> {
     let mut fadt = sdt(b"FACP", 129);
     fadt[8] = 3;

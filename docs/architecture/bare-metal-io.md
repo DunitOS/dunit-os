@@ -36,6 +36,16 @@ the observed mode even when it differs from the mode requested in Limine.
    Repeat the input checks with the xHCI keyboard and pointer together if
    that is the proposed reference setup.
 
+For systems whose checked FADT (revision 3 or newer) explicitly reports no
+8042 controller, connect a directly supported USB keyboard and pointer before
+boot. Record `[I8042] firmware reports absent; legacy I/O skipped` and
+`[IRQ] IRQ0 PIT enabled; IRQ1 and IRQ12 masked (firmware)` from the ordinary
+release boot, then complete the scene using those devices. This records the
+firmware-selected route, not a physical input pass by itself. A separate
+legacy system must still exercise its real PS/2 keyboard and pointer. An
+unavailable, invalid, or older FADT retains the existing legacy route.
+See [ACPI IA-PC boot architecture flags](https://uefi.org/specs/ACPI/6.5/05_ACPI_Software_Programming_Model.html#ia-pc-boot-architecture-flags).
+
 For one composite device, connect it directly before power-on and use its
 keyboard as the only USB keyboard. Look for the keyboard and mouse or tablet
 binding records with the same `port` and `slot` and distinct `dci` values. Then
@@ -46,6 +56,21 @@ window after resizing. Record resize and wheel results for each device, along
 with visual corruption or stuck input. The existing QEMU scene is a reference
 for DWM behavior and assertions. [Desktop manual](desktop.md) ·
 [Window actions](../../tools/test_dwm_window_actions.py) · [USB driver](../../kernel/src/drivers/usb/mod.rs)
+
+### Firmware input gate: emulated regression (2027-01-01)
+
+The x86_64 release kernel passed two isolated Minimal BIOS QEMU TCG boots
+(q35, 2 CPUs, 512 MiB) with the same ISO:
+
+- Ordinary i8042 present: legacy interrupt route retained; `exec /app/dufetch`
+  completed with exit 0 and clean VFS handles.
+- `i8042=off`, direct xHCI USB boot keyboard: the firmware absence and IRQ
+  masking markers were observed. Calculator sessions returned 222, 143 and
+  371 via typed input, including Shift, Backspace and command recall, with
+  exit 0 and clean VFS handles in both sessions.
+
+All required markers and no forbidden markers were observed. This was a
+BIOS-only emulated regression, not UEFI or named physical PC qualification.
 
 ### I2C HID touchpad on ThinkPad X390
 

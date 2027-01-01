@@ -29,6 +29,8 @@
   },
   "required": [
     {"marker": "[TERM-007] Starting main loop", "claim": "Minimal reached the kernel terminal", "source": "kernel/src/lib.rs"},
+    {"marker": "[I8042] firmware reports absent; legacy I/O skipped", "claim": "The Q35 FADT without i8042 disables Dunit's legacy input route", "source": "kernel/src/drivers/i8042.rs"},
+    {"marker": "[IRQ] IRQ0 PIT enabled; IRQ1 and IRQ12 masked (firmware)", "claim": "PIC input IRQs stay masked when i8042 is absent", "source": "kernel/src/lib.rs"},
     {"marker": "[USB:xHCI] BAR0 checked bytes=", "claim": "actual checked resource extent before mapping", "source": "kernel/src/drivers/usb/xhci.rs"},
     {"marker": "[USB:xHCI] BIOS handoff ", "claim": "verified release or absence of legacy capability before operational access", "source": "kernel/src/drivers/usb/xhci/ownership.rs"},
     {"marker": "[USB:xHCI] HID keyboard bound port=", "claim": "The kernel bound the xHCI HID boot keyboard", "source": "kernel/src/drivers/usb/xhci.rs"},

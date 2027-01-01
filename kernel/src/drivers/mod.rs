@@ -4,6 +4,7 @@ pub mod block;
 pub mod display;
 mod dma;
 pub mod i2c;
+pub(crate) mod i8042;
 pub mod keyboard;
 pub mod mouse;
 pub mod net;
@@ -20,8 +21,16 @@ mod wifi_gen2;
 
 pub fn init() {
     registry::register("fb0", registry::DeviceClass::Framebuffer, "framebuffer");
-    registry::register("kbd", registry::DeviceClass::Input, "ps2-keyboard");
-    registry::register("mouse", registry::DeviceClass::Input, "ps2-mouse");
+    i8042::init();
+    if i8042::allowed() {
+        registry::register("kbd", registry::DeviceClass::Input, "ps2-keyboard");
+        registry::register("mouse", registry::DeviceClass::Input, "ps2-mouse");
+    } else {
+        // Preserve the generic input device nodes for clients. Do not
+        // advertise a PS/2 driver when firmware explicitly rules it out.
+        registry::register("kbd", registry::DeviceClass::Input, "keyboard-queue");
+        registry::register("mouse", registry::DeviceClass::Input, "pointer-queue");
+    }
     pci::init();
     display::init();
     net::init();
