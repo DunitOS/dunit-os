@@ -37,5 +37,6 @@ volatile stage. The initial host-reference archive mismatch is explained
 by independently comparing the native archive's 15 objects; only compiler
 identification metadata differs. Native output pins remain distinct from
 the host reference. See [the fixture](../../tools/fixtures/pbc_source_zlib/README.md).
-This is not installed zlib, a source downloader, general package resolution
-or rolling-release activation.
+This legacy embedded-source fixture is not installed zlib or rolling-release
+activation. A separate sealed [isolated HTTPS profile](pbc-source-network.md#second-isolated-source-recipe-zlib)
+uses the same exact native output review, without embedding source bytes.

@@ -1,0 +1,525 @@
+{
+  "scope": "exact zlib source download and native build in isolated UEFI TCG Live fixtures, not public trust or installed activation",
+  "kernel": {
+    "source_commit": "ac6b3c935fb59c85c7b45c8036ebd7e1afb62ae0",
+    "bytes": 5178168,
+    "sha256": "a889761ad2b5888c58e255eaa0c6950fdba1e002e45997755a0125eebfa96b92"
+  },
+  "native_inputs": {
+    "pbc_live_network_witness": {
+      "bytes": 54024,
+      "sha256": "d220a903263a140d3a4c6372bcf1831d64b657746d384541eca3b11625862be4"
+    },
+    "init": {
+      "bytes": 122656,
+      "sha256": "e0fb0a87f4e3654f54ab1273d820b6d838950b61eaab73280452ad2dd4f510c3"
+    },
+    "pbc": {
+      "bytes": 283512,
+      "sha256": "af1e1cc1671a737d72066a3d88e46e32dffa842df1f0d1875ae4409f44d74531"
+    },
+    "pbc_fetcher": {
+      "bytes": 285912,
+      "sha256": "af215719a57ea53aa1f486070402819cf3716720e058272cdd13d3bc506b1ffd"
+    }
+  },
+  "sealed_builder": {
+    "bytes": 60728,
+    "sha256": "396b68d68393db2c000c9846c26a2560d2b808554ab5625a9786273929d37580"
+  },
+  "sealed_source": {
+    "bytes": 8794,
+    "sha256": "4720a5ed3bce1aaf3903c35e2687209e112723908ea6a5cb30bca730d78a9ed6"
+  },
+  "source_archive": {
+    "bytes": 1569180,
+    "sha256": "b19d5724a253e50dee58620937ed1ca4e1fa2e6305baa18375afd56f2a2b9355"
+  },
+  "source_review": {
+    "bytes": 3584,
+    "sha256": "9910e77f3e7788eb2fe4beb90262b3f039762217e1cf47d6eb8db69e421dc4aa"
+  },
+  "native_review": {
+    "bytes": 1062,
+    "sha256": "a7cd265be4021cd8eaed90f96cc57889b10fd71fff5624efe8fdf86e1c675026"
+  },
+  "policy": {
+    "bytes": 170,
+    "sha256": "d8214cc04bb729ce224ef542a2b18e0a33a3d253458cdf0bfcbb662c626851dc"
+  },
+  "host_tar_tests": 7,
+  "root_audit": {
+    "good": {
+      "bytes": 139186326,
+      "sha256": "74a0b121fae2c2b1d98a0a9621dab16e89e697341f037d744cc78fc5227c3240",
+      "entries": 586,
+      "no_source_tree_archive_or_libz": true,
+      "on_request_policy": true
+    },
+    "desktop": {
+      "bytes": 193203367,
+      "sha256": "8fb45f04e415098b312c1ce76e35258745cbc3971ee0df6d4b93e494f5642c89",
+      "entries": 731,
+      "no_source_tree_archive_or_libz": true,
+      "on_request_policy": true
+    }
+  },
+  "control": {
+    "pass": true,
+    "result": {
+      "bytes": 6481,
+      "sha256": "0204dc860a2a36321de3f13d4a347b3998545b25041bede7e69200263f46e9df"
+    },
+    "serial": {
+      "bytes": 5708,
+      "sha256": "b6f0a7bb9fb937a375ec573637afe15922e325e98a7750d607ad88b8052ec49e"
+    },
+    "receipt": {
+      "disk_sha256": "254bcc3fc4f27172636df4bf32de9f107f620d559b20d760197e452b97453917",
+      "counters": {
+        "device": {
+          "wr_operations": 1,
+          "wr_bytes": 4096,
+          "wr_highest_offset": 4096,
+          "unmap_operations": 0,
+          "unmap_bytes": 0
+        },
+        "parent": {
+          "wr_operations": 0,
+          "wr_bytes": 0,
+          "wr_highest_offset": 4096,
+          "unmap_operations": 0,
+          "unmap_bytes": 0
+        }
+      }
+    }
+  },
+  "initial_absolute_counter_assertion_failures": {
+    "good": {
+      "guest": {
+        "pass": true,
+        "result": {
+          "bytes": 31695,
+          "sha256": "b5e0615bb2efe54fde54d2dbb5d7199854f6384d85a34fbebe670f17c0598bf5"
+        },
+        "serial": {
+          "bytes": 29890,
+          "sha256": "e8b2994f9617e3c12ba4eae2cb073afdece9af03e2695fd6b5e13b4ef23ed58f"
+        }
+      },
+      "host_assertion_pass": false,
+      "observed": "one 4096-byte logical write request and zero parent writes, identical to independent no-PBC control; full disk unchanged"
+    },
+    "corrupt": {
+      "guest": {
+        "pass": true,
+        "result": {
+          "bytes": 9347,
+          "sha256": "4d4699dae0d0a662dd0d99a49dca9a1a7eca1f908e904186b6d5447208e51991"
+        },
+        "serial": {
+          "bytes": 8026,
+          "sha256": "b1e60fda144dd357b00edc27e595314307988f736e1aff43bdc954543f2ff7e8"
+        }
+      },
+      "host_assertion_pass": false,
+      "observed": "one 4096-byte logical write request and zero parent writes, identical to independent no-PBC control; full disk unchanged"
+    }
+  },
+  "final": {
+    "good": {
+      "pass": true,
+      "result": {
+        "bytes": 31635,
+        "sha256": "689f31662bb25d43c72e61f6e834cafba806e24cdf1a1ceab6c39edd9692d8e9"
+      },
+      "serial": {
+        "bytes": 29825,
+        "sha256": "958af7ee0ec64d0c79e4e314353c566441d7ab0a59d6f8f110373a9196d7772f"
+      },
+      "receipt": {
+        "mode": "good",
+        "disk_bytes": 134217728,
+        "disk_sha256": "254bcc3fc4f27172636df4bf32de9f107f620d559b20d760197e452b97453917",
+        "qmp_boot_control": {
+          "device": {
+            "wr_operations": 1,
+            "wr_bytes": 4096,
+            "wr_highest_offset": 4096,
+            "unmap_operations": 0,
+            "unmap_bytes": 0
+          },
+          "parent": {
+            "wr_operations": 0,
+            "wr_bytes": 0,
+            "wr_highest_offset": 4096,
+            "unmap_operations": 0,
+            "unmap_bytes": 0
+          }
+        },
+        "qmp_actual": {
+          "device": {
+            "wr_operations": 1,
+            "wr_bytes": 4096,
+            "wr_highest_offset": 4096,
+            "unmap_operations": 0,
+            "unmap_bytes": 0
+          },
+          "parent": {
+            "wr_operations": 0,
+            "wr_bytes": 0,
+            "wr_highest_offset": 4096,
+            "unmap_operations": 0,
+            "unmap_bytes": 0
+          }
+        },
+        "additional_write_operations": 0,
+        "additional_write_bytes": 0,
+        "passed": true
+      },
+      "blockstats": {
+        "bytes": 20716,
+        "sha256": "2079fe62bfb2ab73470953ae4cdc0b0809890192e02397dd4783ce247a45343e"
+      },
+      "wire": {
+        "mode": "zlib-source",
+        "protocols": [
+          "DHCPv4",
+          "ARP",
+          "DNS",
+          "TCP",
+          "TLS 1.3 (OpenSSL)",
+          "HTTP/1.1"
+        ],
+        "stages": [
+          "dhcp",
+          "dns",
+          "request",
+          "response_acked",
+          "tls"
+        ],
+        "http_response_bytes": 1569243,
+        "acd_probes": 3,
+        "acd_announcements": 2
+      }
+    },
+    "corrupt": {
+      "pass": true,
+      "result": {
+        "bytes": 9353,
+        "sha256": "f721ad8681f86c11ead569466ceb821a712c8751b076f82eb44974cfdfa87607"
+      },
+      "serial": {
+        "bytes": 8026,
+        "sha256": "d476c787de56aa8576ddbec8430c8509e2dac8b5faa2c51e0ee7349edbe007a9"
+      },
+      "receipt": {
+        "mode": "corrupt",
+        "disk_bytes": 134217728,
+        "disk_sha256": "254bcc3fc4f27172636df4bf32de9f107f620d559b20d760197e452b97453917",
+        "qmp_boot_control": {
+          "device": {
+            "wr_operations": 1,
+            "wr_bytes": 4096,
+            "wr_highest_offset": 4096,
+            "unmap_operations": 0,
+            "unmap_bytes": 0
+          },
+          "parent": {
+            "wr_operations": 0,
+            "wr_bytes": 0,
+            "wr_highest_offset": 4096,
+            "unmap_operations": 0,
+            "unmap_bytes": 0
+          }
+        },
+        "qmp_actual": {
+          "device": {
+            "wr_operations": 1,
+            "wr_bytes": 4096,
+            "wr_highest_offset": 4096,
+            "unmap_operations": 0,
+            "unmap_bytes": 0
+          },
+          "parent": {
+            "wr_operations": 0,
+            "wr_bytes": 0,
+            "wr_highest_offset": 4096,
+            "unmap_operations": 0,
+            "unmap_bytes": 0
+          }
+        },
+        "additional_write_operations": 0,
+        "additional_write_bytes": 0,
+        "passed": true
+      },
+      "blockstats": {
+        "bytes": 20712,
+        "sha256": "9ced6b530fe48b025e4e238f863bd381bce2d7178af284b44482ce2a84bae0f8"
+      },
+      "wire": {
+        "mode": "zlib-source-corrupt",
+        "protocols": [
+          "DHCPv4",
+          "ARP",
+          "DNS",
+          "TCP",
+          "TLS 1.3 (OpenSSL)",
+          "HTTP/1.1"
+        ],
+        "stages": [
+          "dhcp",
+          "dns",
+          "request",
+          "response_acked",
+          "tls"
+        ],
+        "http_response_bytes": 1569243,
+        "acd_probes": 3,
+        "acd_announcements": 2
+      }
+    },
+    "no-link": {
+      "pass": true,
+      "result": {
+        "bytes": 8548,
+        "sha256": "2c82c8b21290c2e5af5e2df54855d45b5160349667050f1b55ae7275ca75b50e"
+      },
+      "serial": {
+        "bytes": 7745,
+        "sha256": "020497b407e3f47a42ab55ff6f6889db169591d491f09ed5e99b8a8ee371d591"
+      },
+      "receipt": {
+        "mode": "no-link",
+        "disk_bytes": 134217728,
+        "disk_sha256": "254bcc3fc4f27172636df4bf32de9f107f620d559b20d760197e452b97453917",
+        "qmp_boot_control": {
+          "device": {
+            "wr_operations": 1,
+            "wr_bytes": 4096,
+            "wr_highest_offset": 4096,
+            "unmap_operations": 0,
+            "unmap_bytes": 0
+          },
+          "parent": {
+            "wr_operations": 0,
+            "wr_bytes": 0,
+            "wr_highest_offset": 4096,
+            "unmap_operations": 0,
+            "unmap_bytes": 0
+          }
+        },
+        "qmp_actual": {
+          "device": {
+            "wr_operations": 1,
+            "wr_bytes": 4096,
+            "wr_highest_offset": 4096,
+            "unmap_operations": 0,
+            "unmap_bytes": 0
+          },
+          "parent": {
+            "wr_operations": 0,
+            "wr_bytes": 0,
+            "wr_highest_offset": 4096,
+            "unmap_operations": 0,
+            "unmap_bytes": 0
+          }
+        },
+        "additional_write_operations": 0,
+        "additional_write_bytes": 0,
+        "passed": true
+      },
+      "blockstats": {
+        "bytes": 20716,
+        "sha256": "bf1a49fc1e8a110ad959bafdc737b9050c3dae35b1fed7194ded8d76eeac6015"
+      }
+    },
+    "sdk-tamper": {
+      "pass": true,
+      "result": {
+        "bytes": 7758,
+        "sha256": "6cbb6d0ce0f124a03a9c4875ee1f3b7b707396ee43d163ed8c77d87f93b602bd"
+      },
+      "serial": {
+        "bytes": 6967,
+        "sha256": "953174b315434b7605da161c9bc543576248619bf56a271fa255223a0f87fca6"
+      },
+      "receipt": {
+        "mode": "sdk-tamper",
+        "disk_bytes": 134217728,
+        "disk_sha256": "254bcc3fc4f27172636df4bf32de9f107f620d559b20d760197e452b97453917",
+        "qmp_boot_control": {
+          "device": {
+            "wr_operations": 1,
+            "wr_bytes": 4096,
+            "wr_highest_offset": 4096,
+            "unmap_operations": 0,
+            "unmap_bytes": 0
+          },
+          "parent": {
+            "wr_operations": 0,
+            "wr_bytes": 0,
+            "wr_highest_offset": 4096,
+            "unmap_operations": 0,
+            "unmap_bytes": 0
+          }
+        },
+        "qmp_actual": {
+          "device": {
+            "wr_operations": 1,
+            "wr_bytes": 4096,
+            "wr_highest_offset": 4096,
+            "unmap_operations": 0,
+            "unmap_bytes": 0
+          },
+          "parent": {
+            "wr_operations": 0,
+            "wr_bytes": 0,
+            "wr_highest_offset": 4096,
+            "unmap_operations": 0,
+            "unmap_bytes": 0
+          }
+        },
+        "additional_write_operations": 0,
+        "additional_write_bytes": 0,
+        "passed": true
+      },
+      "blockstats": {
+        "bytes": 20710,
+        "sha256": "c37b5cc356140c0699830baa9db4eecba692980fcb421c2c3c7e5666da31ad77"
+      }
+    },
+    "desktop": {
+      "pass": true,
+      "result": {
+        "bytes": 34473,
+        "sha256": "04e92eeb4eadfabf61985d4c4dbd445723f123ac4c2e94c023372aa2e21c5d4d"
+      },
+      "serial": {
+        "bytes": 32506,
+        "sha256": "1e2c60ff59787ec965890c11d2943159684ab2975afe3d32eb8ab2f9c2b48c72"
+      },
+      "receipt": {
+        "mode": "good",
+        "disk_bytes": 134217728,
+        "disk_sha256": "254bcc3fc4f27172636df4bf32de9f107f620d559b20d760197e452b97453917",
+        "qmp_boot_control": {
+          "device": {
+            "wr_operations": 1,
+            "wr_bytes": 4096,
+            "wr_highest_offset": 4096,
+            "unmap_operations": 0,
+            "unmap_bytes": 0
+          },
+          "parent": {
+            "wr_operations": 0,
+            "wr_bytes": 0,
+            "wr_highest_offset": 4096,
+            "unmap_operations": 0,
+            "unmap_bytes": 0
+          }
+        },
+        "qmp_actual": {
+          "device": {
+            "wr_operations": 1,
+            "wr_bytes": 4096,
+            "wr_highest_offset": 4096,
+            "unmap_operations": 0,
+            "unmap_bytes": 0
+          },
+          "parent": {
+            "wr_operations": 0,
+            "wr_bytes": 0,
+            "wr_highest_offset": 4096,
+            "unmap_operations": 0,
+            "unmap_bytes": 0
+          }
+        },
+        "additional_write_operations": 0,
+        "additional_write_bytes": 0,
+        "passed": true
+      },
+      "blockstats": {
+        "bytes": 20720,
+        "sha256": "90a21a2bf0c72b1eefbf8eb6be958233994cea024139dd9263fcb66a9a985afc"
+      },
+      "wire": {
+        "mode": "zlib-source",
+        "protocols": [
+          "DHCPv4",
+          "ARP",
+          "DNS",
+          "TCP",
+          "TLS 1.3 (OpenSSL)",
+          "HTTP/1.1"
+        ],
+        "stages": [
+          "dhcp",
+          "dns",
+          "request",
+          "response_acked",
+          "tls"
+        ],
+        "http_response_bytes": 1569243,
+        "acd_probes": 3,
+        "acd_announcements": 2
+      },
+      "desktop_screenshot": {
+        "bytes": 2359312,
+        "sha256": "53eb1be1e28f5d0a3448e4bad14699cb322821e92c60220e6b34845978932cd7"
+      }
+    }
+  },
+  "legacy_zlib_regression": {
+    "pass": true,
+    "result": {
+      "bytes": 29330,
+      "sha256": "9874e61caba90ec1aa31f30a2d012cfcaf44c0a6244a0d7a28fb2d8398717227"
+    },
+    "serial": {
+      "bytes": 27325,
+      "sha256": "4d1f776d69f3732d4fb59cb432564abb6dc54fe45c89af750426359092201c9b"
+    }
+  },
+  "bzip2_request_regression": {
+    "good": {
+      "pass": true,
+      "result": {
+        "bytes": 26248,
+        "sha256": "9acd3db3ee65a8839f16038a66a9afc60b4e9d892017295247f2059b582d0408"
+      },
+      "serial": {
+        "bytes": 24356,
+        "sha256": "723b6a7ea1fb9bbc05f2094946eb0ae5bf05b8b092f43c008d7a2085d49d1e4b"
+      }
+    },
+    "corrupt": {
+      "pass": true,
+      "result": {
+        "bytes": 8491,
+        "sha256": "8f1b45d9f1d5a086f5b24b1f9843574ea0e39794c147733694ad7497a1533a42"
+      },
+      "serial": {
+        "bytes": 7237,
+        "sha256": "f25ef7a0228e516581b5a72b21222a6484f1958f4da7c116166f99108a5879ef"
+      }
+    },
+    "no-link": {
+      "pass": true,
+      "result": {
+        "bytes": 7689,
+        "sha256": "5f490d0115b2bd5bd247a9b2bc0a4d5addeea755acc3a88d7b4b5ca26e76ab82"
+      },
+      "serial": {
+        "bytes": 6951,
+        "sha256": "a85568c3c3c2fb11f4428b3bbc49edd4e60109949fc0cebfaa3d835ccd60320e"
+      }
+    }
+  },
+  "limits": [
+    "only isolated TLS test CA and fixed source endpoint, no production CA or direct public GitHub guest transfer",
+    "no general source catalog, dependency resolver or installed zlib activation",
+    "virtual NVMe image unchanged and no additional QMP writes vs control, no physical hardware or absolute zero logical request claim",
+    "existing optional compatibility syscall diagnostics remain"
+  ]
+}

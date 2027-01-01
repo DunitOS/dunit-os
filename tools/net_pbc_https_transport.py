@@ -19,17 +19,19 @@ from net_static_transport import arp, ethernet
 from net_test_transport import GUEST_MAC, HOST_MAC
 from net_https_transport import GUEST, DNS_HOST, HTTPS_HOST, Q_HTTPS, host_tcp_tls, MSS, RST
 
-from pbc_network_fixture import BUNDLE_SHA as EXPECTED, BUNDLE_SIZE as SIZE, ROUTE, SOURCE_SIZE, SOURCE_SHA, SOURCE_ROUTE
+from pbc_network_fixture import BUNDLE_SHA as EXPECTED, BUNDLE_SIZE as SIZE, ROUTE, SOURCE_SIZE, SOURCE_SHA, SOURCE_ROUTE, ZLIB_SOURCE_SIZE, ZLIB_SOURCE_SHA, ZLIB_SOURCE_ROUTE
 
 class PbcHttpsPeer(NetDhcpPeer):
     def __init__(self,workdir:Path,fixture:Path,mode:str):
         super().__init__(workdir)
-        if fixture.is_symlink() or not fixture.is_dir() or mode not in ("good","corrupt","redirect","source","source-corrupt"):
+        if fixture.is_symlink() or not fixture.is_dir() or mode not in ("good","corrupt","redirect","source","source-corrupt","zlib-source","zlib-source-corrupt"):
             raise ValueError("isolated HTTPS fixture arguments")
-        source=mode in ("source","source-corrupt")
-        filename="bzip2-source.tar.gz" if source else "bzip2.bundle"
-        size=SOURCE_SIZE if source else SIZE;expected=SOURCE_SHA if source else EXPECTED
-        self.route=SOURCE_ROUTE if source else ROUTE
+        if mode in ("zlib-source","zlib-source-corrupt"):
+            filename,size,expected,self.route="zlib-source.tar.gz",ZLIB_SOURCE_SIZE,ZLIB_SOURCE_SHA,ZLIB_SOURCE_ROUTE
+        elif mode in ("source","source-corrupt"):
+            filename,size,expected,self.route="bzip2-source.tar.gz",SOURCE_SIZE,SOURCE_SHA,SOURCE_ROUTE
+        else:
+            filename,size,expected,self.route="bzip2.bundle",SIZE,EXPECTED,ROUTE
         for name in (filename,"server.pem","server.key"):
             p=fixture/name
             if p.is_symlink() or not p.is_file():raise ValueError("nonregular HTTPS fixture input")
@@ -100,7 +102,7 @@ class PbcHttpsPeer(NetDhcpPeer):
         buf.clear();self._wire_stages.add("request")
         if self.mode=="redirect":
             return b"HTTP/1.1 302 Found\r\nLocation: http://https.du.net.test/pbc/bzip2.bundle\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        body=self.body if self.mode in ("good","source") else self.body[:-1]+bytes([self.body[-1]^1])
+        body=self.body if self.mode in ("good","source","zlib-source") else self.body[:-1]+bytes([self.body[-1]^1])
         return f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()+body
 
     def _serve(self,connection):

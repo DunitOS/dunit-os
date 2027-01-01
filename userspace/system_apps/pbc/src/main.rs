@@ -10,6 +10,8 @@ mod live;
 mod network_bundle;
 mod source_live;
 mod source_zlib_live;
+mod zlib_archive;
+mod zlib_tar;
 mod source_installed;
 mod source_archive;
 mod source_request;

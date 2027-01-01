@@ -15,6 +15,12 @@ SOURCE_ROUTE="/pbc/bzip2-1.0.8.tar.gz"
 SOURCE_SIZE=810029
 SOURCE_SHA="ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269"
 SOURCE_POLICY=(f"DUNIT-PBC-SOURCE-FETCH-V1\nurl=https://https.du.net.test{SOURCE_ROUTE}\nsize={SOURCE_SIZE}\nsha256={SOURCE_SHA}\n").encode()
+ZLIB_SOURCE_ROUTE="/pbc/zlib-99623ef.tar.gz"
+ZLIB_SOURCE_SIZE=1569180
+ZLIB_SOURCE_SHA="b19d5724a253e50dee58620937ed1ca4e1fa2e6305baa18375afd56f2a2b9355"
+ZLIB_SOURCE_POLICY=(Path(__file__).resolve().parents[1]/"userspace/system_apps/pbc_zlib_fetch.policy").read_bytes()
+if ZLIB_SOURCE_POLICY!=(f"DUNIT-PBC-ZLIB-SOURCE-FETCH-V1\nurl=https://https.du.net.test{ZLIB_SOURCE_ROUTE}\nsize={ZLIB_SOURCE_SIZE}\nsha256={ZLIB_SOURCE_SHA}\n").encode():
+    raise ValueError("fixed zlib test policy differs")
 SOURCE_PUBLIC_POLICY=(f"DUNIT-PBC-SOURCE-FETCH-V1\nurl=https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz\nsize={SOURCE_SIZE}\nsha256={SOURCE_SHA}\n").encode()
 POLICY=(f"DUNIT-PBC-FETCH-V1\nurl=https://https.du.net.test{ROUTE}\n"
         f"size={BUNDLE_SIZE}\nsha256={BUNDLE_SHA}\n").encode()
@@ -72,6 +78,19 @@ def generate_source(archive,out):
     (out/'bzip2-source.tar.gz').write_bytes(body);(out/'pbc-fetch.v1').write_bytes(SOURCE_POLICY)
     make_pki(out)
     print(f"Private local source test fixture: {SOURCE_SIZE} bytes, SHA-256 {SOURCE_SHA}")
+
+
+def generate_zlib_source(archive,out):
+    body=read_file(archive,ZLIB_SOURCE_SIZE)
+    if len(body)!=ZLIB_SOURCE_SIZE or hashlib.sha256(body).hexdigest()!=ZLIB_SOURCE_SHA:
+        raise ValueError("unreviewed zlib upstream archive")
+    if out.exists() or out.is_symlink() or out.resolve().is_relative_to('/dev'):
+        raise ValueError("fresh private zlib source fixture required")
+    out.mkdir(mode=0o700,parents=True)
+    (out/'zlib-source.tar.gz').write_bytes(body)
+    (out/'pbc-fetch.v1').write_bytes(ZLIB_SOURCE_POLICY)
+    make_pki(out)
+    print(f"Private local zlib source test fixture: {ZLIB_SOURCE_SIZE} bytes, SHA-256 {ZLIB_SOURCE_SHA}")
 
 
 def generate_public_source_proxy(out):

@@ -29,8 +29,10 @@ impl LiveFetch{
             conflict|=fetch;!fetch
         });
         let result=(||{
+            let source=dunit::fs::read_bounded(SOURCE,1024).ok()?;
             if conflict||policy.ok()?.as_slice()!=package_fetch::POLICY||
-                !dunit::fs::read_bounded(SOURCE,1024).ok()?.starts_with(b"DUNIT-PBC-SOURCE-FETCH-V1\n"){
+                !(source.starts_with(b"DUNIT-PBC-SOURCE-FETCH-V1\n") ||
+                  source.as_slice()==include_bytes!("../../pbc_zlib_fetch.policy")){
                 return None
             }
             let manifest=core::str::from_utf8(package_fetch::POLICY).ok()?;

@@ -9,19 +9,15 @@ from pack_pbc_live_test import make_iso
 from pack_pbc_source_live import check
 from pack_protected_installer import read_regular
 
-SDK_PIN="10cd7e3b53c34959f69727e8323ef6db16a2eb1a11c2389dbf637fe0733e5f4b"
-INVENTORY_PIN="ecf43a1bd2b851c699dfdc82c022e0b0e992eb709a6a0bd781f717123b0c64b6"
-TOOLS={
-    "clang":("clang-v7",68510600,"92833b69842380f9c8dd0368ed230e67238c76e51b118949d246bd8bb7bdec20"),
-    "ld.lld":("ld.lld-v6",41485960,"089254bc755cdceffda157952251a126abef01ea27b59bac41eaf69171ad8273"),
-    "llvm-ar":("llvm-ar-v2",8273928,"a7100803612c2ea99b91477fbaf84059b525cbbab5a724a3d945738bcbabf06e"),
-}
+from compact_sdk_inputs import SDK_PIN, INVENTORY_PIN, sdk_entries
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     for x in ("stock","source","restore","sdk-inventory","builder","pbc","kernel","out"):
         p.add_argument("--"+x,type=Path,required=True)
     p.add_argument("--audit",type=Path)
     p.add_argument("--tamper-source",action="store_true")
+    p.add_argument("--network-capable-pbc",action="store_true",help="explicitly replay the legacy profile with the newer exact native PBC witness")
     a=p.parse_args()
     stock=read_archive(read_regular(a.stock,32*1024*1024));verify_entries(stock,"minimal")
     extras={}
@@ -37,28 +33,15 @@ def main():
         if "/" in name:raise ValueError("source leaf")
         extras["/zlib-src/"+name]=data
     if sum(k.startswith("/zlib-src/") for k in extras)!=29:raise ValueError("source subset")
-    inventory=json.loads(check(a.sdk_inventory,SDK_PIN,128*1024))
-    if len(inventory)!=560:raise ValueError("SDK inventory")
-    strict=a.restore/"unpacked/sdk-sysroot-static"
-    resource=a.restore/"unpacked/llvm/LLVM-23.1.5-Linux-X64/lib/clang/23/include"
-    builtins=a.restore/"unpacked/packages/builtins/libclang_rt.builtins-x86_64.a"
-    for row in inventory:
-        dest=row["path"]
-        if dest.startswith("/clang-res/include/"):file=resource/dest.removeprefix("/clang-res/include/")
-        elif dest=="/clang-sdk/lib/libclang_rt.builtins-x86_64.a":file=builtins
-        elif dest.startswith("/clang-sdk/"):file=strict/dest.removeprefix("/clang-sdk/")
-        else:raise ValueError("SDK path")
-        extras[dest]=check(file,row["sha256"],16*1024*1024)
-    for name,(leaf,size,pin) in TOOLS.items():
-        extras["/app/"+name]=check(a.restore/"clang-native-fixture"/leaf,pin,size,True)
+    extras.update(sdk_entries(a.restore,a.sdk_inventory))
     extras["/app/zlib-build-guest"]=check(a.builder,"d5f89a29669ebe29b01f2764f7785818e8b3141dc6ba0e1bbae55a08054aa8da",1024*1024)
     if a.audit is not None:
-        if a.tamper_source:raise ValueError("audit must use exact source")
+        if a.tamper_source or a.network_capable_pbc:raise ValueError("audit must use exact historical inputs")
         extras["/app/pbc"]=check(a.pbc,"5973f9ea3ef5a782057a7367a55eac857b0a6b6b52e72c28ce960a2a9ec03648",8*1024*1024)
         extras["/app/zlib-native-audit"]=check(a.audit,"61882802a68df04c5069edcad6a9b97f9a2d3de4f199a8928812db4238bd875a",1024*1024)
         extras["/assets/zlib-review.json"]=check(HERE/"host-reference-review.json","82e6b7aaf6f4dfbf04dd0ee6529a9bdf4bfa22e4065cf8c18d527631680bead1",128*1024)
     else:
-        extras["/app/pbc"]=check(a.pbc,"7eb1799081675e19eb11508c2c3d2737e3b0d927992d5476977667b8ba8adc01",8*1024*1024)
+        extras["/app/pbc"]=check(a.pbc,"af1e1cc1671a737d72066a3d88e46e32dffa842df1f0d1875ae4409f44d74531" if a.network_capable_pbc else "7eb1799081675e19eb11508c2c3d2737e3b0d927992d5476977667b8ba8adc01",8*1024*1024)
         prefix="/assets/pbc-live/"
         extras[prefix+"profile.v1"]=b"DUNIT-PBC-LIVE-V1\n"
         extras[prefix+"zlib-source-profile.v1"]=b"DUNIT-PBC-ZLIB-SOURCE-LIVE-V1\n"

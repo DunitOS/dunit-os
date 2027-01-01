@@ -1,0 +1,7 @@
+[package]
+name = "zlib-net-source-audit"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+dunit_http_core = { path = "../../../../userspace/http-core" }
+dunit_tls_core = { path = "../../../../userspace/tls-core" }

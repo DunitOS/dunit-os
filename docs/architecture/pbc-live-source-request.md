@@ -13,7 +13,8 @@ not an authenticated operator endpoint. They contain no route, package
 arguments, digest, credentials or grants. An ordinary process may trigger
 the fixed public-source transfer or deny its use for that boot; it cannot
 choose the endpoint or authorize arbitrary data. The worker's exact
-source policy, reviewed compressed digest and bound are unchanged.
+source policy, reviewed compressed digest and bound are fixed by the selected
+fixture.
 The supervisor consumes its decision once in memory, retains a child
 whose retirement is uncertain, and publishes a fresh result after
 reaping rather than automatically retrying it. PBC has an absolute
@@ -34,3 +35,11 @@ operator endpoint.
 This is not a stock DWM release, a general authenticated Live operator
 channel, production PKI qualification, a general build recipe or an
 installed source/OS rolling update. The test certificate never ships.
+
+The second closed source fixture selects only the exact zlib test policy
+at catalog admission and again before the ordinary request. The source
+archive is not present at boot, and the same one-shot lifecycle is
+retained. A separate bounded parser checks the fixed GitHub source archive
+and the native library outputs; wrong package, binary fallback, duplicate
+and changed immutable SDK are rejected without another fetch. See
+[the zlib fixture](../../tools/fixtures/pbc_source_zlib/README.md).

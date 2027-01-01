@@ -72,8 +72,58 @@ to bypass the normal stage verification.
 
 ## Limits
 
-This is a native volatile source-to-verified-stage test using a host-acquired
-source archive. It does not claim zlib download in the guest, installed
-zlib activation or dependency resolution, general untrusted build-script
-isolation, whole-system updates, public TLS qualification or physical Wi-Fi.
+The embedded-source test above uses a host-acquired source archive. The
+separate sealed network fixture below qualifies actual isolated guest HTTPS.
+Neither claims installed zlib activation or dependency resolution, general
+untrusted build-script isolation, whole-system updates, public TLS
+qualification or physical Wi-Fi.
 The existing bzip2 source and network profiles retain their independent pins.
+
+## Sealed isolated HTTPS on-request fixture
+
+The same exact upstream zlib archive is served by an isolated local TLS 1.3
+peer. The test-specific root is generated afresh and never shipped. The
+new fixed policy is exact bytes, not a generic URL, and uses the existing
+scope-2 fetcher and supervisor. No source tree/archive or libz is embedded.
+PBC verifies the sealed SDK/tool context before requesting the worker,
+then independently verifies the compressed and expanded hashes, the fixed
+311-record tar layout and all 29 reviewed members before materializing
+only those source files. A separate host test crate exercises the real
+parser against the exact upstream archive and malformed structure/member
+cases; the bzip2 parser is unchanged.
+
+Reproduce with the exact source archive and the same SDK inputs as above:
+
+```sh
+# Exact current native pbc, pbc_fetcher, init and pbc_live_network_witness
+# (build using the regular native userspace Rust flags) in BINARIES.
+DUNIT_ZLIB_ARCHIVE="$SOURCE_ARCHIVE" cargo test --offline --locked \
+  --manifest-path "$F/net-audit/Cargo.toml"
+OUTPUT="$OUT/sealed" "$F/build-sealed-builder.sh"
+PYTHONPATH="$PWD/tools" python3 -c 'from pathlib import Path; import sys; from pbc_network_fixture import generate_zlib_source; generate_zlib_source(Path(sys.argv[1]),Path(sys.argv[2]))' \
+  "$SOURCE_ARCHIVE" "$OUT/fixture"
+python3 "$F/test-network-baseline.py" --stock "$STOCK_INITRD" \
+  --init "$BINARIES/init" --kernel "$KERNEL_ELF" --workdir "$OUT/control"
+for mode in good corrupt no-link sdk-tamper; do
+  python3 "$F/pack-network.py" --stock "$STOCK_INITRD" --restore "$RESTORE" \
+    --sdk-inventory "$COMPACT_C_SDK_INVENTORY" --builder "$OUT/sealed/zlib-build-guest" \
+    --binaries "$BINARIES" --fixture "$OUT/fixture" --kernel "$KERNEL_ELF" \
+    --out "$OUT/$mode.iso" --mode "$mode"
+  python3 "$F/test-network.py" --iso "$OUT/$mode.iso" --fixture "$OUT/fixture" \
+    --workdir "$OUT/$mode" --mode "$mode" --baseline "$OUT/control"
+done
+```
+
+The optional compact DWM positive uses the same pinned desktop archive
+(`pack-network.py --desktop-archive ...`, `test-network.py --desktop`).
+The source build and five artifact hashes remain those of the independent
+native review. Good and corrupt peer checks require DHCP, DNS, TLS, HTTP
+request and acknowledged response. No-link and corruption leave no inbox
+or candidate; the changed SDK is refused before a request. Wrong package,
+binary fallback and duplicate are fenced. All test disks are disposable
+128 MiB regular NVMe images. A first over-strict absolute QMP zero-write
+assertion failed despite both guest contracts and unchanged image hashes:
+the independent no-PBC UEFI control records the same one 4096-byte logical
+request and zero parent writes. The final runs require exact control/case
+counter equality in both snapshots and full unchanged image hashes; the
+logical boot counter is not reported as zero. See `network-proof.json`.

@@ -1,7 +1,7 @@
 # Verified source download and native build
 
 The optional source-fetch policy is distinct from the explicit reviewed
-binary bundle. The only approved source is the recipe-pinned bzip2 1.0.8
+binary bundle. The first fixed source recipe uses the pinned bzip2 1.0.8
 archive (810029 bytes, SHA-256
 `ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269`).
 The scoped fetcher downloads this exact source independently of the compiler
@@ -33,3 +33,25 @@ release root. This is not a direct public-CA or physical Wi-Fi test.
 All test images are explicit isolated/volatile developer fixtures. Stock
 DWM release packaging, public production trust, generic recipe orchestration,
 installed generation selection and OS updates remain separate.
+
+## Second isolated source recipe: zlib
+
+The dedicated sealed zlib 1.4 profile admits only the exact fixed local
+test endpoint, 1,569,180-byte compressed digest and separate source review.
+It uses the same scope-2 one-shot HTTPS worker and untrusted on-request
+notification, not new network or managed write authority. The ordinary PBC
+checks the compact 560-entry SDK and native tools before requesting the
+worker. It independently verifies compressed and expanded pins, the exact
+311-record GitHub tar layout (one fixed commit-comment PAX record, directory
+and regular records only) and all 29 selected source files before any
+extraction. No archive-chosen path or PAX metadata is used. The existing
+bzip2 parser is not relaxed. Native compilation and unmodified upstream
+example run precede exact verification and copy/readback of five library
+artifacts, with no executable or protected activation.
+
+The [separate fixture](../../tools/fixtures/pbc_source_zlib/README.md)
+qualifies real isolated TLS transfer in the Minimal supervisor and compact
+DWM Live, response corruption, absent link, duplicate request and SDK
+mutation before fetch. Disposable virtual NVMe whole-image hashes and
+QMP counters match a no-PBC UEFI control. No public trust or direct
+GitHub download inside Dunit is claimed.

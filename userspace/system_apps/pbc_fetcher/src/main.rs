@@ -24,7 +24,12 @@ fn policy(raw: &[u8]) -> Result<Policy<'_>> {
         return Err(invalid());
     }
     let mut lines = text.lines();
-    let leaf=match lines.next(){Some("DUNIT-PBC-FETCH-V1")=>FILE,Some("DUNIT-PBC-SOURCE-FETCH-V1")=>SOURCE_FILE,_=>return Err(invalid())};
+    let leaf=match lines.next(){
+        Some("DUNIT-PBC-FETCH-V1")=>FILE,
+        Some("DUNIT-PBC-SOURCE-FETCH-V1")=>SOURCE_FILE,
+        Some("DUNIT-PBC-ZLIB-SOURCE-FETCH-V1") if raw==include_bytes!("../../pbc_zlib_fetch.policy")=>"zlib-source.tar.gz",
+        _=>return Err(invalid()),
+    };
     let url = lines.next().and_then(|v|v.strip_prefix("url=")).ok_or_else(invalid)?;
     let size = lines.next().and_then(|v|v.strip_prefix("size=")).and_then(|v|v.parse::<usize>().ok())
         .filter(|&n|n>0 && n<=MAX_BUNDLE).ok_or_else(invalid)?;

@@ -22,13 +22,59 @@ fn verify_sealed_context()->Result<()>{
 }
 fn run_status(args:&[&str])->Result<bool> {
     let mut child=Child::spawn_with_env(if sealed(){SEALED_PBC}else{LEGACY_PBC},args,&[])?;
-    let timeout=if args==["pbc","-i","bzip2"]{550}else{30};
+    let timeout=if args==["pbc","-i","bzip2"]||args==["pbc","-i","zlib"]{550}else{30};
     if let Some(status)=child.wait_timeout(Duration::from_secs(timeout))?{
         return Ok(status.success())
     }else{let _=child.terminate_and_wait();}
     Err(Error(errno::EIO))
 }
 fn run(args:&[&str])->Result<()>{if run_status(args)?{Ok(())}else{Err(Error(errno::EIO))}}
+const ZLIB_REVIEW:&str="a7cd265be4021cd8eaed90f96cc57889b10fd71fff5624efe8fdf86e1c675026";
+fn absent(paths:&[&str])->Result<()> {
+    for path in paths{
+        match fs::metadata(path){Err(Error(errno::ENOENT))=>{},_=>return Err(Error(errno::EIO))}
+    }
+    Ok(())
+}
+fn zlib_on_request()->Result<()>{
+    if !sealed()||fs::metadata("/system/boot-services/pbc-fetch-on-request.policy").is_err(){
+        return Err(Error(errno::EIO))
+    }
+    const CANDIDATES:&[&str]=&["/tmp/pbc-net-inbox","/zlib-src","/tmp/pbc-zlib-work","/tmp/pbc-build-zlib","/tmp/pbc-live-store"];
+    time::sleep(Duration::from_secs(2))?;
+    absent(CANDIDATES)?;absent(&["/tmp/pbc-source-request"])?;
+    if run_status(&["pbc","-i","bzip2"])?||run_status(&["pbc","-i","zlib","--binary"])?{
+        return Err(Error(errno::EIO))
+    }
+    absent(CANDIDATES)?;absent(&["/tmp/pbc-source-request"])?;
+    dunit::println!("[PBC-ZLIB-NET] no boot prefetch or wrong-package/binary request PASS")?;
+    let context_failure=fs::read_bounded("/assets/pbc-live/expect-zlib-context-failure.v1",64).ok().as_deref()==Some(b"REFUSE-CONTEXT\n");
+    let fetch_failure=fs::read_bounded("/assets/pbc-live/expect-request-failure.v1",64).ok().as_deref()==Some(b"REFUSE-REQUEST\n");
+    if context_failure{
+        if run_status(&["pbc","-i","zlib"])?{return Err(Error(errno::EIO))}
+        absent(CANDIDATES)?;absent(&["/tmp/pbc-source-request"])?;
+        return dunit::println!("[PBC-ZLIB-NET] changed SDK refused before request PASS")
+    }
+    if fetch_failure{
+        if run_status(&["pbc","-i","zlib"])?{return Err(Error(errno::EIO))}
+        absent(CANDIDATES)?;
+        if fs::metadata("/tmp/pbc-source-request").is_err()||run_status(&["pbc","-i","zlib"])?{
+            return Err(Error(errno::EIO))
+        }
+        absent(CANDIDATES)?;
+        return dunit::println!("[PBC-ZLIB-NET] requested source refused, duplicate blocked, no candidate PASS")
+    }
+    run(&["pbc","-i","zlib"])?;
+    if fs::metadata("/tmp/pbc-net-inbox/zlib-source.tar.gz")?.len!=1569180{
+        return Err(Error(errno::EIO))
+    }
+    run(&["pbc","--verify-stage","/tmp/pbc-live-store/pbc-stage-zlib/packages",
+        "/tmp/pbc-live-store/pbc-stage-zlib/review.json",ZLIB_REVIEW])?;
+    if run_status(&["pbc","-i","zlib"])?||run_status(&["pbc","run","zlib","-h"])?{
+        return Err(Error(errno::EIO))
+    }
+    dunit::println!("[PBC-ZLIB-NET] real HTTPS source, native build, exact five-file stage, duplicate and library-only PASS")
+}
 #[dunit::main]
 fn main()->Result<()> {
     let mut buf=[0;256];
@@ -37,6 +83,9 @@ fn main()->Result<()> {
     }
     dunit::println!("[PBC-LIVE-NET] ordinary witness system-control denied")?;
     verify_sealed_context()?;
+    if fs::read_bounded("/system/libexec/pbc-context/zlib-source-profile.v1",64).ok().as_deref()==Some(b"DUNIT-PBC-ZLIB-SOURCE-NET-LIVE-V1\n"){
+        return zlib_on_request()
+    }
     let source=fs::read_bounded(source_origin(),64).ok().as_deref()==Some(b"DUNIT-PBC-NET-SOURCE-V1\n");
     let on_request=fs::metadata("/system/boot-services/pbc-fetch-on-request.policy").is_ok();
     if on_request {
