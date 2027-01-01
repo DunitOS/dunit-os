@@ -4,7 +4,7 @@
 mod gen2_alive;
 
 use gen2_alive::{
-    Alive, Error, Packet, RxAddresses, RxRing, BUFFER_BYTES, DMA_BYTES, PUBLISH_INDEX, RING_ENTRIES,
+    Alive, Error, Packet, ReceiveStep, RxAddresses, RxRing, BUFFER_BYTES, DMA_BYTES, PUBLISH_INDEX, RING_ENTRIES,
 };
 use std::{alloc, ptr};
 
@@ -469,4 +469,20 @@ fn rejects_unaligned_short_and_overflowing_dma_allocations() {
         let result = unsafe { RxRing::prepare(virt, phys, len) };
         assert!(matches!(result, Err(Error::InvalidDma)));
     }
+}
+
+#[test]
+fn bounded_receive_defers_empty_completed_pages() {
+    let mut dma=MockDma::new();
+    dma.publish_commands();
+    for slot in 1..=5 {dma.used(slot,(slot+1) as u32);}
+    let payload=dma.packet(6,0,5,[0xee,0,0,0x80]);
+    dma.write_bytes(payload,&[42]);
+    dma.close(6);
+    let mut out=[0;8];
+    assert_eq!(dma.ring.poll_packet_bounded(&mut out,2),Ok(ReceiveStep::Progress));
+    assert_eq!(dma.ring.poll_packet_bounded(&mut out,2),Ok(ReceiveStep::Progress));
+    assert!(matches!(dma.ring.poll_packet_bounded(&mut out,2),Ok(ReceiveStep::Packet(Packet{opcode:0xee,..}))));
+    assert_eq!(out[0],42);
+    assert_eq!(dma.ring.poll_packet_bounded(&mut out,2),Ok(ReceiveStep::Idle));
 }

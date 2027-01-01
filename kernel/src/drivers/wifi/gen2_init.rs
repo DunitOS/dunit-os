@@ -1,7 +1,7 @@
 //! Command and notification exchange after Intel Gen2 firmware ALIVE.
 
 use super::{
-    alive::{self, Packet, RxRing},
+    alive::{self, Packet, ReceiveStep, RxRing},
     command::{self, CommandId, CommandQueue},
     nvm, radio,
     registers::{self, Registers},
@@ -10,6 +10,20 @@ use core::fmt;
 
 const PHASE_US: u32 = 2_000_000;
 const POLL_US: u32 = 50;
+const RX_DESCRIPTOR_BUDGET: usize = 8;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Step {
+    Idle,
+    Progress,
+    Notification(Packet),
+    Reply { command: CommandId, packet: Packet },
+}
+
+enum Receive {
+    Step(ReceiveStep),
+    Expired,
+}
 
 #[derive(Debug)]
 pub(super) enum Error {
@@ -87,31 +101,65 @@ impl<'a, R: Registers> Session<'a, R> {
         self.exchange(id, body, |_, _| {})
     }
 
-    /// Dispatch unrelated packets even if they arrive before the command reply.
+    /// Publish once. Busy never changes the outstanding command's deadline
+    /// or DMA ownership; a timeout deliberately leaves the pending buffer pinned.
+    pub(super) fn submit_command(&mut self, id: CommandId, body: &[u8]) -> Result<(), Error> {
+        if self.queue.pending_id().is_some() {
+            return Err(Error::Command(id, command::Error::Busy));
+        }
+        self.io.begin_phase(PHASE_US);
+        registers::poll_interrupts(self.io).map_err(Error::Registers)?;
+        let producer = self.queue.submit(id, body).map_err(|e| Error::Command(id, e))?;
+        self.io.write32(command::DOORBELL, producer);
+        Ok(())
+    }
+
+    /// Bounded worker step, no sleeps and no implicit deadline reset. With no
+    /// outstanding command, idle notifications remain observable indefinitely.
+    pub(super) fn step(&mut self) -> Result<Step, Error> {
+        let pending = self.queue.pending_id();
+        match self.receive_once(pending.is_some())? {
+            Receive::Expired => Err(Error::CommandTimeout(pending.expect("checked pending"))),
+            Receive::Step(ReceiveStep::Idle) => Ok(Step::Idle),
+            Receive::Step(ReceiveStep::Progress) => Ok(Step::Progress),
+            Receive::Step(ReceiveStep::Packet(packet)) => {
+                if let Some(id) = pending {
+                    if self.queue.complete(packet.opcode, packet.group, packet.sequence)
+                        .map_err(|e| Error::Command(id, e))?
+                    {
+                        return Ok(Step::Reply { command: id, packet });
+                    }
+                }
+                Ok(Step::Notification(packet))
+            }
+        }
+    }
+
+    pub(super) fn payload(&self, packet: Packet) -> &[u8] {
+        &self.payload[..packet.payload_len]
+    }
+
+    /// Diagnostic synchronous wrapper over the same worker's single steps.
     pub(super) fn exchange(
         &mut self,
         id: CommandId,
         body: &[u8],
         mut observe: impl FnMut(Packet, &[u8]),
     ) -> Result<&[u8], Error> {
-        self.io.begin_phase(PHASE_US);
-        registers::poll_interrupts(self.io).map_err(Error::Registers)?;
-        let producer = self
-            .queue
-            .submit(id, body)
-            .map_err(|error| Error::Command(id, error))?;
-        self.io.write32(command::DOORBELL, producer);
-        while let Some(packet) = self.next_packet()? {
-            if self
-                .queue
-                .complete(packet.opcode, packet.group, packet.sequence)
-                .map_err(|error| Error::Command(id, error))?
-            {
-                return Ok(&self.payload[..packet.payload_len]);
+        self.submit_command(id, body)?;
+        loop {
+            match self.step()? {
+                Step::Reply { command, packet } if command == id => return Ok(self.payload(packet)),
+                Step::Reply { command, .. } => return Err(Error::Command(command, command::Error::Busy)),
+                Step::Notification(packet) => observe(packet, self.payload(packet)),
+                Step::Progress => {}
+                Step::Idle => {
+                    if !self.io.delay_us(POLL_US) {
+                        return Err(Error::CommandTimeout(id));
+                    }
+                }
             }
-            observe(packet, &self.payload[..packet.payload_len]);
         }
-        Err(Error::CommandTimeout(id))
     }
 
     pub(super) fn await_notification(
@@ -119,6 +167,9 @@ impl<'a, R: Registers> Session<'a, R> {
         timeout_us: u32,
         mut observe: impl FnMut(Packet, &[u8]) -> bool,
     ) -> Result<bool, Error> {
+        if let Some(id) = self.queue.pending_id() {
+            return Err(Error::Command(id, command::Error::Busy));
+        }
         self.io.begin_phase(timeout_us);
         while let Some(packet) = self.next_packet()? {
             if observe(packet, &self.payload[..packet.payload_len]) {
@@ -148,33 +199,37 @@ impl<'a, R: Registers> Session<'a, R> {
         Ok(())
     }
 
-    fn next_packet(&mut self) -> Result<Option<Packet>, Error> {
-        loop {
-            registers::poll_interrupts(self.io).map_err(Error::Registers)?;
-            // A busy receive ring must not make any firmware wait indefinite.
-            if self.io.phase_expired() {
-                return Ok(None);
-            }
-            let packet = self
-                .rx
-                .poll_packet(&mut self.payload)
-                .map_err(Error::Receive)?;
-            if packet
-                .is_some_and(|packet| (packet.group, packet.opcode) == radio::CT_KILL_NOTIFICATION)
-            {
+    fn receive_once(&mut self, deadline: bool) -> Result<Receive, Error> {
+        registers::poll_interrupts(self.io).map_err(Error::Registers)?;
+        if deadline && self.io.phase_expired() {
+            return Ok(Receive::Expired);
+        }
+        let step = self.rx.poll_packet_bounded(&mut self.payload, RX_DESCRIPTOR_BUDGET)
+            .map_err(Error::Receive)?;
+        if let ReceiveStep::Packet(packet) = step {
+            if (packet.group, packet.opcode) == radio::CT_KILL_NOTIFICATION {
                 return Err(Error::ThermalKill);
             }
-            if let Some(producer) = self.rx.restock() {
-                registers::publish_rx(self.io, producer).map_err(Error::Registers)?;
-            }
-            if let Some(packet) = packet {
-                // Firmware can place the notification before the command reply.
-                self.init_complete |= packet.opcode == nvm::INIT_COMPLETE_OPCODE
-                    && packet.group == nvm::INIT_COMPLETE_GROUP;
-                return Ok(Some(packet));
-            }
-            if !self.io.delay_us(POLL_US) {
-                return Ok(None);
+            self.init_complete |= packet.opcode == nvm::INIT_COMPLETE_OPCODE
+                && packet.group == nvm::INIT_COMPLETE_GROUP;
+        }
+        if let Some(producer) = self.rx.restock_bounded(1) {
+            registers::publish_rx(self.io, producer).map_err(Error::Registers)?;
+        }
+        Ok(Receive::Step(step))
+    }
+
+    fn next_packet(&mut self) -> Result<Option<Packet>, Error> {
+        loop {
+            match self.receive_once(true)? {
+                Receive::Expired => return Ok(None),
+                Receive::Step(ReceiveStep::Packet(packet)) => return Ok(Some(packet)),
+                Receive::Step(ReceiveStep::Progress) => {}
+                Receive::Step(ReceiveStep::Idle) => {
+                    if !self.io.delay_us(POLL_US) {
+                        return Ok(None);
+                    }
+                }
             }
         }
     }

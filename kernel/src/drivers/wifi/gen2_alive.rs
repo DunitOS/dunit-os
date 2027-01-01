@@ -64,6 +64,14 @@ pub(super) struct Packet {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ReceiveStep {
+    Idle,
+    Progress,
+    Packet(Packet),
+}
+
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Error {
     InvalidDma,
     DescriptorsRefreshed,
@@ -225,8 +233,14 @@ impl RxRing {
 
     /// Post full groups of eight retired buffers and return the new producer.
     /// Publish a returned index to the RFH immediately, including index zero.
+    #[cfg(test)]
     pub(super) fn restock(&mut self) -> Option<u16> {
-        if !self.commands_published {
+        self.restock_bounded(COMMAND_PUBLISH_INDEX / PUBLISH_BATCH)
+    }
+
+    /// A worker step may publish only a bounded count of eight-buffer batches.
+    pub(super) fn restock_bounded(&mut self, max_batches: u16) -> Option<u16> {
+        if !self.commands_published || max_batches == 0 {
             return None;
         }
         let retired: u16 = self
@@ -235,7 +249,8 @@ impl RxRing {
             .map(|word| word.count_ones() as u16)
             .sum();
         let available = COMMAND_PUBLISH_INDEX - ring_distance(self.used_read, self.free_write);
-        let mut remaining = retired.min(available) & !(PUBLISH_BATCH - 1);
+        let mut remaining = retired.min(available).min(max_batches.saturating_mul(PUBLISH_BATCH))
+            & !(PUBLISH_BATCH - 1);
         if remaining == 0 {
             return None;
         }
@@ -269,12 +284,29 @@ impl RxRing {
         Some(self.free_write)
     }
 
-    /// Copy the next completed packet. If the destination is too small, report
-    /// the required payload length and leave the packet queued for retry.
+    /// Test the shared receive path without a worker-step descriptor budget.
+    #[cfg(test)]
     pub(super) fn poll_packet(&mut self, payload: &mut [u8]) -> Result<Option<Packet>, Error> {
+        match self.poll_packet_bounded(payload, usize::MAX)? {
+            ReceiveStep::Packet(packet) => Ok(Some(packet)),
+            ReceiveStep::Idle | ReceiveStep::Progress => Ok(None),
+        }
+    }
+
+    /// One packet or bounded descriptor-only progress. An empty completed
+    /// page never causes a busy ring to monopolize the persistent worker.
+    pub(super) fn poll_packet_bounded(
+        &mut self,
+        payload: &mut [u8],
+        mut budget: usize,
+    ) -> Result<ReceiveStep, Error> {
         let producer = self.closed_index()?;
-        let Some((packet, offset)) = self.peek_packet(producer)? else {
-            return Ok(None);
+        let Some((packet, offset)) = self.peek_packet_budget(producer, &mut budget)? else {
+            return Ok(if self.active.is_none() && self.used_read != producer {
+                ReceiveStep::Progress
+            } else {
+                ReceiveStep::Idle
+            });
         };
         let dest = payload
             .get_mut(..packet.payload_len)
@@ -284,7 +316,7 @@ impl RxRing {
             *byte = unsafe { ptr::read_volatile(self.virt.as_ptr().add(offset + i)) };
         }
         self.advance(packet);
-        Ok(Some(packet))
+        Ok(ReceiveStep::Packet(packet))
     }
 
     fn closed_index(&mut self) -> Result<u16, Error> {
@@ -345,11 +377,24 @@ impl RxRing {
     }
 
     fn peek_packet(&mut self, producer: u16) -> Result<Option<(Packet, usize)>, Error> {
+        let mut budget = usize::MAX;
+        self.peek_packet_budget(producer, &mut budget)
+    }
+
+    fn peek_packet_budget(
+        &mut self,
+        producer: u16,
+        budget: &mut usize,
+    ) -> Result<Option<(Packet, usize)>, Error> {
         loop {
             if self.active.is_none() {
                 if self.used_read == producer {
                     return Ok(None);
                 }
+                if *budget == 0 {
+                    return Ok(None);
+                }
+                *budget -= 1;
                 self.take_buffer()?;
             }
             let header = buffer_offset(self.active.expect("an RX buffer is active")) + self.offset;

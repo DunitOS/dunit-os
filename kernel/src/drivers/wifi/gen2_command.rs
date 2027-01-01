@@ -107,6 +107,10 @@ impl CommandQueue {
         })
     }
 
+    pub(super) fn pending_id(&self) -> Option<CommandId> {
+        self.pending.as_ref().map(|p| p.id)
+    }
+
     /// Stage a command and return the value to write to `DOORBELL`.
     /// A timed-out command retains its buffer until a reply or device stop.
     pub(super) fn submit(&mut self, id: CommandId, body: &[u8]) -> Result<u32, Error> {

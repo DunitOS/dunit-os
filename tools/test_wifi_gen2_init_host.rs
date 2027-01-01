@@ -4,7 +4,7 @@ use super::{
     alive::{self, RxAddresses, RxRing},
     command::{self, CommandId, CommandQueue},
     context::{COMMAND_BYTES, COMMAND_ENTRIES},
-    firmware_init::{Error, Session},
+    firmware_init::{Error, Session, Step},
     nvm,
     registers::{self, Registers},
     scan_run::{self, Error as ScanError, Report},
@@ -681,4 +681,48 @@ fn thermal_kill_wins_over_a_pending_scan_completion() {
         result,
         Err(ScanError::Session(Error::ThermalKill))
     ));
+}
+
+#[test]
+fn busy_submit_does_not_extend_deadline_or_publish_again() {
+    let id=CommandId{opcode:3,group:2,version:0};
+    let ((),commands)=with_session(&[],1_100_000,|session|{
+        session.submit_command(id,&[2,0,0,0]).unwrap();
+        assert!(matches!(session.submit_command(id,&[]),Err(Error::Command(_,command::Error::Busy))));
+        assert!(matches!(session.step(),Err(Error::CommandTimeout(c)) if c==id));
+        assert!(matches!(session.submit_command(id,&[]),Err(Error::Command(_,command::Error::Busy))));
+    });
+    assert_eq!(commands,[INIT_CONFIG]);
+}
+
+#[test]
+fn worker_preserves_idle_notification_after_command_phase_expires() {
+    let id=CommandId{opcode:3,group:2,version:0};
+    let notification=Frame{header:[0xee,0,0,0x80],body:&[9,8]};
+    let frames=[INIT_ACK,notification];
+    let ((),commands)=with_session(&[Reply::receive(&frames)],700_000,|session|{
+        session.submit_command(id,&[2,0,0,0]).unwrap();
+        assert!(matches!(session.step().unwrap(),Step::Reply{command,..} if command==id));
+        match session.step().unwrap(){
+            Step::Notification(packet)=>assert_eq!(session.payload(packet),&[9,8]),
+            other=>panic!("expected idle notification: {other:?}"),
+        }
+        assert_eq!(session.step().unwrap(),Step::Idle);
+    });
+    assert_eq!(commands,[INIT_CONFIG]);
+}
+
+#[test]
+fn worker_observes_notification_before_matching_reply() {
+    let id=CommandId{opcode:3,group:2,version:0};
+    let frames=[Frame{header:[0xee,0,0,0x80],body:&[7]},INIT_ACK];
+    let ((),commands)=with_session(&[Reply::receive(&frames)],0,|session|{
+        session.submit_command(id,&[2,0,0,0]).unwrap();
+        match session.step().unwrap(){
+            Step::Notification(packet)=>assert_eq!(session.payload(packet),&[7]),
+            other=>panic!("expected notification: {other:?}"),
+        }
+        assert!(matches!(session.step().unwrap(),Step::Reply{command,..} if command==id));
+    });
+    assert_eq!(commands,[INIT_CONFIG]);
 }
