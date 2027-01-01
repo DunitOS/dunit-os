@@ -1,0 +1,171 @@
+{
+  "scope": "actual installed compact C private profile UEFI TCG disposable virtual NVMe, native bzip2 isolated HTTPS source build plus independently native-built reviewed zlib outputs, no OS activation or production installer/trust claim",
+  "kernel": {
+    "bytes": 5178168,
+    "sha256": "a889761ad2b5888c58e255eaa0c6950fdba1e002e45997755a0125eebfa96b92"
+  },
+  "programs": {
+    "pbc": {
+      "bytes": 283512,
+      "sha256": "af1e1cc1671a737d72066a3d88e46e32dffa842df1f0d1875ae4409f44d74531"
+    },
+    "pbc_fetcher": {
+      "bytes": 285912,
+      "sha256": "af215719a57ea53aa1f486070402819cf3716720e058272cdd13d3bc506b1ffd"
+    },
+    "init": {
+      "bytes": 122656,
+      "sha256": "e0fb0a87f4e3654f54ab1273d820b6d838950b61eaab73280452ad2dd4f510c3"
+    },
+    "netd": {
+      "bytes": 380760,
+      "sha256": "289119b43553c13d1a20f2cf63f0e457e445ae6d2282159c4fcfd6d8f2cf1586"
+    }
+  },
+  "inputs": {
+    "graph_review": {
+      "bytes": 1653,
+      "sha256": "e75551276e1b482c3bbf84a01a6364c0e904ba13a71cad7ad9e83ed548173372"
+    },
+    "context": {
+      "bytes": 382,
+      "sha256": "6f6a1182df57d7e9391205bbab1519b39b610ed18526f23cc2a21a60b1828416"
+    },
+    "bzip_source": {
+      "bytes": 810029,
+      "sha256": "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269"
+    },
+    "zlib_native_archive": {
+      "bytes": 160606,
+      "sha256": "de82c1d64ad69c61b1dfb038cef15c1bc7a0476c28bd3383a68e78f012dad072"
+    }
+  },
+  "fences": {
+    "esp_sha256": "5e1c0011d670fa0da33e11f20b0b82db4c32fbe21587b671b848a3996f25a798",
+    "gpt_sha256": "9f030962644e708f7315bed10286d7e5f40f5e548632e2ab476f012c7eea4e74",
+    "nodes": 636,
+    "payload_blocks": 272038,
+    "remaining_bytes": 27881472,
+    "system_sha256": "9d161f904ad59fa54a22d797f77ffc0e4b034640231db1fed610791e010566c2"
+  },
+  "phases": {
+    "selected": {
+      "passed": true,
+      "command_count": 13,
+      "result": {
+        "bytes": 100885,
+        "sha256": "2d426e9376ce374e6b2cc9c2e05d5bace661a598ed0e27cc7fb416c511d447b7"
+      },
+      "serial": {
+        "bytes": 81068,
+        "sha256": "8d512c12180c78650c371401e519e053db120bbfe791b6b059482d9017eb1a32"
+      },
+      "receipt": {
+        "data_sha256": "3280568c524a3cac379915077d1fea4aaa7a6416de47047ff7cafc3b6af41536",
+        "files": {
+          "var/pbc/pbc-generations-main/commit-000001": "572202cd7f80b0431efdd7314847d86e7e9e4dbcd6c08b4a9155583f163ccb6d",
+          "var/pbc/pbc-generations-main/commit-000002": "e55a2670e8e2c61873ad72c0b89814371ca46d9e8b1a0c989a02161d6bd79155",
+          "var/pbc/pbc-stage-bzip2/packages/bzip2/app/bzip2": "aa6ee6210c6ee5e7102cd8ee37a481facb2917238dab9c01e08835bf416634c7",
+          "var/pbc/pbc-stage-bzip2/packages/bzip2/system/include/bzlib.h": "6ac62e811669598ee30c9e1c379b9e627f6ff17a5a3dc1e0b4fa8b8ea75e580d",
+          "var/pbc/pbc-stage-bzip2/packages/bzip2/system/lib/libbz2.a": "fce610ddd3d1c3a470e7bbbc2f8018ad2c6ee228d5603a540f16b65f1ec4915d",
+          "var/pbc/pbc-stage-bzip2/packages/bzip2/system/share/licenses/bzip2/LICENSE": "c6dbbf828498be844a89eaa3b84adbab3199e342eb5cb2ed2f0d4ba7ec0f38a3",
+          "var/pbc/pbc-stage-bzip2/review.json": "ad6917f071c383dd4e3e21308eb530634707f7c8028f7ae29429e8ebdba3db30",
+          "var/pbc/pbc-stage-graph2/packages/bzip2/app/bzip2": "aa6ee6210c6ee5e7102cd8ee37a481facb2917238dab9c01e08835bf416634c7",
+          "var/pbc/pbc-stage-graph2/packages/bzip2/system/include/bzlib.h": "6ac62e811669598ee30c9e1c379b9e627f6ff17a5a3dc1e0b4fa8b8ea75e580d",
+          "var/pbc/pbc-stage-graph2/packages/bzip2/system/lib/libbz2.a": "fce610ddd3d1c3a470e7bbbc2f8018ad2c6ee228d5603a540f16b65f1ec4915d",
+          "var/pbc/pbc-stage-graph2/packages/bzip2/system/share/licenses/bzip2/LICENSE": "c6dbbf828498be844a89eaa3b84adbab3199e342eb5cb2ed2f0d4ba7ec0f38a3",
+          "var/pbc/pbc-stage-graph2/packages/zlib/system/include/zconf.h": "7e5944546a1bdd0b1a447e7fea51c9b808b6db8de9aaa22787de8c09f40e8f2d",
+          "var/pbc/pbc-stage-graph2/packages/zlib/system/include/zlib.h": "2c404dcaa08709c2a129aea18f3dad4fb5acc5cb52ef12b6223bf8e78c195801",
+          "var/pbc/pbc-stage-graph2/packages/zlib/system/lib/libz.a": "de82c1d64ad69c61b1dfb038cef15c1bc7a0476c28bd3383a68e78f012dad072",
+          "var/pbc/pbc-stage-graph2/packages/zlib/system/lib/pkgconfig/zlib.pc": "19efb0a412bc821426b6e50e94f5a2001011aa7c0ddce9b9fb3aa2ff717f4794",
+          "var/pbc/pbc-stage-graph2/packages/zlib/system/share/licenses/zlib/LICENSE": "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2",
+          "var/pbc/pbc-stage-graph2/review.json": "e75551276e1b482c3bbf84a01a6364c0e904ba13a71cad7ad9e83ed548173372"
+        },
+        "generation": 90
+      },
+      "fences_unchanged": true
+    },
+    "rollback": {
+      "passed": true,
+      "command_count": 10,
+      "result": {
+        "bytes": 80808,
+        "sha256": "3577dc95286b6112bf95d32ad3232a44aedc7fdb292e7c6eb6e00436209ee56f"
+      },
+      "serial": {
+        "bytes": 63424,
+        "sha256": "46d88d42954ffdf519fdaa43bf55aa9a5d20beaa0275ee84dab68f1a9f635acf"
+      },
+      "receipt": {
+        "data_sha256": "b8d5c8a9da21ca20ebaa58bba67e22ba103d0c6e9ac7c93a46ce1a30da5e52df",
+        "files": {
+          "var/pbc/pbc-generations-main/commit-000001": "572202cd7f80b0431efdd7314847d86e7e9e4dbcd6c08b4a9155583f163ccb6d",
+          "var/pbc/pbc-generations-main/commit-000002": "e55a2670e8e2c61873ad72c0b89814371ca46d9e8b1a0c989a02161d6bd79155",
+          "var/pbc/pbc-generations-main/commit-000003": "321f4a9546de82be7a37c8f751b0e5a40cf7298358a5363b71a9a3e8748869f0",
+          "var/pbc/pbc-stage-bzip2/packages/bzip2/app/bzip2": "aa6ee6210c6ee5e7102cd8ee37a481facb2917238dab9c01e08835bf416634c7",
+          "var/pbc/pbc-stage-bzip2/packages/bzip2/system/include/bzlib.h": "6ac62e811669598ee30c9e1c379b9e627f6ff17a5a3dc1e0b4fa8b8ea75e580d",
+          "var/pbc/pbc-stage-bzip2/packages/bzip2/system/lib/libbz2.a": "fce610ddd3d1c3a470e7bbbc2f8018ad2c6ee228d5603a540f16b65f1ec4915d",
+          "var/pbc/pbc-stage-bzip2/packages/bzip2/system/share/licenses/bzip2/LICENSE": "c6dbbf828498be844a89eaa3b84adbab3199e342eb5cb2ed2f0d4ba7ec0f38a3",
+          "var/pbc/pbc-stage-bzip2/review.json": "ad6917f071c383dd4e3e21308eb530634707f7c8028f7ae29429e8ebdba3db30",
+          "var/pbc/pbc-stage-graph2/packages/bzip2/app/bzip2": "aa6ee6210c6ee5e7102cd8ee37a481facb2917238dab9c01e08835bf416634c7",
+          "var/pbc/pbc-stage-graph2/packages/bzip2/system/include/bzlib.h": "6ac62e811669598ee30c9e1c379b9e627f6ff17a5a3dc1e0b4fa8b8ea75e580d",
+          "var/pbc/pbc-stage-graph2/packages/bzip2/system/lib/libbz2.a": "fce610ddd3d1c3a470e7bbbc2f8018ad2c6ee228d5603a540f16b65f1ec4915d",
+          "var/pbc/pbc-stage-graph2/packages/bzip2/system/share/licenses/bzip2/LICENSE": "c6dbbf828498be844a89eaa3b84adbab3199e342eb5cb2ed2f0d4ba7ec0f38a3",
+          "var/pbc/pbc-stage-graph2/packages/zlib/system/include/zconf.h": "7e5944546a1bdd0b1a447e7fea51c9b808b6db8de9aaa22787de8c09f40e8f2d",
+          "var/pbc/pbc-stage-graph2/packages/zlib/system/include/zlib.h": "2c404dcaa08709c2a129aea18f3dad4fb5acc5cb52ef12b6223bf8e78c195801",
+          "var/pbc/pbc-stage-graph2/packages/zlib/system/lib/libz.a": "de82c1d64ad69c61b1dfb038cef15c1bc7a0476c28bd3383a68e78f012dad072",
+          "var/pbc/pbc-stage-graph2/packages/zlib/system/lib/pkgconfig/zlib.pc": "19efb0a412bc821426b6e50e94f5a2001011aa7c0ddce9b9fb3aa2ff717f4794",
+          "var/pbc/pbc-stage-graph2/packages/zlib/system/share/licenses/zlib/LICENSE": "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2",
+          "var/pbc/pbc-stage-graph2/review.json": "e75551276e1b482c3bbf84a01a6364c0e904ba13a71cad7ad9e83ed548173372"
+        },
+        "generation": 93
+      },
+      "fences_unchanged": true
+    },
+    "cold": {
+      "passed": true,
+      "command_count": 6,
+      "result": {
+        "bytes": 34272,
+        "sha256": "3603319e9aa51a77c8fc6e3d5a7140e9fb59028d608cdbe8c5515d550008476f"
+      },
+      "serial": {
+        "bytes": 26730,
+        "sha256": "3a8c95ac3ca7d81093dc5d0eb2209e9cf1bfd8d75509f4b6fe95e819abf21d54"
+      },
+      "receipt": {
+        "data_sha256": "b8d5c8a9da21ca20ebaa58bba67e22ba103d0c6e9ac7c93a46ce1a30da5e52df",
+        "files": {
+          "var/pbc/pbc-generations-main/commit-000001": "572202cd7f80b0431efdd7314847d86e7e9e4dbcd6c08b4a9155583f163ccb6d",
+          "var/pbc/pbc-generations-main/commit-000002": "e55a2670e8e2c61873ad72c0b89814371ca46d9e8b1a0c989a02161d6bd79155",
+          "var/pbc/pbc-generations-main/commit-000003": "321f4a9546de82be7a37c8f751b0e5a40cf7298358a5363b71a9a3e8748869f0",
+          "var/pbc/pbc-stage-bzip2/packages/bzip2/app/bzip2": "aa6ee6210c6ee5e7102cd8ee37a481facb2917238dab9c01e08835bf416634c7",
+          "var/pbc/pbc-stage-bzip2/packages/bzip2/system/include/bzlib.h": "6ac62e811669598ee30c9e1c379b9e627f6ff17a5a3dc1e0b4fa8b8ea75e580d",
+          "var/pbc/pbc-stage-bzip2/packages/bzip2/system/lib/libbz2.a": "fce610ddd3d1c3a470e7bbbc2f8018ad2c6ee228d5603a540f16b65f1ec4915d",
+          "var/pbc/pbc-stage-bzip2/packages/bzip2/system/share/licenses/bzip2/LICENSE": "c6dbbf828498be844a89eaa3b84adbab3199e342eb5cb2ed2f0d4ba7ec0f38a3",
+          "var/pbc/pbc-stage-bzip2/review.json": "ad6917f071c383dd4e3e21308eb530634707f7c8028f7ae29429e8ebdba3db30",
+          "var/pbc/pbc-stage-graph2/packages/bzip2/app/bzip2": "aa6ee6210c6ee5e7102cd8ee37a481facb2917238dab9c01e08835bf416634c7",
+          "var/pbc/pbc-stage-graph2/packages/bzip2/system/include/bzlib.h": "6ac62e811669598ee30c9e1c379b9e627f6ff17a5a3dc1e0b4fa8b8ea75e580d",
+          "var/pbc/pbc-stage-graph2/packages/bzip2/system/lib/libbz2.a": "fce610ddd3d1c3a470e7bbbc2f8018ad2c6ee228d5603a540f16b65f1ec4915d",
+          "var/pbc/pbc-stage-graph2/packages/bzip2/system/share/licenses/bzip2/LICENSE": "c6dbbf828498be844a89eaa3b84adbab3199e342eb5cb2ed2f0d4ba7ec0f38a3",
+          "var/pbc/pbc-stage-graph2/packages/zlib/system/include/zconf.h": "7e5944546a1bdd0b1a447e7fea51c9b808b6db8de9aaa22787de8c09f40e8f2d",
+          "var/pbc/pbc-stage-graph2/packages/zlib/system/include/zlib.h": "2c404dcaa08709c2a129aea18f3dad4fb5acc5cb52ef12b6223bf8e78c195801",
+          "var/pbc/pbc-stage-graph2/packages/zlib/system/lib/libz.a": "de82c1d64ad69c61b1dfb038cef15c1bc7a0476c28bd3383a68e78f012dad072",
+          "var/pbc/pbc-stage-graph2/packages/zlib/system/lib/pkgconfig/zlib.pc": "19efb0a412bc821426b6e50e94f5a2001011aa7c0ddce9b9fb3aa2ff717f4794",
+          "var/pbc/pbc-stage-graph2/packages/zlib/system/share/licenses/zlib/LICENSE": "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2",
+          "var/pbc/pbc-stage-graph2/review.json": "e75551276e1b482c3bbf84a01a6364c0e904ba13a71cad7ad9e83ed548173372"
+        },
+        "generation": 93
+      },
+      "fences_unchanged": true
+    }
+  },
+  "https": {
+    "passed": true,
+    "http_response_bytes": 810091,
+    "peer_log": {
+      "bytes": 454,
+      "sha256": "6dfdf72d031d6e702ad9a158b723d5ebd8d1e4e0ef4d4b467493fbc74c5b3b45"
+    }
+  }
+}
