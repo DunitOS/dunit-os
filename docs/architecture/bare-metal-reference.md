@@ -60,6 +60,35 @@ expires, rather than waiting forever before framebuffer initialization. It
 probes on later writes and resumes normal transmission when ready. An absent
 or truncated log is not evidence that the kernel or GUI reached readiness.
 
+### Delayed SATA link emulated regression (2027-01-01)
+
+64 storage host tests passed, including six bounded-link controls. The native
+release kernel passed two isolated Minimal BIOS QEMU TCG boots, one without an
+ATA disk and one with a new 32 MiB regular-image AHCI disk. The attached
+QEMU disk was identified as 65,536 sectors and `lsblk` listed `sda`; both
+shells executed `/app/dufetch` with exit 0 and clean VFS handles. No required
+markers were missing or forbidden markers hit. Simulated delayed PHY
+sequences were host tests, not measured physical hardware timing.
+
+### Delayed SATA link qualification
+
+For the initial BM3 discovery row, cold-boot the release from separate live
+media. Keep the system's non-test disks disconnected. Record the test ATA
+disk's model, logical sector width, controller BDF, firmware/version and
+whether the firmware uses staggered spin-up. The driver accepts only a link
+that reaches DET=3, IPM=1. It samples an initially undetected port for a short
+bounded period and gives a detected but not-active PHY the existing longer
+poll budget. These early-boot poll counts do not guarantee a duration in
+seconds. Offline, invalid/inaccessible and persistently inactive ports are
+reported separately; no DMA is configured on those ports.
+
+Record the original serial output and the output of the read-only information
+commands `ahci`, `blk` and `lsblk` from the attached keyboard after two cold boots.
+Match the discovered controller/port and capacity to the disposable test disk.
+A link timeout is evidence of a failed discovery, not proof of an absent disk.
+PHY reset, forced link wake, installation and physical write/recovery tests
+remain separate; the observation loop does not add any of those operations.
+
 ## Reference record template
 
 Copy this record into the local evidence directory. Give unknown values an

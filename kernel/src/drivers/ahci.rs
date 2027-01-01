@@ -1,5 +1,8 @@
 use core::sync::atomic::{fence, AtomicBool, AtomicUsize, Ordering};
 
+#[path = "ahci_link.rs"]
+mod link;
+
 use crate::drivers::block::{
     self, copy_from_dma_pages, copy_to_dma_pages, BlockDeviceInfo, BlockError, DmaPage,
     BLOCK_DMA_BUFFER_BYTES, BLOCK_DMA_PAGES,
@@ -30,6 +33,10 @@ const DATA_BUFFER_SIZE: usize = BLOCK_DMA_BUFFER_BYTES;
 const SECTOR_SIZE: usize = 512;
 const LBA48_SECTOR_LIMIT: u64 = 1 << 48;
 const TIMEOUT_SPINS: usize = if cfg!(test) { 64 } else { 10_000_000 };
+// Before the clock starts, use the existing bounded polling contract. An
+// entirely empty port gets only a short settle after POD/SUD, not a full
+// readiness timeout; detected devices are given the longer budget.
+const LINK_ABSENCE_POLLS: usize = if cfg!(test) { 4 } else { 10_000 };
 
 const HBA_CAP: usize = 0x00;
 const HBA_GHC: usize = 0x04;
@@ -121,6 +128,9 @@ pub enum AhciError {
     PciOwnership,
     InvalidController,
     DmaPointer,
+    LinkTimeout,
+    LinkOffline,
+    LinkStatusInvalid,
 }
 
 impl AhciError {
@@ -147,6 +157,9 @@ impl AhciError {
             Self::PciOwnership => "PCI command or interrupt ownership unconfirmed",
             Self::InvalidController => "invalid AHCI controller extent or register state",
             Self::DmaPointer => "DMA register pointer readback unconfirmed",
+            Self::LinkTimeout => "SATA link readiness timeout",
+            Self::LinkOffline => "SATA PHY offline",
+            Self::LinkStatusInvalid => "invalid or inaccessible SATA link status",
         }
     }
 
@@ -177,6 +190,9 @@ impl AhciError {
             19 => Some(Self::PciOwnership),
             20 => Some(Self::InvalidController),
             21 => Some(Self::DmaPointer),
+            22 => Some(Self::LinkTimeout),
+            23 => Some(Self::LinkOffline),
+            24 => Some(Self::LinkStatusInvalid),
             _ => None,
         }
     }
@@ -404,7 +420,28 @@ fn bring_up_controller(dev: PciDevice) -> Result<(), AhciError> {
             continue;
         }
         let port = abar + HBA_PORTS + port_number as usize * HBA_PORT_STRIDE;
-        if !sata_disk_present(port, port_number) {
+        let probe = sata_disk_probe(port);
+        let failure = match probe {
+            Ok(observed) => match observed.outcome {
+                link::Outcome::Ready => None,
+                link::Outcome::Absent => continue,
+                link::Outcome::TimedOut => Some(AhciError::LinkTimeout),
+                link::Outcome::Offline => Some(AhciError::LinkOffline),
+                link::Outcome::Invalid => Some(AhciError::LinkStatusInvalid),
+            },
+            Err(error) => Some(error),
+        };
+        if let Some(error) = failure {
+            AHCI_LAST_ERROR.store(error.code(), Ordering::Relaxed);
+            serial_write("[AHCI] port ");
+            write_dec(port_number as u64);
+            serial_write(" failed before DMA: ");
+            serial_write(error.as_str());
+            if let Ok(observed) = probe {
+                serial_write(" ssts=");
+                write_hex(observed.status as u64, 8);
+            }
+            serial_write("\r\n");
             continue;
         }
         match setup_disk(dev, port, port_number, supports_64bit) {
@@ -464,12 +501,17 @@ fn bios_handoff(abar: usize) -> Result<(), AhciError> {
     Ok(())
 }
 
-fn sata_disk_present(port: usize, _port_number: u8) -> bool {
-    write32(port, PX_CMD, read32(port, PX_CMD) | PXCMD_POD | PXCMD_SUD);
-    let ssts = read32(port, PX_SSTS);
-    let det = ssts & 0x0f;
-    let ipm = (ssts >> 8) & 0x0f;
-    det == 3 && ipm == 1
+fn sata_disk_probe(port: usize) -> Result<link::Probe, AhciError> {
+    let command = read32(port, PX_CMD);
+    if command == u32::MAX {
+        // A vanished/unresponsive port is not a disk. Do not write a register
+        // using an all-ones value read from an inaccessible aperture.
+        return Err(AhciError::InvalidController);
+    }
+    write32(port, PX_CMD, command | PXCMD_POD | PXCMD_SUD);
+    // Reset, BAR extent, PCI ownership and quiescence were established before
+    // this probe. Only a genuinely active link can advance to DMA setup.
+    Ok(link::poll(|| read32(port, PX_SSTS), LINK_ABSENCE_POLLS, TIMEOUT_SPINS))
 }
 
 fn setup_disk(dev: PciDevice, port: usize, port_number: u8, supports_64bit: bool) -> Result<AhciDisk, AhciError> {
