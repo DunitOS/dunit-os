@@ -516,8 +516,11 @@ installed root or a complete POSIX release. See [M6 readiness](docs/architecture
 ## M7 — native application SDK
 
 Partial overall. The approved runtime is `no_std + alloc` over `libdunit`;
-full Rust std is a separate future port. Hosts cross-build applications; on-device
-Rust compilation requires its own rustc/toolchain work. Low-level ABI/kernel/C
+full Rust std remains a separate port. An explicitly experimental, host-crossed
+[stage-6 std witness](tools/fixtures/rust_std_public/README.md) runs ordinary
+Rust main, time, allocator, threads and synchronization on Dunit in BIOS/UEFI
+TCG guests; it retains restricted_std and does not change the production SDK.
+On-device Rust compilation still requires its own rustc/toolchain work. Low-level ABI/kernel/C
 fixtures stay on libdunit. Services (`gui_server`, `init`) consume lower shared
 runtime/protocol APIs. Applications migrate fully to SDK, retaining functionality
 and removing duplicate handshakes, unsafe entry and manual standard controls.

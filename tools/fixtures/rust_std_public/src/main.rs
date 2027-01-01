@@ -1,0 +1,3 @@
+#![feature(restricted_std)] // experimental Dunit target; retain the compiler gate
+use std::{collections::HashMap,io::{self,Write},time::{Instant,SystemTime,UNIX_EPOCH}};
+fn main(){ assert_eq!(std::env::consts::OS,"dunit"); let a:Vec<_>=std::env::args().collect(); assert_eq!(a.len(),2); assert_eq!(a[1],"probe"); let v=vec![19u32,22]; let mut m=HashMap::new(); m.insert(String::from("answer"),v.iter().sum::<u32>()); assert_eq!(m["answer"],41); let start=Instant::now(); assert!(Instant::now()>=start); assert!(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()>1_700_000_000); println!("DUNIT_PUBLIC_RUST_STD_PASS alloc=41 argv=probe clock=ok hash=ok"); io::stdout().flush().unwrap(); std::process::exit(37); }

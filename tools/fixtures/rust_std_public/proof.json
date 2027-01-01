@@ -1,0 +1,251 @@
+{
+  "scope": "host-crossed experimental restricted_std, actual x86_64 Dunit QEMU TCG guest, not native rustc/cargo or full std",
+  "kernel": {
+    "source_commit": "32ebf9ca4b038a8f1bd9d0d66b522bf10462fa75",
+    "bytes": 5181816,
+    "sha256": "219d3864d5f59e6adaa377e4086d2d0bdf35e0f870f14e2c71047a0f2e881d5f"
+  },
+  "rustc_commit": "6f5af70d544a37fcfaffeca6e18b7dd13ba9deaf",
+  "generator_replay": "all 6 overlays byte-identical",
+  "private_sysroot_replay": "fresh offline locked build",
+  "original_iso": {
+    "bytes": 9777152,
+    "sha256": "5ac66a1bc5ee298eb4c7a1f865da639822c54357c9231969ce00a458759e1726"
+  },
+  "replay_iso": {
+    "bytes": 9711616,
+    "sha256": "8010a377852ebc42a150d79d8da2e4c75f90225ba8d16f92b7e4d1c62ecc648c"
+  },
+  "programs": {
+    "rust_std_public": {
+      "original_elf": {
+        "bytes": 165288,
+        "sha256": "35b0f85607c487039e75b0464d9513cd1349924dff6f1c0f2de5332f7fc7a22f"
+      },
+      "replay_elf": {
+        "bytes": 165304,
+        "sha256": "ce881d4f5fd3d0c1d431c75d051663acfcff2efb1a44d98d2fe6e86845eb49d9"
+      },
+      "static_elf_no_wx": true,
+      "original_boots": {
+        "bios": {
+          "pass": true,
+          "result": {
+            "bytes": 5787,
+            "sha256": "63415ce228832d6afa1dc88a69b777ddd41b169fb9d5db27f99e6bb8bf8b6117"
+          },
+          "serial": {
+            "bytes": 5001,
+            "sha256": "1140814ef7c46f7fbdca6afd4af8efb29c134fc28c91c3353efeac585979658c"
+          },
+          "harness_exit": 0
+        },
+        "uefi": {
+          "pass": true,
+          "result": {
+            "bytes": 6240,
+            "sha256": "57a85100884460aca54f8b23b50182a76cd119f2f50bed348afad9bbd57e9c66"
+          },
+          "serial": {
+            "bytes": 5343,
+            "sha256": "94e46e1c9f894dd4896b6e9d6b51459ecb6130d2af78d44647f7850404a2086a"
+          },
+          "harness_exit": 0
+        }
+      },
+      "replay_boots": {
+        "bios": {
+          "pass": true,
+          "result": {
+            "bytes": 5789,
+            "sha256": "ba8bdd7c4003618415a7cc46ed779fa2de5634cb7ac4b76c0d40b44bea11fd22"
+          },
+          "serial": {
+            "bytes": 5000,
+            "sha256": "e2f9588d2b238d143b397cc95cf492a84a1b915a9cfa45d0930cb7560015b65f"
+          },
+          "harness_exit": 0
+        },
+        "uefi": {
+          "pass": true,
+          "result": {
+            "bytes": 6242,
+            "sha256": "43b1903099ef8c53665bedf3688f8ddb65856f3fccbd11fa2ac153bbedd57163"
+          },
+          "serial": {
+            "bytes": 5342,
+            "sha256": "bfadd5d5f020065d5a12b962d1cd8aae6ba49772278782dba59fd53eb656fa5d"
+          },
+          "harness_exit": 0
+        }
+      }
+    },
+    "sync_public": {
+      "original_elf": {
+        "bytes": 131336,
+        "sha256": "523b42786c51d2ec3014bf0a7fef35ab2a3cfbae84829454c048b6d5bcad011d"
+      },
+      "replay_elf": {
+        "bytes": 131360,
+        "sha256": "4c504214ab1e2fa50a77935fd4fbdbd82e19027c5d14e88ce21642b5596cf8a3"
+      },
+      "static_elf_no_wx": true,
+      "original_boots": {
+        "bios": {
+          "pass": true,
+          "result": {
+            "bytes": 5780,
+            "sha256": "21a54b72338a2727f7d48aa5eb4c473981167bfa03df74765d736dfed13f9cf3"
+          },
+          "serial": {
+            "bytes": 4999,
+            "sha256": "38df002b17df3995a8ff87ada7598a15d57c014c447cc71d210d6c53741dfb70"
+          },
+          "harness_exit": 0
+        },
+        "uefi": {
+          "pass": true,
+          "result": {
+            "bytes": 6233,
+            "sha256": "b1d915793c6af09282f1e193bff54c40ad910b4b3deb2142183af03106db0426"
+          },
+          "serial": {
+            "bytes": 5341,
+            "sha256": "52d8f69d93f559b41616dd9eab4df0ea6502d21de004272fcadc6c9dd0468d4b"
+          },
+          "harness_exit": 0
+        }
+      },
+      "replay_boots": {
+        "bios": {
+          "pass": true,
+          "result": {
+            "bytes": 5782,
+            "sha256": "ec4dbec2ee786647d63d949bc5de20bfe6ddff77251e9ed18484ad2085677abc"
+          },
+          "serial": {
+            "bytes": 4998,
+            "sha256": "870102ed213d45a532d40d023a4e1985af259127bf0539d2d883f521a38d72c3"
+          },
+          "harness_exit": 0
+        },
+        "uefi": {
+          "pass": true,
+          "result": {
+            "bytes": 6235,
+            "sha256": "89288510dbaa277c8cb270d72b7b665002d08e50221435536b74ce7a4bd4ef15"
+          },
+          "serial": {
+            "bytes": 5340,
+            "sha256": "d8e220993623d7f1155c5ac30b2c27bae2db2af972c147544f1a67cb5fe2bed4"
+          },
+          "harness_exit": 0
+        }
+      }
+    },
+    "threads_public": {
+      "original_elf": {
+        "bytes": 198960,
+        "sha256": "926dfc83e58fbd15ab82b3792672633d1b9b13bd58c112f8444f5e474d0ef1d4"
+      },
+      "replay_elf": {
+        "bytes": 199008,
+        "sha256": "af7aa3ccf98bff04355979a71778cfebf78824b7c64576a8655890d1e61b88cd"
+      },
+      "static_elf_no_wx": true,
+      "original_boots": {
+        "bios": {
+          "pass": true,
+          "result": {
+            "bytes": 6275,
+            "sha256": "f530cb2f0a5a521f342684fa9f58fae606c6a64f74afd19abfc7997c37754da1"
+          },
+          "serial": {
+            "bytes": 5474,
+            "sha256": "2b88d3b304f38fbc74b6c258ccef62301275996f40436dc65680fd2673effb9e"
+          },
+          "harness_exit": 0
+        },
+        "uefi": {
+          "pass": true,
+          "result": {
+            "bytes": 6728,
+            "sha256": "ac53c333d361162967a52201aca7f5e47d2d4edafe782b25a9f0ceea9a773650"
+          },
+          "serial": {
+            "bytes": 5816,
+            "sha256": "fc492b2cc447d4b0779d08275d5770d8a902548447359a0fc70ab76b578b3506"
+          },
+          "harness_exit": 0
+        }
+      },
+      "replay_boots": {
+        "bios": {
+          "pass": true,
+          "result": {
+            "bytes": 6277,
+            "sha256": "b61d1d72154750a549d6949eec3b78c2f5ef926c50cf49c8dd3895d3192fe6f7"
+          },
+          "serial": {
+            "bytes": 5473,
+            "sha256": "0198b72417ca0eac28eb9e3731a8778ad5ff7223444a9756732ec2350ce4fd78"
+          },
+          "harness_exit": 0
+        },
+        "uefi": {
+          "pass": true,
+          "result": {
+            "bytes": 6730,
+            "sha256": "02e4f72f6ca2a7c901c28f98704745387d51c67b75c19e11fee07d518ee45726"
+          },
+          "serial": {
+            "bytes": 5815,
+            "sha256": "729af82db401e674cfa69a0648ea4e17a3945de1c24ca5b2895f1f5566d5ecaf"
+          },
+          "harness_exit": 0
+        }
+      }
+    }
+  },
+  "independent_c_sync": {
+    "elf": {
+      "bytes": 64704,
+      "sha256": "984ef726f4961e2146bfb017e9c5d521e6f2e2486ac3e0a7c2b09263d2515d7f"
+    },
+    "boots": {
+      "bios": {
+        "pass": true,
+        "result": {
+          "bytes": 5825,
+          "sha256": "cc6f9ba51da68b98e468276b5ddee1df060768c2513afc1c9f281f6950d51233"
+        },
+        "serial": {
+          "bytes": 5041,
+          "sha256": "5c09bef0acbfebc307626c047141437824b9bcf536833c48f3a6f96fec669192"
+        },
+        "harness_exit": 0
+      },
+      "uefi": {
+        "pass": true,
+        "result": {
+          "bytes": 6278,
+          "sha256": "d1ad4331ea96cf9940ac6f9e570d56268d95bd325a6b79d2abbd771ff728bd2c"
+        },
+        "serial": {
+          "bytes": 5383,
+          "sha256": "80c3821a5bc75696aa9373b78c2cd608f984b24efd3ce8c4ca3c70981f507572"
+        },
+        "harness_exit": 0
+      }
+    }
+  },
+  "limits": [
+    "compiler is host-native cross rustc/cargo",
+    "opt-in restricted_std retained",
+    "ordinary production SDK unchanged",
+    "detached callback observed, not general auto-reap invariant",
+    "only the exercised APIs, no broad fs/env/process/network/unwind/POSIX claim",
+    "optional legacy libc compatibility probes present",
+    "no physical hardware test"
+  ]
+}
