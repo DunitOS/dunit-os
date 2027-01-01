@@ -244,6 +244,20 @@ impl<const N: usize> ScanCache<N> {
         Ok(ap)
     }
 
+    /// Select only a fresh WPA2-Personal observation of the exact SSID.
+    /// A stronger Open AP with the same SSID is not a fallback.
+    pub fn select_wpa2(&self, ssid:Ssid, bssid:Option<Address>, now_ms:u64, max_age_ms:u64)
+        ->Result<AccessPoint,Error>
+    {
+        if ssid.as_bytes().is_empty() || bssid.is_some_and(|b| !unicast(b)) { return Err(Error::Invalid); }
+        self.entries.iter().flatten()
+            .filter(|ap| ap.ssid==ssid && ap.security==Security::Wpa2Personal
+                && bssid.is_none_or(|b| ap.bssid==b)
+                && now_ms.checked_sub(ap.seen_ms).is_some_and(|age| age<=max_age_ms))
+            .max_by(|a,b| a.signal_dbm.cmp(&b.signal_dbm).then_with(||b.bssid.cmp(&a.bssid)))
+            .copied().ok_or(Error::State)
+    }
+
     pub fn entries(&self, now_ms: u64, max_age_ms: u64) -> impl Iterator<Item = &AccessPoint> {
         self.entries
             .iter()

@@ -15,7 +15,13 @@ acknowledged. Duplicate M3
 messages receive an M4 without restarting the packet number. Group rekey
 changes the GTK and retains the PTK. Frames encrypted under the previous
 GTK can be lost during rollover. Pairwise rekey requires a fresh join
-and SNonce. [Station](../../userspace/wifi-core/src/station.rs) ·
+and SNonce. The bounded `ManagedStation` coordinator applies the radio
+channel and association context before delivering traffic. It records at
+most eight outstanding submissions, reserves a control slot, opens WPA2
+only on the exact acknowledged M4 ticket, and fences a radio whose
+teardown could not be verified. Fresh WPA2 scan selection never falls back
+to a stronger Open AP of the same SSID. This is a shared userspace
+transport boundary; no physical radio is wired to it yet. [Station](../../userspace/wifi-core/src/station.rs) ·
 [WPA2](../../userspace/wifi-core/src/wpa2.rs) ·
 [Interoperability fixtures](../../userspace/wifi-core/tests/station.rs)
 
@@ -111,6 +117,13 @@ It disables beacon filtering and sends a one-iteration UMAC request with
 [Radio setup](../../kernel/src/drivers/wifi/gen2_radio.rs) ·
 [Regulatory response and scan request](../../kernel/src/drivers/wifi/gen2_scan.rs)
 
+The shared unprotected Gen2 MPDU normalizer validates descriptor CRC/FIFO,
+frame type/direction, lengths, header, fragmentation and optional FCS/padding.
+It rejects protected or hardware-transformed frames, rather than stripping
+a MIC or presenting them as plaintext. The scan path consumes this exact
+normalizer. Complete raw CCMP receive mode and data TX remain separate
+transport qualifications.
+
 The driver waits for both the command reply and `SCAN_COMPLETE` with the
 requested UID. It accepts beacons and probe responses with valid firmware
 CRC and FIFO status from the requested channels. The report holds up to
@@ -191,3 +204,19 @@ The 8 December 2026 DWM run booted under OVMF with a VirtIO Ethernet peer.
 A sealed boot-catalog fixture granted `nmcli` status access. The command
 retried while `netd` registered its socket bridge, printed the observed
 `connecting` state during address probing and exited with code 0.
+
+## Common backend direction
+
+The station protocol and its bounded transport contract are shared across
+chip families. Intel Gen2 is the current implementation lane; Intel other
+generations and Realtek, MediaTek, Qualcomm/Atheros, and additional families
+require chipset-specific firmware, DMA/control and data paths. A family
+name alone is not device compatibility. Driver claims require exact PCI
+identity and actual qualified hardware/firmware. Unsupported adapters must
+remain explicit failures rather than reporting a connected link.
+
+The first managed-station and Gen2 normalization revision passed 13
+userspace host tests and 86 firmware/Gen2 host checks (one external-firmware
+check not run without the exact official blob). Source-built kernel BIOS
+and UEFI QEMU boots reported no matching PCI adapter and completed dufetch.
+These are protocol/descriptor/absence checks, not physical connectivity.

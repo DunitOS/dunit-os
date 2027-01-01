@@ -580,3 +580,107 @@ fn wpa2_authorizes_after_m4_confirmation_and_preserves_ccmp_replay_state() {
         Err(Error::Replay)
     );
 }
+
+#[test]
+fn selects_fresh_exact_wpa2_without_open_downgrade(){
+    let mut cache=ScanCache::<4>::new();
+    let other=[0x02,0xaa,0xbb,0xcc,0xdd,0xef];
+    let wrong=[0x02,0xaa,0xbb,0xcc,0xdd,0xf0];
+    cache.observe(&beacon(AP,SSID,0x11,&RSNE),CHANNEL,-46,10).unwrap();
+    cache.observe(&beacon(WIRED,SSID,1,&[]),CHANNEL,-10,11).unwrap();
+    cache.observe(&beacon(other,SSID,0x11,&RSNE),CHANNEL,-40,12).unwrap();
+    cache.observe(&beacon(wrong,b"Different",0x11,&RSNE),CHANNEL,-5,13).unwrap();
+    let name=Ssid::new(SSID).unwrap();
+    assert_eq!(cache.select_wpa2(name,None,14,20).unwrap().bssid,other);
+    assert_eq!(cache.select_wpa2(name,Some(AP),14,20).unwrap().bssid,AP);
+    assert_eq!(cache.select_wpa2(name,Some(WIRED),14,20),Err(Error::State));
+    assert_eq!(cache.select_wpa2(name,None,100,20),Err(Error::State));
+    assert_eq!(cache.select_wpa2(name,Some(other),11,20),Err(Error::State));
+    assert_eq!(cache.select_wpa2(name,Some(BROADCAST),14,20),Err(Error::Invalid));
+    assert_eq!(cache.select_wpa2(Ssid::new(b"").unwrap(),None,14,20),Err(Error::Invalid));
+}
+
+use dunit_wifi_core::{FrameTransport,ManagedError,ManagedEvent,ManagedStation};
+#[derive(Debug,Eq,PartialEq)]
+enum RadioStep{
+    Tune(u8,Address), Associate(Link), Submit(u64,Vec<u8>), Clear,
+}
+#[derive(Default)]
+struct FixtureRadio{steps:Vec<RadioStep>,fail_associate:bool,fail_clear:bool}
+impl FrameTransport for FixtureRadio{
+    type Error=&'static str;
+    fn tune(&mut self,c:u8,b:Address)->Result<(),Self::Error>{
+        self.steps.push(RadioStep::Tune(c,b));Ok(())
+    }
+    fn associate(&mut self,l:Link)->Result<(),Self::Error>{
+        self.steps.push(RadioStep::Associate(l));
+        if self.fail_associate{Err("association")}else{Ok(())}
+    }
+    fn submit(&mut self,t:u64,mpdu:&[u8])->Result<(),Self::Error>{
+        self.steps.push(RadioStep::Submit(t,mpdu.to_vec()));Ok(())
+    }
+    fn clear(&mut self)->Result<(),Self::Error>{
+        self.steps.push(RadioStep::Clear);
+        if self.fail_clear{Err("clear")}else{Ok(())}
+    }
+}
+#[test]
+fn managed_wpa2_requires_exact_ack_and_configures_radio_before_data(){
+    let mut managed=ManagedStation::new(STA,FixtureRadio::default()).unwrap();
+    let mut out=[0;MAX_MPDU_BYTES];
+    assert_eq!(managed.transmit_ethernet(&ethernet(WIRED,STA),&mut out),Err(ManagedError::Protocol(Error::State)));
+    let auth=managed.begin(&selected_ap(true),wpa2_credentials(),0,&mut out).unwrap();
+    assert!(matches!(managed.radio().steps.as_slice(),[RadioStep::Tune(CHANNEL,AP),RadioStep::Submit(t,_) ] if *t==auth));
+    let ManagedEvent::Submitted(assoc)=managed.receive(CHANNEL,&auth_reply(AP,0),1,&mut out).unwrap() else {panic!("association request")};
+    assert_eq!(managed.link(),None);
+    assert_eq!(managed.receive(CHANNEL,&assoc_reply(0x11,0xc007),2,&mut out),Ok(ManagedEvent::Ignored));
+    let link=managed.association().unwrap();
+    assert_eq!(link.association_id,7);
+    assert!(matches!(managed.radio().steps.last(),Some(RadioStep::Associate(l)) if *l==link));
+    assert_eq!(managed.link(),None);
+    let ManagedEvent::Submitted(m2)=managed.receive(CHANNEL,&message_one(STA),3,&mut out).unwrap() else {panic!("M2")};
+    let ManagedEvent::Submitted(m4)=managed.receive(CHANNEL,&downlink(STA,AP,0x888e,&hex(M3)),4,&mut out).unwrap() else {panic!("M4")};
+    assert_eq!(managed.link(),None);
+    for ticket in [auth,assoc,m2]{
+        assert_eq!(managed.complete_tx(ticket,true,5),Ok(ManagedEvent::TxDelivered(ticket)));
+        assert_eq!(managed.link(),None);
+    }
+    assert_eq!(managed.complete_tx(m4+100,true,5),Ok(ManagedEvent::Ignored));
+    assert_eq!(managed.complete_tx(m4,false,6),Ok(ManagedEvent::TxFailed(m4)));
+    assert_eq!(managed.link(),None);
+    let ManagedEvent::Submitted(retry)=managed.receive(CHANNEL,&downlink(STA,AP,0x888e,&hex(M3_RETRY)),7,&mut out).unwrap() else {panic!("retry M4")};
+    assert_ne!(retry,m4);
+    assert_eq!(managed.complete_tx(m4,true,8),Ok(ManagedEvent::Ignored));
+    assert_eq!(managed.complete_tx(retry,true,9),Ok(ManagedEvent::Connected(link)));
+    assert_eq!(managed.link(),Some(link));
+    assert_eq!(managed.complete_tx(retry,true,10),Ok(ManagedEvent::Ignored));
+    let first=managed.transmit_ethernet(&ethernet(WIRED,STA),&mut out).unwrap();
+    for _ in 1..7{managed.transmit_ethernet(&ethernet(WIRED,STA),&mut out).unwrap();}
+    assert_eq!(managed.transmit_ethernet(&ethernet(WIRED,STA),&mut out),Err(ManagedError::Busy));
+    assert_eq!(managed.complete_tx(first,true,10),Ok(ManagedEvent::TxDelivered(first)));
+    assert!(managed.transmit_ethernet(&ethernet(WIRED,STA),&mut out).is_ok());
+    let data=managed.receive(CHANNEL,&ap_pairwise(AP_DATA_1),11,&mut out).unwrap();
+    assert_eq!(data,ManagedEvent::Ethernet{bytes:60});
+    assert_forwarded(&out,STA);
+    managed.clear().unwrap();
+    assert_eq!(managed.link(),None);
+    assert_eq!(managed.association(),None);
+    let later=managed.begin(&selected_ap(true),wpa2_credentials(),12,&mut out).unwrap();
+    assert!(later>retry);
+    assert_eq!(managed.complete_tx(retry,true,13),Ok(ManagedEvent::Ignored));
+    assert_eq!(managed.link(),None);
+    assert_eq!(managed.expire(5012),Err(ManagedError::Protocol(Error::Timeout)));
+    assert!(matches!(managed.radio().steps.last(),Some(RadioStep::Clear)));
+}
+#[test]
+fn managed_radio_failure_never_opens_port_and_failed_clear_fences_retry(){
+    let mut managed=ManagedStation::new(STA,FixtureRadio{fail_associate:true,fail_clear:true,..Default::default()}).unwrap();
+    let mut out=[0;MAX_MPDU_BYTES];
+    managed.begin(&selected_ap(true),wpa2_credentials(),0,&mut out).unwrap();
+    managed.receive(CHANNEL,&auth_reply(AP,0),1,&mut out).unwrap();
+    assert_eq!(managed.receive(CHANNEL,&assoc_reply(0x11,0xc007),2,&mut out),Err(ManagedError::Radio("association")));
+    assert_eq!(managed.association(),None);assert_eq!(managed.link(),None);
+    assert_eq!(managed.begin(&selected_ap(true),wpa2_credentials(),3,&mut out),Err(ManagedError::Protocol(Error::State)));
+    assert_eq!(managed.clear(),Err(ManagedError::Radio("clear")));
+    assert!(matches!(managed.radio().steps.last(),Some(RadioStep::Clear)));
+}

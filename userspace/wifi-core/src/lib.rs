@@ -3,10 +3,12 @@
 
 mod ccmp;
 mod frame;
+mod managed;
 mod scan;
 mod station;
 mod wpa2;
 
+pub use managed::{FrameTransport, ManagedError, ManagedEvent, ManagedStation};
 pub use scan::{AccessPoint, ScanCache, Security, Ssid};
 pub use station::{Credentials, Event, JoinAck, Link, Station};
 

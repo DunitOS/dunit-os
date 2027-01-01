@@ -16,7 +16,6 @@ const AMSDU: u8 = 1 << 6;
 const FRAME_CONTROL_KIND: u16 = 0x00ff;
 const BEACON: u16 = 0x0080;
 const PROBE_RESPONSE: u16 = 0x0050;
-const UNSUPPORTED_CONTROL: u16 = (1 << 8) | (1 << 9) | (1 << 10) | (1 << 14) | (1 << 15);
 const HEADER_BYTES: usize = 24;
 const FIXED_PARAMETERS_BYTES: usize = 12;
 
@@ -33,53 +32,76 @@ pub(super) enum Error {
     MpduLength,
 }
 
-/// Extract the BSSID from an unprotected, unfragmented beacon or probe response.
-/// The caller filters channels against the scan request and drops malformed input.
-pub(super) fn decode_sighting(payload: &[u8]) -> Result<Option<Sighting>, Error> {
-    let (desc, bytes) = payload
-        .split_at_checked(DESCRIPTOR_BYTES)
-        .ok_or(Error::DescriptorLength)?;
+/// One validated, unprotected receive MPDU. Firmware padding and the optional
+/// four-byte FCS are not included. The caller must enforce channel/AP ownership.
+pub(super) struct OpenMpdu<'a> {
+    pub(super) header: &'a [u8],
+    pub(super) body: &'a [u8],
+    pub(super) channel: u8,
+    pub(super) signal_dbm: Option<i16>,
+}
+const STATUS_SECURITY: u32 = (7 << 8) | (1 << 11);
+const HEADER_LENGTH_MASK: u8 = 0x1f;
+const MORE_FRAG: u16 = 1 << 10;
+const PROTECTED: u16 = 1 << 14;
+const ORDER: u16 = 1 << 15;
+const DIRECTION: u16 = 3 << 8;
+const FROM_DS: u16 = 2 << 8;
+const DATA: u16 = 0x0008;
+const QOS_DATA: u16 = 0x0088;
+const AUTH: u16 = 0x00b0;
+const ASSOC_RESPONSE: u16 = 0x0010;
+const DISASSOC: u16 = 0x00a0;
+const DEAUTH: u16 = 0x00c0;
+const MAX_OPEN_BODY: usize = 2304;
+
+pub(super) fn decode_open_mpdu(payload: &[u8]) -> Result<Option<OpenMpdu<'_>>, Error> {
+    let (desc, bytes) = payload.split_at_checked(DESCRIPTOR_BYTES).ok_or(Error::DescriptorLength)?;
     let length = usize::from(u16::from_le_bytes([desc[0], desc[1]]));
     let mpdu = bytes.get(..length).ok_or(Error::MpduLength)?;
-    // The CRC and FIFO validity bits are in the low byte of the LE32 status.
-    if desc[12] & STATUS_OK != STATUS_OK {
+    let status = u32::from_le_bytes(desc[12..16].try_into().unwrap());
+    // Hardware-decrypted or security-tagged frames are not raw CCMP MPDUs.
+    if desc[12] & STATUS_OK != STATUS_OK || status & STATUS_SECURITY != 0 || desc[3] & AMSDU != 0 {
         return Ok(None);
     }
-
-    // The high nibble of mac_flags1 encodes the footer in two-byte units.
+    let ctrl = mpdu.get(..2).ok_or(Error::MpduLength)?;
+    let control = u16::from_le_bytes([ctrl[0], ctrl[1]]);
+    if control & (3 | MORE_FRAG | PROTECTED | ORDER) != 0 { return Ok(None); }
+    let header_len = match control & FRAME_CONTROL_KIND {
+        BEACON | PROBE_RESPONSE | AUTH | ASSOC_RESPONSE | DISASSOC | DEAUTH
+            if control & DIRECTION == 0 => HEADER_BYTES,
+        DATA if control & DIRECTION == FROM_DS => HEADER_BYTES,
+        QOS_DATA if control & DIRECTION == FROM_DS => HEADER_BYTES + 2,
+        _ => return Ok(None),
+    };
+    // This descriptor field is MIC+CRC, not universally FCS. In this
+    // unprotected-only lane, accept only no footer or exactly one FCS.
     let footer = usize::from((desc[2] & MIC_CRC_LEN_MASK) >> 3);
+    if !matches!(footer, 0 | 4) { return Ok(None); }
     let frame_len = length.checked_sub(footer).ok_or(Error::MpduLength)?;
-    let frame = &mpdu[..frame_len];
-    let control = frame.get(..2).ok_or(Error::MpduLength)?;
-    let control = u16::from_le_bytes([control[0], control[1]]);
-    if !matches!(control & FRAME_CONTROL_KIND, BEACON | PROBE_RESPONSE)
-        || control & UNSUPPORTED_CONTROL != 0
-        || desc[3] & AMSDU != 0
-    {
-        return Ok(None);
-    }
-
-    // Firmware inserts padding after the header of these unprotected frames.
     let padding = 2 * usize::from(desc[3] & PAD != 0);
-    if frame.len() < HEADER_BYTES + padding + FIXED_PARAMETERS_BYTES {
-        return Err(Error::MpduLength);
-    }
-    let transmitter = frame[10..16].try_into().unwrap();
-    let bssid = frame[16..22].try_into().unwrap();
-    let channel = desc[34];
-    if frame[22] & 0x0f != 0 || !unicast(transmitter) || !unicast(bssid) || channel == 0 {
-        return Ok(None);
-    }
+    let body_start = header_len + padding;
+    if frame_len < body_start || frame_len - body_start > MAX_OPEN_BODY { return Err(Error::MpduLength); }
+    let reported_header = usize::from(desc[3] & HEADER_LENGTH_MASK) * 2;
+    if reported_header != 0 && reported_header != header_len { return Err(Error::MpduLength); }
+    let header = &mpdu[..header_len];
+    if header[22] & 0x0f != 0 || !unicast(header[10..16].try_into().unwrap())
+        || !unicast(header[16..22].try_into().unwrap()) || desc[34] == 0
+        || (header_len == HEADER_BYTES + 2 && header[24] & 0x80 != 0)
+    { return Ok(None); }
+    let signal_dbm = [desc[32], desc[33]].into_iter().filter(|&energy| energy != 0)
+        .min().map(|energy| -i16::from(energy));
+    Ok(Some(OpenMpdu { header, body: &mpdu[body_start..frame_len], channel: desc[34], signal_dbm }))
+}
 
-    let signal_dbm = [desc[32], desc[33]]
-        .into_iter()
-        .filter(|&energy| energy != 0)
-        .min()
-        .map(|energy| -i16::from(energy));
+/// Extract the BSSID only from a valid unprotected beacon/probe response.
+pub(super) fn decode_sighting(payload: &[u8]) -> Result<Option<Sighting>, Error> {
+    let Some(frame) = decode_open_mpdu(payload)? else { return Ok(None); };
+    let control = u16::from_le_bytes([frame.header[0], frame.header[1]]);
+    if !matches!(control & FRAME_CONTROL_KIND, BEACON | PROBE_RESPONSE) { return Ok(None); }
+    if frame.body.len() < FIXED_PARAMETERS_BYTES { return Err(Error::MpduLength); }
     Ok(Some(Sighting {
-        bssid,
-        channel,
-        signal_dbm,
+        bssid: frame.header[16..22].try_into().unwrap(), channel: frame.channel, signal_dbm: frame.signal_dbm,
     }))
 }
 
@@ -176,4 +198,69 @@ mod tests {
         payload[70] = 1; // Nonzero fragment number.
         assert_eq!(decode_sighting(&payload), Ok(None));
     }
+    fn mpdu(control: u16, header_len: usize, padding: usize, footer: usize, body: &[u8]) -> ([u8;128], usize) {
+        let mut p = [0u8;128];
+        let len = header_len + padding + body.len() + footer;
+        p[..2].copy_from_slice(&(len as u16).to_le_bytes());
+        p[2] = (footer as u8) << 3;
+        p[3] = (header_len / 2) as u8 | if padding != 0 { PAD } else { 0 };
+        p[12..16].copy_from_slice(&3u32.to_le_bytes());
+        p[32..35].copy_from_slice(&[80, 52, 6]);
+        let f = DESCRIPTOR_BYTES;
+        p[f..f+2].copy_from_slice(&control.to_le_bytes());
+        p[f+4..f+10].copy_from_slice(&ADDRESS);
+        p[f+10..f+16].copy_from_slice(&ADDRESS);
+        p[f+16..f+22].copy_from_slice(&ADDRESS);
+        p[f+header_len..f+header_len+padding].fill(0xcc);
+        let start = f + header_len + padding;
+        p[start..start+body.len()].copy_from_slice(body);
+        p[start+body.len()..f+len].fill(0xdd);
+        (p, f+len)
+    }
+
+    #[test]
+    fn normalizes_auth_and_legacy_or_qos_data_without_pad_or_fcs() {
+        let body = [0xaa,0xaa,0x03,0,0,0,0x88,0x8e,1,2,3];
+        for (control, header, pad, footer) in [(AUTH,24,2,4), (DATA|FROM_DS,24,0,4), (QOS_DATA|FROM_DS,26,2,0)] {
+            let (p,n) = mpdu(control,header,pad,footer,&body);
+            let frame = decode_open_mpdu(&p[..n]).unwrap().unwrap();
+            assert_eq!(frame.header, &p[DESCRIPTOR_BYTES..DESCRIPTOR_BYTES+header]);
+            assert_eq!(frame.body, &body);
+            assert_eq!((frame.channel,frame.signal_dbm),(6,Some(-52)));
+            assert!(decode_sighting(&p[..n]).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn never_presents_protected_or_hw_transformed_mpdu_as_unprotected() {
+        let (p,n) = mpdu(QOS_DATA|FROM_DS,26,2,4,&[1,2,3]);
+        let mut bad = p; bad[DESCRIPTOR_BYTES+1] |= 0x40;
+        assert!(decode_open_mpdu(&bad[..n]).unwrap().is_none());
+        for status in [3 | (1 << 11), 3 | (2 << 8), 3 | (7 << 8), 1, 2] {
+            let mut bad=p; bad[12..16].copy_from_slice(&(status as u32).to_le_bytes());
+            assert!(decode_open_mpdu(&bad[..n]).unwrap().is_none());
+        }
+        let mut bad=p; bad[3] |= AMSDU;
+        assert!(decode_open_mpdu(&bad[..n]).unwrap().is_none());
+        let mut bad=p; bad[DESCRIPTOR_BYTES+24] |= 0x80;
+        assert!(decode_open_mpdu(&bad[..n]).unwrap().is_none());
+        let mut bad=p; bad[2] = 0x40;
+        assert!(decode_open_mpdu(&bad[..n]).unwrap().is_none());
+    }
+
+    #[test]
+    fn rejects_invalid_lengths_direction_and_fragment_before_transport() {
+        let (p,n)=mpdu(QOS_DATA|FROM_DS,26,2,4,&[1,2,3]);
+        assert!(matches!(decode_open_mpdu(&p[..47]),Err(Error::DescriptorLength)));
+        assert!(matches!(decode_open_mpdu(&p[..n-1]),Err(Error::MpduLength)));
+        let mut bad=p; bad[3]=(bad[3]&!HEADER_LENGTH_MASK)|12;
+        assert!(matches!(decode_open_mpdu(&bad[..n]),Err(Error::MpduLength)));
+        for control in [QOS_DATA, QOS_DATA|(1<<8), QOS_DATA|DIRECTION, QOS_DATA|FROM_DS|MORE_FRAG, QOS_DATA|FROM_DS|ORDER] {
+            let mut bad=p; bad[DESCRIPTOR_BYTES..DESCRIPTOR_BYTES+2].copy_from_slice(&control.to_le_bytes());
+            assert!(decode_open_mpdu(&bad[..n]).unwrap().is_none());
+        }
+        let mut bad=p; bad[DESCRIPTOR_BYTES+22]|=1;
+        assert!(decode_open_mpdu(&bad[..n]).unwrap().is_none());
+    }
+
 }
