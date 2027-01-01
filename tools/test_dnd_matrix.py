@@ -24,6 +24,17 @@ class MatrixTests(unittest.TestCase):
             registry.write_text(dnd_matrix.REGISTRY.read_text()+'\n[application.untracked]\nexec="/app/new_gui"\n')
             with patch.object(dnd_matrix,'REGISTRY',registry):
                 with self.assertRaisesRegex(ValueError,'untracked'):dnd_matrix.load()
+    def test_sealed_live_client_is_not_a_public_alias(self):
+        data=dnd_matrix.load()
+        self.assertNotIn('gui_welcome',data['applications'])
+        self.assertIn('gui_welcome',dnd_matrix.REGISTRY.read_text())
+        with tempfile.TemporaryDirectory() as folder:
+            registry=Path(folder)/'desktop.toml'
+            registry.write_text(dnd_matrix.REGISTRY.read_text().replace(
+                'exec = "/system/libexec/gui_welcome"', 'exec = "/app/gui_welcome"'))
+            with patch.object(dnd_matrix,'REGISTRY',registry):
+                with self.assertRaisesRegex(ValueError,'gui_welcome'): dnd_matrix.load()
+
     def test_missing_cell_fails(self):self.mutate(lambda data:data['cells'].pop())
     def test_duplicate_cell_fails(self):self.mutate(lambda data:data['cells'].append(data['cells'][0]))
     def test_contradictory_expected_result_fails(self):self.mutate(lambda data:data['cells'][0].update(expected='text'))

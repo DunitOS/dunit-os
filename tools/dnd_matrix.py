@@ -4,6 +4,7 @@ import os
 from collections import Counter
 from pathlib import Path
 import tomllib
+from image_profile import load_profile
 ROOT=Path(__file__).resolve().parents[1]
 MATRIX=ROOT/'tools/dnd_matrix.json'
 REGISTRY=ROOT/'assets/dwm/default.toml'
@@ -43,7 +44,12 @@ def outcome(source,target):
 
 def load():
     data=json.loads(MATRIX.read_text())
-    registered=set(tomllib.loads(REGISTRY.read_text())['application'])
+    # The catalog also labels sealed boot clients. They cannot be launched
+    # as ordinary public aliases, and their live behavior has separate
+    # acceptance coverage (test_live_welcome.py).
+    sealed={f'/system/libexec/{name}' for name in load_profile('dwm').get('libexec', [])}
+    registry=tomllib.loads(REGISTRY.read_text())['application']
+    registered={app for app,cfg in registry.items() if cfg.get('exec') not in sealed}
     apps=data['applications']
     if set(apps)!=registered:
         raise ValueError(f'DnD matrix application coverage differs: missing={registered-set(apps)}, stale={set(apps)-registered}')
