@@ -115,6 +115,9 @@ pub fn init() {
     serial_write(" msix=");
     write_dec(snapshot.msix_devices as u64);
     serial_write("\r\n");
+    if snapshot.stored_devices < snapshot.total_devices {
+        serial_write("[PCI] diagnostic snapshot truncated; discovery uses complete scan\r\n");
+    }
 }
 
 pub fn snapshot() -> PciSnapshot {
@@ -166,6 +169,15 @@ pub fn for_each_device<F: FnMut(PciDevice)>(mut visitor: F) {
     }
 
     let snapshot = snapshot();
+    // The fixed-size snapshot is only a bounded diagnostic/cache fast path.
+    // On larger PCIe topologies the device drivers must still see every
+    // directly addressable function, including controllers above the cutoff.
+    // Rescan once using the existing bounded read-only enumerator; do not hold
+    // the cache/config lock across a visitor that may claim its device.
+    if snapshot.stored_devices < snapshot.total_devices {
+        scan_raw(visitor);
+        return;
+    }
     for entry in snapshot.devices.iter().take(snapshot.stored_devices) {
         if let Some(dev) = entry {
             visitor(*dev);

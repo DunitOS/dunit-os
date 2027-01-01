@@ -89,6 +89,32 @@ A link timeout is evidence of a failed discovery, not proof of an absent disk.
 PHY reset, forced link wake, installation and physical write/recovery tests
 remain separate; the observation loop does not add any of those operations.
 
+### PCI inventory on larger systems
+
+The fixed 64-entry `lspci` diagnostic view reports both total and stored
+functions; an excess is not a supported limit on driver discovery. A boot
+with more directly addressable functions records
+`[PCI] diagnostic snapshot truncated; discovery uses complete scan`. The
+drivers then use the existing bounded PCI config-space enumeration rather
+than the shortened cache. On a reference machine with a larger PCIe topology,
+record both counts, then independently verify that the expected storage, USB
+and network controllers appeared in their own driver logs. A scan does not
+establish working I/O. Additional segments, ECAM-only routes and Intel VMD
+are separate scope and are not enabled by this fallback.
+
+### Large PCI topology emulated regression (2027-01-01)
+
+The native release kernel passed two isolated Minimal BIOS QEMU TCG boots.
+The ordinary q35 fabric detected six functions and retained the cache path;
+`/app/dufetch` returned 0. A q35 fabric with 64 PCIe root ports and i8042
+explicitly disabled detected 71 functions; the diagnostic snapshot was
+truncated, but xHCI `40:00.0` was found and its USB boot keyboard bound.
+The keyboard typed both Calculator sessions, yielding 222, 143 and 371,
+including Shift, Backspace and recall. All processes exited 0 with clean
+VFS handles. All required markers and no forbidden markers were observed.
+This does not qualify PCI segments other than the directly addressable
+segment, firmware resource allocation on real PCs, or UEFI boot.
+
 ## Reference record template
 
 Copy this record into the local evidence directory. Give unknown values an

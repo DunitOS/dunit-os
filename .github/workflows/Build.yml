@@ -117,6 +117,8 @@ jobs:
         run: |
           rustc --edition=2021 --test tools/test_storage_host.rs -o /tmp/dunit-storage-test
           /tmp/dunit-storage-test
+          rustc --edition=2021 --test -D warnings tools/test_pci_enumeration_host.rs -o /tmp/dunit-pci-enumeration-test
+          /tmp/dunit-pci-enumeration-test
           rustc --edition=2021 --test tools/test_initrd_store.rs -o /tmp/dunit-initrd-store-test
           /tmp/dunit-initrd-store-test --test-threads=1
           rustc --edition=2021 --test tools/test_gpt_host.rs -o /tmp/dunit-gpt-test
