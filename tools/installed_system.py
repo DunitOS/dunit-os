@@ -188,8 +188,10 @@ def _native_c_files(root: Path, remaining: int) -> tuple[dict[str, bytes], froze
     return files, executables
 
 
-def load_installed_system(root: Path, system_limit: int, *, native_c_v1: bool = False) -> InstalledSystem:
+def load_installed_system(root: Path, system_limit: int, *, native_c_v1: bool = False, pbc_v1: bool = False) -> InstalledSystem:
     """Load only declared artifacts, bounding reads before image staging."""
+    if native_c_v1 and pbc_v1:
+        raise RuntimeError("installed PBC and native-C add-ons must remain separate")
     root = root.resolve()
     try:
         spec = json.loads(_read_bounded(root, str(MANIFEST), 32 * 1024),
@@ -248,6 +250,28 @@ def load_installed_system(root: Path, system_limit: int, *, native_c_v1: bool = 
             raise RuntimeError("installed native-C add-on overlaps the static System inventory")
         system_files.update(addon)
         executables |= addon_execs
+    if pbc_v1:
+        extra = {
+            "/system/bin/pbc": _read_program(root, "build/userspace/pbc", remaining),
+        }
+        remaining -= len(extra["/system/bin/pbc"])
+        base = "images/minimal/installed-pbc-v1/"
+        for target, name, expected in (
+            ("/system/share/dunit-managed-root.v1", "dunit-managed-root.v1",
+             b"DUNIT-MANAGED-ROOT-V1\nvar/pbc\n"),
+            ("/system/services/pbc.toml", "pbc.toml",
+             b'name = "pbc"\nexec = "/system/bin/pbc"\nroot = "var/pbc"\ninbox = "var/pbc-inbox"\n'),
+        ):
+            value = _read_bounded(root, base + name, min(256, remaining))
+            if value != expected:
+                raise RuntimeError("invalid installed PBC policy " + name)
+            extra[target] = value
+            remaining -= len(value)
+        if system_files.keys() & extra.keys():
+            raise RuntimeError("installed PBC add-on overlaps the static System inventory")
+        system_files.update(extra)
+        executables |= frozenset(("/system/bin/pbc",))
+        data_dirs += ("/var/pbc", "/var/pbc-inbox")
     return InstalledSystem(directories, system_files, executables, data_dirs, rescue_archive)
 
 

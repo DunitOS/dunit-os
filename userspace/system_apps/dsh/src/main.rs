@@ -16,6 +16,8 @@
 extern crate alloc;
 mod command_line;
 mod line_editor;
+mod pbc_commands;
+#[path="../../pbc_control.rs"] mod pbc_control;
 
 use alloc::format;
 use alloc::string::String;
@@ -162,6 +164,7 @@ fn run(line: &str) {
         "lspci" | "usb" | "blk" | "lsblk" | "ahci" | "devs" | "blkread" | "blkwrite"
         | "mkfs.dunit" | "mount.dunit" | "install.dunit" | "audio" => run_diag(line),
         "exit" => process::exit(0),
+        "pbc" if pbc_commands::available() && !rest.starts_with("--") => pbc_commands::command(rest),
         "exec" => {
             run_external(rest);
         }
@@ -173,6 +176,7 @@ fn run(line: &str) {
 
 fn cmd_help() {
     out("DSH — Dunit shell\n");
+    if pbc_commands::available(){out("pbc init | stage | select | rollback | current | reconcile (protected store)\n");}
     out("editing:    Left/Right  Home/End  Up/Down history  Ctrl+C cancel  Ctrl+D exit  Ctrl+L clear\n");
     out("filesystem: ls [path]  cd [path]  pwd  mkdir <dir>  touch <file>  cat <file>  rm <path>  tree [path]\n");
     out("text:       echo <text> [> file | >> file]\n");
@@ -698,6 +702,7 @@ fn bridge(inner: &mut Pty, child: &mut process::Child, raw: bool) -> Result<()> 
 
 #[dunit::main]
 fn main() -> Result<()> {
+    pbc_commands::start();
     let prompt_word = env::var("PROMPT")?;
     let columns = env::var("COLUMNS")?.and_then(|value| value.parse().ok()).unwrap_or(80);
     let mut ed = line_editor::Editor::new(prompt_word.as_deref().unwrap_or(PROMPT_DEFAULT), columns);

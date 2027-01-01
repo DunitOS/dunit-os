@@ -221,3 +221,7 @@ The existing generation and copy operations have a capability-rooted form.
 The opt-in [native managed PBC fixture](../native_managed_pbc) exercises the
 actual PBC worker with separately attenuated store/source/manifest capabilities.
 Production init/service integration and OS activation are distinct gates.
+
+The [installed protected terminal PBC profile](../native_pbc_production) now
+runs the same scoped workers through the ordinary feature-off kernel, real
+init and DSH; see its independent production-path gate and limitations.

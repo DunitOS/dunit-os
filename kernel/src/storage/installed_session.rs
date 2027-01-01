@@ -76,11 +76,21 @@ impl InstalledSession {
 
 pub(crate) fn activate(selected: SystemPartition, launch: Launch) -> Result<InstalledSession, &'static str> {
     let mut volumes = InstalledVolumes::load(selected, InstalledProfile::SessionV1)?;
+    let production=contract::verified_managed_root(&mut volumes.system)?;
+    let is_production=production.is_some();
+    if is_production && launch!=Launch::Terminal {
+        return Err("managed-root-requires-init");
+    }
     #[cfg(feature="private-managed-storage-fixture")]
-    let managed = if launch==Launch::Terminal { contract::verified_managed_fixture(&mut volumes.system)? } else {None};
-    #[cfg(feature="private-managed-storage-fixture")]
-    if let Some(ref root) = managed {
-        volumes.configure_managed_fixture(root).map_err(|_|"managed-fixture-data")?;
+    let managed={
+        let fixture=if launch==Launch::Terminal {contract::verified_managed_fixture(&mut volumes.system)?}else{None};
+        if is_production && fixture.is_some(){return Err("managed-root-ambiguous");}
+        production.or(fixture)
+    };
+    #[cfg(not(feature="private-managed-storage-fixture"))]
+    let managed=production;
+    if let Some(ref root)=managed {
+        volumes.configure_managed_root(root).map_err(|_|"managed-root-data")?;
     }
     let (path, name, mode, elf_error, create_error, image) = match launch {
         Launch::Terminal => (INIT_PATH, "init", INIT_MODE, "session-init-elf", "session-init-process",
@@ -91,7 +101,7 @@ pub(crate) fn activate(selected: SystemPartition, launch: Launch) -> Result<Inst
     let checked = crate::elf::StaticProcessImage::validate(&image, MAX_INIT_MAPPED_BYTES)
         .map_err(|_| elf_error)?;
     let mut argv = alloc::vec::Vec::new();
-    argv.try_reserve_exact(3).map_err(|_| "session-init-memory")?;
+    argv.try_reserve_exact(4).map_err(|_| "session-init-memory")?;
     argv.push(owned(name)?);
     argv.push(owned(mode)?);
     let pid = process::create_user_process_record(owned(path)?, true, false)
@@ -99,12 +109,15 @@ pub(crate) fn activate(selected: SystemPartition, launch: Launch) -> Result<Inst
     let mut session = InstalledSession { pid, launch, seat: None };
     // Empty environment and new-process stdio. This is not the archive
     // supervisor: no bootstrap NetRoot, IO, administrative or disk grant.
-    #[cfg(feature="private-managed-storage-fixture")]
-    if managed.is_some() {
+    if let Some(ref root)=managed {
         volumes.publish_session_prepared(|data| {
-            let grant=crate::fs::dunitfs::fixture_managed_grant(data).map_err(|_|"managed-fixture-grant")?;
+            let grant=crate::fs::dunitfs::managed_grant(data).map_err(|_|"managed-root-grant")?;
             use crate::handle::{RIGHT_READ,RIGHT_WRITE,RIGHT_TRANSFER};
-            let h=process::with_process_mut(pid,|p|Ok(p.handle_create_file(grant,RIGHT_READ|RIGHT_WRITE|RIGHT_TRANSFER))).map_err(|_|"managed-fixture-init")?;
+            let h=process::with_process_mut(pid,|p|Ok(p.handle_create_file(grant,RIGHT_READ|RIGHT_WRITE|RIGHT_TRANSFER))).map_err(|_|"managed-root-init")?;
+            if is_production {
+                let mut value=crate::FmtBuf::new();value.push_str("--managed-root=");value.push_str(root);
+                argv.push(owned(value.as_str())?);
+            }
             let mut value=crate::FmtBuf::new(); value.push_str("--managed-root-handle="); value.push_u64(h as u64);
             argv.push(owned(value.as_str())?);
             checked.prepare(pid,&argv).map_err(|_|elf_error)

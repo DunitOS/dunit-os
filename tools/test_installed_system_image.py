@@ -159,6 +159,49 @@ class InstalledSystemImageTest(unittest.TestCase):
         for source in _DWM_DATA.values():
             self.write(source, (ROOT / source).read_bytes())
 
+    def stage_pbc_sources(self):
+        self.write("build/userspace/pbc", static_elf("pbc"))
+        for name in ("dunit-managed-root.v1", "pbc.toml"):
+            path = Path("images/minimal/installed-pbc-v1") / name
+            self.write(path, (ROOT / path).read_bytes())
+
+    def test_pbc_opt_in_scopes_system_data_and_rescue(self):
+        self.stage_pbc_sources()
+        base = load_installed_system(self.root, 32 * 1024 * 1024)
+        with self.cli(["--installed-pbc-v1", "--data-fs-version", "3"]):
+            self.assertEqual(install_disk.main(), 0)
+        data, entries = read_partition(self.output, 3)
+        system, files = read_partition(self.output, 2)
+        self.assertEqual(data, b"DUNITFS3")
+        self.assertEqual(system, b"DUNITFS2")
+        self.assertEqual(entries, {p: (0o755, None) for p in ("/users", "/var", "/var/pbc", "/var/pbc-inbox")})
+        self.assertEqual(files["/system/bin/pbc"], (0o755, static_elf("pbc")))
+        self.assertEqual(files["/system/share/dunit-managed-root.v1"], (0o644,b"DUNIT-MANAGED-ROOT-V1\nvar/pbc\n"))
+        self.assertEqual(files["/system/services/pbc.toml"], (0o644,(ROOT/"images/minimal/installed-pbc-v1/pbc.toml").read_bytes()))
+        self.assertEqual(self.copy["::/boot/initrd.img"], base.rescue_archive)
+        self.assert_clean_stage()
+
+    def test_pbc_rejects_mixed_modes_and_untrusted_policy(self):
+        for flags,session in (
+            (["--installed-pbc-v1"],True),
+            (["--installed-pbc-v1","--data-fs-version","3"],False),
+            (["--installed-pbc-v1","--data-fs-version","3","--installed-dwm-v1"],True),
+            (["--installed-pbc-v1","--data-fs-version","3","--installed-native-c-v1"],True),
+            (["--installed-pbc-v1","--data-fs-version","3","--system-fs-version","3"],True),
+        ):
+            with self.subTest(flags=flags),self.cli(flags,session=session),self.assertRaisesRegex(RuntimeError,"--installed-pbc-v1"):
+                install_disk.main()
+        self.stage_pbc_sources()
+        self.write("images/minimal/installed-pbc-v1/dunit-managed-root.v1",b"wrong")
+        with self.cli(["--installed-pbc-v1","--data-fs-version","3"]),self.assertRaisesRegex(RuntimeError,"invalid installed PBC policy"):
+            install_disk.main()
+        self.assertFalse(self.output.exists())
+        self.stage_pbc_sources()
+        (self.root/"build/userspace/pbc").unlink()
+        with self.cli(["--installed-pbc-v1","--data-fs-version","3"]),self.assertRaisesRegex(RuntimeError,"missing or invalid installed System artifact"):
+            install_disk.main()
+        self.assertFalse(self.output.exists())
+
     def test_compact_opt_in_keeps_exact_rescue_and_v2_geometry(self):
         self.stage_compact_sources()
         base = load_installed_system(self.root, 32 * 1024 * 1024)

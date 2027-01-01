@@ -775,6 +775,8 @@ def parse_args() -> argparse.Namespace:
                              "ordinary installed Minimal image (Data v2)")
     parser.add_argument("--installed-native-c-v1", action="store_true",
                         help="add pinned dynamic C fixtures to a new installed Minimal System image")
+    parser.add_argument("--installed-pbc-v1", action="store_true",
+                        help="add protected PBC to a fresh installed Minimal terminal image with Data v3")
     parser.add_argument("--system-fs-version", type=int, choices=(DUNITFS_V3_VERSION,),
                         default=DUNITFS_VERSION,
                         help="opt in to DunitFS v3 on read-only installed System; default is v2")
@@ -806,6 +808,14 @@ def main() -> int:
         raise RuntimeError("--expanded-system-v1 requires --profile minimal --disk-root "
                            "--installed-system-v1 --image-size-mib 384 --system-fs-version 3 "
                            "with default Data v2 and no Compact, native-C, or custom payload")
+    if args.installed_pbc_v1 and not (
+            args.profile == "minimal" and args.disk_root and args.installed_system_v1
+            and args.data_fs_version == DUNITFS_V3_VERSION
+            and args.system_fs_version == DUNITFS_VERSION
+            and not args.expanded_system_v1 and not args.installed_dwm_v1
+            and not args.installed_native_c_v1 and args.config is None
+            and not args.esp_image_only and args.initrd_overlay is None):
+        raise RuntimeError("--installed-pbc-v1 requires fresh stock installed Minimal, System v2, Data v3, no other add-ons")
     selected_config = args.config or Path(load_profile(args.profile)["boot_config"])
     config = selected_config if selected_config.is_absolute() else root / selected_config
     if args.installed_native_c_v1 and not (args.disk_root and args.installed_system_v1
@@ -859,6 +869,8 @@ def main() -> int:
                          f"LIMINE_CONFIG={config}"]
         if args.installed_system_v1:
             build_command.append("INSTALLED_SYSTEM_V1=1")
+        if args.installed_pbc_v1:
+            build_command.append("INSTALLED_PBC_V1=1")
         if args.installed_dwm_v1:
             build_command.append("INSTALLED_DWM_V1=1")
         subprocess.run(build_command, cwd=root, check=True)
@@ -870,7 +882,7 @@ def main() -> int:
         geom = _dunitfs_geometry(system_sectors, args.system_fs_version)
         limit = (system_sectors - geom["data_start"]) * SECTOR_SIZE
         session = (load_compact_dwm(root, limit) if args.installed_dwm_v1 else
-                   load_installed_system(root, limit, native_c_v1=args.installed_native_c_v1))
+                   load_installed_system(root, limit, native_c_v1=args.installed_native_c_v1, pbc_v1=args.installed_pbc_v1))
         _dunitfs_payload_blocks(geom, system_nodes(session.system_files, session.system_directories))
     else:
         archive = build_initrd(root, config, args.profile, args.initrd_overlay)

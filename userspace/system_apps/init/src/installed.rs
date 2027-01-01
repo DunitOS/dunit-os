@@ -123,7 +123,7 @@ fn run_provisioning() {
 
 pub(crate) fn run() -> ! {
     ACTIVE.store(true, Ordering::Relaxed);
-    if libdunit::argc() != 2 || libdunit::arg(0) != Some("init") {
+    if libdunit::arg(0) != Some("init") {
         log("invalid init arguments");
         process::exit(2);
     }
@@ -142,7 +142,12 @@ pub(crate) fn run() -> ! {
 
     // Keep an unprivileged shell available even when Data is full or does
     // not match the provisioning schema. A config marker conveys no authority.
+    let broker=match crate::pbc_dispatch::from_boot(){
+        Ok(value)=>value,
+        Err(error)=>{log(error);process::exit(2)}
+    };
     run_provisioning();
+    if let Some(broker)=broker{broker.run();}
     for restart in 0..=MAX_SHELL_RESTARTS {
         let mut child = match Child::spawn_with_env(policy::SHELL, &["dsh"], policy::SHELL_ENV) {
             Ok(child) => child,

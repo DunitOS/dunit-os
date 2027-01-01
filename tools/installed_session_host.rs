@@ -240,3 +240,37 @@ fn compact_boot_loads_only_the_bounded_system_compositor_after_both_markers() {
     assert_eq!(verified_init_bytes(&mut system).unwrap(), b"terminal init");
     assert_eq!(system.stats().open_handles, 0);
 }
+
+#[test]
+fn managed_root_marker_is_bounded_canonical_and_optional() {
+    use crate::installed_session_contract::verified_managed_root;
+    const PATH:&str=crate::dunitfs::MANAGED_ROOT_MARKER;
+    let make=|| {
+        let mut fs=MemFs::without_base_dirs();
+        for path in DIRS{fs.mkdir(path).unwrap();}
+        fs
+    };
+    let mut absent=make();
+    assert_eq!(verified_managed_root(&mut absent).unwrap(),None);
+    let mut valid=make();
+    valid.add_file(PATH,b"DUNIT-MANAGED-ROOT-V1\nvar/pbc\n".to_vec());
+    assert_eq!(verified_managed_root(&mut valid).unwrap().as_deref(),Some("var/pbc"));
+    assert_eq!(valid.stats().open_handles,0);
+    for marker in [
+        b"wrong\nvar/pbc\n".as_slice(),
+        b"DUNIT-MANAGED-ROOT-V1\n../var/pbc\n",
+        b"DUNIT-MANAGED-ROOT-V1\nvar//pbc\n",
+        b"DUNIT-MANAGED-ROOT-V1\n/var/pbc\n",
+        b"DUNIT-MANAGED-ROOT-V1\nvar/pbc\nother\n",
+        b"DUNIT-MANAGED-ROOT-V1\n\n",
+    ]{
+        let mut bad=make();
+        bad.add_file(PATH,marker.to_vec());
+        assert!(verified_managed_root(&mut bad).is_err());
+        assert_eq!(bad.stats().open_handles,0);
+    }
+    let mut dir=make();dir.mkdir(PATH).unwrap();
+    assert!(verified_managed_root(&mut dir).is_err());
+    let mut oversized=make();oversized.add_file(PATH,vec![b'a';161]);
+    assert!(verified_managed_root(&mut oversized).is_err());
+}

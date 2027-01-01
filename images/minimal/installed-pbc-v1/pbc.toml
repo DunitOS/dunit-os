@@ -1,0 +1,4 @@
+name = "pbc"
+exec = "/system/bin/pbc"
+root = "var/pbc"
+inbox = "var/pbc-inbox"

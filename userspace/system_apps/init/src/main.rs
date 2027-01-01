@@ -38,6 +38,8 @@ use dunit::{
 
 mod installed;
 mod installed_policy;
+mod pbc_dispatch;
+#[path="../../pbc_control.rs"] mod pbc_control;
 #[cfg(feature = "private-wing-cohort-fixture")]
 mod cohort_policy;
 #[cfg(feature = "private-wing-cohort-fixture")]

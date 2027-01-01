@@ -82,14 +82,24 @@ fn read_regular_bounded(fs: &mut impl FileSystem, path: &str, max: usize) -> Res
     result.and_then(|data| closed.map(|()| data))
 }
 
+fn read_managed_root(fs:&mut impl FileSystem,path:&str,magic:&str)->Result<Option<alloc::string::String>, &'static str> {
+    match fs.stat(path) { Err(VfsError::NotFound)=>return Ok(None), Ok(_)=>{}, Err(_)=>return Err("managed-root-stat") }
+    let bytes=read_regular_bounded(fs,path,160).map_err(|_|"managed-root-read")?;
+    let text=core::str::from_utf8(&bytes).map_err(|_|"managed-root-format")?;
+    let root=text.strip_prefix(magic).and_then(|v|v.strip_suffix('\n')).ok_or("managed-root-format")?;
+    if root.is_empty() || root.len()>120 || root.split('/').any(|p|p.is_empty()||p.len()>64||
+        !p.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||matches!(b,b'-'|b'_'))) {
+        return Err("managed-root-format");
+    }
+    let mut owned=alloc::string::String::new(); owned.try_reserve_exact(root.len()).map_err(|_|"managed-root-memory")?;
+    owned.push_str(root); Ok(Some(owned))
+}
+
+pub(super) fn verified_managed_root(fs:&mut impl FileSystem)->Result<Option<alloc::string::String>, &'static str> {
+    read_managed_root(fs,crate::fs::dunitfs::MANAGED_ROOT_MARKER,"DUNIT-MANAGED-ROOT-V1\n")
+}
+
 #[cfg(feature="private-managed-storage-fixture")]
 pub(super) fn verified_managed_fixture(fs:&mut impl FileSystem)->Result<Option<alloc::string::String>, &'static str> {
-    const PATH:&str="/system/share/dunit-managed-fixture.v1";
-    match fs.stat(PATH) { Err(VfsError::NotFound)=>return Ok(None), Ok(_)=>{}, Err(_)=>return Err("managed-fixture-stat") }
-    let bytes=read_regular_bounded(fs,PATH,160).map_err(|_|"managed-fixture-read")?;
-    let text=core::str::from_utf8(&bytes).map_err(|_|"managed-fixture-format")?;
-    let root=text.strip_prefix("DUNIT-MANAGED-FIXTURE-V1\n").and_then(|v|v.strip_suffix('\n')).ok_or("managed-fixture-format")?;
-    if root.is_empty() || !root.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'/'|b'-'|b'_')) {return Err("managed-fixture-format");}
-    let mut owned=alloc::string::String::new(); owned.try_reserve_exact(root.len()).map_err(|_|"managed-fixture-memory")?;
-    owned.push_str(root); Ok(Some(owned))
+    read_managed_root(fs,"/system/share/dunit-managed-fixture.v1","DUNIT-MANAGED-FIXTURE-V1\n")
 }

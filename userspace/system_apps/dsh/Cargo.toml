@@ -12,6 +12,7 @@ edition = "2021"
 [dependencies]
 dunit_shell = { path = "../../../runtime/dunit-shell" }
 dunit = { path = "../../../runtime/dunit" }
+libdunit = { path = "../../libdunit" }
 
 [[bin]]
 name = "dsh"

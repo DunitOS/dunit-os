@@ -11,7 +11,6 @@ impl FileCapability {
     fn new(fs: Backend, handle: FileHandle) -> Self {
         Self { fs, handle }
     }
-    #[cfg(feature = "private-managed-storage-fixture")]
     pub(super) fn open_managed_root(data: Arc<crate::sync::SpinLock<crate::fs::dunitfs::DunitFs>>, domain: usize) -> Result<Arc<Self>> {
         let handle = data.lock().open_managed_root(domain)?;
         let fs: Backend = data;

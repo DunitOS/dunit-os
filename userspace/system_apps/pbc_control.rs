@@ -1,0 +1,47 @@
+//! Private userspace request grammar for the installed PBC operator shell.
+pub const MAX_REQUEST:usize=512;
+#[derive(Debug,PartialEq,Eq)]
+pub enum Request<'a>{Init,Stage{input:&'a str,leaf:&'a str,pin:&'a str},Select{leaf:&'a str,pin:&'a str,head:&'a str},Rollback{leaf:&'a str,pin:&'a str,head:&'a str},Current{head:&'a str},Reconcile{before:&'a str,after:&'a str}}
+fn name(v:&str)->bool{!v.is_empty()&&v.len()<=48&&v.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||matches!(b,b'-'|b'_'))}
+fn stage(v:&str)->bool{v.len()<=48&&v.strip_prefix("pbc-stage-").is_some_and(name)}
+fn pin(v:&str)->bool{v.len()==64&&v.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))&&v.bytes().any(|b|b!=b'0')}
+fn head(v:&str)->bool{v=="none"||pin(v)}
+pub fn parse(raw:&[u8])->Result<Request<'_>,&'static str>{
+    if raw.is_empty()||raw.len()>MAX_REQUEST{return Err("request length");}
+    let t=core::str::from_utf8(raw).map_err(|_|"request encoding")?;
+    if !t.bytes().all(|b|matches!(b,b' '..=b'~')){return Err("request encoding");}
+    let mut args=t.split(' ');
+    let cmd=args.next().ok_or("missing operation")?;
+    let mut parts=["";3];let mut len=0;
+    for arg in args.by_ref(){if len==parts.len()||arg.is_empty(){return Err("invalid request arguments");}parts[len]=arg;len+=1;}
+    let req=match (cmd,&parts[..len]){
+        ("init",[])=>Request::Init,
+        ("stage",[input,leaf,p]) if name(input)&&stage(leaf)&&pin(p)=>Request::Stage{input,leaf,pin:p},
+        ("select",[leaf,p,h]) if stage(leaf)&&pin(p)&&head(h)=>Request::Select{leaf,pin:p,head:h},
+        ("rollback",[leaf,p,h]) if stage(leaf)&&pin(p)&&head(h)=>Request::Rollback{leaf,pin:p,head:h},
+        ("current",[h]) if head(h)=>Request::Current{head:h},
+        ("reconcile",[b,a]) if head(b)&&pin(a)=>Request::Reconcile{before:b,after:a},
+        _=>return Err("unknown or invalid PBC request"),
+    };Ok(req)
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    const PIN:&str="1111111111111111111111111111111111111111111111111111111111111111";
+    #[test]fn authorized_grammar(){
+        assert_eq!(parse(b"init"),Ok(Request::Init));
+        let input=format!("stage a pbc-stage-a {PIN}");
+        assert_eq!(parse(input.as_bytes()),Ok(Request::Stage{input:"a",leaf:"pbc-stage-a",pin:PIN}));
+        for valid in [format!("select pbc-stage-a {PIN} none"),format!("rollback pbc-stage-a {PIN} {PIN}"),format!("current {PIN}"),format!("reconcile none {PIN}")]{
+            assert!(parse(valid.as_bytes()).is_ok());
+        }
+    }
+    #[test]fn refuses_unbounded_or_ambiguous_request(){
+        for invalid in [format!("stage ../a pbc-stage-a {PIN}"),format!("stage a/b pbc-stage-a {PIN}"),format!("stage A pbc-stage-a {PIN}"),
+            format!("stage a pbc-stage-a {}", "0".repeat(64)),format!("select pbc-stage-a {PIN} none extra"),format!("stage  a pbc-stage-a {PIN}"),
+            format!("stage a pbc-stage-a {PIN}1"),"exec anything".to_string()]{
+            assert!(parse(invalid.as_bytes()).is_err(),"{invalid}");
+        }
+        for raw in [b"init\0".as_slice(),b"init\n",b"\xff", &[b'a';MAX_REQUEST+1]]{assert!(parse(raw).is_err());}
+    }
+}

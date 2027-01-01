@@ -30,8 +30,9 @@ static MOUNTED_FS: crate::sync::OnceCell<alloc::sync::Arc<crate::sync::SpinLock<
 
 pub fn is_mounted() -> bool { MOUNTED_FS.get().is_some() }
 
-#[cfg(feature="private-managed-storage-fixture")]
-pub(crate) fn fixture_managed_grant(data:&alloc::sync::Arc<crate::sync::SpinLock<DunitFs>>) -> Result<alloc::sync::Arc<super::file_cap::FileCapability>> {
+pub(crate) const MANAGED_ROOT_MARKER:&str="/system/share/dunit-managed-root.v1";
+
+pub(crate) fn managed_grant(data:&alloc::sync::Arc<crate::sync::SpinLock<DunitFs>>) -> Result<alloc::sync::Arc<super::file_cap::FileCapability>> {
     super::file_cap::FileCapability::open_managed_root(data.clone(),0)
 }
 
@@ -85,6 +86,12 @@ pub fn mount_global(
 ) -> core::result::Result<(), DunitFsError> {
     if MOUNTED_FS.get().is_some() { return Err(DunitFsError::AlreadyMounted); }
     let mut backend = DunitFs::load(device, partition_start, partition_blocks)?;
+    // A managed-profile System must never be mounted writable as an ordinary
+    // legacy volume (including default auto-mount and manual mount).
+    match backend.stat(MANAGED_ROOT_MARKER) {
+        Err(VfsError::NotFound) => {},
+        _ => return Err(DunitFsError::Vfs(VfsError::PermissionDenied)),
+    }
     backend.seal_managed_domains();
     let fs = alloc::sync::Arc::try_new(crate::sync::SpinLock::new(backend))
         .map_err(|_| DunitFsError::OutOfMemory)?;
@@ -134,6 +141,10 @@ impl InstalledVolumes {
                 return Err("system-degraded");
             }
             verify_legacy_system(&mut system)?;
+            match system.stat(MANAGED_ROOT_MARKER) {
+                Err(VfsError::NotFound) => {},
+                _ => return Err("managed-root-requires-session-init"),
+            }
             system.read_only = true;
             system.slot_image = Vec::new();
         }
@@ -157,11 +168,9 @@ impl InstalledVolumes {
         self.publish(VirtualFileSystem::publish_installed_session, |_| Ok(()))
     }
 
-    #[cfg(feature="private-managed-storage-fixture")]
-    pub(crate) fn configure_managed_fixture(&mut self, root:&str)->Result<()> {
+    pub(crate) fn configure_managed_root(&mut self, root:&str)->Result<()> {
         self.data.configure_managed_domains(&[root])
     }
-    #[cfg(feature="private-managed-storage-fixture")]
     pub(crate) fn publish_session_prepared(self, prepare: impl FnOnce(&alloc::sync::Arc<crate::sync::SpinLock<DunitFs>>) -> core::result::Result<(), &'static str>) -> core::result::Result<(), &'static str> {
         self.publish(VirtualFileSystem::publish_installed_session, prepare)
     }
