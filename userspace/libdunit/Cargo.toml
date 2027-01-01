@@ -12,6 +12,8 @@ private-viewer-fixture = []
 private-wing-cohort-fixture = []
 private-wing-dwm-cohort-fixture = ["private-wing-cohort-fixture"]
 private-wing-audio-fixture = ["private-wing-dwm-cohort-fixture"]
+private-wing-dwm-web-replacement = ["private-wing-dwm-cohort-fixture"]
+private-wing-scoped-pair-audio = ["private-wing-audio-fixture", "private-wing-dwm-web-replacement"]
 
 [dependencies]
 dunit_file_cap_abi = { path = "../../abi/file-cap" }

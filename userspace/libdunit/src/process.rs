@@ -117,15 +117,19 @@ pub fn spawn_with_fixture_env(
 pub enum WingCohortLaunch {
     Ui([u32; 3]),
     #[cfg(feature = "private-wing-dwm-cohort-fixture")]
-    Dwm([u32; 4]),
+    Dwm([u32; crate::private_wing_dwm_fixture::UI_SOURCES.len()+1]),
     #[cfg(feature = "private-wing-dwm-cohort-fixture")]
     DwmUi,
     Web { core_id: u64, peer_core_id: u64, fds: [u32; 2] },
     #[cfg(feature = "private-wing-audio-fixture")]
     WebWithAudio { core_id: u64, peer_core_id: u64, fds: [u32; 3] },
-    #[cfg(feature = "private-wing-audio-fixture")]
+    #[cfg(all(feature="private-wing-audio-fixture",not(feature="private-wing-scoped-pair-audio")))]
     AudioService { fd: u32 },
+    #[cfg(feature="private-wing-scoped-pair-audio")]
+    AudioServicePair { fds: [u32;2] },
     Network { core_id: u64, peer_core_id: u64, fds: [u32; 2] },
+    #[cfg(feature="private-wing-dwm-web-replacement")]
+    NetworkWithReserve { core_id: u64, peer_core_id: u64, fds: [u32; 3] },
 }
 
 /// Existing extended SpawnArgs wire with an exact replacement environment, no
@@ -150,14 +154,16 @@ pub fn spawn_with_wing_role(path: &str, role: WingCohortLaunch) -> isize {
         #[cfg(feature = "private-wing-dwm-cohort-fixture")]
         WingCohortLaunch::Dwm(fds) => {
             use crate::private_wing_dwm_fixture as wire;
-            if path != wire::DWM || !valid_fds(&fds) || fds.iter().any(|&fd| matches!(fd, 30..=33)) { return crate::EINVAL; }
+            if path != wire::DWM || !valid_fds(&fds) || fds.iter().any(|fd| wire::UI_SOURCES.contains(fd) || *fd == wire::REPORT_FD) { return crate::EINVAL; }
             if !private_dwm_boot_authority() { return crate::EACCES; }
             if !fds.iter().copied().all(private_packet_ready) { return crate::EBADF; }
             if !no_ambient_spawn_fds() { return crate::EBUSY; }
             let actions = [SpawnAction::Dup { src: fds[0], dst: 30 },
                 SpawnAction::Dup { src: fds[1], dst: 31 },
                 SpawnAction::Dup { src: fds[2], dst: 32 },
-                SpawnAction::Dup { src: fds[3], dst: wire::REPORT_FD }];
+                SpawnAction::Dup { src: fds[3], dst: wire::REPORT_FD },
+                #[cfg(feature="private-wing-dwm-web-replacement")]
+                SpawnAction::Dup { src: fds[4], dst: wire::UI_SOURCES[3] }];
             spawn_actions_block(path, &[path, wire::DWM_ARG], core::iter::empty::<&str>(), &actions)
         }
         #[cfg(feature = "private-wing-dwm-cohort-fixture")]
@@ -174,7 +180,9 @@ pub fn spawn_with_wing_role(path: &str, role: WingCohortLaunch) -> isize {
             let expected = format!("{dwm_pid}");
             let actions = [SpawnAction::Dup { src: wire::UI_SOURCES[0], dst: 20 },
                 SpawnAction::Dup { src: wire::UI_SOURCES[1], dst: 21 },
-                SpawnAction::Dup { src: wire::UI_SOURCES[2], dst: 22 }];
+                SpawnAction::Dup { src: wire::UI_SOURCES[2], dst: 22 },
+                #[cfg(feature="private-wing-dwm-web-replacement")]
+                SpawnAction::Dup { src: wire::UI_SOURCES[3], dst: 23 }];
             // The report remains CLOEXEC; no DWM authority or other endpoint
             // is copied. The selected GUI checks the actual Bootstrap sender
             // against this spawning process, not arbitrary supplied metadata.
@@ -186,7 +194,18 @@ pub fn spawn_with_wing_role(path: &str, role: WingCohortLaunch) -> isize {
                 SpawnAction::Dup { src: fds[2], dst: 22 }];
             spawn_actions_block(path, &[path, "--dunit-private-cohort"], blank.into_iter(), &actions)
         }
-        #[cfg(feature = "private-wing-audio-fixture")]
+        #[cfg(feature="private-wing-scoped-pair-audio")]
+        WingCohortLaunch::AudioServicePair { fds } => {
+            use crate::private_wing_audio_fixture as audio;
+            if path!=audio::SERVICE || !audio::valid_pair_source_fds(&fds){return crate::EINVAL;}
+            if !private_dwm_boot_authority(){return crate::EACCES;}
+            if !fds.iter().copied().all(private_packet_ready){return crate::EBADF;}
+            if !no_ambient_spawn_fds(){return crate::EBUSY;}
+            let actions=[SpawnAction::Dup{src:fds[0],dst:audio::AUDIO_FD},
+                         SpawnAction::Dup{src:fds[1],dst:audio::PAIR_FD}];
+            spawn_actions_block(path,&[path,audio::PAIR_ARG],core::iter::empty::<&str>(),&actions)
+        }
+        #[cfg(all(feature="private-wing-audio-fixture",not(feature="private-wing-scoped-pair-audio")))]
         WingCohortLaunch::AudioService { fd } => {
             use crate::private_wing_audio_fixture as audio;
             if path != audio::SERVICE || !valid_fds(&[fd]) || fd == audio::AUDIO_FD { return crate::EINVAL; }
@@ -222,24 +241,33 @@ pub fn spawn_with_wing_role(path: &str, role: WingCohortLaunch) -> isize {
         }
         WingCohortLaunch::Network { core_id, peer_core_id, fds }
             if valid_ids(core_id, peer_core_id) && valid_fds(&fds) => {
-            let Ok(pid) = u32::try_from(crate::syscall0(crate::SYSCALL_GET_PID)) else {
-                return crate::EIO;
-            };
-            if pid == 0 { return crate::EIO; }
-            let id = format!("{core_id}");
-            let peer = format!("{peer_core_id}");
-            let sender = format!("DUNIT_NET_SUPERVISOR={pid}");
-            let actions = [SpawnAction::Dup { src: fds[0], dst: 20 },
-                SpawnAction::Dup { src: fds[1], dst: 21 }];
-            // This sealed, deliberately absent path prevents scanning the
-            // mutable default /system/lib/gio module cache. No dynamic module
-            // path or TLS configuration is supplied by a caller.
-            let exact = ["DUNIT_NET_ROOT=", &sender, "DUNIT_NET_COUNT=1",
-                "GIO_MODULE_DIR=/system/boot-services/wing-trust/no-dynamic-modules"];
-            spawn_actions_block(path, &[path, &id, "20", &peer], exact.into_iter(), &actions)
+            spawn_wing_network(path, core_id, peer_core_id, fds, None)
+        }
+        #[cfg(feature="private-wing-dwm-web-replacement")]
+        WingCohortLaunch::NetworkWithReserve { core_id, peer_core_id, fds }
+            if path == crate::private_wing_dwm_fixture::NETWORK && valid_ids(core_id, peer_core_id)
+                && valid_fds(&fds) && private_dwm_boot_authority() && no_ambient_spawn_fds()
+                && fds.iter().copied().all(private_packet_ready) => {
+            spawn_wing_network(path, core_id, peer_core_id, [fds[0],fds[1]], Some(fds[2]))
         }
         _ => crate::EINVAL,
     }
+}
+
+// Private fixed role only; never accepts a path or descriptor action from WNGC.
+#[cfg(feature="private-wing-cohort-fixture")]
+fn spawn_wing_network(path:&str, core_id:u64, peer_core_id:u64, fds:[u32;2], reserve:Option<u32>)->isize {
+    use alloc::format;
+    let Ok(pid)=u32::try_from(crate::syscall0(crate::SYSCALL_GET_PID)) else {return crate::EIO;};
+    if pid==0{return crate::EIO;}
+    let id=format!("{core_id}"); let peer=format!("{peer_core_id}");
+    let sender=format!("DUNIT_NET_SUPERVISOR={pid}");
+    let exact=["DUNIT_NET_ROOT=",&sender,"DUNIT_NET_COUNT=1",
+        "GIO_MODULE_DIR=/system/boot-services/wing-trust/no-dynamic-modules"];
+    let actions=[SpawnAction::Dup{src:fds[0],dst:20}, SpawnAction::Dup{src:fds[1],dst:21},
+        SpawnAction::Dup{src:reserve.unwrap_or(0),dst:22}];
+    let n=if reserve.is_some(){3}else{2};
+    spawn_actions_block(path,&[path,&id,"20",&peer],exact.into_iter(),&actions[..n])
 }
 
 #[cfg(feature = "private-wing-dwm-cohort-fixture")]
