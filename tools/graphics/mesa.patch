@@ -1,0 +1,11 @@
+--- a/src/mesa/shader/prog_execute.c
++++ b/src/mesa/shader/prog_execute.c
+@@ -325,7 +325,7 @@
+  */
+ static void
+ fetch_vector1(const struct prog_src_register *source,
+-              const struct gl_program_machine *machine, GLfloat result[4])
++              const struct gl_program_machine *machine, GLfloat *result)
+ {
+    const GLfloat *src = get_src_register_pointer(source, machine);
+    ASSERT(src);

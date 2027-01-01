@@ -1,0 +1,17 @@
+{
+  "description": "Dunit x86_64 software OpenGL pixels and Vulkan loader negative test, no ICD installed.",
+  "run": {
+    "config": "limine_test_terminal.conf",
+    "trusted_entropy": true,
+    "cmd": ["exec /app/graphics_gl", "exec /app/graphics_vk --expect-no-icd"]
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[GL] offscreen depth and pixels PASS",
+    "[EXEC] /app/graphics_gl returned code=0",
+    "[VK] loader correctly rejected absent ICD",
+    "[EXEC] /app/graphics_vk returned code=0",
+    "[PROCESS-RUN] VFS handles clean"
+  ],
+  "forbidden": ["[PANIC]", "[USER-FAULT]"]
+}
