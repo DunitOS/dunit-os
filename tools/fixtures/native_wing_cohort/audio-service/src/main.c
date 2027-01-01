@@ -180,11 +180,15 @@ static int service_loop(struct pcm_service *s, struct peer peers[PCM_MAX_PEERS],
     pcm_shutdown(s, d);
     return failed;
 }
-/* Separate opt-in Wing role: no generic descriptor/argv selection. The
- * trusted supervisor passes the single dedicated endpoint to a fixed slot.
- * The previous multi-client fixture executable stays byte-identical. */
+/* Neither entry accepts a descriptor list or negotiates a peer count. The
+ * selected binary and the trusted supervisor agree on the exact fixed slots. */
 #define WING_AUDIO_FD 23
+#ifdef WING_AUDIO_SCOPED_PAIR
+#define WING_REPLACEMENT_AUDIO_FD 24
+#define WING_AUDIO_ARG "--dunit-private-wing-audio-pair"
+#else
 #define WING_AUDIO_ARG "--dunit-private-wing-audio"
+#endif
 static int network_environment_clear(void) {
     const char *names[] = {"DUNIT_NET_ROOT", "DUNIT_NET_SUPERVISOR", "DUNIT_NET_COUNT"};
     for (size_t i = 0; i < sizeof names / sizeof names[0]; ++i) {
@@ -195,10 +199,16 @@ static int network_environment_clear(void) {
 }
 static int only_audio_endpoint(void) {
     if (!valid_fd(WING_AUDIO_FD)) return 0;
+#ifdef WING_AUDIO_SCOPED_PAIR
+    if (!valid_fd(WING_REPLACEMENT_AUDIO_FD)) return 0;
+#endif
     /* Existing descriptor table bound mirrors the sealed role startup gate.
      * Even CLOEXEC extra descriptors are refused in the actual child. */
     for (int fd = 3; fd < 1024; ++fd) {
         if (fd == WING_AUDIO_FD) continue;
+#ifdef WING_AUDIO_SCOPED_PAIR
+        if (fd == WING_REPLACEMENT_AUDIO_FD) continue;
+#endif
         if (fcntl(fd, F_GETFD) >= 0 || errno != EBADF) return 0;
     }
     return 1;
@@ -216,8 +226,15 @@ int main(int argc, char **argv) {
         return 2;
     }
     static struct pcm_service service;
+#ifdef WING_AUDIO_SCOPED_PAIR
+    struct peer peers[PCM_MAX_PEERS] = {
+        {.fd = WING_AUDIO_FD}, {.fd = WING_REPLACEMENT_AUDIO_FD}
+    };
+    if (!pcm_service_init(&service, 2)) return 2;
+#else
     struct peer peers[PCM_MAX_PEERS] = {{.fd = WING_AUDIO_FD}};
     if (!pcm_service_init(&service, 1)) return 2;
+#endif
     const struct pcm_device device = {&backend, backend_open, backend_write, backend_drain, backend_close};
     return service_loop(&service, peers, &device);
 }
