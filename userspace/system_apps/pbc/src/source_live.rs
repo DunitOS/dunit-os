@@ -5,7 +5,7 @@ use alloc::{format,vec,vec::Vec};
 use dunit_tls_core::crypto::sha256;
 const SOURCE_MARKER:&[u8]=b"DUNIT-PBC-SOURCE-LIVE-V1\n";
 const SOURCE_REVIEW_PIN:&str="a73fd10f4c5fdc5631d100c3555be80c494ef89b4c4cceaa651d8bcb1211fbe0";
-const SDK_PIN:&str="12955f582754713ff9558d39892664b841eb07593ae1a469f5e8f4fc2e31d650";
+
 const PIN:&str=super::network_bundle::PIN;
 const BUILD:&str="/tmp/pbc-build-bzip2";
 const BUILDER:&str="/app/bzip2-build-guest";
@@ -38,7 +38,7 @@ pub(super) fn install()->Result<i32>{
     if super::live::target()!="x86_64"{return Err("source profile target mismatch")}
     absent(BUILD)?;absent("/tmp/pbc-live-store")?;
     let raw=read_manifest(&asset("source-review.json"),&digest(SOURCE_REVIEW_PIN)?)?;
-    let mut sources=manifest::parse_source(&raw)?;
+    let mut sources=manifest::parse_source(&raw,manifest::SourceSdk::Full)?;
     let mut origin=d::FileStat::default();let raw_origin=d::stat(&asset("source-origin.v1"),&mut origin);
     let network_source=raw_origin!=d::ENOENT;
     if network_source{
@@ -49,8 +49,8 @@ pub(super) fn install()->Result<i32>{
     }
     let request=super::source_request::enabled()?;
     if request&&(!sealed||!network_source){return Err("request policy requires sealed network source profile")}
-    let sdk=read_pin(&asset("sdk-inventory.json"),512*1024,&digest(SDK_PIN)?)?;
-    for (path,sha) in manifest::parse_sdk(&sdk)?{
+    let sdk=read_pin(&asset("sdk-inventory.json"),512*1024,&digest(manifest::SourceSdk::Full.pin())?)?;
+    for (path,sha) in manifest::parse_sdk(&sdk,manifest::SourceSdk::Full)?{
         let physical=if sealed{format!("{context}{path}")}else{format!("{path}")};
         let h=Handle::open_read(&physical)?;let size=h.regular_size()?;if size>16*1024*1024{return Err("SDK file size limit")};verify_file(&h,&File{size,sha})?;
     }
@@ -66,7 +66,7 @@ pub(super) fn install()->Result<i32>{
     verify_file(&Handle::open_read(builder)?,&File{size:builder_size,sha:digest(builder_pin)?})?;
     if network_source{
         if request{super::source_request::fetch()?;}
-        super::source_archive::extract(&sources,&asset("native_witness.c"))?;
+        super::source_archive::extract(&sources,&asset("native_witness.c"),super::source_archive::Destination::Live)?;
     }
     sources.insert("native_witness.c",manifest::Node::File(File{size:8306,sha:digest("52862e28b9a977a296462a2a89c2ead9c6ebbb64eac7e79555bdfb4278da5dd8")?}));
     verify_tree(&Handle::open_read("/bzip2-src")?,&sources)?;

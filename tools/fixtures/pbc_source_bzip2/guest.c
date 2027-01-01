@@ -23,7 +23,11 @@
 #define RESOURCE "-resource-dir=/clang-res"
 #define TOOLPATH "PATH=/app:/system/bin"
 #endif
+#ifdef PBC_INSTALLED_SOURCE
+#define SRC "/tmp/bzip2-src"
+#else
 #define SRC "/bzip2-src"
+#endif
 #define OUT "/tmp/pbc-build-bzip2"
 #define PKG OUT "/bzip2"
 static const char *units[]={"blocksort","huffman","crctable","randtable","compress","decompress","bzlib","bzip2"};

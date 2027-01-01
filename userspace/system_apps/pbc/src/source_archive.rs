@@ -61,7 +61,9 @@ fn select<'a>(tar:&'a[u8],tree:&Tree<'_>)->Result<BTreeMap<&'a str,&'a[u8]>> {
     if selected.len()!=tree.len()||selected.len()!=11{return Err("missing reviewed source files")}
     Ok(selected)
 }
-pub(super) fn extract(tree:&Tree<'_>,witness_path:&str)->Result<()> {
+pub(super) enum Destination { Live, Installed }
+pub(super) fn extract(tree:&Tree<'_>,witness_path:&str,destination:Destination)->Result<()> {
+    let path=match destination {Destination::Live=>"/bzip2-src",Destination::Installed=>"/tmp/bzip2-src"};
     let compressed=source_live::read_pin(ARCHIVE,SOURCE_SIZE,&digest(SOURCE_PIN)?)?;
     if compressed.len()!=SOURCE_SIZE{return Err("source archive size mismatch")}
     let tar=dunit_http_core::inflate::inflate_gzip(&compressed,TAR_SIZE).map_err(|_|"source gzip verification failed")?;
@@ -69,8 +71,8 @@ pub(super) fn extract(tree:&Tree<'_>,witness_path:&str)->Result<()> {
     let witness=source_live::read_pin(witness_path,8306,&digest(WITNESS_PIN)?)?;
     if witness.len()!=8306{return Err("source witness size mismatch")}
     // Every selected byte verified before the first fresh volatile directory.
-    let r=d::mkdir("/bzip2-src");if r<0{return Err(d::error_name(r))}
-    let root=Handle::new(cap::open("/bzip2-src",d::RIGHT_READ|d::RIGHT_WRITE))?;
+    let r=d::mkdir(path);if r<0{return Err(d::error_name(r))}
+    let root=Handle::new(cap::open(path,d::RIGHT_READ|d::RIGHT_WRITE))?;
     for (name,data) in selected {
         let out=copy_stage::create(&root,name,d::FILE_TYPE_FILE)?;
         copy_stage::write_all(&out,0,data)?;copy_stage::sync(&out)?;

@@ -221,9 +221,19 @@ pub fn parse<'a>(input: &'a [u8], target: &str) -> Result<Review<'a>> {
     Ok(result)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum SourceSdk { Full, CompactC }
+impl SourceSdk {
+    pub(super) fn pin(self)->&'static str { match self {
+        Self::Full=>"12955f582754713ff9558d39892664b841eb07593ae1a469f5e8f4fc2e31d650",
+        Self::CompactC=>"10cd7e3b53c34959f69727e8323ef6db16a2eb1a11c2389dbf637fe0733e5f4b",
+    }}
+    fn count(self)->usize { match self { Self::Full=>2252, Self::CompactC=>560 } }
+}
+
 /// The exact reviewed source capsule is a closed native bzip2 recipe, not an
 /// arbitrary executable build script. Its external hash is checked by caller.
-pub(super) fn parse_source(input:&[u8])->Result<Tree<'_>>{
+pub(super) fn parse_source(input:&[u8],sdk:SourceSdk)->Result<Tree<'_>>{
     if input.len()>MAX_MANIFEST{return Err("source manifest size")}
     let mut p=Parser{input,pos:0,budget:512};let mut top=object(p.value(0)?,10)?;p.whitespace();
     if p.pos!=input.len()||number(&mut top,"format")?!=1||text(&mut top,"kind")?!="offline-source-review"
@@ -232,7 +242,7 @@ pub(super) fn parse_source(input:&[u8])->Result<Tree<'_>>{
     }
     for (key,expected) in [
         ("plan_sha256","618e8eef5436c27bcdf41ade5777138ea1c3281ccec68b39e490fac637c00f59"),
-        ("sdk_sha256","12955f582754713ff9558d39892664b841eb07593ae1a469f5e8f4fc2e31d650"),
+        ("sdk_sha256",sdk.pin()),
         ("abi_sha256","cc71f26bb443a90817cb52179c141ed136e5bbd4bcfddc232d8bf54894c1bf01"),
         ("source_sha256","ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269")]{
         if text(&mut top,key)?!=expected{return Err("source pin context mismatch")}
@@ -251,10 +261,10 @@ pub(super) fn parse_source(input:&[u8])->Result<Tree<'_>>{
     Ok(tree)
 }
 
-pub(super) fn parse_sdk(input:&[u8])->Result<Vec<(&str,[u8;32])>>{
+pub(super) fn parse_sdk(input:&[u8],sdk:SourceSdk)->Result<Vec<(&str,[u8;32])>>{
     if input.len()>512*1024{return Err("SDK manifest size")}
     let mut p=Parser{input,pos:0,budget:12000};let rows=array(p.value(0)?)?;p.whitespace();
-    if p.pos!=input.len()||rows.len()!=2252{return Err("SDK inventory count")}
+    if p.pos!=input.len()||rows.len()!=sdk.count(){return Err("SDK inventory count")}
     let mut out=Vec::new();let mut previous="";
     for row in rows{
         let mut row=object(row,2)?;let path=text(&mut row,"path")?;

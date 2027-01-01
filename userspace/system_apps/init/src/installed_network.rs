@@ -62,6 +62,8 @@ impl Network{
         if let Some(fetch)=&mut self.fetcher{fetch.tick(Some(self.root));}
     }
 
+    pub(super) fn request_fetch_available(&self)->bool{self.fetch_on_request&&self.fetcher.is_some()}
+
     /// The private operator broker is the only caller. The existing immutable
     /// endpoint, digest and scope stay unchanged; no grant is issued to PBC.
     pub(super) fn fetch_for_install(&mut self)->Result<(),&'static str>{

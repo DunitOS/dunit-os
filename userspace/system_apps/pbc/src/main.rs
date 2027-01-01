@@ -9,6 +9,7 @@ mod managed_store;
 mod live;
 mod network_bundle;
 mod source_live;
+mod source_installed;
 mod source_archive;
 mod source_request;
 
@@ -176,6 +177,10 @@ pub extern "C" fn _start(argc: usize, argv: d::RawArgv, envp: d::RawEnvp) -> ! {
     if let Some(command @ ("--managed-once" | "--managed-current")) = d::arg(1) {
         let result=if command=="--managed-once" {managed_store::run()} else {managed_store::current_read_only()};
         match result {Ok(())=>d::exit(0),Err(e)=>{d::println(&format!("[PBC-MANAGED] refused: {}",e));d::exit(1)}}
+    }
+    if let Some(command @ ("--check-installed-source" | "--prepare-installed-source")) = d::arg(1) {
+        let result=if command=="--check-installed-source" {source_installed::check()} else {source_installed::prepare()};
+        match result{Ok(())=>d::exit(0),Err(e)=>{d::println(&format!("[PBC-INSTALLED-SOURCE] refused: {}",e));d::exit(1)}}
     }
     if d::arg(1)==Some("--prepare-network-bundle") {
         match network_bundle::prepare(){Ok(())=>d::exit(0),Err(e)=>{d::println(&format!("[PBC-NET] refused: {}",e));d::exit(1)}}

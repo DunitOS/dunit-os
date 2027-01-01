@@ -3,6 +3,7 @@
 use alloc::{format,string::String,vec::Vec};
 use libdunit::{self as d,file_cap as c};
 use crate::pbc_control::{self as wire,Request};
+#[path="../../pbc_source_profile.rs"] mod source_profile;
 const CTRL:&str="pbc-generations-main";
 const ROOT:&str="/persist/var/pbc";
 const PBC:&str="/system/bin/pbc";
@@ -14,7 +15,7 @@ const CONFIG_BYTES:&[u8]=b"name = \"pbc\"\nexec = \"/system/bin/pbc\"\nroot = \"
 const RW:u32=d::RIGHT_READ|d::RIGHT_WRITE;const RT:u32=d::RIGHT_READ|d::RIGHT_TRANSFER;
 struct Handle(u32);impl Drop for Handle{fn drop(&mut self){d::handle_close(self.0);}}
 struct Fd(u32);impl Drop for Fd{fn drop(&mut self){d::close(self.0 as usize);}}
-pub(crate) struct Broker{root:Handle,network:Option<crate::installed_network::Network>}
+pub(crate) struct Broker{root:Handle,network:Option<crate::installed_network::Network>,source_only:bool,ordinary_stuck:Option<u32>,managed_stuck:Option<u32>}
 fn handle(raw:isize)->Result<Handle,&'static str>{u32::try_from(raw).ok().filter(|h|*h!=0).map(Handle).ok_or("file capability unavailable")}
 fn pid(raw:isize)->Result<u32,&'static str>{u32::try_from(raw).ok().filter(|h|*h!=0).ok_or("spawn failed")}
 fn ensure(ok:bool,reason:&'static str)->Result<(),&'static str>{if ok{Ok(())}else{Err(reason)}}
@@ -34,18 +35,55 @@ pub(crate) fn from_boot()->Result<Option<Broker>,&'static str>{
     let raw=c::open(ROOT,RW);if raw>=0{drop(handle(raw)?);return Err("PBC root is ambient writable")};
     ensure(raw==d::EACCES,"PBC protection unavailable")?;
     let network=crate::installed_network::Network::from_boot()?;
-    Ok(Some(Broker{root,network}))
+    let source_only=match dunit::fs::read_bounded(source_profile::MARKER_PATH,64){
+        Ok(raw) if raw.as_slice()==source_profile::MARKER=>true,
+        Err(e) if e.raw_os_error()==d::ENOENT=>false,
+        _=>return Err("invalid installed source policy"),
+    };
+    if source_only{
+        if !network.as_ref().is_some_and(|n|n.request_fetch_available()){
+            return Err("installed source requires one-shot HTTPS policy")
+        }
+        // The fetcher independently validates the exact URL, size and digest.
+        // Reject a binary policy before using its sole request.
+        let raw=dunit::fs::read_bounded("/system/boot-services/pbc-fetch.v1",1024)
+            .map_err(|_|"missing installed source fetch policy")?;
+        if !raw.starts_with(b"DUNIT-PBC-SOURCE-FETCH-V1\n"){
+            return Err("installed source requires source fetch policy")
+        }
+    }
+    Ok(Some(Broker{root,network,source_only,ordinary_stuck:None,managed_stuck:None}))
 }
 fn send_grant(child:u32,h:&Handle,rights:u32,tag:&[u8;8])->Result<(),&'static str>{let mut b=[0u8;12];b[..8].copy_from_slice(tag);ensure(d::ipc_send_handle(child,h.0,rights,&b,8)==12,"worker grant refused")}
 impl Broker {
- fn tick_network(&mut self){if let Some(ref mut network)=self.network{network.tick();}}
- fn shutdown_network(&mut self){if let Some(ref mut network)=self.network{if let Err(e)=network.shutdown(){super::emit(e);d::exit(3)}}}
+ fn tick_network(&mut self){
+    if let Some(ref mut network)=self.network{network.tick();}
+    if let Some(child)=self.ordinary_stuck{
+        let mut status=d::WaitStatus::empty();
+        if d::wait(child,&mut status)==child as isize{self.ordinary_stuck=None;super::emit("PBC: late ordinary worker retirement verified");}
+    }
+    if let Some(child)=self.managed_stuck{
+        let mut status=d::WaitStatus::empty();
+        if d::wait(child,&mut status)==child as isize{self.managed_stuck=None;super::emit("PBC: late managed writer retirement verified");}
+    }
+ }
+ fn shutdown_network(&mut self){
+    if let Some(child)=self.ordinary_stuck.take(){self.retire_ordinary(child);}
+    if self.ordinary_stuck.is_some(){super::emit("PBC ordinary worker retirement uncertain");d::exit(3)}
+    if self.managed_stuck.is_some(){super::emit("PBC managed writer retirement uncertain");d::exit(3)}
+    if let Some(ref mut network)=self.network{if let Err(e)=network.shutdown(){super::emit(e);d::exit(3)}}
+ }
  fn wait_child(&mut self,child:u32)->Result<d::WaitStatus,&'static str>{
     loop{
         self.tick_network();
         let mut status=d::WaitStatus::empty();let raw=d::wait(child,&mut status);
         if raw==d::EAGAIN{d::sleep_ms(10);continue;}
-        return if raw==child as isize{Ok(status)}else{Err("worker wait failed; no retry")}
+        if raw==child as isize{return Ok(status)}
+        // Never kill a possibly granted writer mid-transaction or issue
+        // another writer while retirement remains uncertain.
+        self.managed_stuck=Some(child);
+        super::emit("PBC: managed writer retirement uncertain; retaining child");
+        return Err("worker wait failed; no retry")
     }
  }
  fn ready(&mut self,child:u32)->Result<(),&'static str>{
@@ -71,20 +109,35 @@ impl Broker {
     let st=self.wait_child(child)?;
     ensure(st.exited()&&st.code==0,"PBC worker refused/failed; inspect its result")
  }
- fn ordinary(&mut self,path:&str,args:&[&str],env:&[&str])->Result<(),&'static str>{
+ fn retire_ordinary(&mut self,child:u32){
+    let _=d::kill(child);
+    for _ in 0..500{
+        self.tick_network();let mut status=d::WaitStatus::empty();let raw=d::wait(child,&mut status);
+        if raw==child as isize{return}
+        if raw!=d::EAGAIN{break}
+        d::sleep_ms(10);
+    }
+    self.ordinary_stuck=Some(child);
+    super::emit("PBC: ordinary worker retirement uncertain; retaining child");
+ }
+ fn ordinary(&mut self,path:&str,args:&[&str],env:&[&str])->Result<(),&'static str>{self.ordinary_timeout(path,args,env,30)}
+ fn ordinary_timeout(&mut self,path:&str,args:&[&str],env:&[&str],seconds:u64)->Result<(),&'static str>{
+    ensure(self.ordinary_stuck.is_none(),"ordinary worker retirement uncertain; no retry")?;
     let start=dunit::time::Instant::now().map_err(|_|"ordinary worker clock unavailable")?;
     let child=pid(d::process::spawn_args_env(path,args,env))?;
     loop{
         self.tick_network();let mut status=d::WaitStatus::empty();let raw=d::wait(child,&mut status);
         if raw==child as isize{return ensure(status.exited()&&status.code==0,"ordinary PBC operation refused")}
-        if raw!=d::EAGAIN{return Err("ordinary worker wait failed")}
-        if start.elapsed().map_err(|_|"ordinary worker clock unavailable")?>=dunit::time::Duration::from_secs(30){
-            let _=d::kill(child);let _=self.wait_child(child);return Err("ordinary PBC operation deadline")
+        if raw!=d::EAGAIN{self.retire_ordinary(child);return Err("ordinary worker wait failed")}
+        match start.elapsed(){
+            Ok(elapsed) if elapsed<dunit::time::Duration::from_secs(seconds)=>{},
+            _=>{self.retire_ordinary(child);return Err("ordinary PBC operation deadline")},
         }
         d::sleep_ms(10);
     }
  }
  fn install_binary(&mut self)->Result<(),&'static str>{
+    if self.source_only{return Err("source-only installed profile has no binary fallback")}
     // First reviewed package only, never silently replace a selected graph.
     let raw=c::open_child(self.root.0,CTRL,d::RIGHT_READ);
     let fresh=raw==d::ENOENT;
@@ -101,17 +154,39 @@ impl Broker {
     self.worker(&["--activate",CTRL,BZIP2_STAGE,BZIP2_PIN,"none"],None)?;
     super::emit("PBC: reviewed bzip2 package generation selected; no OS activation");Ok(())
  }
+ fn install_source(&mut self)->Result<(),&'static str>{
+    if !self.source_only{return Err("installed source compiler context not provisioned; no binary fallback")}
+    let raw=c::open_child(self.root.0,CTRL,d::RIGHT_READ);
+    let fresh=raw==d::ENOENT;
+    if !fresh{drop(handle(raw)?);self.ordinary(PBC,&["pbc","--managed-current",ROOT,CTRL,"none"],&[])?;}
+    let old=c::open_child(self.root.0,BZIP2_STAGE,d::RIGHT_READ);
+    if old!=d::ENOENT{if old>=0{drop(handle(old)?);}return Err("source generation candidate already exists or unavailable")}
+    // The full compact context must pass before starting the sole HTTPS request.
+    self.ordinary_timeout(PBC,&["pbc","--check-installed-source"],&[],180)?;
+    self.network.as_mut().ok_or("source network unavailable")?.fetch_for_install()?;
+    // The ordinary worker rechecks exact source/tool/output pins and builds
+    // only in /tmp. No protected transaction begins before this succeeds.
+    self.ordinary_timeout(PBC,&["pbc","--prepare-installed-source"],&[],660)?;
+    if fresh{self.worker(&["--init-generations",CTRL],None)?;}
+    let source=handle(c::open(source_profile::BUILD,RT))?;
+    let review=handle(c::open(source_profile::REVIEW_PATH,RT))?;
+    self.worker(&["--stage",BZIP2_STAGE,source_profile::REVIEW_PIN],Some((&source,&review)))?;
+    self.worker(&["--activate",CTRL,BZIP2_STAGE,source_profile::REVIEW_PIN,"none"],None)?;
+    super::emit("PBC: reviewed native source bzip2 package generation selected; no OS activation");Ok(())
+ }
  fn run_selected(&mut self,package:&str,head:&str,help:bool)->Result<(),&'static str>{
     // PBC reopens the exact protected selection and launches unprivileged.
     let mut args=alloc::vec!["pbc","--managed-run",ROOT,CTRL,head,package];
     if help{args.push("-h");}
     self.ordinary(PBC,&args,&[])
  }
- fn dispatch(&mut self,req:Request<'_>)->Result<(),&'static str>{match req {
+ fn dispatch(&mut self,req:Request<'_>)->Result<(),&'static str>{
+    ensure(self.ordinary_stuck.is_none()&&self.managed_stuck.is_none(),"PBC worker retirement uncertain; no retry")?;
+    match req {
     Request::Init=>self.worker(&["--init-generations",CTRL],None),
     Request::InstallBinary=>self.install_binary(),
-    Request::InstallSource=>Err("installed source compiler context not provisioned; no binary fallback"),
-    Request::RunBzip2Help=>self.run_selected("bzip2",BZIP2_HEAD,true),
+    Request::InstallSource=>self.install_source(),
+    Request::RunBzip2Help=>self.run_selected("bzip2",if self.source_only{source_profile::HEAD}else{BZIP2_HEAD},true),
     Request::RunSelected{package,head,help}=>self.run_selected(package,head,help),
     Request::Stage{input,leaf,pin}=>{
       let base=format!("/persist/var/pbc-inbox/{}",input);

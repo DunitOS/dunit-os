@@ -16,3 +16,30 @@ fn executable_declarations_are_not_inferred_from_paths(){
     assert!(parsed.executables.is_empty());
     assert!(manifest::parse(review("1").as_bytes(),"x86_64").is_err());
 }
+
+#[test]
+fn compact_sdk_is_explicit_and_never_relaxes_full_profile() {
+    use manifest::SourceSdk;
+    fn inventory(n:usize)->String {
+        let rows=(0..n).map(|i|format!(r#"{{"path":"/clang-sdk/include/f{i:04}.h","sha256":"{PIN}"}}"#)).collect::<Vec<_>>();
+        format!("[{}]",rows.join(","))
+    }
+    let compact=inventory(560);let full=inventory(2252);
+    assert_eq!(manifest::parse_sdk(compact.as_bytes(),SourceSdk::CompactC).unwrap().len(),560);
+    assert_eq!(manifest::parse_sdk(full.as_bytes(),SourceSdk::Full).unwrap().len(),2252);
+    assert!(manifest::parse_sdk(compact.as_bytes(),SourceSdk::Full).is_err());
+    assert!(manifest::parse_sdk(full.as_bytes(),SourceSdk::CompactC).is_err());
+    assert!(manifest::parse_sdk(inventory(559).as_bytes(),SourceSdk::CompactC).is_err());
+}
+
+#[test]
+fn source_review_cannot_cross_profiles() {
+    use manifest::SourceSdk;
+    let rows=["blocksort.c","huffman.c","crctable.c","randtable.c","compress.c","decompress.c","bzlib.c","bzip2.c","bzlib.h","bzlib_private.h","LICENSE"].into_iter()
+        .map(|path|format!(r#"{{"path":"{path}","sha256":"{PIN}","size":1}}"#)).collect::<Vec<_>>().join(",");
+    for (profile,other) in [(SourceSdk::Full,SourceSdk::CompactC),(SourceSdk::CompactC,SourceSdk::Full)] {
+        let raw=format!(r#"{{"format":1,"kind":"offline-source-review","name":"bzip2","origin":"dunit","target":"x86_64","plan_sha256":"618e8eef5436c27bcdf41ade5777138ea1c3281ccec68b39e490fac637c00f59","sdk_sha256":"{}","abi_sha256":"cc71f26bb443a90817cb52179c141ed136e5bbd4bcfddc232d8bf54894c1bf01","source_sha256":"ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269","files":[{rows}]}}"#,profile.pin());
+        assert_eq!(manifest::parse_source(raw.as_bytes(),profile).unwrap().len(),11);
+        assert!(manifest::parse_source(raw.as_bytes(),other).is_err());
+    }
+}
