@@ -187,6 +187,35 @@ class InstalledSystemImageTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "invalid installed netd"):
             load_installed_system(self.root, limit, pbc_v1=True, network_v1=True)
 
+    def test_fetch_on_request_is_explicit_and_does_not_change_grant(self):
+        from pbc_network_fixture import POLICY
+        self.stage_pbc_sources()
+        for name in ("images/minimal/installed-network-v1/dunit-network.v1",
+                     "images/minimal/installed-network-v1/pbc-fetcher.toml",
+                     "services/boot/netd.toml", "assets/network/defaults.toml"):
+            self.write(name, (ROOT / name).read_bytes())
+        self.write("build/userspace/netd", static_elf("netd"))
+        self.write("build/userspace/pbc_fetcher", static_elf("pbc_fetcher"))
+        limit = 32 * 1024 * 1024
+        with self.assertRaisesRegex(RuntimeError, "requires explicit HTTPS fixture"):
+            load_installed_system(self.root, limit, pbc_v1=True, network_v1=True,
+                                  fetch_on_request=True)
+        self.write("fixture/pbc-fetch.v1", POLICY)
+        self.write("fixture/roots.dcrt", b"DCRT-test-only")
+        fixture = self.root / "fixture"
+        automatic = load_installed_system(self.root, limit, pbc_v1=True, network_v1=True,
+                                          fetch_fixture=fixture)
+        requested = load_installed_system(self.root, limit, pbc_v1=True, network_v1=True,
+                                          fetch_fixture=fixture, fetch_on_request=True)
+        marker = "/system/boot-services/pbc-fetch-on-request.v1"
+        self.assertNotIn(marker, automatic.system_files)
+        self.assertEqual(requested.system_files[marker], b"DUNIT-PBC-FETCH-ON-REQUEST-V1\n")
+        self.assertEqual({k:v for k,v in requested.system_files.items() if k != marker},
+                         automatic.system_files)
+        self.assertEqual(requested.executables, automatic.executables)
+        self.assertEqual(requested.rescue_archive, automatic.rescue_archive)
+        self.assertEqual(requested.data_directories, automatic.data_directories)
+
     def test_pbc_opt_in_scopes_system_data_and_rescue(self):
         self.stage_pbc_sources()
         base = load_installed_system(self.root, 32 * 1024 * 1024)

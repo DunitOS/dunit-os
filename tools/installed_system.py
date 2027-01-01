@@ -188,10 +188,12 @@ def _native_c_files(root: Path, remaining: int) -> tuple[dict[str, bytes], froze
     return files, executables
 
 
-def load_installed_system(root: Path, system_limit: int, *, native_c_v1: bool = False, pbc_v1: bool = False, network_v1: bool = False, fetch_fixture: Path | None = None) -> InstalledSystem:
+def load_installed_system(root: Path, system_limit: int, *, native_c_v1: bool = False, pbc_v1: bool = False, network_v1: bool = False, fetch_fixture: Path | None = None, fetch_on_request: bool = False) -> InstalledSystem:
     """Load only declared artifacts, bounding reads before image staging."""
     if native_c_v1 and pbc_v1:
         raise RuntimeError("installed PBC and native-C add-ons must remain separate")
+    if fetch_on_request and fetch_fixture is None:
+        raise RuntimeError("request trigger requires explicit HTTPS fixture")
     if fetch_fixture is not None and not network_v1:
         raise RuntimeError("HTTPS fixture requires sealed network profile")
     if network_v1 and not pbc_v1:
@@ -320,6 +322,11 @@ def load_installed_system(root: Path, system_limit: int, *, native_c_v1: bool = 
             raise RuntimeError("invalid installed HTTPS fixture service")
         extra = {"/system/libexec/pbc_fetcher": exe, "/system/boot-services/pbc-fetcher.toml": service,
                  "/system/boot-services/pbc-fetch.v1": policy, "/system/boot-services/pbc-roots.dcrt": roots}
+        if fetch_on_request:
+            marker = b"DUNIT-PBC-FETCH-ON-REQUEST-V1\n"
+            if len(policy)+len(roots)+len(service)+len(marker)>remaining:
+                raise RuntimeError("request trigger exceeds System capacity")
+            extra["/system/boot-services/pbc-fetch-on-request.v1"]=marker
         if system_files.keys() & extra.keys():
             raise RuntimeError("HTTPS fixture overlaps System inventory")
         system_files.update(extra)

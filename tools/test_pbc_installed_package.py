@@ -39,9 +39,9 @@ def data_paths(disk):
         return paths
 
 
-def offline(work,disk,name,data,accel):
+def offline(work,disk,name,data,accel,cmd_timeout=60):
     mark=work/(name+'-markers.json');mark.write_text(json.dumps(data,indent=2)+'\n')
-    args=[sys.executable,str(ROOT/'tools/qemu_test.py'),'--disk',str(disk),'--disk-bus','nvme','--qemu-arg=-nic','--qemu-arg=none','--uefi','--accel',accel,'--cpus','2','--mem','512M','--qmp-transport','stdio','--timeout','180','--boot-timeout','90','--cmd-timeout','60','--markers-file',str(mark),'--workdir',str(work/(name+'-run')),'--json']
+    args=[sys.executable,str(ROOT/'tools/qemu_test.py'),'--disk',str(disk),'--disk-bus','nvme','--qemu-arg=-nic','--qemu-arg=none','--uefi','--accel',accel,'--cpus','2','--mem','512M','--qmp-transport','stdio','--timeout','180','--boot-timeout','90','--cmd-timeout',str(cmd_timeout),'--markers-file',str(mark),'--workdir',str(work/(name+'-run')),'--json']
     with (work/(name+'-result.json')).open('w') as out,(work/(name+'.stderr')).open('w') as err:subprocess.run(args,cwd=ROOT,stdout=out,stderr=err,check=True)
     assert json.loads((work/(name+'-result.json')).read_text())['ok']
 

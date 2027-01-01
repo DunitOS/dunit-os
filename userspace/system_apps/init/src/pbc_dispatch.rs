@@ -90,6 +90,7 @@ impl Broker {
     let raw=c::open_child(self.root.0,CTRL,d::RIGHT_READ);
     let fresh=raw==d::ENOENT;
     if !fresh{drop(handle(raw)?);self.ordinary(PBC,&["pbc","--managed-current",ROOT,CTRL,"none"],&[])?;}
+    if let Some(network)=&mut self.network{network.fetch_for_install()?;}
     // Do not create any protected journal or candidate until an ordinary
     // worker has independently verified the fetched bytes.
     self.ordinary(PBC,&["pbc","--prepare-network-bundle"],&[])?;
