@@ -5,6 +5,11 @@ extern crate alloc;
 
 #[path = "../kernel/src/drivers/display/virtio_gpu.rs"]
 mod virtio_gpu;
+#[path = "../kernel/src/drivers/display/edid.rs"]
+mod edid;
+#[path = "../kernel/src/drivers/display/scanout.rs"]
+mod scanout;
+use memory::pmm::PhysicalAddress;
 #[path = "../kernel/src/drivers/virtio_split_ring.rs"]
 mod virtio_split_ring;
 
@@ -25,7 +30,7 @@ enum DisplayError {
 #[derive(Default)]
 struct SharedPins {
     retained: bool,
-    retired: Vec<u64>,
+    retired: scanout::RetiredPins,
 }
 #[derive(Clone, Copy)]
 struct Framebuffer {
@@ -35,6 +40,9 @@ struct Framebuffer {
     pitch: u32,
 }
 fn serial_write(_: &str) {}
+mod serial {
+    pub fn write_dec(_: u64) {}
+}
 
 mod drivers {
     pub mod pci {

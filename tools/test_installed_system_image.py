@@ -344,7 +344,7 @@ class InstalledSystemImageTest(unittest.TestCase):
         with self.cli(EXPANDED_FLAGS, image_mib=384, parts=EXPANDED_PARTS), patch(
                 "install_disk.load_installed_system", wraps=load_installed_system) as load:
             self.assertEqual(install_disk.main(), 0)
-        load.assert_called_once_with(self.root, (327_680 - 1_186) * 512, native_c_v1=False)
+        load.assert_called_once_with(self.root, (327_680 - 1_186) * 512, native_c_v1=False, pbc_v1=False)
         self.assertEqual(self.output.stat().st_size, 384 * 1024 * 1024)
         self.assertEqual(read_partition(self.output, 2, EXPANDED_PARTS), base_tree)
         self.assertEqual(read_partition(self.output, 3, EXPANDED_PARTS), base_data)
