@@ -92,6 +92,22 @@ fn acpi_discovery_checks_root_and_device_without_guessing_addresses() {
     }
 }
 
+#[test]
+fn vfct_requires_a_matching_table_and_valid_firmware_checksum() {
+    for xsdt in [false, true] {
+        let find = |memory: &std::collections::BTreeMap<u64, Vec<u8>>| {
+            acpi_tables::find_table(0x1000, b"VFCT", |addr, size| {
+                Some(memory.get(&addr)?.get(..size)?.to_vec())
+            })
+        };
+        let mut tables = acpi_fixture(xsdt, sdt(b"VFCT", 0x4c));
+        assert_eq!(find(&tables).as_ref(), tables.get(&0x3000));
+        tables.get_mut(&0x3000).unwrap()[0x34] ^= 1;
+        assert!(find(&tables).is_none());
+        assert!(find(&acpi_fixture(xsdt, sdt(b"HPET", 0x4c))).is_none());
+    }
+}
+
 fn find_i8042(tables: &std::collections::BTreeMap<u64, Vec<u8>>) -> Option<bool> {
     acpi_tables::i8042_present(0x1000, |addr, size| {
         Some(tables.get(&addr)?.get(..size)?.to_vec())

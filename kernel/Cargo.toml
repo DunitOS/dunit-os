@@ -31,6 +31,7 @@ boot-smoke-tests = []
 # Explicit developer-only scoped storage grant fixture, not a shipping profile.
 private-managed-storage-fixture = []
 nouveau-boot0-probe = []
+intel-gmdid-probe = []
 # Private external ELF / EL0 exception mechanism qualification only.
 arm-el0-probe = []
 # Bounded firmware-described secondary startup/park qualification only.

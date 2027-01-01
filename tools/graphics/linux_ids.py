@@ -52,9 +52,27 @@ def generate(directory):
     macros = re.findall(r"#define INTEL_(\w+)_IDS\(MACRO__, \.\.\.\) (.*?)(?=\n\n|\Z)", intel, re.S)
     output.append(table("intel", [(i, label) for label, body in macros
                                   for i in re.findall(r"MACRO__\((0x[0-9a-fA-F]+)", body)]))
-    names = dict(re.findall(r'(nv[a-f0-9]+)_chipset = \{\s+\.name\s*=\s*"([^"]+)"', nv))
+    chips = dict(re.findall(r'(nv[a-f0-9]+)_chipset = \{(.*?)\n\};', nv, re.S))
     cases = re.findall(r"case (0x\w+): device->chip = &(\w+)_chipset;", nv.split('"NvEnableUnsupportedChipsets"')[0])
-    output.append(table("nouveau", [(i, names[name]) for i, name in cases]))
+    rows = []
+    for value, name in cases:
+        chip = chips[name]
+        model = re.search(r'\.name\s*=\s*"([^"]+)"', chip)[1]
+        fields = []
+        for field in ("gr", "disp", "mmu", "fifo", "gsp"):
+            entry = re.search(rf"\.{field}\s+= \{{ 0x[0-9a-f]+, (\w+) \}}", chip)
+            if entry is None and f".{field} " in chip:
+                raise ValueError(f"{name}: unrecognized {field} descriptor")
+            fields.append(f'Some("{entry[1]}")' if entry else "None")
+        rows.append(f'        {value} => ("{model}", {", ".join(fields)}),')
+    if not rows:
+        raise ValueError("missing Nouveau descriptors")
+    print("nouveau", len(rows))
+    output.append("\n".join([
+        "pub(super) fn nouveau(id: u16) -> Option<super::Nouveau> {",
+        "    let (model, gr, disp, mmu, fifo, gsp) = match id {", *rows,
+        "        _ => return None,", "    };",
+        "    Some(super::Nouveau { model, gr, disp, mmu, fifo, gsp })", "}", ""]))
     return "\n".join(output)
 
 

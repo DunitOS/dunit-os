@@ -78,7 +78,7 @@ fn entry_addr(pointer: &[u8], stride: usize) -> Option<u64> {
 }
 
 /// Find a checked table through an ACPI 1 RSDT or ACPI 2+ XSDT.
-fn find_table(
+pub(super) fn find_table(
     rsdp: u64,
     signature: &[u8; 4],
     mut read: impl FnMut(u64, usize) -> Option<Vec<u8>>,

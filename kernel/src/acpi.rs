@@ -53,3 +53,8 @@ pub(crate) fn reset_register() -> Option<ResetRegister> {
 pub(crate) fn aml_tables() -> Option<Vec<Vec<u8>>> {
     tables::aml_tables(rsdp_physical()?, firmware_bytes)
 }
+
+/// ACPI video firmware copy supplied by some AMD platforms.
+pub(crate) fn vfct() -> Option<Vec<u8>> {
+    tables::find_table(rsdp_physical()?, b"VFCT", firmware_bytes)
+}
