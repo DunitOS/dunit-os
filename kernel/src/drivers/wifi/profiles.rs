@@ -3,12 +3,18 @@
 //!
 //! Sources: Linux iwlwifi pcie/drv.c and cfg/{9000,22000,ax210}.c, Lenovo X390
 //! PSREF, and the MSI A11M / B12M PCI inventories in bare-metal-msi-modern-15.md.
+//! Non-Intel labels are inventory only, from Linux v6.15 rtlwifi/rtw88/rtw89,
+//! ath9k/ath10k/ath11k/ath12k and mt76 PCI ID tables; no transport is selected.
 
 use super::firmware::Layout;
 use super::intel_csr::RF_TYPE_MASK;
 
 const INTEL: u16 = 0x8086;
 const MEDIATEK: u16 = 0x14c3;
+const REALTEK: u16 = 0x10ec;
+const ATHEROS: u16 = 0x168c;
+const QUALCOMM: u16 = 0x17cb;
+const ITTIM: u16 = 0x0b48;
 
 pub(super) struct FirmwareSpec {
     pub(super) path: &'static str,
@@ -123,7 +129,34 @@ pub(super) fn lookup(vendor: u16, device: u16, subvendor: u16, subdevice: u16) -
             (INTEL, 0x02f0 | 0xa0f0 | 0x51f0 | 0x51f1, _, _) => {
                 ("Intel CNVi", &[], Some(UnspecifiedCnvi))
             }
-            (MEDIATEK, 0x0608, _, _) => ("MediaTek MT7921", &[], None),
+            // Exact upstream PCI aliases only. Firmware/CSR ownership is
+            // deliberately absent until each transport is implemented and verified.
+            (REALTEK, 0xb723, _, _) => ("Realtek RTL8723BE", &[], None),
+            (REALTEK, 0xb821 | 0xc821, _, _) => ("Realtek RTL8821CE", &[], None),
+            (REALTEK, 0xb822, _, _) => ("Realtek RTL8822BE", &[], None),
+            (REALTEK, 0xc822 | 0xc82f, _, _) => ("Realtek RTL8822CE", &[], None),
+            (REALTEK, 0x8852 | 0xa85a, _, _) => ("Realtek RTL8852AE", &[], None),
+            (REALTEK, 0xb852 | 0xb85b, _, _) => ("Realtek RTL8852BE", &[], None),
+            (REALTEK, 0xc852, _, _) => ("Realtek RTL8852CE", &[], None),
+            (ATHEROS, 0x0030, _, _) => ("Qualcomm Atheros AR9300", &[], None),
+            (ATHEROS, 0x0032, _, _) => ("Qualcomm Atheros AR9485", &[], None),
+            (ATHEROS, 0x0033, _, _) => ("Qualcomm Atheros AR9580", &[], None),
+            (ATHEROS, 0x0034, _, _) => ("Qualcomm Atheros AR9462", &[], None),
+            (ATHEROS, 0x003c, _, _) => ("Qualcomm Atheros QCA988X", &[], None),
+            (ATHEROS, 0x003e, _, _) => ("Qualcomm Atheros QCA6174", &[], None),
+            (ATHEROS, 0x0041, _, _) => ("Qualcomm Atheros QCA6164", &[], None),
+            // ath10k's PCI table uses 0042 for QCA9377; hw.h also names
+            // this value QCA6174_3_2. The PCI label is not a chip revision.
+            (ATHEROS, 0x0042, _, _) => ("Qualcomm Atheros QCA9377 candidate", &[], None),
+            (QUALCOMM, 0x1101, _, _) => ("Qualcomm QCA6390", &[], None),
+            (QUALCOMM, 0x1103, _, _) => ("Qualcomm WCN6855", &[], None),
+            (QUALCOMM, 0x1104, _, _) => ("Qualcomm QCN9074", &[], None),
+            (QUALCOMM, 0x1107, _, _) => ("Qualcomm WCN7850", &[], None),
+            (QUALCOMM, 0x1109, _, _) => ("Qualcomm QCN9274", &[], None),
+            (MEDIATEK, 0x0608 | 0x7961, _, _) => ("MediaTek MT7921", &[], None),
+            (MEDIATEK, 0x0616 | 0x7922, _, _) | (ITTIM, 0x7922, _, _) => ("MediaTek MT7922", &[], None),
+            (MEDIATEK, 0x7920, _, _) => ("MediaTek MT7920", &[], None),
+            (MEDIATEK, 0x0717 | 0x7925, _, _) => ("MediaTek MT7925", &[], None),
             _ => return None,
         };
     Some(Profile {

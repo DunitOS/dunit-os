@@ -78,6 +78,10 @@ mod drivers {
                 (0x17, 0x8086, 0x100e, 0x00),
                 (0x18, 0x8086, 0xa0f0, 0x80),
                 (0x19, 0x8086, 0xa0f0, 0x80),
+                (0x10, 0x10ec, 0xb852, 0x80),
+                (0x11, 0x168c, 0x0042, 0x80),
+                (0x12, 0x17cb, 0x1103, 0x80),
+                (0x13, 0x14c3, 0x7925, 0x80),
             ] {
                 callback(fixture_device(device, vendor_id, device_id, subclass));
             }
@@ -113,6 +117,7 @@ mod drivers {
                     0x14 | 0x18 | 0x19 => 0x0074_8086,
                     0x15 => 0x0094_8086,
                     0x16 => 0xe0c7_105b,
+                    0x10..=0x13 => 0x0001_1462,
                     0x1a => 0x0084_8086,
                     _ => unreachable!(),
                 },
@@ -411,6 +416,49 @@ fn confines_cnvi_candidates_to_known_subsystem_ids() {
 }
 
 #[test]
+fn exact_non_intel_pci_inventory_never_selects_firmware_or_gen2() {
+    use drivers::pci::fixture_device;
+    for (vendor, ids, name) in [
+        (0x10ec, &[0xb723][..], "Realtek RTL8723BE"),
+        (0x10ec, &[0xb821,0xc821][..], "Realtek RTL8821CE"),
+        (0x10ec, &[0xb822][..], "Realtek RTL8822BE"),
+        (0x10ec, &[0xc822,0xc82f][..], "Realtek RTL8822CE"),
+        (0x10ec, &[0x8852,0xa85a][..], "Realtek RTL8852AE"),
+        (0x10ec, &[0xb852,0xb85b][..], "Realtek RTL8852BE"),
+        (0x10ec, &[0xc852][..], "Realtek RTL8852CE"),
+        (0x168c, &[0x0030][..], "Qualcomm Atheros AR9300"),
+        (0x168c, &[0x0032][..], "Qualcomm Atheros AR9485"),
+        (0x168c, &[0x0033][..], "Qualcomm Atheros AR9580"),
+        (0x168c, &[0x0034][..], "Qualcomm Atheros AR9462"),
+        (0x168c, &[0x003c][..], "Qualcomm Atheros QCA988X"),
+        (0x168c, &[0x003e][..], "Qualcomm Atheros QCA6174"),
+        (0x168c, &[0x0041][..], "Qualcomm Atheros QCA6164"),
+        (0x168c, &[0x0042][..], "Qualcomm Atheros QCA9377 candidate"),
+        (0x17cb, &[0x1101][..], "Qualcomm QCA6390"),
+        (0x17cb, &[0x1103][..], "Qualcomm WCN6855"),
+        (0x17cb, &[0x1104][..], "Qualcomm QCN9074"),
+        (0x17cb, &[0x1107][..], "Qualcomm WCN7850"),
+        (0x17cb, &[0x1109][..], "Qualcomm QCN9274"),
+        (0x14c3, &[0x0608,0x7961][..], "MediaTek MT7921"),
+        (0x14c3, &[0x0616,0x7922][..], "MediaTek MT7922"),
+        (0x0b48, &[0x7922][..], "MediaTek MT7922"),
+        (0x14c3, &[0x7920][..], "MediaTek MT7920"),
+        (0x14c3, &[0x0717,0x7925][..], "MediaTek MT7925"),
+    ] {
+        for &id in ids {
+            let profile=profiles::lookup(vendor,id,0x1462,1).unwrap();
+            assert_eq!(profile.name,name);
+            assert!(profile.firmware.is_empty());
+            assert!(profile.csr.is_none());
+            assert!(wifi::gen2_target(fixture_device(0x10,vendor,id,0x80)).is_none());
+        }
+        assert!(profiles::lookup(vendor,0xffff,0,0).is_none());
+    }
+    assert!(profiles::lookup(0x10ec,0x1103,0,0).is_none());
+    assert!(profiles::lookup(0x0b48,0x7925,0,0).is_none());
+}
+
+#[test]
 fn intel_csr_requires_memory_decode_d0_and_a_valid_bar() {
     use drivers::pci::fixture_device;
     use intel_csr::ProbeError;
@@ -589,6 +637,14 @@ fn boot_reads_the_matched_archive_entry_and_reports_an_inactive_transport() {
     assert!(log.contains("Intel CSR hw-rev=00000351 hw-rf-id=unavailable"));
     assert!(log.contains("firmware match unresolved reason=MissingRfId"));
     assert!(log.contains("iwlwifi-Qu-c0-hr-b0-77.ucode layout=valid api=77"));
+    for (id, name) in [
+        ("10ec:b852", "Realtek RTL8852BE"),
+        ("168c:0042", "Qualcomm Atheros QCA9377 candidate"),
+        ("17cb:1103", "Qualcomm WCN6855"),
+        ("14c3:7925", "MediaTek MT7925"),
+    ] {
+        assert!(log.contains(&format!("{id} subsystem=1462:0001 revision=01 profile={name} transport=unavailable")));
+    }
     assert!(log.contains("14c3:0608"));
     assert!(!log.contains("8086:100e"));
     assert_eq!(log.matches("firmware matched=").count(), 2);

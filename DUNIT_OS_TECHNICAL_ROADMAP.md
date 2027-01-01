@@ -1016,6 +1016,9 @@ malformed-traffic containment all work; only permitted config/state survives reb
   unresolved scan UIDs until device stop. Expose the negotiated AID during
   WPA2 setup in `wifi-core`.
   [DMA ring reuse](docs/network/wifi-station.md#dma-ring-reuse)
+- [x] Inventory exact Realtek, Qualcomm/Atheros and MediaTek PCI candidates
+  from upstream tables, without selecting firmware or claiming a transport.
+  [PCI inventory](docs/network/wifi-station.md#pci-inventory-beyond-intel)
 - [ ] Capture ALIVE, NVM, scan results and teardown on the physical AX200
   and AX201 Qu/QuZ. Add the 802.11 data TX queue, firmware association
   contexts and a managed radio queue for `netd` with MPDU and TX completion

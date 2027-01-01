@@ -218,6 +218,22 @@ A sealed boot-catalog fixture granted `nmcli` status access. The command
 retried while `netd` registered its socket bridge, printed the observed
 `connecting` state during address probing and exited with code 0.
 
+## PCI inventory beyond Intel
+
+Inventory recognizes exact PCI candidates from the [Linux v6.15 wireless
+PCI tables](https://github.com/torvalds/linux/tree/v6.15/drivers/net/wireless):
+Realtek rtlwifi/rtw88/rtw89 (RTL8723BE, RTL8821CE, RTL8822BE/CE,
+RTL8852AE/BE/CE), Atheros ath9k (AR9300, AR9485, AR9580, AR9462),
+ath10k (QCA988X, QCA6164, QCA6174 and the QCA9377 candidate),
+Qualcomm ath11k/ath12k (QCA6390, WCN6855, QCN9074, WCN7850,
+QCN9274) and mt76 MT7920/21/22/25. The 168c:0042 identifier is
+ambiguous in ath10k hardware-version definitions; the label is not a
+verified chip revision. All these entries remain transport=unavailable,
+with no CSR access, firmware selection or radio operation. The host
+fixture tests their precise vendor/device aliases, unknown IDs, and
+non-Intel refusal by the Gen2 transport; it also asserts unchanged Intel
+firmware matches and no register reads for the new families.
+
 ## Common backend direction
 
 The station protocol and its bounded transport contract are shared across
