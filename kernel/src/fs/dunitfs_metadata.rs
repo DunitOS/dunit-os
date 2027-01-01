@@ -140,6 +140,121 @@ pub(super) fn read_slot(
     )
 }
 
+/// Prepared directory-only v3 seed for a trusted installed profile. No
+/// application names or directory policy are embedded in the formatter.
+pub(crate) struct PreparedSeededV3 {
+    device: BlockDeviceInfo,
+    start: u64,
+    geom: Geometry,
+    slot: Vec<u8>,
+    scratch: Vec<u8>,
+}
+
+impl PreparedSeededV3 {
+    pub(crate) fn new(
+        device: BlockDeviceInfo, start: u64, blocks: u64, seed: &[u8],
+    ) -> Result<Self> {
+        if is_mounted() { return Err(DunitFsError::AlreadyMounted); }
+        Self::prepare(device,start,blocks,seed)
+    }
+    // Host fixture uses an independent in-memory device; other host tests
+    // permanently publish a global root in the same process.
+    #[cfg(test)]
+    pub(crate) fn prepare_fixture(device:BlockDeviceInfo,start:u64,blocks:u64,seed:&[u8])->Result<Self>{
+        Self::prepare(device,start,blocks,seed)
+    }
+    fn prepare(device:BlockDeviceInfo,start:u64,blocks:u64,seed:&[u8])->Result<Self>{
+        let geom = Geometry::derive(blocks, Version::V3).ok_or(DunitFsError::InvalidSuperblock)?;
+        validate_geometry(device, start, blocks, &geom)?;
+        if device.readonly || !matches!(block::durability(device.name),
+            Ok(BlockDurability::OnWrite | BlockDurability::Explicit))
+        { return Err(DunitFsError::UnsupportedOrdering); }
+        if seed.len() != geom.version.nodes() * NODE_SIZE {
+            return Err(DunitFsError::CorruptMetadata);
+        }
+        let mut slot = Vec::new();
+        reserve_slot(&mut slot, &geom)?;
+        slot.fill(0);
+        mark_used(&mut slot[..geom.bitmap_len()], 0, geom.data_start);
+        slot[geom.bitmap_len()..].copy_from_slice(seed);
+        let mut nodes = reserve_nodes(&geom)?;
+        let report = scan_nodes(&slot, &geom, &mut nodes)?;
+        if !report.is_clean() || report.nodes_total == 0
+            || !exact_live_allocation(&slot[..geom.bitmap_len()], &geom, &nodes)
+        { return Err(DunitFsError::CorruptMetadata); }
+        for (raw, node) in seed.chunks_exact(NODE_SIZE).zip(nodes.iter()) {
+            match node {
+                None if raw.iter().all(|&b| b == 0) => {}
+                Some(node) if node.file_type == super::FileType::Directory && node.mode == 0o755
+                    && node.size == 0 && node.extent_count == 0 && node.ctime_ns == 0 && node.mtime_ns == 0 =>
+                {
+                    let mut canonical = [0; NODE_SIZE];
+                    encode_node(&mut canonical, node);
+                    if canonical.as_slice() != raw { return Err(DunitFsError::CorruptMetadata); }
+                }
+                _ => return Err(DunitFsError::CorruptMetadata),
+            }
+        }
+        for required in ["users", "var"] {
+            if !nodes.iter().flatten().any(|node| node.path == required) {
+                return Err(DunitFsError::CorruptMetadata);
+            }
+        }
+        let scratch_len = slot.len().min(block::BLOCK_DMA_BUFFER_BYTES);
+        let mut scratch = Vec::new();
+        scratch.try_reserve_exact(scratch_len).map_err(|_| DunitFsError::OutOfMemory)?;
+        scratch.resize(scratch_len, 0);
+        Ok(Self { device, start, geom, slot, scratch })
+    }
+
+    /// Only call inside an explicitly approved payload extent. All failures
+    /// leave GPT publication to the caller; no partial format is success.
+    pub(crate) fn write_and_verify(&mut self) -> Result<()> {
+        let Self { device, start, geom, slot, scratch } = self;
+        let barrier = || block::write_barrier(device.name).map_err(|_| DunitFsError::Io);
+        io::write_partition_blocks(*device, *start, geom.total_blocks, PRIMARY_SB, &[0;2*BLOCK_SIZE])?;
+        barrier()?;
+        scratch.fill(0);
+        let mut done = 0usize;
+        while done < slot.len() {
+            let count = scratch.len().min(slot.len()-done);
+            io::write_partition_blocks(*device, *start, geom.total_blocks,
+                geom.slot_start(1)+(done/BLOCK_SIZE) as u64, &scratch[..count])?;
+            done += count;
+        }
+        write_slot(*device, *start, geom, 0, slot)?;
+        barrier()?;
+        let sb = SuperBlock { geom: *geom, generation: 1, active_slot: 0, slot_crc: crc32(slot) };
+        let mut expected = [0; BLOCK_SIZE];
+        sb.encode(&mut expected);
+        write_partition_block(*device, *start, geom.total_blocks, PRIMARY_SB, &expected)?;
+        write_partition_block(*device, *start, geom.total_blocks, BACKUP_SB, &expected)?;
+        barrier()?;
+        for lba in [PRIMARY_SB, BACKUP_SB] {
+            let mut raw = expected.map(|b| !b);
+            read_partition_block(*device, *start, geom.total_blocks, lba, &mut raw)?;
+            if raw != expected { return Err(DunitFsError::CorruptMetadata); }
+        }
+        for active in [true, false] {
+            let mut done = 0usize;
+            while done < slot.len() {
+                let count = scratch.len().min(slot.len()-done);
+                let out = &mut scratch[..count];
+                let wanted = &slot[done..done+count];
+                if active { for (byte, want) in out.iter_mut().zip(wanted) { *byte = !*want; } }
+                else { out.fill(0xff); }
+                io::read_partition_blocks(*device, *start, geom.total_blocks,
+                    geom.slot_start(if active {0}else{1})+(done/BLOCK_SIZE) as u64, out)?;
+                if (active && &*out != wanted) || (!active && out.iter().any(|&b| b != 0)) {
+                    return Err(DunitFsError::CorruptMetadata);
+                }
+                done += count;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn write_slot(
     device: BlockDeviceInfo,
     start: u64,

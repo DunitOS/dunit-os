@@ -476,7 +476,7 @@ mod preservation {
         (i,PartitionSpec { type_guid:policy::ESP_TYPE_GUID, unique_guid:[51;16], first_lba:2048,last_lba:2111,attributes:0,name:"DUNIT-ESP" }),
         (j,PartitionSpec { type_guid:policy::DUNIT_SYSTEM_TYPE_GUID, unique_guid:[52;16],first_lba:2112,last_lba:4095,attributes:0,name:"DUNIT-SYSTEM" })] }
     const FREE:Target=Target::Free {first_lba:2048,last_lba:4095};
-    fn prepare(d:BlockDeviceInfo, s:&Snapshot, t:Target, specs:&[(u32,PartitionSpec<'_>);2]) -> Result<Snapshot,GptError> {
+    fn prepare(d:BlockDeviceInfo, s:&Snapshot, t:Target, specs:&[(u32,PartitionSpec<'_>)]) -> Result<Snapshot,GptError> {
         let mut out=s.clone(); assert_eq!(out.a.len(),ENTRY_BYTES);
         preserve::prepare(d,&s.raw(),t,specs,&mut out.a,&mut out.p,&mut out.b)?;
         out.z.copy_from_slice(&out.a); Ok(out)
@@ -515,6 +515,24 @@ mod preservation {
         bad=placement(4,2); bad[1].1.unique_guid=bad[0].1.unique_guid;
         assert!(prepare(d,&old,target,&bad).is_err());
     }
+    #[test]
+    fn protected_three_roles_change_only_exact_slots_and_reject_bad_data(){
+        let d=disk(&[ESP,SELECTED,NEIGHBOR]);let old=Snapshot::read(d);
+        let target=Target::Existing{index:2,unique_guid:SELECTED.unique_guid};
+        let [e,mut s]=placement(4,2);s.1.last_lba=2200;
+        let data=(5,PartitionSpec{type_guid:policy::DUNIT_DATA_TYPE_GUID,unique_guid:[53;16],
+            first_lba:2201,last_lba:4095,attributes:0,name:"DUNIT-DATA"});
+        let specs=[e,s,data];
+        let out=prepare(d,&old,target,&specs).unwrap();unchanged_except(&old,&out,&[2,4,5]);
+        assert_eq!(preserve::table(d,&out.raw()).unwrap().partition_count,5);
+        let mut bad=specs;bad[2].1.first_lba+=1;assert!(prepare(d,&old,target,&bad).is_err());
+        bad=specs;bad[2].1.last_lba+=1;assert!(prepare(d,&old,target,&bad).is_err());
+        bad=specs;bad[2].0=3;assert!(prepare(d,&old,target,&bad).is_err());
+        bad=specs;bad[2].1.unique_guid=bad[0].1.unique_guid;assert!(prepare(d,&old,target,&bad).is_err());
+        assert!(prepare(d,&old,target,&specs[..1]).is_err());
+        assert!(old.raw().unchanged(&Snapshot::read(d).raw()));
+    }
+
     #[test]
     fn rejects_divergent_corrupt_or_noncanonical_metadata_and_existing_dunit() {
         let d=disk(&[ESP,NEIGHBOR]); let old=Snapshot::read(d);

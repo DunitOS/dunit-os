@@ -80,7 +80,7 @@ fn reseal(header: &mut [u8; SECTOR], entries_crc: u32) {
 /// Prepare candidate bytes only. On Err output is not eligible for commit.
 pub(crate) fn prepare(
     device: BlockDeviceInfo, raw: &RawGpt<'_>, target: Target,
-    placements: &[(u32, PartitionSpec<'_>); 2], entries: &mut [u8],
+    placements: &[(u32, PartitionSpec<'_>)], entries: &mut [u8],
     primary: &mut [u8; SECTOR], backup: &mut [u8; SECTOR],
 ) -> Result<(), GptError> {
     let (_, table) = canonical(device, raw)?;
@@ -105,11 +105,12 @@ pub(crate) fn prepare(
             (first_lba, last_lba, None)
         }
     };
-    let roles = [ESP_TYPE_GUID, DUNIT_SYSTEM_TYPE_GUID];
-    let labels = ["DUNIT-ESP", "DUNIT-SYSTEM"];
-    if placements[0].0 == placements[1].0
+    let roles = [ESP_TYPE_GUID, DUNIT_SYSTEM_TYPE_GUID, DUNIT_DATA_TYPE_GUID];
+    let labels = ["DUNIT-ESP", "DUNIT-SYSTEM", "DUNIT-DATA"];
+    if !(2..=3).contains(&placements.len())
         || selected_index.is_some_and(|i| placements[1].0 != i)
-        || placements[0].1.last_lba.checked_add(1) != Some(placements[1].1.first_lba)
+        || placements.windows(2).any(|p| p[0].1.last_lba.checked_add(1) != Some(p[1].1.first_lba))
+        || placements.iter().enumerate().any(|(i,p)| placements[..i].iter().any(|q| q.0 == p.0 || q.1.unique_guid == p.1.unique_guid))
     { return Err(GptError::InvalidPartition); }
     for (number, (index, spec)) in placements.iter().enumerate() {
         if *index == 0 || *index > GPT_ENTRY_COUNT || spec.type_guid != roles[number]

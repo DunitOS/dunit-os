@@ -128,7 +128,7 @@ pub enum Target {
     Free { gap: Range, blocks: u64 },
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Role { Esp, System }
+pub enum Role { Esp, System, Data }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NewPartition {
     pub role: Role,
@@ -138,7 +138,7 @@ pub struct NewPartition {
 }
 impl NewPartition {
     pub fn kind(self) -> [u8;16] {
-        match self.role { Role::Esp => ESP_TYPE_GUID, Role::System => DUNIT_SYSTEM_TYPE_GUID }
+        match self.role { Role::Esp => ESP_TYPE_GUID, Role::System => DUNIT_SYSTEM_TYPE_GUID, Role::Data => DUNIT_DATA_TYPE_GUID }
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -150,6 +150,7 @@ pub struct Plan {
     pub authorized_region: Range,
     pub replaced: Option<Partition>,
     pub partitions: [NewPartition;2],
+    pub data: Option<NewPartition>,
     pub unused_prefix: Option<Range>,
 }
 fn spare_slot(used: &mut [bool;ENTRIES]) -> Result<u32, Error> {
@@ -213,22 +214,55 @@ pub fn plan_legacy(
             NewPartition { role: Role::Esp, index: ei, guid: esp_guid, range: esp },
             NewPartition { role: Role::System, index: si, guid: root_guid, range: root },
         ],
+        data: None,
         unused_prefix: (region.start < start).then_some(Range { start: region.start, end: start }),
     })
 }
 
+/// Protected session layout uses the same canonical authorized extent, but
+/// splits the legacy root extent into a fixed System image and separate Data.
+pub fn plan_protected(
+    s: &Snapshot<'_>, target: Target, esp_blocks: u64, system_blocks: u64,
+    min_data: u64, max_data: u64, guids: [[u8;16];3], protected: &[[u8;16]],
+) -> Result<Plan, Error> {
+    let minimum = system_blocks.checked_add(min_data).ok_or(Error::InvalidSize)?;
+    if system_blocks == 0 || system_blocks % ALIGN != 0 || min_data == 0 || min_data > max_data {
+        return Err(Error::InvalidSize);
+    }
+    let mut result = plan_legacy(s, target, esp_blocks, minimum, guids[0], guids[1], protected)?;
+    let data_guid = guids[2];
+    if data_guid == [0;16] || data_guid == s.disk_guid || guids[..2].contains(&data_guid)
+        || s.parts.iter().any(|p| p.guid == data_guid)
+    { return Err(Error::GuidCollision); }
+    let root = result.partitions[1].range;
+    let data_start = root.start.checked_add(system_blocks).ok_or(Error::InvalidRange)?;
+    let data_range = Range::checked(data_start, root.end)?;
+    let count = data_range.blocks().ok_or(Error::TooSmall)?;
+    if count < min_data || count > max_data { return Err(Error::InvalidSize); }
+    let mut used = [false;ENTRIES];
+    for p in s.parts { used[(p.index-1) as usize] = true; }
+    for p in result.partitions { used[(p.index-1) as usize] = true; }
+    let index = spare_slot(&mut used)?;
+    result.partitions[1].range.end = data_start;
+    result.data = Some(NewPartition { role: Role::Data, index, guid: data_guid, range: data_range });
+    Ok(result)
+}
+
 impl Plan {
+    pub fn entries(&self) -> impl Iterator<Item=NewPartition> {
+        self.partitions.into_iter().chain(self.data)
+    }
     /// Payload writes never include old ESP, GPT/MBR, or any preserved partition.
     pub fn permits_payload(&self, start: u64, blocks: u64) -> bool {
         let Some(end) = start.checked_add(blocks) else { return false; };
         let range = Range { start, end };
-        self.partitions.iter().any(|p| p.range.contains(range))
+        self.entries().any(|p| p.range.contains(range))
     }
 
     /// Canonical GPT geometry: only both headers and sectors containing modified slots.
     pub fn permits_gpt_sector(&self, lba: u64) -> bool {
         if lba == 1 || lba == self.disk_blocks - 1 { return true; }
-        self.partitions.iter().any(|p| {
+        self.entries().any(|p| {
             let i = u64::from(p.index - 1) / 4;
             lba == 2 + i || lba == self.disk_blocks - 33 + i
         })
@@ -256,6 +290,27 @@ mod tests {
     fn plan(s:&Snapshot<'_>, target:Target) -> Result<Plan,Error> {
         plan_legacy(s,target,ESP,M,[90;16],[91;16],&[])
     }
+    #[test]
+    fn protected_exact_ten_gib_and_capacity_fences() {
+        let parts=fixture(); let s=snap(&parts);
+        let target=Target::Free{gap:r(1024,11264),blocks:TEN};
+        let guids=[[90;16],[91;16],[92;16]];
+        let out=plan_protected(&s,target,144*M,32*M,16*M,16384*M,guids,&[]).unwrap();
+        assert_eq!(out.partitions[0].range,r(1024,1168));
+        assert_eq!(out.partitions[1].range,r(1168,1200));
+        let data=out.data.unwrap();
+        assert_eq!(data.index,5);
+        assert_eq!(data.range,r(1200,11264));
+        assert_eq!(data.range.blocks(),Some(10064*M));
+        assert_eq!(data.kind(),DUNIT_DATA_TYPE_GUID);
+        assert!(out.permits_payload(data.range.start,10064*M));
+        assert!(!out.permits_payload(data.range.end,1));
+        assert!(out.permits_gpt_sector(3));
+        assert_eq!(out.entries().count(),3);
+        assert_eq!(plan_protected(&s,target,144*M,32*M,16*M,8192*M,guids,&[]),Err(Error::InvalidSize));
+        assert_eq!(plan_protected(&s,target,144*M,32*M,16*M,16384*M,[[90;16],[91;16],[91;16]],&[]),Err(Error::GuidCollision));
+    }
+
     #[test]
     fn exact_ten_gib_unallocated_and_neighbor_fence() {
         let parts=fixture(); let s=snap(&parts);

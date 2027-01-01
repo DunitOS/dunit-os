@@ -779,3 +779,157 @@ fn managed_domains_deny_ambient_mutation_and_limit_delegation() {
     assert_eq!(fs.open("var/managed-a/base",F::WRITE),Err(E::PermissionDenied));
     assert!(fs.stat("var/managed-a2/ordinary").is_ok());
 }
+
+fn directory_seed(paths:&[&str])->Vec<u8>{
+    let mut slot=empty();
+    for (i,path) in paths.iter().enumerate(){
+        node(&mut slot,i,FileType::Directory,path,&[]);
+        let offset=BITMAP*SECTOR+i*RECORD;
+        let raw=&mut slot[offset..offset+RECORD];
+        raw[2..4].copy_from_slice(&0o755u16.to_le_bytes());
+        crc_tail(raw);
+    }
+    slot[BITMAP*SECTOR..].to_vec()
+}
+#[test]
+fn seeded_installer_v3_is_prepared_without_writes_and_durably_verified(){
+    let _kernel=crate::KERNEL.lock().unwrap();
+    init(&empty(),None);
+    block::register_device_with_write_barrier(DEVICE,read,write,WriteBarrier::Explicit(barrier));
+    let seed=directory_seed(&["users","var","var/managed","var/inbox"]);
+    let mut prepared=dunitfs::PreparedSeededV3::prepare_fixture(DEVICE,PART_START as u64,SECTORS as u64,&seed).unwrap();
+    assert!(DISK.lock().unwrap().writes.is_empty());
+    prepared.write_and_verify().unwrap();
+    assert_eq!(DISK.lock().unwrap().barriers,3);
+    let mut fs=load().unwrap();
+    for path in ["users","var","var/managed","var/inbox"] {
+        assert_eq!(fs.stat(path).unwrap().file_type,FileType::Directory);
+    }
+    drop(fs);
+    assert!(fsck()==FsckVerdict::Clean);
+    let disk=DISK.lock().unwrap();
+    let a=PART_START*SECTOR;
+    assert_eq!(&disk.bytes[a..a+SECTOR],&disk.bytes[a+SECTOR..a+2*SECTOR]);
+    let spare=(PART_START+2+SLOT_SECTORS)*SECTOR;
+    assert!(disk.bytes[spare..spare+SLOT_SECTORS*SECTOR].iter().all(|&b|b==0));
+    assert!(disk.writes.iter().all(|&(lba,count)| lba>=PART_START && lba+count.div_ceil(SECTOR)<=PART_START+SECTORS));
+}
+#[test]
+fn seeded_installer_rejects_noncanonical_or_unsupported_seeds_without_writes(){
+    let _kernel=crate::KERNEL.lock().unwrap();
+    init(&empty(),None);
+    let paths=&["users","var","var/managed"];
+    let valid=directory_seed(paths);
+    let mut bad=valid.clone(); bad[RECORD*5+12]=1; // inactive record must be zero
+    let mut bad_crc=valid.clone();bad_crc[10]^=1;
+    let missing=directory_seed(&["users","var/managed"]);
+    let duplicate=directory_seed(&["users","var","var"]);
+    for seed in [&bad[..],&bad_crc[..],&missing[..],&duplicate[..],&valid[..valid.len()-1]]{
+        assert!(dunitfs::PreparedSeededV3::prepare_fixture(DEVICE,PART_START as u64,SECTORS as u64,seed).is_err());
+    }
+    block::register_device_with_write_barrier(DEVICE,read,write,WriteBarrier::Unknown);
+    assert_eq!(dunitfs::PreparedSeededV3::prepare_fixture(DEVICE,PART_START as u64,SECTORS as u64,&valid).err(),Some(DunitFsError::UnsupportedOrdering));
+    assert!(DISK.lock().unwrap().writes.is_empty());
+}
+#[test]
+fn seeded_installer_barrier_fault_never_reports_success(){
+    let _kernel=crate::KERNEL.lock().unwrap();
+    init(&empty(),None);
+    block::register_device_with_write_barrier(DEVICE,read,write,WriteBarrier::Explicit(barrier));
+    let seed=directory_seed(&["users","var"]);
+    let mut prepared=dunitfs::PreparedSeededV3::prepare_fixture(DEVICE,PART_START as u64,SECTORS as u64,&seed).unwrap();
+    DISK.lock().unwrap().fail_barrier=true;
+    assert_eq!(prepared.write_and_verify(),Err(DunitFsError::Io));
+    let disk=DISK.lock().unwrap();
+    assert_eq!(disk.barriers,1);
+    let a=PART_START*SECTOR;
+    assert!(disk.bytes[a..a+2*SECTOR].iter().all(|&b|b==0));
+}
+
+// A real DunitFS metadata/allocator exercise on a sparse 16GiB device. The
+// backing model retains metadata and exactly two final payload sectors; any
+// unexpected transfer to the synthetic filler extent is rejected.
+const BIG_BLOCKS:usize=16*1024*1024*1024/SECTOR;
+const BIG_BITMAP:usize=BIG_BLOCKS.div_ceil(SECTOR*8);
+const BIG_SLOT:usize=BIG_BITMAP+V3_NODES*RECORD/SECTOR;
+const BIG_DATA:usize=2+2*BIG_SLOT;
+const BIG_DEVICE:BlockDeviceInfo=BlockDeviceInfo{
+    name:"dunitfs-v3-large-fixture",driver:"memory",block_size:SECTOR,
+    blocks:(PART_START+BIG_BLOCKS) as u64,readonly:false,
+};
+struct BigDisk { meta:Vec<u8>, tail:[u8;2*SECTOR], tail_writes:usize, barriers:usize }
+static BIG_DISK:Mutex<BigDisk>=Mutex::new(BigDisk{meta:Vec::new(),tail:[0;2*SECTOR],tail_writes:0,barriers:0});
+fn big_range(lba:u64,len:usize)->Result<(bool,usize),BlockError>{
+    let lba=usize::try_from(lba).map_err(|_|BlockError::Io)?;
+    let relative=lba.checked_sub(PART_START).ok_or(BlockError::Io)?;
+    let end=relative.checked_add(len.div_ceil(SECTOR)).ok_or(BlockError::Io)?;
+    if len%SECTOR!=0{return Err(BlockError::Io)}
+    if end<=BIG_DATA{Ok((false,relative*SECTOR))}
+    else if relative>=BIG_BLOCKS-2&&end<=BIG_BLOCKS{Ok((true,(relative-(BIG_BLOCKS-2))*SECTOR))}
+    else{Err(BlockError::Io)}
+}
+fn big_read(lba:u64,buf:&mut[u8])->Result<usize,BlockError>{
+    let(tail,at)=big_range(lba,buf.len())?;
+    let disk=BIG_DISK.lock().unwrap();
+    let src=if tail{&disk.tail[..]}else{&disk.meta[..]};
+    buf.copy_from_slice(&src[at..at+buf.len()]);Ok(buf.len())
+}
+fn big_write(lba:u64,buf:&[u8])->Result<usize,BlockError>{
+    let(tail,at)=big_range(lba,buf.len())?;
+    let mut disk=BIG_DISK.lock().unwrap();
+    if tail{disk.tail[at..at+buf.len()].copy_from_slice(buf);disk.tail_writes+=1;}
+    else{disk.meta[at..at+buf.len()].copy_from_slice(buf);}
+    Ok(buf.len())
+}
+fn big_barrier()->Result<(),BlockError>{BIG_DISK.lock().unwrap().barriers+=1;Ok(())}
+#[test]
+fn v3_max_capacity_allocates_last_sectors_reopens_and_refuses_enospc(){
+    let _kernel=crate::KERNEL.lock().unwrap();
+    let mut slot=vec![0;BIG_SLOT*SECTOR];
+    slot[..BIG_BITMAP*SECTOR].fill(0xff);
+    // Two free final blocks, all earlier ones accounted for by metadata and one file.
+    slot[BIG_BITMAP*SECTOR-1]=0x3f;
+    let filler=&mut slot[BIG_BITMAP*SECTOR..BIG_BITMAP*SECTOR+RECORD];
+    filler[0]=1;filler[1]=1;filler[2..4].copy_from_slice(&0o644u16.to_le_bytes());filler[4]=1;
+    let count=(BIG_BLOCKS-2-BIG_DATA) as u64;
+    filler[8..16].copy_from_slice(&(count*SECTOR as u64).to_le_bytes());
+    filler[32..40].copy_from_slice(&(BIG_DATA as u64).to_le_bytes());
+    filler[40..48].copy_from_slice(&count.to_le_bytes());
+    filler[128..130].copy_from_slice(&6u16.to_le_bytes());filler[132..138].copy_from_slice(b"filler");
+    crc_tail(filler);
+    let mut head=header(3,0,1,crc32(&slot));
+    for (offset,value) in [(16,BIG_BLOCKS as u64),(64,2),(72,(2+BIG_SLOT) as u64),(80,BIG_DATA as u64)]{
+        head[offset..offset+8].copy_from_slice(&value.to_le_bytes());
+    }
+    for (offset,value) in [(44,BIG_BITMAP as u32),(48,BIG_SLOT as u32)]{
+        head[offset..offset+4].copy_from_slice(&value.to_le_bytes());
+    }
+    crc_tail(&mut head);
+    {
+        let mut disk=BIG_DISK.lock().unwrap();disk.meta=vec![0;BIG_DATA*SECTOR];
+        disk.meta[..SECTOR].copy_from_slice(&head);disk.meta[SECTOR..2*SECTOR].copy_from_slice(&head);
+        disk.meta[2*SECTOR..2*SECTOR+slot.len()].copy_from_slice(&slot);
+        disk.tail.fill(0);disk.tail_writes=0;disk.barriers=0;
+    }
+    drop(slot);
+    block::register_device_with_write_barrier(BIG_DEVICE,big_read,big_write,WriteBarrier::Explicit(big_barrier));
+    let load=||DunitFs::load_installed_data(BIG_DEVICE,PART_START as u64,BIG_BLOCKS as u64);
+    let mut fs=load().unwrap();
+    fs.create("last").unwrap();
+    let h=fs.open("last",F::READ_WRITE).unwrap();
+    let payload=[0x5a;2*SECTOR];
+    assert_eq!(fs.write(h,&payload),Ok(payload.len()));
+    fs.fsync(h).unwrap();
+    assert_eq!(fs.write(h,b"x"),Err(E::NoSpace));
+    assert_eq!(fs.stat_handle(h).unwrap().size,payload.len());
+    fs.close(h).unwrap();drop(fs);
+    {
+        let disk=BIG_DISK.lock().unwrap();
+        assert_eq!(disk.tail,payload);
+        assert!(disk.tail_writes>0&&disk.barriers>0);
+    }
+    let mut fs=load().unwrap();let h=fs.open("last",F::READ).unwrap();
+    let mut got=[0;2*SECTOR];assert_eq!(fs.read(h,&mut got),Ok(got.len()));assert_eq!(got,payload);
+    fs.close(h).unwrap();drop(fs);
+    assert!(dunitfs::fsck(BIG_DEVICE,PART_START as u64,BIG_BLOCKS as u64).unwrap().verdict==FsckVerdict::Clean);
+}

@@ -14,7 +14,8 @@ mod file;
 mod io;
 #[path = "dunitfs_metadata.rs"]
 mod metadata;
-pub(crate) use metadata::PreparedFormat;
+pub(crate) use metadata::{PreparedFormat, PreparedSeededV3};
+pub(crate) use wire::V3_MAX_BLOCKS;
 pub use metadata::{format, fsck, locate_dunit_partition};
 #[path = "dunitfs_publication.rs"]
 mod publication;

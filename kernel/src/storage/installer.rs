@@ -11,6 +11,9 @@ use crate::storage::policy;
 #[path = "installer_verify.rs"]
 mod verify_payload;
 
+#[path = "installer_protected.rs"]
+mod protected;
+
 #[path = "installer_preserve.rs"]
 pub(crate) mod preserve;
 
@@ -30,6 +33,9 @@ static BIOS_PAYLOAD_SIZE: AtomicUsize = AtomicUsize::new(0);
 pub enum InstallError {
     PayloadUnavailable,
     InvalidPayload,
+    ProtectedCapacity,
+    ProtectedNeedsPreview,
+    StalePreview,
     BiosPayloadUnavailable,
     InvalidBiosPayload,
     UnsupportedDevice,
@@ -52,6 +58,9 @@ impl InstallError {
         match self {
             Self::PayloadUnavailable => "installer payload is unavailable",
             Self::InvalidPayload => "installer payload is invalid",
+            Self::ProtectedCapacity => "protected Data must fit in the supported 16 MiB to 16 GiB extent",
+            Self::ProtectedNeedsPreview => "protected installation requires an explicit plan and confirmation",
+            Self::StalePreview => "disk or GPT changed since preview; no GPT commit",
             Self::BiosPayloadUnavailable => "BIOS installer payload is unavailable",
             Self::InvalidBiosPayload => "BIOS installer payload is invalid",
             Self::UnsupportedDevice => {
@@ -122,6 +131,7 @@ pub fn boot_mode(device: BlockDeviceInfo) -> Result<BootMode, InstallError> {
 }
 
 pub fn install(device: BlockDeviceInfo, vfs: &mut VirtualFileSystem) -> Result<(), InstallError> {
+    if protected::load()?.is_some() { return Err(InstallError::ProtectedNeedsPreview); }
     let layout = run_transaction(device, Fault::None)?;
     dunitfs::mount_global(vfs, "/persist", device, layout.root_start, layout.root_blocks)
         .map_err(|error| InstallError::from_fs(error, InstallError::MountFailed))
@@ -169,6 +179,7 @@ fn fault_check(active: Fault, point: Fault) -> Result<(), InstallError> {
 
 /// Validate the target and its required payloads before computing the GPT layout.
 fn plan(device: BlockDeviceInfo) -> Result<InstallPlan, InstallError> {
+    if protected::load()?.is_some() { return Err(InstallError::ProtectedNeedsPreview); }
     let mode = boot_mode(device)?;
     if dunitfs::is_mounted() {
         return Err(InstallError::AlreadyMounted);

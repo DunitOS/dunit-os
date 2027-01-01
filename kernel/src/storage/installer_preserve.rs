@@ -1,7 +1,7 @@
 //! UEFI-only preservation install. Planning is read-only and confirmation
 //! consumes a single exact raw GPT snapshot. Neighbor payloads and PMBR are
 //! never written. Selected target content is explicitly destructive.
-use super::{payload, make_guid, zeroed_buffer, verify_payload, boot_mode, InstallError, BLOCK_SIZE};
+use super::{protected, payload, make_guid, zeroed_buffer, verify_payload, boot_mode, InstallError, BLOCK_SIZE};
 use super::super::{gpt, preserve_plan as plan};
 use super::super::gpt::preserve::{self, RawGpt, ENTRY_BYTES};
 use crate::drivers::block::{self, BlockDeviceInfo, BlockDurability};
@@ -126,6 +126,7 @@ pub(crate) fn cancel(){
 pub(crate) fn preview(device:BlockDeviceInfo,request:Request)->Result<plan::Plan,Error>{
     cancel();
     check_device(device)?;
+    let protected=protected::load().map_err(Error::Whole)?;
     let esp=payload().filter(|p|!p.is_empty()&&p.len()%BLOCK_SIZE==0).ok_or(Error::Payload)?;
     let mut original=Raw::new()?;
     original.read(device)?;
@@ -154,15 +155,17 @@ pub(crate) fn preview(device:BlockDeviceInfo,request:Request)->Result<plan::Plan
         }
     };
     let seed=unsafe{core::arch::x86_64::_rdtsc()}^device.blocks;
-    let chosen=plan::plan_legacy(&snapshot,target,(esp.len()/BLOCK_SIZE) as u64,2048,
-        make_guid(seed,1),make_guid(seed,2),&[]).map_err(Error::Plan)?;
-    let [e,s]=chosen.partitions;
-    let placements=[
-        (e.index,gpt::PartitionSpec{type_guid:e.kind(),unique_guid:e.guid,
-            first_lba:e.range.start,last_lba:e.range.end-1,attributes:0,name:"DUNIT-ESP"}),
-        (s.index,gpt::PartitionSpec{type_guid:s.kind(),unique_guid:s.guid,
-            first_lba:s.range.start,last_lba:s.range.end-1,attributes:0,name:"DUNIT-SYSTEM"}),
-    ];
+    let chosen=if protected.is_some(){
+        plan::plan_protected(&snapshot,target,protected::ESP_BLOCKS,protected::SYSTEM_BLOCKS,
+            protected::MIN_DATA_BLOCKS,protected::MAX_DATA_BLOCKS,
+            [make_guid(seed,1),make_guid(seed,2),make_guid(seed,3)],&[])
+    }else{
+        plan::plan_legacy(&snapshot,target,(esp.len()/BLOCK_SIZE) as u64,2048,
+            make_guid(seed,1),make_guid(seed,2),&[])
+    }.map_err(Error::Plan)?;
+    let mut placements=Vec::new();
+    placements.try_reserve_exact(3).map_err(|_|Error::Memory)?;
+    for part in chosen.entries() { placements.push((part.index,to_spec(part))); }
     let raw_target=match chosen.replaced {
         Some(p)=>preserve::Target::Existing{index:p.index,unique_guid:p.guid},
         None=>preserve::Target::Free{first_lba:chosen.authorized_region.start,last_lba:chosen.authorized_region.end-1},
@@ -176,6 +179,13 @@ pub(crate) fn preview(device:BlockDeviceInfo,request:Request)->Result<plan::Plan
     if pending.is_some() || WHOLE_PENDING.lock().is_some(){return Err(Error::Busy)}
     *pending=Some(Pending{owner:current,device,original,entries,primary,backup,plan:chosen});
     Ok(chosen)
+}
+
+fn to_spec(p:plan::NewPartition)->gpt::PartitionSpec<'static>{
+    gpt::PartitionSpec{type_guid:p.kind(),unique_guid:p.guid,first_lba:p.range.start,
+        last_lba:p.range.end-1,attributes:0,name:match p.role{
+            plan::Role::Esp=>"DUNIT-ESP",plan::Role::System=>"DUNIT-SYSTEM",plan::Role::Data=>"DUNIT-DATA",
+        }}
 }
 
 fn same_device(a:BlockDeviceInfo,b:BlockDeviceInfo)->bool{
@@ -220,7 +230,7 @@ fn commit_gpt(p:&Pending,readback:&mut Raw)->Result<(),Error>{
     }else{Err(Error::GptCommitUncertain)}
 }
 
-pub(crate) fn apply(device:BlockDeviceInfo,vfs:&mut VirtualFileSystem)->Result<(),Error>{
+pub(crate) fn apply(device:BlockDeviceInfo,vfs:&mut VirtualFileSystem)->Result<bool,Error>{
     // Consume on every attempt; a retry must preview current media again.
     let current=owner();
     let p={
@@ -242,6 +252,22 @@ pub(crate) fn apply(device:BlockDeviceInfo,vfs:&mut VirtualFileSystem)->Result<(
         !p.plan.permits_payload(esp.range.start,esp_blocks)||!p.plan.permits_payload(system.range.start,root_blocks){
         return Err(Error::Payload)
     }
+    let protected=protected::load().map_err(Error::Whole)?;
+    if let Some(data)=p.plan.data {
+        let protected=protected.ok_or(Error::Payload)?;
+        let size=data.range.blocks().ok_or(Error::InvalidSelection)?;
+        if !p.plan.permits_payload(data.range.start,size){return Err(Error::Verification)}
+        protected::write_and_verify(device,protected,to_spec(esp),to_spec(system),to_spec(data),||{
+            readback.read(device).map_err(|_|InstallError::SnapshotFailed)?;
+            if p.original.view().unchanged(&readback.view()){Ok(())}else{Err(InstallError::StalePreview)}
+        }).map_err(Error::Whole)?;
+        readback.read(device)?;
+        if !p.original.view().unchanged(&readback.view()){return Err(Error::Stale)}
+        commit_gpt(&p,&mut readback)?;
+        crate::serial_write("[INSTALL-PROTECTED] both GPT copies committed; no live mount or grant\r\n");
+        return Ok(true)
+    }
+    if protected.is_some(){return Err(Error::Payload)}
     // Allocate all buffers before the first destructive write.
     let mut fs=PreparedFormat::new(device,system.range.start,root_blocks).map_err(|_|Error::Fs)?;
     let mut scratch=buffer(payload.len().min(block::BLOCK_DMA_BUFFER_BYTES))?;
@@ -263,32 +289,41 @@ pub(crate) fn apply(device:BlockDeviceInfo,vfs:&mut VirtualFileSystem)->Result<(
     commit_gpt(&p,&mut readback)?;
     crate::serial_write("[INSTALL-PRESERVE] both GPT copies committed; PMBR unchanged\r\n");
     drop(fs);
-    dunitfs::mount_global(vfs,"/persist",device,system.range.start,root_blocks).map_err(|_|Error::Mount)
+    dunitfs::mount_global(vfs,"/persist",device,system.range.start,root_blocks).map_err(|_|Error::Mount)?;
+    Ok(false)
 }
 
 
-struct WholePending { owner: Option<u64>, device: BlockDeviceInfo, front: Vec<u8>, back: Vec<u8>, back_lba: u64 }
+struct WholePending { owner: Option<u64>, device: BlockDeviceInfo, front: Vec<u8>, back: Vec<u8>, back_lba: u64, protected: Option<protected::WholePlan> }
 static WHOLE_PENDING:SpinLock<Option<WholePending>>=SpinLock::new(None);
 #[derive(Clone,Copy)]
-pub(crate) struct WholePreview { pub blocks:u64, pub root_start:u64, pub root_blocks:u64 }
+pub(crate) struct WholePreview { pub blocks:u64, pub root_start:u64, pub root_blocks:u64, pub data: Option<(u64,u64)> }
 /// Separate destructive whole-disk preview, bound to the exact device and
 /// original metadata sectors. GUI never uses the unpreviewed legacy command.
 pub(crate) fn preview_whole(device:BlockDeviceInfo)->Result<WholePreview,Error>{
     cancel();
     check_device(device)?;
-    let layout=super::plan(device).map_err(Error::Whole)?;
+    let production=protected::load().map_err(Error::Whole)?;
+    let (preview,protected)=if production.is_some(){
+        let plan=protected::WholePlan::new(device).map_err(Error::Whole)?;
+        let [_,system,data]=plan.partitions;
+        (WholePreview{blocks:device.blocks,root_start:system.first_lba,root_blocks:system.last_lba-system.first_lba+1,
+            data:Some((data.first_lba,data.last_lba-data.first_lba+1))},Some(plan))
+    }else{
+        let layout=super::plan(device).map_err(Error::Whole)?;
+        (WholePreview{blocks:device.blocks,root_start:layout.root_start,root_blocks:layout.root_blocks,data:None},None)
+    };
     let back_lba=device.blocks-33;
     let front=super::snapshot_region(device,0,34).map_err(Error::Whole)?;
     let back=super::snapshot_region(device,back_lba,33).map_err(Error::Whole)?;
-    let preview=WholePreview{blocks:device.blocks,root_start:layout.root_start,root_blocks:layout.root_blocks};
     let current=owner();
     let other=PENDING.lock();
     let mut pending=WHOLE_PENDING.lock();
     if other.is_some()||pending.is_some(){return Err(Error::Busy)}
-    *pending=Some(WholePending{owner:current,device,front,back,back_lba});
+    *pending=Some(WholePending{owner:current,device,front,back,back_lba,protected});
     Ok(preview)
 }
-pub(crate) fn apply_whole(device:BlockDeviceInfo,vfs:&mut VirtualFileSystem)->Result<(),Error>{
+pub(crate) fn apply_whole(device:BlockDeviceInfo,vfs:&mut VirtualFileSystem)->Result<bool,Error>{
     let current=owner();
     let pending={
         let mut guard=WHOLE_PENDING.lock();
@@ -300,5 +335,34 @@ pub(crate) fn apply_whole(device:BlockDeviceInfo,vfs:&mut VirtualFileSystem)->Re
     let front=super::snapshot_region(device,0,34).map_err(Error::Whole)?;
     let back=super::snapshot_region(device,pending.back_lba,33).map_err(Error::Whole)?;
     if front!=pending.front||back!=pending.back{return Err(Error::Stale)}
-    super::install(device,vfs).map_err(Error::Whole)
+    let production=protected::load().map_err(Error::Whole)?;
+    if let Some(plan)=pending.protected {
+        let payload=production.ok_or(Error::Payload)?;
+        let [esp,system,data]=plan.partitions;
+        let unchanged=||{
+            let front=super::snapshot_region(device,0,34)?;
+            let back=super::snapshot_region(device,pending.back_lba,33)?;
+            if front==pending.front&&back==pending.back {Ok(())}else{Err(InstallError::StalePreview)}
+        };
+        protected::write_and_verify(device,payload,esp,system,data,unchanged).map_err(Error::Whole)?;
+        unchanged().map_err(Error::Whole)?;
+        let commit=(|| {
+            gpt::write(device,plan.disk_guid,&plan.partitions).map_err(|_|Error::Gpt)?;
+            barrier(device)?;
+            gpt::verify_written_layout(device,plan.disk_guid,&plan.partitions,gpt::GPT_ENTRY_COUNT)
+                .map_err(|_|Error::Verification)
+        })();
+        if commit.is_err(){
+            let a=super::restore_region(device,0,&pending.front);
+            let b=super::restore_region(device,pending.back_lba,&pending.back);
+            return Err(if a&&b&&barrier(device).is_ok()&&unchanged().is_ok(){
+                Error::GptCommitRestored
+            }else{Error::GptCommitUncertain});
+        }
+        crate::serial_write("[INSTALL-PROTECTED] both GPT copies committed; no live mount or grant\r\n");
+        return Ok(true)
+    }
+    if production.is_some(){return Err(Error::Payload)}
+    super::install(device,vfs).map_err(Error::Whole)?;
+    Ok(false)
 }

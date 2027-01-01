@@ -723,6 +723,10 @@ fn cmd_install_dunit(out: &mut dyn ShellSink, args: &str) {
                 out.write_str("WARNING: ALL partitions and files on ");out.write_str(device_name);out.write_str(" will be lost.\n");
                 out.write_str("Disk sectors=");write_u64(out,plan.blocks);out.write_str("\nDUNIT-SYSTEM first-LBA=");
                 write_u64(out,plan.root_start);out.write_str(" sectors=");write_u64(out,plan.root_blocks);
+                if let Some((start,blocks))=plan.data {
+                    out.write_str("\nProtected UEFI install: DUNIT-DATA first-LBA=");write_u64(out,start);
+                    out.write_str(" sectors=");write_u64(out,blocks);
+                }
                 out.write_str("\nThis preview made no writes. To confirm this exact plan: install.dunit ");
                 out.write_str(device_name);out.write_str(" --apply-whole --yes\n");
             }
@@ -735,7 +739,8 @@ fn cmd_install_dunit(out: &mut dyn ShellSink, args: &str) {
         let Some(device)=find_block_device(device_name) else {safe::cancel();out.write_str("install.dunit: device not found\n");return;};
         let Some(mut vfs)=vfs::get_vfs() else {safe::cancel();out.write_str("install.dunit: VFS not initialized\n");return;};
         match safe::apply_whole(device,&mut vfs){
-            Ok(())=>out.write_str("Dunit OS installed successfully (whole disk)\nPersistent filesystem mounted at /persist\n"),
+            Ok(false)=>out.write_str("Dunit OS installed successfully (whole disk)\nPersistent filesystem mounted at /persist\n"),
+            Ok(true)=>out.write_str("Dunit OS protected session installed successfully (whole disk, UEFI)\nReboot from the new DUNIT-ESP; no live mount.\n"),
             Err(error)=>{out.write_str("install.dunit: ");out.write_str(error.as_str());out.write_str("\n");}
         }
         return;
@@ -788,10 +793,11 @@ fn cmd_install_dunit(out: &mut dyn ShellSink, args: &str) {
                 } else {
                     out.write_str("Only previously unallocated disk space will be used.\n");
                 }
-                for entry in plan.partitions {
+                for entry in plan.entries() {
                     out.write_str(match entry.role {
                         crate::storage::preserve_plan::Role::Esp => "DUNIT-ESP",
                         crate::storage::preserve_plan::Role::System => "DUNIT-SYSTEM",
+                        crate::storage::preserve_plan::Role::Data => "DUNIT-DATA",
                     });
                     out.write_str(" slot=");
                     write_u64(out, u64::from(entry.index));
@@ -831,7 +837,11 @@ fn cmd_install_dunit(out: &mut dyn ShellSink, args: &str) {
             safe::cancel(); out.write_str("install.dunit: VFS not initialized\n"); return;
         };
         match safe::apply(device, &mut vfs) {
-            Ok(()) => {
+            Ok(true) => {
+                out.write_str("Dunit OS protected session installed successfully (preserving mode, UEFI)\n");
+                out.write_str("Choose the new DUNIT-ESP in the UEFI boot menu; other EFI files were not changed. No live mount.\n");
+            }
+            Ok(false) => {
                 out.write_str("Dunit OS installed successfully (preserving mode, UEFI)\n");
                 out.write_str("Persistent filesystem mounted at /persist\n");
                 out.write_str("Choose the new DUNIT-ESP in the UEFI boot menu; other EFI files were not changed.\n");

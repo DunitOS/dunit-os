@@ -7,7 +7,8 @@ use super::{crc32, DunitFsError, FileType, Node, BLOCK_SIZE, FIRST_SLOT_START,
 #[cfg(target_arch = "x86_64")]
 use super::NODE_CRC_OFFSET;
 
-const V3_MAX_BLOCKS: u64 = 8 * 1024 * 1024 * 1024 / BLOCK_SIZE as u64;
+// Resource ceiling; the on-disk fields and v3 record layout are unchanged.
+pub(crate) const V3_MAX_BLOCKS: u64 = 16 * 1024 * 1024 * 1024 / BLOCK_SIZE as u64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
@@ -291,19 +292,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exact_v3_geometry_at_the_partition_limit() {
-        let total = 16_777_216;
-        let geom = Geometry::derive(total, Version::V3).unwrap();
-        assert_eq!(geom.bitmap_blocks, 4096);
-        assert_eq!(geom.slot_blocks, 4608);
-        assert_eq!((geom.slot0_start, geom.slot1_start, geom.data_start), (2, 4610, 9218));
-        assert_eq!(geom.slot_bytes(), 2_359_296);
-        assert!(Geometry::derive(total + 1, Version::V3).is_none());
+    fn exact_v3_geometry_at_old_and_new_capacity_boundaries() {
+        for (total,bitmap,slot,start1,data,crc) in [
+            (16_777_216,4096,4608,4610,9218,0xfd96f5f4),
+            (16_777_217,4097,4609,4611,9220,0xe268121c),
+            (20_611_072,5032,5544,5546,11090,0x70f5e897),
+            (33_554_432,8192,8704,8706,17410,0x59cea71f),
+        ] {
+            let geom = Geometry::derive(total, Version::V3).unwrap();
+            assert_eq!(geom.bitmap_blocks, bitmap);
+            assert_eq!(geom.slot_blocks, slot);
+            assert_eq!((geom.slot0_start, geom.slot1_start, geom.data_start), (2, start1, data));
+            assert_eq!(geom.slot_bytes(), (slot * BLOCK_SIZE as u64) as usize);
+            let mut empty = alloc::vec![0; geom.slot_bytes()];
+            for block in 0..geom.data_start as usize {
+                empty[block / 8] |= 1 << (block % 8);
+            }
+            assert_eq!(crc32(&empty), crc);
+            let published = SuperBlock { geom, generation: 1, active_slot: 0, slot_crc: crc };
+            let mut bytes = [0; BLOCK_SIZE];
+            published.encode(&mut bytes);
+            assert!(SuperBlock::decode(&bytes, total).is_some());
+            assert!(SuperBlock::decode(&bytes, total + 1).is_none());
+        }
+        assert!(Geometry::derive(33_554_433, Version::V3).is_none());
         assert!(Geometry::derive(u64::MAX, Version::V3).is_none());
-        let published = SuperBlock { geom, generation: 1, active_slot: 0, slot_crc: 0 };
-        let mut bytes = [0; BLOCK_SIZE];
-        published.encode(&mut bytes);
-        assert!(SuperBlock::decode(&bytes, total).is_some());
-        assert!(SuperBlock::decode(&bytes, total + 1).is_none());
     }
 }

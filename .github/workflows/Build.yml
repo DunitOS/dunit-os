@@ -134,6 +134,7 @@ jobs:
           python3 tools/test_user_vm.py
           python3 tools/test_dunitfs_recovery_host.py
           python3 tools/test_installed_system_image.py
+          python3 tools/test_protected_installer_package.py
           python3 tools/test_installed_session_host.py
           python3 tools/test_installed_native_c_build.py
           python3 tools/test_installed_native_c_image.py
@@ -404,6 +405,13 @@ jobs:
 
       - name: Verify preserving 10 GiB UEFI NVMe installation and cold boot
         run: python3 tools/test_preserve_install.py --iso build/dunit_minimal.iso --accel tcg
+
+      - name: Verify native protected System/Data installer
+        run: |
+          make iso-minimal INSTALLED_SYSTEM_V1=1 INSTALLED_PBC_V1=1
+          python3 tools/pack_protected_installer.py --live-archive build/initrd.img --out-dir build/protected-installer --iso
+          python3 tools/test_protected_installer_package.py --bundle build/protected-installer --live-archive build/initrd.img
+          python3 tools/test_protected_installer.py --bundle build/protected-installer --iso build/protected-installer/protected-live.iso --accel tcg
 
       - name: Boot DWM release image
         run: |

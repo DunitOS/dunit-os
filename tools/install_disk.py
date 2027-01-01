@@ -40,7 +40,7 @@ ESP_CLUSTER_SECTORS = 1
 DUNITFS_VERSION = 2
 DUNITFS_V3_VERSION = 3
 DUNITFS_MAX_NODES = 64
-DUNITFS_V3_LIMIT_MIB = 8 * 1024
+DUNITFS_V3_LIMIT_MIB = 16 * 1024
 DUNITFS_FORMATS = {
     DUNITFS_VERSION: (b"DUNITFS2", DUNITFS_MAX_NODES),
     DUNITFS_V3_VERSION: (b"DUNITFS3", 1024),
@@ -488,7 +488,7 @@ def _dunitfs_geometry(total_blocks: int, version: int = DUNITFS_VERSION) -> dict
     if version not in DUNITFS_FORMATS:
         raise RuntimeError(f"unsupported DunitFS version: {version}")
     if version == DUNITFS_V3_VERSION and total_blocks > DUNITFS_V3_LIMIT_MIB * MIB // SECTOR_SIZE:
-        raise RuntimeError("DunitFS v3 partition exceeds 8 GiB")
+        raise RuntimeError(f"DunitFS v3 partition exceeds {DUNITFS_V3_LIMIT_MIB // 1024} GiB")
     magic, max_nodes = DUNITFS_FORMATS[version]
     bitmap_bytes = (total_blocks + 7) // 8
     bitmap_blocks = (bitmap_bytes + SECTOR_SIZE - 1) // SECTOR_SIZE
@@ -851,7 +851,7 @@ def main() -> int:
             raise RuntimeError(f"--disk-root requires at least {MIN_DISK_ROOT_MIB} MiB")
         if (args.data_fs_version == DUNITFS_V3_VERSION and
                 args.image_size_mib > SYSTEM_END_MIB + DUNITFS_V3_LIMIT_MIB):
-            raise RuntimeError("DunitFS v3 partition exceeds 8 GiB")
+            raise RuntimeError(f"DunitFS v3 partition exceeds {DUNITFS_V3_LIMIT_MIB // 1024} GiB")
     if str(target).startswith("/dev/") and not block_device:
         raise RuntimeError("target under /dev is not an existing whole block device")
     tools = ["mkfs.fat", "mmd", "mcopy"]

@@ -74,6 +74,18 @@ impl InstalledSession {
     }
 }
 
+/// Verify the actual installed boot contract without publishing a namespace,
+/// creating a process, or transferring the managed-root capability.
+pub(crate) fn verify_protected_candidate(selected: SystemPartition) -> Result<(), &'static str> {
+    let mut volumes = InstalledVolumes::load(selected, InstalledProfile::SessionV1)?;
+    let root = contract::verified_managed_root(&mut volumes.system)?.ok_or("managed-root-missing")?;
+    volumes.configure_managed_root(&root).map_err(|_| "managed-root-data")?;
+    let image = verified_init_bytes(&mut volumes.system)?;
+    crate::elf::StaticProcessImage::validate(&image, MAX_INIT_MAPPED_BYTES)
+        .map_err(|_| "session-init-elf")?;
+    Ok(())
+}
+
 pub(crate) fn activate(selected: SystemPartition, launch: Launch) -> Result<InstalledSession, &'static str> {
     let mut volumes = InstalledVolumes::load(selected, InstalledProfile::SessionV1)?;
     let production=contract::verified_managed_root(&mut volumes.system)?;
