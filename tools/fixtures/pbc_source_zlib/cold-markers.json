@@ -1,0 +1,52 @@
+{
+  "run": {
+    "cmd": [
+      "exec /app/pbc --verify-stage /tmp/pbc-live-store/pbc-stage-zlib/packages /assets/pbc-live/zlib-review.json a7cd265be4021cd8eaed90f96cc57889b10fd71fff5624efe8fdf86e1c675026",
+      "exec /app/pbc -i zlib --binary"
+    ],
+    "command_actions": {
+      "exec /app/pbc --verify-stage /tmp/pbc-live-store/pbc-stage-zlib/packages /assets/pbc-live/zlib-review.json a7cd265be4021cd8eaed90f96cc57889b10fd71fff5624efe8fdf86e1c675026": [
+        {
+          "wait_marker": "[PBC] stage refused: ENOENT",
+          "timeout": 30
+        },
+        {
+          "wait_marker": "[EXEC] /app/pbc returned code=1",
+          "timeout": 20
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean",
+          "timeout": 20
+        }
+      ],
+      "exec /app/pbc -i zlib --binary": [
+        {
+          "wait_marker": "dedicated volatile profile; no binary fallback",
+          "timeout": 30
+        },
+        {
+          "wait_marker": "[EXEC] /app/pbc returned code=1",
+          "timeout": 20
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean",
+          "timeout": 20
+        }
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[PBC] stage refused: ENOENT",
+    "dedicated volatile profile; no binary fallback",
+    "[EXEC] /app/pbc returned code=1",
+    "[PROCESS-RUN] VFS handles clean"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[USER-FAULT]",
+    "[PBC-ZLIB-SOURCE]",
+    "[PBC-LIVE] native source-built zlib",
+    "[PROCESS-RUN] VFS handles leaked"
+  ]
+}

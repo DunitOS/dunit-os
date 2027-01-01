@@ -1,5 +1,5 @@
 //! Opt-in volatile Live package proof. It never targets /persist or /system.
-//! Only the independently reviewed native-built binary lane is available;
+//! Fixed independently reviewed native source and binary fixtures only;
 //! source recipes remain the default and do not silently fall back.
 use super::{cap,copy_stage,d,digest,manifest,read_manifest,verify_tree,Handle,Result};
 use alloc::{format,vec::Vec};
@@ -30,6 +30,7 @@ pub(super) fn target()->&'static str{
     #[cfg(target_arch="aarch64")] { "aarch64" }
 }
 fn install()->Result<i32>{
+    if d::arg(2)==Some("zlib"){return super::source_zlib_live::install()}
     if d::arg(2)!=Some("bzip2"){return Err("package not in this Live catalog")}
     if d::argc()==3{return super::source_live::install()}
     if context_root()?==SEALED_CONTEXT{return Err("sealed source profile has no binary fallback")}

@@ -1,0 +1,112 @@
+{
+  "run": {
+    "cmd": [
+      "exec /app/pbc -i zlib --binary",
+      "exec /app/pbc -i zlib",
+      "exec /app/pbc --verify-stage /tmp/pbc-live-store/pbc-stage-zlib/packages /assets/pbc-live/zlib-review.json a7cd265be4021cd8eaed90f96cc57889b10fd71fff5624efe8fdf86e1c675026",
+      "exec /app/pbc  -i zlib",
+      "exec /app/pbc run zlib -h"
+    ],
+    "command_actions": {
+      "exec /app/pbc -i zlib": [
+        {
+          "wait_marker": "[PBC-LIVE] native source-built zlib, 5 files, 284026 bytes; volatile only",
+          "timeout": 420
+        },
+        {
+          "wait_marker": "[EXEC] /app/pbc returned code=0",
+          "timeout": 20
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean",
+          "timeout": 20
+        }
+      ],
+      "exec /app/pbc --verify-stage /tmp/pbc-live-store/pbc-stage-zlib/packages /assets/pbc-live/zlib-review.json a7cd265be4021cd8eaed90f96cc57889b10fd71fff5624efe8fdf86e1c675026": [
+        {
+          "wait_marker": "[PBC] pinned stage bytes verified: 5 files, 284026 bytes; no install or ABI/mode claim",
+          "timeout": 30
+        },
+        {
+          "wait_marker": "[EXEC] /app/pbc returned code=0",
+          "timeout": 20
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean",
+          "timeout": 20
+        }
+      ],
+      "exec /app/pbc -i zlib --binary": [
+        {
+          "wait_marker": "dedicated volatile profile; no binary fallback",
+          "timeout": 30
+        },
+        {
+          "wait_marker": "[EXEC] /app/pbc returned code=1",
+          "timeout": 20
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean",
+          "timeout": 20
+        }
+      ],
+      "exec /app/pbc  -i zlib": [
+        {
+          "wait_marker": "zlib source candidate already exists",
+          "timeout": 30
+        },
+        {
+          "wait_marker": "[EXEC] /app/pbc returned code=1",
+          "timeout": 20
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean",
+          "timeout": 20
+        }
+      ],
+      "exec /app/pbc run zlib -h": [
+        {
+          "wait_marker": "usage: pbc run bzip2",
+          "timeout": 30
+        },
+        {
+          "wait_marker": "[EXEC] /app/pbc returned code=1",
+          "timeout": 20
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean",
+          "timeout": 20
+        }
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "[PBC-ZLIB-SOURCE] fifteen native deterministic archive members PASS",
+    "zlib version 1.4 = 0x1400",
+    "uncompress(): hello, hello!",
+    "gzread(): hello, hello!",
+    "gzgets() after gzseek:  hello!",
+    "inflate(): hello, hello!",
+    "large_inflate(): OK",
+    "after inflateSync(): hello, hello!",
+    "inflate with dictionary: hello, hello!",
+    "[PBC-ZLIB-SOURCE] unmodified upstream example native exit=0",
+    "[PBC-ZLIB-SOURCE] five fresh artifacts fsynced and reread; no activation",
+    "[PBC-ZLIB] exact 29 source files, 560 SDK entries and native tools verified",
+    "[PBC-LIVE] native source-built zlib, 5 files, 284026 bytes; volatile only",
+    "[PBC] pinned stage bytes verified: 5 files, 284026 bytes; no install or ABI/mode claim",
+    "[EXEC] /app/pbc returned code=0",
+    "[PROCESS-RUN] VFS handles clean",
+    "dedicated volatile profile; no binary fallback",
+    "zlib source candidate already exists",
+    "usage: pbc run bzip2"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[USER-FAULT]",
+    "[PROCESS-RUN] VFS handles leaked",
+    "[PBC-ZLIB-SOURCE] FAIL",
+    "[PBC] stage refused"
+  ]
+}

@@ -9,6 +9,7 @@ mod managed_store;
 mod live;
 mod network_bundle;
 mod source_live;
+mod source_zlib_live;
 mod source_installed;
 mod source_archive;
 mod source_request;

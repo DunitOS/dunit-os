@@ -1,0 +1,217 @@
+{
+  "scope": "x86_64 native PBC closed source recipe on disposable Live TCG guests, not production release or guest network download",
+  "kernel": {
+    "source_commit": "ac6b3c935fb59c85c7b45c8036ebd7e1afb62ae0",
+    "bytes": 5178168,
+    "sha256": "a889761ad2b5888c58e255eaa0c6950fdba1e002e45997755a0125eebfa96b92"
+  },
+  "pbc_elf": {
+    "bytes": 273192,
+    "sha256": "7eb1799081675e19eb11508c2c3d2737e3b0d927992d5476977667b8ba8adc01"
+  },
+  "recipe_driver": {
+    "bytes": 60728,
+    "sha256": "d5f89a29669ebe29b01f2764f7785818e8b3141dc6ba0e1bbae55a08054aa8da"
+  },
+  "source": {
+    "upstream_commit": "99623ef7097352da7993ba614161fd6a311e046e",
+    "archive": {
+      "bytes": 1569180,
+      "sha256": "b19d5724a253e50dee58620937ed1ca4e1fa2e6305baa18375afd56f2a2b9355"
+    },
+    "uncompressed_bytes": 3870720,
+    "uncompressed_sha256": "ebd8c9792a14ce06a0914990bdcfc8b59949653904fa35676a81f5ae7b63000f",
+    "review": {
+      "bytes": 3584,
+      "sha256": "9910e77f3e7788eb2fe4beb90262b3f039762217e1cf47d6eb8db69e421dc4aa"
+    },
+    "31_host_verified_git_blobs": true,
+    "29_guest_source_files": true,
+    "no_configure_or_make_execution": true
+  },
+  "native_review": {
+    "bytes": 1062,
+    "sha256": "a7cd265be4021cd8eaed90f96cc57889b10fd71fff5624efe8fdf86e1c675026"
+  },
+  "native_archive": {
+    "bytes": 160606,
+    "sha256": "de82c1d64ad69c61b1dfb038cef15c1bc7a0476c28bd3383a68e78f012dad072"
+  },
+  "host_reference_review": {
+    "bytes": 1062,
+    "sha256": "82e6b7aaf6f4dfbf04dd0ee6529a9bdf4bfa22e4065cf8c18d527631680bead1"
+  },
+  "host_archive": {
+    "bytes": 161806,
+    "sha256": "b56f58228b0e5fb8c44562d937614e17b76fad57feb4704dc9d3052a4ac4f448"
+  },
+  "native_archive_audit": {
+    "bytes": 4547,
+    "sha256": "b3c65261e5dda952f9fd38cbd12154a0e813f7bc8b672d4ca92d3c6977060bf9"
+  },
+  "independent_comparison": "all 15 objects byte-equal after .comment removal on copies only; native archive untouched; four other artifact bytes equal",
+  "host_replay": {
+    "source_exact": true,
+    "recipe_driver_exact": true,
+    "reference_archive_exact": true,
+    "manifest_host_tests": 4,
+    "final_pbc_elf_exact": true,
+    "packed_root_exact": {
+      "bytes": 139449387,
+      "sha256": "98b17384024dc05a9eb9c1e89968180ce637523bc182e500a307adbfcfbe859d"
+    }
+  },
+  "known_failed_attempts": {
+    "single_ar_argv": {
+      "pass": false,
+      "result": {
+        "bytes": 6051,
+        "sha256": "ef3bcf6982e21395c266cb97778d2c5ca6f693b2cd3e50837507ee0f84d8c104"
+      },
+      "serial": {
+        "bytes": 23012,
+        "sha256": "13d5e2fb93319d14caff9b4ce8284cee7f40f22548c7f2d57acd4a5e696ebb97"
+      },
+      "observed": "all 15 actual native objects compiled but single archive spawn exceeded existing 16-argument ABI; fixed by split ordered archive updates"
+    },
+    "host_reference_raw": {
+      "pass": false,
+      "result": {
+        "bytes": 27572,
+        "sha256": "d4475de7226bf54bf922ff821587d860068f5e9121f663719a28a6407621a712"
+      },
+      "serial": {
+        "bytes": 26231,
+        "sha256": "f162498d58570656183af16549b2ba475e1eb94e380604d09bc014a86bdc592c"
+      },
+      "observed": "actual upstream example passed; PBC correctly refused raw host archive size; audit proved difference only compiler identification metadata"
+    }
+  },
+  "diagnostic": {
+    "pass": true,
+    "result": {
+      "bytes": 483288,
+      "sha256": "2a46dfc3f953d6562bbd5a3a4d49cb6b873556c85540581cec89f114487bca0c"
+    },
+    "serial": {
+      "bytes": 478521,
+      "sha256": "44106f27ffd28b9db5fd5c9e8ac4d6513e18e831286d0c2ef02922cf37fb611e"
+    }
+  },
+  "native_pbc": {
+    "bios": {
+      "pass": true,
+      "result": {
+        "bytes": 29320,
+        "sha256": "5cd51d9049d4e714fdc9a78ea5a1b5b5315dfa014b330d095341caab2d3c3ecf"
+      },
+      "serial": {
+        "bytes": 27325,
+        "sha256": "4d1f776d69f3732d4fb59cb432564abb6dc54fe45c89af750426359092201c9b"
+      }
+    },
+    "uefi": {
+      "pass": true,
+      "result": {
+        "bytes": 29773,
+        "sha256": "d14ac2a45bab800ad2af559da915949d0c78851bd4eb02329273694e5105c1f1"
+      },
+      "serial": {
+        "bytes": 27667,
+        "sha256": "e8961fb32a68de994bc9529cd60e77a81d99aaaf983404df9fb8f3b6d7348f10"
+      }
+    },
+    "tampered_source_uefi": {
+      "pass": true,
+      "result": {
+        "bytes": 6103,
+        "sha256": "4c4afcf9775c87096f7386ff3e9d7c6fc81eda493b2c6253be0af8ba4d36391f"
+      },
+      "serial": {
+        "bytes": 5208,
+        "sha256": "efcfd652a012f607858595aa671fb49f09c135c7b75869b48724051c9e1951c0"
+      }
+    },
+    "attached_nvme_uefi": {
+      "pass": true,
+      "result": {
+        "bytes": 29958,
+        "sha256": "670b5157718484a4cd33e0685f59a1b4baca618e96e8ae9d267aa8940c26ef14"
+      },
+      "serial": {
+        "bytes": 27854,
+        "sha256": "d3c3ce6e06f7a0fcd3a9d92c07ae2862464114e9f413e1a60ed38bacbbb1ceb6"
+      }
+    },
+    "cold_nvme_uefi": {
+      "pass": true,
+      "result": {
+        "bytes": 6875,
+        "sha256": "a27e8bcbbf86652e6ca75c89b8ecda4cfbd78a311f471dcc59ecd92484b218c3"
+      },
+      "serial": {
+        "bytes": 5690,
+        "sha256": "26df4e3622f6f3b3d05c279caf8dfe82baea640773992ab8ba53388c022a9c88"
+      }
+    },
+    "iso": {
+      "bytes": 148482048,
+      "sha256": "806b62cea1d48230c4a980507f076db8a74e6ac90e927c193b8a93a80046c2ce"
+    },
+    "tampered_iso": {
+      "bytes": 148482048,
+      "sha256": "5d4284acdb81d533443d1775313d8508a3d227ed723e64c01b54dffcd88ffc65"
+    }
+  },
+  "nvme": {
+    "logical": 512,
+    "physical": 4096,
+    "image_bytes": 134217728,
+    "sha256_before": "254bcc3fc4f27172636df4bf32de9f107f620d559b20d760197e452b97453917",
+    "sha256_after": "254bcc3fc4f27172636df4bf32de9f107f620d559b20d760197e452b97453917",
+    "volatile_stage_absent_after_cold": true
+  },
+  "bzip2_regression": {
+    "first": {
+      "pass": true,
+      "result": {
+        "bytes": 23397,
+        "sha256": "052599b449f7e556ab3a341af08146c9e5ccacb14ace360c897a548b88380de2"
+      },
+      "serial": {
+        "bytes": 20699,
+        "sha256": "21fd906951bfbd6de04ce376defe86f07f5a070e1764ee417e9f6a4c67d515c0"
+      }
+    },
+    "cold": {
+      "pass": true,
+      "result": {
+        "bytes": 6712,
+        "sha256": "ba7d3465d87de37de7b273111935a65947feb5ebe44cf480a3740c1e449b1bab"
+      },
+      "serial": {
+        "bytes": 5621,
+        "sha256": "813ab9f64febd99b4196636ece034ce07134cb2a51afaa487b5ce1418245a43d"
+      }
+    },
+    "tampered": {
+      "pass": true,
+      "result": {
+        "bytes": 6757,
+        "sha256": "6d78277143b380b581455ef53979bce6387a60c39a53c8b2bf7b2b2340f62eb3"
+      },
+      "serial": {
+        "bytes": 5637,
+        "sha256": "b40c2950bd6990256359e106fa984c05cbe936c24584a0c298979d7d7ca46425"
+      }
+    },
+    "disk_sha256_unchanged": "254bcc3fc4f27172636df4bf32de9f107f620d559b20d760197e452b97453917"
+  },
+  "limits": [
+    "host-acquired exact source, not direct guest HTTPS zlib fetch",
+    "library only; no executable activation",
+    "no protected installed zlib or general package resolution",
+    "no production trust, whole OS rolling release or real physical hardware claim",
+    "existing optional compatibility syscall diagnostics remain"
+  ]
+}

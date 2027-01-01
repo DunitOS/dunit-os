@@ -1,0 +1,113 @@
+{
+  "archive_bytes": 160606,
+  "archive_sha256": "de82c1d64ad69c61b1dfb038cef15c1bc7a0476c28bd3383a68e78f012dad072",
+  "four_non_archive_artifacts_exact": true,
+  "all_15_object_bytes_equal_after_comment_removal_on_copies": true,
+  "members": [
+    {
+      "member": "adler32.o",
+      "native_bytes": 3256,
+      "native_sha256": "86dce280daf7d75a11c55847633acd2acfd4b5773528f864d05ed861df8846dd",
+      "reference_bytes": 3336,
+      "normalized_sha256": "04f41592c01c230fa3b2b6b7889e041e763781b2cae36a7efd8f9a4eba36bce3"
+    },
+    {
+      "member": "crc32.o",
+      "native_bytes": 16208,
+      "native_sha256": "0b9636801006442d4d69cfc847676a448e616fdb0f1f03830d9c3cc01395186d",
+      "reference_bytes": 16288,
+      "normalized_sha256": "2cc0359c469dd3e0703c899e6e608fa43c0c9e3f8574e51ebee40ee828123feb"
+    },
+    {
+      "member": "deflate.o",
+      "native_bytes": 31936,
+      "native_sha256": "21342f06b08f1ff7bdaaea1c48fb2be54304152906b521d0b91ec4262de6b7b7",
+      "reference_bytes": 32016,
+      "normalized_sha256": "f35cdb14abde53f738527357adc940f09a9557645f373b82adeb8c44754940a9"
+    },
+    {
+      "member": "infback.o",
+      "native_bytes": 9280,
+      "native_sha256": "4bde6ae3e995a6e245f31c046cb0dd480b816e66ca96b93fcc2a3c27338b9f10",
+      "reference_bytes": 9360,
+      "normalized_sha256": "7c736d4c5b5104cb9387fe51cee501e82ff65f5e294102213bb611a54e7c409d"
+    },
+    {
+      "member": "inffast.o",
+      "native_bytes": 4728,
+      "native_sha256": "375bd04d4b0b184c8dcbcaa84b1beb72765e7286bf215f7b2ac59ed02549fcf4",
+      "reference_bytes": 4808,
+      "normalized_sha256": "871632d0fc4517f938aae16465707ca8c652147c16d82d62eb8b81b165ae95a8"
+    },
+    {
+      "member": "inflate.o",
+      "native_bytes": 23560,
+      "native_sha256": "0a960f11189c89e5d0363924580bf29713a3603128c0bf5663674ef51605bdfb",
+      "reference_bytes": 23640,
+      "normalized_sha256": "a5a487520dc7e0330558bb5e7df1e6ddb26aace00ee391087d7d9e0b86a83a2f"
+    },
+    {
+      "member": "inftrees.o",
+      "native_bytes": 6976,
+      "native_sha256": "43b9a8d76e546dbd87fe33ccc622a2aaab2992dae9b3ce5e10d94567c6897391",
+      "reference_bytes": 7056,
+      "normalized_sha256": "4614dbd5f5ff167de4297ccc2059d289194cef40aef5c2428c08b26e40e44b14"
+    },
+    {
+      "member": "trees.o",
+      "native_bytes": 16984,
+      "native_sha256": "ca4ca9040aa150a9a3a7f139f918c37acba6a0353ce30fcadb6566070595ca36",
+      "reference_bytes": 17064,
+      "normalized_sha256": "5682c3571009a90dc2900b4fe0b8df106e08e7d8f534e179f501b0069158a533"
+    },
+    {
+      "member": "zutil.o",
+      "native_bytes": 3048,
+      "native_sha256": "45aa3d10fb5e3988c4dd2f93a984159e6214d8c3cd88c9ec91c7942d91d8e834",
+      "reference_bytes": 3128,
+      "normalized_sha256": "8b2c1de8788f8cd42e5f003dc39634759f2092c94e82be0c7e080eea23aed5ba"
+    },
+    {
+      "member": "compress.o",
+      "native_bytes": 3208,
+      "native_sha256": "7efbe52f9583ced030f6241c209180e98f51cfaebf06bef5be8d31986941dd7c",
+      "reference_bytes": 3288,
+      "normalized_sha256": "7b5c474036add51562d6503f9ca20c1d094d3ee82237144f38b23f9d0757e46d"
+    },
+    {
+      "member": "uncompr.o",
+      "native_bytes": 2824,
+      "native_sha256": "0876a66df4477ecfda4cdd1b1205fc04ad726074356bd8375ae41f444e2435f4",
+      "reference_bytes": 2904,
+      "normalized_sha256": "266c504387fe57e73fbd0c265261a5ab8c540e3e6ae514f2391b5d7e2f95c951"
+    },
+    {
+      "member": "gzclose.o",
+      "native_bytes": 1248,
+      "native_sha256": "11954f3fccd5147e96481b334760d8a2c2051d9e7456f456e4c0fd53cc36b475",
+      "reference_bytes": 1328,
+      "normalized_sha256": "2c4fb672f06ab6f4cd985e88cea707d1cf3b7160378360fb2e04bff870e5f29f"
+    },
+    {
+      "member": "gzlib.o",
+      "native_bytes": 11304,
+      "native_sha256": "ceabd3e46884edff34034ccb334c548d2710ec6898a4730f2ff67ed83e60750b",
+      "reference_bytes": 11384,
+      "normalized_sha256": "5711e073b9addece421c95736030f4c8602c173904f82d3eb30d50d9bc9091f7"
+    },
+    {
+      "member": "gzread.o",
+      "native_bytes": 12424,
+      "native_sha256": "2e1fcaf2d57151844edbe4584306ca4f008cfcc7e60c1fd9a9ed255627387b21",
+      "reference_bytes": 12504,
+      "normalized_sha256": "4e4b0ff1236194578765e8ad38b866c3881ce2ce27adba20746a12d82cbdf02b"
+    },
+    {
+      "member": "gzwrite.o",
+      "native_bytes": 10832,
+      "native_sha256": "2b9c1fdcce310062bbd22a324cf4e9a24c8a6f8ec93d90f486ce1039c5cb543f",
+      "reference_bytes": 10912,
+      "normalized_sha256": "9dc41601c9a5eed63bea85079cd09e00e7ab5732a434c6573c46c629190be4f1"
+    }
+  ]
+}

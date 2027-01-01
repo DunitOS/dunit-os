@@ -26,3 +26,16 @@ restored native toolchain and fixed builder bootstrap; then
 disposable regular NVMe image. Source and binary test profiles remain separate.
 No external source fetcher, general build-script sandbox, public release
 publisher, installed package activation or rolling OS update is implied.
+
+## Second closed recipe: zlib
+
+A distinct opt-in compact C fixture adds `pbc -i zlib` with the same actual
+native compiler and a separately reviewed zlib 1.4 source tree. It builds 15
+object files and an ordered archive, runs the upstream compression/gzip
+example and verifies five declared library artifacts before the fresh
+volatile stage. The initial host-reference archive mismatch is explained
+by independently comparing the native archive's 15 objects; only compiler
+identification metadata differs. Native output pins remain distinct from
+the host reference. See [the fixture](../../tools/fixtures/pbc_source_zlib/README.md).
+This is not installed zlib, a source downloader, general package resolution
+or rolling-release activation.

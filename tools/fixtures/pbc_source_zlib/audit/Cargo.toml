@@ -1,0 +1,11 @@
+[package]
+name = "zlib-native-audit"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+libdunit = { path = "../../../../userspace/libdunit" }
+dunit_tls_core = { path = "../../../../userspace/tls-core" }
+[[bin]]
+name = "zlib-native-audit"
+path = "src/main.rs"
+test = false

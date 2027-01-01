@@ -231,32 +231,57 @@ impl SourceSdk {
     fn count(self)->usize { match self { Self::Full=>2252, Self::CompactC=>560 } }
 }
 
-/// The exact reviewed source capsule is a closed native bzip2 recipe, not an
-/// arbitrary executable build script. Its external hash is checked by caller.
+/// Only closed native recipes are admitted; no downloaded script can choose
+/// compiler arguments or file paths. Each caller checks its external review pin.
+#[derive(Clone, Copy)]
+enum SourceRecipe { Bzip2, Zlib }
+impl SourceRecipe {
+    fn name(self)->&'static str { match self {Self::Bzip2=>"bzip2",Self::Zlib=>"zlib"} }
+    fn plan(self)->&'static str { match self {
+        Self::Bzip2=>"618e8eef5436c27bcdf41ade5777138ea1c3281ccec68b39e490fac637c00f59",
+        Self::Zlib=>"99f43d3ec4316040fa873f8faa007bf93dafe2b1772947a4b55c57a432ea8970",
+    }}
+    fn source(self)->&'static str { match self {
+        Self::Bzip2=>"ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269",
+        Self::Zlib=>"b19d5724a253e50dee58620937ed1ca4e1fa2e6305baa18375afd56f2a2b9355",
+    }}
+    fn paths(self)->&'static [&'static str] { match self {
+        Self::Bzip2=>&["blocksort.c","huffman.c","crctable.c","randtable.c","compress.c","decompress.c","bzlib.c","bzip2.c","bzlib.h","bzlib_private.h","LICENSE"],
+        Self::Zlib=>&["LICENSE","adler32.c","compress.c","crc32.c","crc32.h","deflate.c","deflate.h","gzclose.c","gzguts.h","gzlib.c","gzread.c","gzwrite.c","infback.c","inffast.c","inffast.h","inffixed.h","inflate.c","inflate.h","inftrees.c","inftrees.h","example.c","trees.c","trees.h","uncompr.c","zconf.h","zlib.h","zlib.pc.in","zutil.c","zutil.h"],
+    }}
+    fn size_ok(self,path:&str,size:u64)->bool {
+        if matches!(self,Self::Zlib)&&path=="crc32.h"{size==591_749}
+        else {size!=0&&size<=128*1024}
+    }
+}
 pub(super) fn parse_source(input:&[u8],sdk:SourceSdk)->Result<Tree<'_>>{
+    parse_source_recipe(input,sdk,SourceRecipe::Bzip2)
+}
+pub(super) fn parse_zlib_source(input:&[u8])->Result<Tree<'_>>{
+    parse_source_recipe(input,SourceSdk::CompactC,SourceRecipe::Zlib)
+}
+fn parse_source_recipe(input:&[u8],sdk:SourceSdk,recipe:SourceRecipe)->Result<Tree<'_>>{
     if input.len()>MAX_MANIFEST{return Err("source manifest size")}
     let mut p=Parser{input,pos:0,budget:512};let mut top=object(p.value(0)?,10)?;p.whitespace();
     if p.pos!=input.len()||number(&mut top,"format")?!=1||text(&mut top,"kind")?!="offline-source-review"
-        ||text(&mut top,"name")?!="bzip2"||text(&mut top,"origin")?!="dunit"||text(&mut top,"target")?!="x86_64"{
+        ||text(&mut top,"name")?!=recipe.name()||text(&mut top,"origin")?!="dunit"||text(&mut top,"target")?!="x86_64"{
         return Err("source context mismatch")
     }
     for (key,expected) in [
-        ("plan_sha256","618e8eef5436c27bcdf41ade5777138ea1c3281ccec68b39e490fac637c00f59"),
+        ("plan_sha256",recipe.plan()),
         ("sdk_sha256",sdk.pin()),
         ("abi_sha256","cc71f26bb443a90817cb52179c141ed136e5bbd4bcfddc232d8bf54894c1bf01"),
-        ("source_sha256","ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269")]{
+        ("source_sha256",recipe.source())]{
         if text(&mut top,key)?!=expected{return Err("source pin context mismatch")}
     }
     let rows=array(top.remove("files").ok_or("source files absent")?)?;
-    if rows.len()!=11||!top.is_empty(){return Err("source inventory mismatch")}
+    if rows.len()!=recipe.paths().len()||!top.is_empty(){return Err("source inventory mismatch")}
     let mut tree=Tree::new();
     for row in rows{
         let mut row=object(row,3)?;let path=text(&mut row,"path")?;
-        if !matches!(path,"blocksort.c"|"huffman.c"|"crctable.c"|"randtable.c"|"compress.c"|"decompress.c"|"bzlib.c"|"bzip2.c"|"bzlib.h"|"bzlib_private.h"|"LICENSE"){
-            return Err("source path outside fixed recipe")
-        }
+        if !recipe.paths().contains(&path){return Err("source path outside fixed recipe")}
         let size=number(&mut row,"size")?;let sha=digest(text(&mut row,"sha256")?)?;
-        if size==0||size>128*1024||tree.insert(path,Node::File(File{size,sha})).is_some(){return Err("invalid source inventory")}
+        if !recipe.size_ok(path,size)||tree.insert(path,Node::File(File{size,sha})).is_some(){return Err("invalid source inventory")}
     }
     Ok(tree)
 }
