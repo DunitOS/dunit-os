@@ -1,5 +1,8 @@
 use crate::drivers::block::{self, BlockDeviceInfo, BlockError};
 
+#[path = "gpt_preserve.rs"]
+pub(crate) mod preserve;
+
 const GPT_SIGNATURE: &[u8; 8] = b"EFI PART";
 const GPT_REVISION_1_0: u32 = 0x0001_0000;
 const GPT_HEADER_SIZE: usize = 92;
@@ -138,27 +141,7 @@ fn read_copy(device: BlockDeviceInfo, side: CopySide) -> Result<(Header, Table),
         for slot in 0..entries_here {
             let start = slot * header.entry_size;
             let entry = &block_buf[start..start + header.entry_size];
-            if !is_zero_guid(&entry[..16]) {
-                let partition = parse_partition(entry, entry_index as u32 + 1)?;
-                if partition.first_lba < header.first_usable_lba
-                    || partition.last_lba > header.last_usable_lba
-                {
-                    return Err(GptError::InvalidPartition);
-                }
-                if table.partition_count >= MAX_PARTITIONS {
-                    return Err(GptError::TooManyEntries);
-                }
-                for previous in table.partitions[..table.partition_count].iter().flatten() {
-                    if partition.unique_guid == previous.unique_guid
-                        || (partition.first_lba <= previous.last_lba
-                            && previous.first_lba <= partition.last_lba)
-                    {
-                        return Err(GptError::InvalidPartition);
-                    }
-                }
-                table.partitions[table.partition_count] = Some(partition);
-                table.partition_count += 1;
-            }
+            append_partition(&mut table, &header, entry_index as u32 + 1, entry)?;
             entry_index += 1;
         }
     }
@@ -167,6 +150,24 @@ fn read_copy(device: BlockDeviceInfo, side: CopySide) -> Result<(Header, Table),
         return Err(GptError::InvalidTableCrc);
     }
     Ok((header, table))
+}
+
+fn append_partition(table: &mut Table, header: &Header, index: u32, entry: &[u8]) -> Result<(), GptError> {
+    if is_zero_guid(&entry[..16]) { return Ok(()); }
+    let partition = parse_partition(entry, index)?;
+    if partition.first_lba < header.first_usable_lba || partition.last_lba > header.last_usable_lba {
+        return Err(GptError::InvalidPartition);
+    }
+    if table.partition_count >= MAX_PARTITIONS { return Err(GptError::TooManyEntries); }
+    for previous in table.partitions[..table.partition_count].iter().flatten() {
+        if partition.unique_guid == previous.unique_guid ||
+            (partition.first_lba <= previous.last_lba && previous.first_lba <= partition.last_lba) {
+            return Err(GptError::InvalidPartition);
+        }
+    }
+    table.partitions[table.partition_count] = Some(partition);
+    table.partition_count += 1;
+    Ok(())
 }
 
 /// Read back both GPT copies and the protective MBR, without repairing or

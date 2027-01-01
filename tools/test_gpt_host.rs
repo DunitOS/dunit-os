@@ -428,3 +428,109 @@ mod boot_identity {
         );
     }
 }
+
+mod preservation {
+    use super::*;
+    use gpt::preserve::{self, RawGpt, Target, ENTRY_BYTES};
+    const B: usize = 512;
+    const S: usize = 128;
+    const ESP: PartitionSpec<'static> = PartitionSpec {
+        type_guid: policy::ESP_TYPE_GUID, unique_guid: [11;16],
+        first_lba: 40, last_lba: 79, attributes: 0, name: "Foreign ESP",
+    };
+    const NEIGHBOR: PartitionSpec<'static> = PartitionSpec {
+        type_guid: [0x33;16], unique_guid: [12;16],
+        first_lba: 80, last_lba: 159, attributes: 0x1000_0000_0000_0000,
+        name: "данные Δ",
+    };
+    const SELECTED: PartitionSpec<'static> = PartitionSpec {
+        type_guid: [0x34;16], unique_guid: [13;16],
+        first_lba: 2048, last_lba: 4095, attributes: 0, name: "Install target",
+    };
+    #[derive(Clone)]
+    struct Snapshot { mbr: [u8;B], p: [u8;B], b: [u8;B], a: Vec<u8>, z: Vec<u8> }
+    impl Snapshot {
+        fn read(d: BlockDeviceInfo) -> Self {
+            let read = |lba| { let mut buf = [0;B]; block::read_block(d.name,lba,&mut buf).unwrap(); buf };
+            let entries = |start| (start..start+32).flat_map(read).collect();
+            Self { mbr: read(0), p: read(1), b: read(d.blocks-1), a: entries(2), z: entries(d.blocks-33) }
+        }
+        fn raw(&self) -> RawGpt<'_> { RawGpt { mbr:&self.mbr, primary_header:&self.p, backup_header:&self.b, primary_entries:&self.a, backup_entries:&self.z } }
+        fn reseal(header: &mut [u8;B], a: &[u8]) {
+            header[88..92].copy_from_slice(&fixture_crc32(a).to_le_bytes());
+            header[16..20].fill(0);
+            let crc = fixture_crc32(&header[..92]);
+            header[16..20].copy_from_slice(&crc.to_le_bytes());
+        }
+        fn sparse(&mut self, from: usize, to: usize) {
+            let start=(from-1)*S; self.a.copy_within(start..start+S,(to-1)*S);
+            self.a[start..start+S].fill(0); self.z.copy_from_slice(&self.a);
+            Self::reseal(&mut self.p,&self.a); Self::reseal(&mut self.b,&self.z);
+        }
+    }
+    fn disk(specs:&[PartitionSpec<'_>]) -> BlockDeviceInfo {
+        let d=BlockDeviceInfo { block_size:B, blocks:8192, name:"preservation fixture", readonly:false };
+        gpt::write(d,GUID,specs).unwrap(); d
+    }
+    fn placement(i:u32,j:u32) -> [(u32,PartitionSpec<'static>);2] { [
+        (i,PartitionSpec { type_guid:policy::ESP_TYPE_GUID, unique_guid:[51;16], first_lba:2048,last_lba:2111,attributes:0,name:"DUNIT-ESP" }),
+        (j,PartitionSpec { type_guid:policy::DUNIT_SYSTEM_TYPE_GUID, unique_guid:[52;16],first_lba:2112,last_lba:4095,attributes:0,name:"DUNIT-SYSTEM" })] }
+    const FREE:Target=Target::Free {first_lba:2048,last_lba:4095};
+    fn prepare(d:BlockDeviceInfo, s:&Snapshot, t:Target, specs:&[(u32,PartitionSpec<'_>);2]) -> Result<Snapshot,GptError> {
+        let mut out=s.clone(); assert_eq!(out.a.len(),ENTRY_BYTES);
+        preserve::prepare(d,&s.raw(),t,specs,&mut out.a,&mut out.p,&mut out.b)?;
+        out.z.copy_from_slice(&out.a); Ok(out)
+    }
+    fn unchanged_except(old:&Snapshot,new:&Snapshot,changed:&[usize]) {
+        assert_eq!(old.mbr,new.mbr);
+        for (i,(a,b)) in old.a.chunks_exact(S).zip(new.a.chunks_exact(S)).enumerate() {
+            if !changed.contains(&(i+1)) { assert_eq!(a,b,"slot {}",i+1); }
+        }
+        for (a,b) in [(&old.p,&new.p),(&old.b,&new.b)] {
+            for i in 0..B { if !(16..20).contains(&i) && !(88..92).contains(&i) { assert_eq!(a[i],b[i],"header byte {i}"); } }
+        }
+    }
+    #[test]
+    fn preserves_sparse_utf16_entries_and_original_headers_in_free_range() {
+        let d=disk(&[ESP,NEIGHBOR]); let before_disk=Snapshot::read(d); let mut old=before_disk.clone(); old.sparse(2,5);
+        let out=prepare(d,&old,FREE,&placement(2,3)).unwrap(); unchanged_except(&old,&out,&[2,3]);
+        let t=preserve::table(d,&out.raw()).unwrap(); assert_eq!(t.partition_count,4);
+        let slots:Vec<_>=t.partitions.iter().flatten().map(|p|p.index).collect(); assert_eq!(slots,[1,2,3,5]);
+        assert!(old.raw().unchanged(&old.raw())); assert!(!old.raw().unchanged(&out.raw()));
+        assert!(before_disk.raw().unchanged(&Snapshot::read(d).raw()),"pure editor cannot mutate disk");
+    }
+    #[test]
+    fn replaces_only_exact_selected_partition_and_one_empty_slot() {
+        let d=disk(&[ESP,SELECTED,NEIGHBOR]); let old=Snapshot::read(d);
+        let target=Target::Existing {index:2,unique_guid:SELECTED.unique_guid};
+        let out=prepare(d,&old,target,&placement(4,2)).unwrap(); unchanged_except(&old,&out,&[2,4]);
+        let t=preserve::table(d,&out.raw()).unwrap(); assert_eq!(t.partition_count,4);
+        assert!(t.partitions.iter().flatten().all(|p|p.unique_guid!=SELECTED.unique_guid));
+        assert!(prepare(d,&old,Target::Existing{index:2,unique_guid:[0;16]},&placement(4,2)).is_err());
+        assert!(prepare(d,&old,Target::Existing{index:1,unique_guid:ESP.unique_guid},&placement(4,1)).is_err());
+        assert!(prepare(d,&old,FREE,&placement(4,2)).is_err());
+        assert!(prepare(d,&old,target,&placement(3,2)).is_err());
+        let mut bad=placement(4,2); bad[1].1.last_lba+=1;
+        assert!(prepare(d,&old,target,&bad).is_err());
+        bad=placement(4,2); bad[1].1.unique_guid=bad[0].1.unique_guid;
+        assert!(prepare(d,&old,target,&bad).is_err());
+    }
+    #[test]
+    fn rejects_divergent_corrupt_or_noncanonical_metadata_and_existing_dunit() {
+        let d=disk(&[ESP,NEIGHBOR]); let old=Snapshot::read(d);
+        let mut bad=old.clone(); bad.z[56]^=1;
+        assert!(prepare(d,&bad,FREE,&placement(3,4)).is_err());
+        Snapshot::reseal(&mut bad.b,&bad.z);
+        assert!(prepare(d,&bad,FREE,&placement(3,4)).is_err());
+        bad=old.clone(); bad.b[16]^=1;
+        assert!(prepare(d,&bad,FREE,&placement(3,4)).is_err());
+        bad=old.clone(); bad.mbr[462+4]=7;
+        assert!(prepare(d,&bad,FREE,&placement(3,4)).is_err());
+        bad=old.clone(); bad.p[80..84].copy_from_slice(&104u32.to_le_bytes()); Snapshot::reseal(&mut bad.p,&bad.a);
+        assert!(prepare(d,&bad,FREE,&placement(3,4)).is_err());
+        assert!(prepare(BlockDeviceInfo{readonly:true,..d},&old,FREE,&placement(3,4)).is_err());
+        assert!(prepare(BlockDeviceInfo{block_size:4096,..d},&old,FREE,&placement(3,4)).is_err());
+        let d=disk(&[ESP,PartitionSpec{type_guid:policy::DUNIT_DATA_TYPE_GUID,..NEIGHBOR}]);
+        assert!(prepare(d,&Snapshot::read(d),FREE,&placement(3,4)).is_err());
+    }
+}

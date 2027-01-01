@@ -11,6 +11,9 @@ use crate::storage::policy;
 #[path = "installer_verify.rs"]
 mod verify_payload;
 
+#[path = "installer_preserve.rs"]
+pub(crate) mod preserve;
+
 const BLOCK_SIZE: usize = 512;
 const ESP_START: u64 = 2048;
 const GPT_TRAILING_BLOCKS: u64 = 34;

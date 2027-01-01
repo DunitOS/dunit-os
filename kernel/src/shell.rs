@@ -701,12 +701,117 @@ fn cmd_mount_dunit(out: &mut dyn ShellSink, args: &str) {
 }
 
 fn cmd_install_dunit(out: &mut dyn ShellSink, args: &str) {
+    use crate::storage::installer::preserve as safe;
     let mut parts = args.split_whitespace();
     let Some(device_name) = parts.next() else {
-        out.write_str("usage: install.dunit <disk> --yes\n");
+        out.write_str("usage: install.dunit <disk> --yes | --plan-partition <index> | --plan-free <MiB> [start-LBA] | --apply-plan --yes\n");
         return;
     };
-    if parts.next() != Some("--yes") || parts.next().is_some() {
+    let option = parts.next();
+    if matches!(option, Some("--plan-partition" | "--plan-free")) {
+        safe::cancel();
+        let request = match option {
+            Some("--plan-partition") => {
+                let Some(index) = parts.next().and_then(parse_u64).and_then(|n| u32::try_from(n).ok()) else {
+                    out.write_str("install.dunit: partition index required\n"); return;
+                };
+                if parts.next().is_some() { out.write_str("install.dunit: unexpected argument\n"); return; }
+                safe::Request::Partition(index)
+            }
+            _ => {
+                let Some(mib) = parts.next().and_then(parse_u64) else {
+                    out.write_str("install.dunit: size in MiB required\n"); return;
+                };
+                let start = match parts.next() {
+                    Some(text) => match parse_u64(text) {
+                        Some(n) => Some(n),
+                        None => { out.write_str("install.dunit: invalid start LBA\n"); return; }
+                    },
+                    None => None,
+                };
+                if parts.next().is_some() { out.write_str("install.dunit: unexpected argument\n"); return; }
+                safe::Request::Free { mib, start }
+            }
+        };
+        let Some(device) = find_block_device(device_name) else {
+            out.write_str("install.dunit: device not found\n"); return;
+        };
+        match safe::preview(device, request) {
+            Ok(plan) => {
+                out.write_str("[INSTALL-PRESERVE] UEFI-only plan, disk ");
+                out.write_str(device_name);
+                out.write_str(" GUID=");
+                for byte in plan.disk_guid { write_hex_digits(out, byte as u64, 2); }
+                out.write_str("\nAuthorized extent first-LBA=");
+                write_u64(out, plan.authorized_region.start);
+                out.write_str(" last-LBA=");
+                write_u64(out, plan.authorized_region.end - 1);
+                out.write_str("\n");
+                if let Some(old) = plan.replaced {
+                    out.write_str("WARNING: all contents of selected partition ");
+                    write_u64(out, u64::from(old.index));
+                    out.write_str(" GUID=");
+                    for byte in old.guid { write_hex_digits(out, byte as u64, 2); }
+                    out.write_str(" will be lost.\n");
+                } else {
+                    out.write_str("Only previously unallocated disk space will be used.\n");
+                }
+                for entry in plan.partitions {
+                    out.write_str(match entry.role {
+                        crate::storage::preserve_plan::Role::Esp => "DUNIT-ESP",
+                        crate::storage::preserve_plan::Role::System => "DUNIT-SYSTEM",
+                    });
+                    out.write_str(" slot=");
+                    write_u64(out, u64::from(entry.index));
+                    out.write_str(" first-LBA=");
+                    write_u64(out, entry.range.start);
+                    out.write_str(" last-LBA=");
+                    write_u64(out, entry.range.end - 1);
+                    out.write_str(" new GUID=");
+                    for byte in entry.guid { write_hex_digits(out, byte as u64, 2); }
+                    out.write_str("\n");
+                }
+                if let Some(prefix) = plan.unused_prefix {
+                    out.write_str("Unused alignment prefix sectors=");
+                    write_u64(out, prefix.end - prefix.start);
+                    out.write_str("\n");
+                }
+                out.write_str("Existing ESP and all neighboring partitions will be preserved.\n");
+                out.write_str("This preview made no writes. To confirm this exact plan: install.dunit ");
+                out.write_str(device_name);
+                out.write_str(" --apply-plan --yes\n");
+            }
+            Err(error) => {
+                out.write_str("install.dunit: "); out.write_str(error.as_str()); out.write_str("\n");
+            }
+        }
+        return;
+    }
+    if option == Some("--apply-plan") {
+        if parts.next() != Some("--yes") || parts.next().is_some() {
+            out.write_str("install.dunit: preserving installation requires explicit --yes after preview\n");
+            return;
+        }
+        let Some(device) = find_block_device(device_name) else {
+            safe::cancel(); out.write_str("install.dunit: device not found\n"); return;
+        };
+        let Some(mut vfs) = vfs::get_vfs() else {
+            safe::cancel(); out.write_str("install.dunit: VFS not initialized\n"); return;
+        };
+        match safe::apply(device, &mut vfs) {
+            Ok(()) => {
+                out.write_str("Dunit OS installed successfully (preserving mode, UEFI)\n");
+                out.write_str("Persistent filesystem mounted at /persist\n");
+                out.write_str("Choose the new DUNIT-ESP in the UEFI boot menu; other EFI files were not changed.\n");
+            }
+            Err(error) => {
+                out.write_str("install.dunit: "); out.write_str(error.as_str()); out.write_str("\n");
+            }
+        }
+        return;
+    }
+    safe::cancel();
+    if option != Some("--yes") || parts.next().is_some() {
         out.write_str("install.dunit: installation requires explicit --yes\n");
         return;
     }
@@ -1281,7 +1386,7 @@ fn cmd_help(out: &mut dyn ShellSink) {
     out.write_str("  ahci       - Show SATA/AHCI driver status\n");
     out.write_str("  mkfs.dunit - Format a GPT partition as DunitFS\n");
     out.write_str("  mount.dunit- Mount DunitFS at /persist\n");
-    out.write_str("  install.dunit - Install to AHCI, VirtIO or NVMe (UEFI on NVMe)\n");
+    out.write_str("  install.dunit - Whole disk or preview UEFI preserving partition/free-space install\n");
     out.write_str("  lspci      - Show PCI devices\n");
     out.write_str("  usb        - Show USB/xHCI driver status\n");
     out.write_str("  touchpad   - Show I2C-HID status (poll to sample reports)\n");

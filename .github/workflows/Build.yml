@@ -125,6 +125,8 @@ jobs:
           /tmp/dunit-gpt-test
           rustc --edition=2021 --test -D warnings kernel/src/storage/installer_verify.rs -o /tmp/dunit-installer-verify-test
           /tmp/dunit-installer-verify-test
+          rustc --edition=2021 --test -D warnings tools/test_preserve_plan_host.rs -o /tmp/dunit-preserve-plan-test
+          /tmp/dunit-preserve-plan-test
           rustc --edition=2021 --crate-type rlib --crate-name dunit_file_cap_abi abi/file-cap/src/lib.rs -o /tmp/libdunit_file_cap_abi.rlib
           rustc --edition=2021 --test tools/test_file_caps_host.rs --extern dunit_file_cap_abi=/tmp/libdunit_file_cap_abi.rlib -o /tmp/dunit-file-caps-test
           /tmp/dunit-file-caps-test
@@ -399,6 +401,9 @@ jobs:
 
       - name: Verify NVMe block I/O in the Minimal release
         run: python3 tools/test_nvme.py --reuse-image
+
+      - name: Verify preserving 10 GiB UEFI NVMe installation and cold boot
+        run: python3 tools/test_preserve_install.py --iso build/dunit_minimal.iso --accel tcg
 
       - name: Boot DWM release image
         run: |
