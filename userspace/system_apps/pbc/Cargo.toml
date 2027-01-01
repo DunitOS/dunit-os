@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 libdunit = { path = "../../libdunit" }
 dunit_tls_core = { path = "../../tls-core" }
+dunit_http_core = { path = "../../http-core" }
 
 [[bin]]
 name = "pbc"

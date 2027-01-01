@@ -9,6 +9,7 @@ mod managed_store;
 mod live;
 mod network_bundle;
 mod source_live;
+mod source_archive;
 
 use alloc::{collections::BTreeMap, format, vec, vec::Vec};
 use dunit_tls_core::crypto::{sha256, Sha256};

@@ -13,9 +13,10 @@ const MAX_BUNDLE: usize = 2 * 1024 * 1024;
 const POLICY: &str = "/system/boot-services/pbc-fetch.v1";
 const OUTPUT: &str = "/tmp/pbc-net-inbox";
 const FILE: &str = "bzip2.bundle";
+const SOURCE_FILE:&str="bzip2-source.tar.gz";
 const DEADLINE: Duration = Duration::from_secs(60);
 
-struct Policy<'a> { url: &'a str, size: usize, digest: [u8;32] }
+struct Policy<'a> { url: &'a str, size: usize, digest: [u8;32], leaf:&'static str }
 fn policy(raw: &[u8]) -> Result<Policy<'_>> {
     let invalid = || Error(errno::EINVAL);
     let text = core::str::from_utf8(raw).map_err(|_| invalid())?;
@@ -23,7 +24,7 @@ fn policy(raw: &[u8]) -> Result<Policy<'_>> {
         return Err(invalid());
     }
     let mut lines = text.lines();
-    if lines.next() != Some("DUNIT-PBC-FETCH-V1") { return Err(invalid()); }
+    let leaf=match lines.next(){Some("DUNIT-PBC-FETCH-V1")=>FILE,Some("DUNIT-PBC-SOURCE-FETCH-V1")=>SOURCE_FILE,_=>return Err(invalid())};
     let url = lines.next().and_then(|v|v.strip_prefix("url=")).ok_or_else(invalid)?;
     let size = lines.next().and_then(|v|v.strip_prefix("size=")).and_then(|v|v.parse::<usize>().ok())
         .filter(|&n|n>0 && n<=MAX_BUNDLE).ok_or_else(invalid)?;
@@ -37,7 +38,11 @@ fn policy(raw: &[u8]) -> Result<Policy<'_>> {
         *out=n(pair[0])?*16+n(pair[1])?;
     }
     if digest == [0;32] { return Err(invalid()); }
-    Ok(Policy {url,size,digest})
+    if leaf==SOURCE_FILE&&(size!=810029||hex!="ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269"||
+        !matches!(url,"https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz"|"https://https.du.net.test/pbc/bzip2-1.0.8.tar.gz")){
+        return Err(invalid())
+    }
+    Ok(Policy {url,size,digest,leaf})
 }
 
 fn receive_grant(start: Instant) -> Result<NetGrant> {
@@ -75,13 +80,13 @@ impl Handle {
 }
 impl Drop for Handle { fn drop(&mut self){let _=sys::handle_close(self.0);} }
 
-fn persist_verified(body:&[u8],expected:&[u8;32])->Result<()> {
+fn persist_verified(body:&[u8],expected:&[u8;32],leaf:&str)->Result<()> {
     // Mounted /tmp itself may be a virtual backend root and deliberately
     // cannot be opened as an inode capability. mkdir of this exact fresh
     // child remains exclusive; pin that child before creating its file.
     fs::create_dir(OUTPUT)?;
     let dir=Handle::new(cap::open(OUTPUT,sys::RIGHT_READ|sys::RIGHT_WRITE))?;
-    let out=dir.create(FILE,sys::FILE_TYPE_FILE)?;
+    let out=dir.create(leaf,sys::FILE_TYPE_FILE)?;
     let mut at=0;
     while at<body.len(){
         let end=(at+4096).min(body.len());
@@ -137,6 +142,6 @@ fn main()->Result<()> {
         return Err(Error(errno::EIO));
     }
     drop(client);grant.close()?;
-    persist_verified(&response.body,&p.digest)?;
-    dunit::println!("[PBC-FETCH] HTTPS verified {} bytes, fresh {OUTPUT}/{FILE}; no activation",p.size)
+    persist_verified(&response.body,&p.digest,p.leaf)?;
+    dunit::println!("[PBC-FETCH] HTTPS verified {} bytes, fresh {OUTPUT}/{}; no activation",p.size,p.leaf)
 }

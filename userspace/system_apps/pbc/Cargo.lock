@@ -7,6 +7,10 @@ name = "dunit_file_cap_abi"
 version = "0.1.0"
 
 [[package]]
+name = "dunit_http_core"
+version = "0.1.0"
+
+[[package]]
 name = "dunit_pointer_abi"
 version = "0.1.0"
 
@@ -31,6 +35,7 @@ dependencies = [
 name = "pbc"
 version = "0.1.0"
 dependencies = [
+ "dunit_http_core",
  "dunit_tls_core",
  "libdunit",
 ]

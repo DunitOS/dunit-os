@@ -11,6 +11,11 @@ MANIFEST_PIN="efbed50f87a571fcf3f87874c0819d7c0c328f51d861765ddebb02879b699aac"
 BUNDLE_SHA="afdc82b83c000bf9797370eada25a0714f800ea0037a09c6217b914469b4a3e5"
 BUNDLE_SIZE=275186
 ROUTE="/pbc/bzip2.bundle"
+SOURCE_ROUTE="/pbc/bzip2-1.0.8.tar.gz"
+SOURCE_SIZE=810029
+SOURCE_SHA="ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269"
+SOURCE_POLICY=(f"DUNIT-PBC-SOURCE-FETCH-V1\nurl=https://https.du.net.test{SOURCE_ROUTE}\nsize={SOURCE_SIZE}\nsha256={SOURCE_SHA}\n").encode()
+SOURCE_PUBLIC_POLICY=(f"DUNIT-PBC-SOURCE-FETCH-V1\nurl=https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz\nsize={SOURCE_SIZE}\nsha256={SOURCE_SHA}\n").encode()
 POLICY=(f"DUNIT-PBC-FETCH-V1\nurl=https://https.du.net.test{ROUTE}\n"
         f"size={BUNDLE_SIZE}\nsha256={BUNDLE_SHA}\n").encode()
 EXPECTED={"app/bzip2","system/include/bzlib.h","system/lib/libbz2.a","system/share/licenses/bzip2/LICENSE"}
@@ -42,6 +47,10 @@ def generate(stage,manifest,out):
     if out.exists() or out.is_symlink() or out.resolve().is_relative_to('/dev'):raise ValueError("fresh private fixture directory required")
     out.mkdir(mode=0o700,parents=True)
     (out/'bzip2.bundle').write_bytes(body);(out/'pbc-fetch.v1').write_bytes(POLICY)
+    make_pki(out)
+    print(f"Private local test fixture: {BUNDLE_SIZE} bytes, SHA-256 {BUNDLE_SHA}")
+
+def make_pki(out):
     def ssl(*args):subprocess.run(['openssl',*args],cwd=out,check=True)
     ssl('ecparam','-name','prime256v1','-genkey','-noout','-out','ca.key')
     ssl('req','-new','-x509','-key','ca.key','-sha256','-days','3','-subj','/CN=Dunit PBC Local Fixture CA',
@@ -53,7 +62,42 @@ def generate(stage,manifest,out):
     ssl('verify','-CAfile','ca.pem','server.pem');ssl('x509','-in','ca.pem','-outform','DER','-out','ca.der')
     raw=(out/'ca.der').read_bytes();blob=b'DCRT'+struct.pack('<IIQI',1,1,1,1)+struct.pack('<I',len(raw))+raw
     (out/'roots.dcrt').write_bytes(blob+hashlib.sha256(blob).digest())
-    print(f"Private local test fixture: {BUNDLE_SIZE} bytes, SHA-256 {BUNDLE_SHA}")
+
+
+def generate_source(archive,out):
+    body=read_file(archive,SOURCE_SIZE)
+    if len(body)!=SOURCE_SIZE or hashlib.sha256(body).hexdigest()!=SOURCE_SHA:raise ValueError("unreviewed upstream source archive")
+    if out.exists() or out.is_symlink() or out.resolve().is_relative_to('/dev'):raise ValueError("fresh private source fixture directory required")
+    out.mkdir(mode=0o700,parents=True)
+    (out/'bzip2-source.tar.gz').write_bytes(body);(out/'pbc-fetch.v1').write_bytes(SOURCE_POLICY)
+    make_pki(out)
+    print(f"Private local source test fixture: {SOURCE_SIZE} bytes, SHA-256 {SOURCE_SHA}")
+
+
+def generate_public_source_proxy(out):
+    """Use only the configured developer proxy and pre-existing host trust.
+    The resulting CA is deliberately local-only and must never ship."""
+    import os,re,ssl
+    from urllib.parse import urlsplit
+    u=urlsplit(os.environ.get('HTTPS_PROXY') or os.environ.get('https_proxy') or '')
+    if u.scheme!='http' or not u.hostname or not u.port or u.username or u.password:
+        raise ValueError('configured unauthenticated HTTPS proxy required')
+    result=subprocess.run(['openssl','s_client','-proxy',f'{u.hostname}:{u.port}',
+        '-connect','sourceware.org:443','-servername','sourceware.org','-verify_hostname','sourceware.org','-showcerts','-verify_return_error'],
+        input=b'',stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=20)
+    if result.returncode:raise ValueError('sourceware HTTPS through configured proxy did not verify')
+    certs=re.findall(rb'-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----',result.stdout,re.S)
+    if len(certs)<2:raise ValueError('configured proxy certificate chain unavailable')
+    if out.exists() or out.is_symlink() or out.resolve().is_relative_to('/dev'):raise ValueError('fresh private proxy fixture directory required')
+    out.mkdir(mode=0o700,parents=True)
+    root=out/'root.pem';root.write_bytes(certs[-1]+b'\n')
+    cafile=ssl.get_default_verify_paths().cafile
+    if not cafile:raise ValueError('host trust store not available')
+    subprocess.run(['openssl','verify','-CAfile',cafile,str(root)],check=True)
+    raw=subprocess.check_output(['openssl','x509','-in',str(root),'-outform','DER'])
+    blob=b'DCRT'+struct.pack('<IIQI',1,1,1,1)+struct.pack('<I',len(raw))+raw
+    (out/'roots.dcrt').write_bytes(blob+hashlib.sha256(blob).digest());(out/'pbc-fetch.v1').write_bytes(SOURCE_PUBLIC_POLICY)
+    print('Developer-only configured proxy trust verified; not production.')
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--stage',type=Path,required=True);p.add_argument('--review',type=Path,required=True);p.add_argument('--out',type=Path,required=True);a=p.parse_args();generate(a.stage,a.review,a.out)

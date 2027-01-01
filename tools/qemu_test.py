@@ -953,7 +953,7 @@ def run(args: argparse.Namespace) -> RunResult:
     pbc_https_fixture = run_defaults.get("net_pbc_https")
     net_pbc_https = pbc_https_fixture is not None
     if net_pbc_https and (not isinstance(pbc_https_fixture,dict) or set(pbc_https_fixture) not in ({"fixture","mode"},{"fixture","mode","scratch"})
-            or not isinstance(pbc_https_fixture["fixture"],str) or pbc_https_fixture["mode"] not in ("good","corrupt","redirect")):
+            or not isinstance(pbc_https_fixture["fixture"],str) or pbc_https_fixture["mode"] not in ("good","corrupt","redirect","source","source-public")):
         raise ValueError("unsupported package HTTPS fixture")
     pbc_https_scratch=None
     if net_pbc_https and "scratch" in pbc_https_fixture:
@@ -1199,8 +1199,12 @@ def run(args: argparse.Namespace) -> RunResult:
                 from net_dhcp_dns_handoff import DhcpDnsPeer
                 peer = DhcpDnsPeer(workdir, serial_log)
             elif net_pbc_https:
-                from net_pbc_https_transport import PbcHttpsPeer
-                peer = PbcHttpsPeer(workdir, Path(pbc_https_fixture["fixture"]), pbc_https_fixture["mode"])
+                if pbc_https_fixture["mode"]=="source-public":
+                    from net_pbc_proxy_transport import SourcewareProxyPeer
+                    peer=SourcewareProxyPeer(workdir)
+                else:
+                    from net_pbc_https_transport import PbcHttpsPeer
+                    peer = PbcHttpsPeer(workdir, Path(pbc_https_fixture["fixture"]), pbc_https_fixture["mode"])
             elif net_installed_dhcp:
                 from net_installed_dhcp_transport import InstalledDhcpPeer
                 peer = InstalledDhcpPeer(workdir, installed_dhcp_phase)

@@ -19,7 +19,7 @@ const TOOLS:[(&str,u64,&str);4]=[
     ("/app/llvm-ar",8273928,"a7100803612c2ea99b91477fbaf84059b525cbbab5a724a3d945738bcbabf06e"),
     (BUILDER,53488,"6bdf20f40b9267b484a214a3496f2b06620bf64a5f84c4035f01cbc0cc43101d"),
 ];
-fn read_pin(path:&str,limit:usize,pin:&[u8;32])->Result<Vec<u8>>{
+pub(super) fn read_pin(path:&str,limit:usize,pin:&[u8;32])->Result<Vec<u8>>{
     let file=Handle::open_read(path)?;let n=usize::try_from(file.regular_size()?).map_err(|_|"source context size")?;
     if n==0||n>limit{return Err("source context size")}
     let mut bytes=vec![0;n];let mut at=0;
@@ -41,6 +41,13 @@ pub(super) fn install()->Result<i32>{
     absent(BUILD)?;absent("/tmp/pbc-live-store")?;
     let raw=read_manifest(SOURCE_REVIEW,&digest(SOURCE_REVIEW_PIN)?)?;
     let mut sources=manifest::parse_source(&raw)?;
+    let mut origin=d::FileStat::default();let raw_origin=d::stat("/assets/pbc-live/source-origin.v1",&mut origin);
+    if raw_origin!=d::ENOENT{
+        if raw_origin<0{return Err(d::error_name(raw_origin))}
+        let f=Handle::open_read("/assets/pbc-live/source-origin.v1")?;const EXPECTED:&[u8]=b"DUNIT-PBC-NET-SOURCE-V1\n";
+        let mut bytes=[0;EXPECTED.len()];if f.regular_size()?!=bytes.len()as u64||f.read_at(0,&mut bytes)?!=bytes.len()||bytes!=EXPECTED{return Err("invalid source origin")}
+        f.finish_read(bytes.len()as u64)?;absent("/bzip2-src")?;super::source_archive::extract(&sources)?;
+    }
     sources.insert("native_witness.c",manifest::Node::File(File{size:8306,sha:digest("52862e28b9a977a296462a2a89c2ead9c6ebbb64eac7e79555bdfb4278da5dd8")?}));
     verify_tree(&Handle::open_read("/bzip2-src")?,&sources)?;
     let sdk=read_pin(SDK_LIST,512*1024,&digest(SDK_PIN)?)?;

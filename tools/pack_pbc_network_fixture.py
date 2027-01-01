@@ -49,6 +49,11 @@ def build(stock,fixture,out,negative=False,volatile=False,desktop_archive=None,k
       '/system/services/pbc-proof.toml':b'name = "pbc-proof"\nexec = "/app/pbc_live_network_witness"\nunprivileged = true\nrestart = "never"\ncritical = false\nmax_restarts = 0\n',
     }
     if negative:extras['/assets/pbc-live/expect-refusal']=b'REFUSE\n'
+    make_fixture_iso(entries,extras,out,volatile,kernel)
+
+def make_fixture_iso(entries,extras,out,volatile=False,kernel=None):
+    if out.exists() or out.is_symlink() or out.resolve().is_relative_to('/dev'):
+        raise RuntimeError('fresh regular fixture ISO required')
     if entries.keys()&extras.keys():raise RuntimeError('fixture payload overlap')
     # Deliberately never include the package or review. The only source is the
     # isolated TLS server, and the guest PBC verifies its pinned manifest.

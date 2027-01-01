@@ -19,20 +19,24 @@ from net_static_transport import arp, ethernet
 from net_test_transport import GUEST_MAC, HOST_MAC
 from net_https_transport import GUEST, DNS_HOST, HTTPS_HOST, Q_HTTPS, host_tcp_tls, MSS, RST
 
-from pbc_network_fixture import BUNDLE_SHA as EXPECTED, BUNDLE_SIZE as SIZE, ROUTE
+from pbc_network_fixture import BUNDLE_SHA as EXPECTED, BUNDLE_SIZE as SIZE, ROUTE, SOURCE_SIZE, SOURCE_SHA, SOURCE_ROUTE
 
 class PbcHttpsPeer(NetDhcpPeer):
     def __init__(self,workdir:Path,fixture:Path,mode:str):
         super().__init__(workdir)
-        if fixture.is_symlink() or not fixture.is_dir() or mode not in ("good","corrupt","redirect"):
+        if fixture.is_symlink() or not fixture.is_dir() or mode not in ("good","corrupt","redirect","source"):
             raise ValueError("isolated HTTPS fixture arguments")
-        for name in ("bzip2.bundle","server.pem","server.key"):
+        source=mode=="source"
+        filename="bzip2-source.tar.gz" if source else "bzip2.bundle"
+        size=SOURCE_SIZE if source else SIZE;expected=SOURCE_SHA if source else EXPECTED
+        self.route=SOURCE_ROUTE if source else ROUTE
+        for name in (filename,"server.pem","server.key"):
             p=fixture/name
             if p.is_symlink() or not p.is_file():raise ValueError("nonregular HTTPS fixture input")
-        p=fixture/"bzip2.bundle"
-        if p.stat().st_size!=SIZE:raise ValueError("unexpected package extent")
+        p=fixture/filename
+        if p.stat().st_size!=size:raise ValueError("unexpected package extent")
         self.body=p.read_bytes()
-        if hashlib.sha256(self.body).hexdigest()!=EXPECTED:raise ValueError("unexpected package digest")
+        if hashlib.sha256(self.body).hexdigest()!=expected:raise ValueError("unexpected package digest")
         self.mode=mode
         self.context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self.context.minimum_version=ssl.TLSVersion.TLSv1_3
@@ -84,7 +88,7 @@ class PbcHttpsPeer(NetDhcpPeer):
             return None
         if len(buf)!=end+4:raise ValueError("unexpected HTTP request body")
         lines=bytes(buf[:end]).decode("ascii").split("\r\n")
-        if lines[0]!=f"GET {ROUTE} HTTP/1.1":raise ValueError("unexpected package request route")
+        if lines[0]!=f"GET {self.route} HTTP/1.1":raise ValueError("unexpected package request route")
         headers={}
         for line in lines[1:]:
             name,sep,value=line.partition(":")
@@ -96,7 +100,7 @@ class PbcHttpsPeer(NetDhcpPeer):
         buf.clear();self._wire_stages.add("request")
         if self.mode=="redirect":
             return b"HTTP/1.1 302 Found\r\nLocation: http://https.du.net.test/pbc/bzip2.bundle\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        body=self.body if self.mode=="good" else self.body[:-1]+bytes([self.body[-1]^1])
+        body=self.body if self.mode in ("good","source") else self.body[:-1]+bytes([self.body[-1]^1])
         return f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()+body
 
     def _serve(self,connection):

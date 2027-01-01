@@ -29,15 +29,21 @@ def check(path,sha,limit,exact=False):
     if hashlib.sha256(data).hexdigest()!=sha:raise RuntimeError('pinned source context differs: '+str(path))
     return data
 
-def build(stock,capsule,review,restore,builder,out):
+def source_entries(stock,capsule,review,restore,builder,network=False):
     entries=read_archive(read_regular(stock,32*1024*1024));verify_entries(entries,'minimal')
     src=check(capsule/'source-review.json',SOURCE_PIN,128*1024)
     body=json.loads(src);rows=body['files'];assert len(rows)==11
     extras={PREFIX+'profile.v1':b'DUNIT-PBC-LIVE-V1\n',PREFIX+'source-profile.v1':b'DUNIT-PBC-SOURCE-LIVE-V1\n',
         PREFIX+'source-review.json':src,PREFIX+'review.json':check(review,PIN,128*1024)}
     if {p.name for p in (capsule/'source').iterdir()}!={r['path'] for r in rows}:raise RuntimeError('source capsule inventory differs')
-    for r in rows:extras['/bzip2-src/'+r['path']]=check(capsule/'source'/r['path'],r['sha256'],r['size'],True)
-    extras['/bzip2-src/native_witness.c']=check(capsule/'native_witness.c',WITNESS_PIN,8306,True)
+    for r in rows:
+        verified=check(capsule/'source'/r['path'],r['sha256'],r['size'],True)
+        if not network:extras['/bzip2-src/'+r['path']]=verified
+    witness=check(capsule/'native_witness.c',WITNESS_PIN,8306,True)
+    if network:
+        extras[PREFIX+'source-origin.v1']=b'DUNIT-PBC-NET-SOURCE-V1\n'
+        extras[PREFIX+'native_witness.c']=witness
+    else:extras['/bzip2-src/native_witness.c']=witness
     abi=check(capsule/'abi-inventory.json',ABI_PIN,128*1024)
     for e in json.loads(abi):check(ROOT/'abi'/e['path'],e['sha256'],1024*1024)
     inventory=sorted(json.loads(read_regular(capsule/'sdk-inventory.json',512*1024)),key=lambda e:e['path'])
@@ -62,6 +68,11 @@ def build(stock,capsule,review,restore,builder,out):
         extras[dest]=check(path,sha,size,True)
     extras['/app/pbc']=_read_program(ROOT,'build/userspace/pbc',8*1024*1024)
     if any(p=='/app/bzip2' or p.endswith('/libbz2.a') or 'reviewed-stage' in p for p in entries|extras):raise RuntimeError('source image must not embed built package')
+    if network and any(p.startswith("/bzip2-src/") for p in entries|extras):raise RuntimeError("network source must be fetched, not embedded")
+    return entries,extras
+
+def build(stock,capsule,review,restore,builder,out):
+    entries,extras=source_entries(stock,capsule,review,restore,builder)
     make_iso(entries,extras,out)
 
 if __name__=='__main__':
