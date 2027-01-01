@@ -7,6 +7,9 @@
 #include "dunit_net_bootstrap.h"
 #endif
 #include <dunit/rights.h>
+#ifdef SCOPED_PCM_CONTROL
+#include "audio-service/src/pcm_wire.h"
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -44,6 +47,32 @@ static int read_packet(int fd,void *buf,size_t len){struct pollfd p={.fd=fd,.eve
 static int equal_packet(int fd,const char *s){char b[64];size_t n=strlen(s);return read_packet(fd,b,sizeof b)==(int)n&&!memcmp(b,s,n);}
 static int write_packet(int fd,const char *s){return write(fd,s,strlen(s))==(ssize_t)strlen(s);}
 #endif
+#ifdef SCOPED_PCM_CONTROL
+static int only_role_fds(void) {
+    for(int fd=3;fd<1024;fd++) {
+        if(fd==20||fd==21||fd==(WING_ROLE==WEB?23:22)) continue;
+        if(fcntl(fd,F_GETFD)!=-1||errno!=EBADF)return 0;
+    }
+    return 1;
+}
+#if WING_ROLE == WEB
+/* A real response on fd23 from the unmodified PCM protocol; no mock,
+ * no playback claim. STATUS on the replacement is repeated after old WAIT. */
+static int pcm_query(uint16_t op,uint32_t seq) {
+    unsigned char req[24]={0},r[PCM_WIRE_REPLY];
+    unsigned n=op==PCM_HELLO?8u:0u;
+    pcm_header(req,op,seq,n);
+    if(n){pcm_store32(req+16,PCM_RATE);pcm_store16(req+20,PCM_CHANNELS);pcm_store16(req+22,1);}
+    if(write(23,req,PCM_WIRE_HEADER+n)!=(ssize_t)(PCM_WIRE_HEADER+n)||
+       read_packet(23,r,sizeof r)!=sizeof r)return 0;
+    return pcm_load32(r)==PCM_MAGIC&&pcm_load16(r+4)==PCM_VERSION&&
+       pcm_load16(r+6)==(uint16_t)(op|0x8000u)&&pcm_load32(r+8)==seq&&
+       pcm_load32(r+12)==sizeof r-PCM_WIRE_HEADER&&pcm_load32(r+16)==PCM_OK&&
+       pcm_load32(r+20)==PCM_READY&&pcm_load32(r+24)==PCM_RING_FRAMES&&
+       !pcm_load32(r+28)&&!pcm_load64(r+32)&&!pcm_load64(r+40);
+}
+#endif
+#endif
 static int no_root(void){const char *v=getenv("DUNIT_NET_ROOT");return !v||!*v;}
 #if WING_ROLE != NET
 static int deny_network(void){return dunit_socket_use_grant(0)==0&&socket(AF_INET,SOCK_STREAM,0)==-1&&errno==EACCES&&socket(AF_INET6,SOCK_STREAM,0)==-1&&errno==EACCES;}
@@ -71,6 +100,11 @@ static int exact_env(char **env)
 }
 int main(int argc,char **argv,char **env){
  CHECK(no_root()&&exact_env(env));
+#ifdef SCOPED_PCM_CONTROL
+ CHECK(argc>=2);
+ char id_notice[128];int id_n=snprintf(id_notice,sizeof id_notice,"WING_PAIR_FIXTURE actual role=%d core=%s pid=%ld\n",WING_ROLE,argv[1],(long)getpid());
+ CHECK(id_n>0&&(size_t)id_n<sizeof id_notice&&write(1,id_notice,(size_t)id_n)==id_n);
+#endif
 #if WING_ROLE == UI
  MARK("WING_COHORT_FIXTURE UI exact replacement environment");
 #elif WING_ROLE == WEB
@@ -103,7 +137,16 @@ int main(int argc,char **argv,char **env){
  MARK("WING_COHORT_FIXTURE UI observed real auxiliary reaping");return 0;
 #endif
 #elif WING_ROLE == WEB
+#ifdef SCOPED_PCM_CONTROL
+ CHECK(argc==5&&!strcmp(argv[0],"/system/libexec/wing-native-web")&&(!strcmp(argv[1],"101")||!strcmp(argv[1],"103"))&&!strcmp(argv[2],"20")&&!strcmp(argv[3],"102")&&!strcmp(argv[4],"--dunit-private-wing-audio"));
+ CHECK(only_role_fds()&&raw_local(23)&&pcm_query(PCM_HELLO,1));
+ if(!strcmp(argv[1],"101")) {MARK("WING_PAIR_FIXTURE original real PCM HELLO on sole fd23");}
+ else {MARK("WING_PAIR_FIXTURE replacement real PCM HELLO on sole fd23");}
+#elif defined(ONE_WEB_TRANSITION)
+ CHECK(argc==4&&(!strcmp(argv[1],"101")||!strcmp(argv[1],"103"))&&!strcmp(argv[2],"20")&&!strcmp(argv[3],"102"));
+#else
  CHECK(argc==4&&!strcmp(argv[1],"101")&&!strcmp(argv[2],"20")&&!strcmp(argv[3],"102"));
+#endif
  CHECK(raw_local(WING_CHILD_UI_FD)&&raw_local(WING_CHILD_DATA_FD));CHECK(fcntl(WING_UI_NETWORK_FD,F_GETFD)==-1&&errno==EBADF);CHECK(deny_network());
  MARK("WING_COHORT_FIXTURE WEB own two typed endpoints, network denied");
  char own[64],peer[64];CHECK(snprintf(own,sizeof own,"%s:%s",argv[1],argv[3])>0&&snprintf(peer,sizeof peer,"%s:%s",argv[3],argv[1])>0);
@@ -113,7 +156,15 @@ int main(int argc,char **argv,char **env){
  MARK("WING_COHORT_FIXTURE WEB actual network peer framing");
 #elif WING_ROLE == NET
  CHECK(argc==4&&!strcmp(argv[1],"102")&&!strcmp(argv[2],"20")&&!strcmp(argv[3],"101"));
- CHECK(raw_local(WING_CHILD_UI_FD)&&raw_local(WING_CHILD_DATA_FD));CHECK(fcntl(WING_UI_NETWORK_FD,F_GETFD)==-1&&errno==EBADF);
+ CHECK(raw_local(WING_CHILD_UI_FD)&&raw_local(WING_CHILD_DATA_FD));
+#ifdef ONE_WEB_TRANSITION
+ CHECK(raw_local(WING_NETWORK_REPLACEMENT_WEB_FD));
+#ifdef SCOPED_PCM_CONTROL
+ CHECK(only_role_fds());MARK("WING_PAIR_FIXTURE unchanged Network has no audio peer");
+#endif
+#else
+ CHECK(fcntl(WING_UI_NETWORK_FD,F_GETFD)==-1&&errno==EBADF);
+#endif
  uint32_t grant=0,supervisor=0;CHECK(dunit_curl_network(&grant)==0&&grant&&dunit_curl_number(getenv("DUNIT_NET_SUPERVISOR"),&supervisor)==0);
  CHECK(syscall(SYS_HANDLE_RIGHTS,(long)grant,0L,0L,0L,0L,0L)==DUNIT_RIGHT_NET_CONNECT);
  CHECK(socket(AF_INET,SOCK_DGRAM,0)==-1&&errno==EPERM);
@@ -139,12 +190,24 @@ int main(int argc,char **argv,char **env){
  MARK("WING_COHORT_FIXTURE NET actual selected peer identity");
  CHECK(equal_packet(WING_CHILD_UI_FD,"UI-NET")&&write_packet(WING_CHILD_UI_FD,"NET-UI"));
  MARK("WING_COHORT_FIXTURE NET actual web peer framing");
+#if defined(ONE_WEB_TRANSITION) && !defined(SCOPED_PCM_NO_SWAP)
+ CHECK(equal_packet(WING_NETWORK_REPLACEMENT_WEB_FD,"103:102")&&write_packet(WING_NETWORK_REPLACEMENT_WEB_FD,"102:103"));
+ char eof[8]; CHECK(read_packet(WING_CHILD_DATA_FD,eof,sizeof eof)==0);
+ CHECK(equal_packet(WING_CHILD_UI_FD,"STILL-NET")&&write_packet(WING_CHILD_UI_FD,"SAME-NET"));
+ MARK("WING_REPLACEMENT_FIXTURE NET actual second peer exchange, old peer EOF, same Network responds");
+#endif
 #else
 #error unknown role
 #endif
  /* Actual role-specific authenticated UI-control peer. Separate exact
   * prepare/ack then bounded shutdown; never treat EOF alone as success. */
- CHECK(equal_packet(WING_CHILD_UI_FD,"PREPARE")&&write_packet(WING_CHILD_UI_FD,"PREPARED"));
+ CHECK(equal_packet(WING_CHILD_UI_FD,"PREPARE"));
+#if defined(SCOPED_PCM_CONTROL) && WING_ROLE == WEB
+ CHECK(pcm_query(PCM_STATUS,2));
+ if(!strcmp(argv[1],"103")) {MARK("WING_PAIR_FIXTURE replacement real PCM STATUS after old wait");}
+ else {MARK("WING_PAIR_FIXTURE original real PCM STATUS");}
+#endif
+ CHECK(write_packet(WING_CHILD_UI_FD,"PREPARED"));
 #if WING_ROLE == WEB
  MARK("WING_GRACE_FIXTURE WEB actual prepare accepted");
 #else
@@ -152,10 +215,16 @@ int main(int argc,char **argv,char **env){
 #endif
  CHECK(equal_packet(WING_CHILD_UI_FD,"SHUTDOWN"));
 #if WING_ROLE == NET
+#ifdef ONE_WEB_TRANSITION
+ CHECK(close(WING_NETWORK_REPLACEMENT_WEB_FD)==0);
+#endif
  dunit_curl_close_grant(grant);
 #endif
  CHECK(close(WING_CHILD_DATA_FD)==0&&close(WING_CHILD_UI_FD)==0);
 #if WING_ROLE == WEB
+#ifdef SCOPED_PCM_CONTROL
+ CHECK(close(23)==0);
+#endif
  MARK("WING_GRACE_FIXTURE WEB actual direct shutdown; exit0");
 #elif defined(NEGATIVE_NET_EXIT)
  MARK("WING_GRACE_FIXTURE NET actual direct shutdown; exit1 intentional negative");

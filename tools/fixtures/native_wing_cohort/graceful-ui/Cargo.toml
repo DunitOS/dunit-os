@@ -15,6 +15,8 @@ path = "src/main.rs"
 
 [features]
 negative-net-exit = []
+scoped-pair-no-swap = ["one-web-transition"]
+one-web-transition = ["libdunit/private-wing-dwm-web-replacement"]
 
 [profile.release]
 opt-level = "z"

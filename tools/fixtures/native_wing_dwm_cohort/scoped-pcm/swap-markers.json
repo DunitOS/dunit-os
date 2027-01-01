@@ -1,0 +1,202 @@
+{
+  "description": "Current DunitOS genuine audio service + controlled Web/Network; not WebKit, playback, or HTTPS.",
+  "run": {
+    "ready_marker": "gui_server: desktop ready",
+    "actions": [
+      {
+        "wait_marker": "gui_server: desktop ready",
+        "timeout": 90
+      },
+      {
+        "wait_marker": "WING-DWM-COHORT: authenticated DWM READY; awaits one selected launch",
+        "timeout": 90
+      },
+      {
+        "execute": "send-key",
+        "arguments": {
+          "keys": [
+            {
+              "type": "qcode",
+              "data": "meta_l"
+            },
+            {
+              "type": "qcode",
+              "data": "spc"
+            }
+          ],
+          "hold-time": 80
+        }
+      },
+      {
+        "delay_ms": 180
+      },
+      {
+        "execute": "send-key",
+        "arguments": {
+          "keys": [
+            {
+              "type": "qcode",
+              "data": "ret"
+            }
+          ],
+          "hold-time": 80
+        }
+      },
+      {
+        "delay_ms": 180
+      },
+      {
+        "wait_marker": "WING_DWM_UI_FIXTURE actual SDK ARGB draw and acknowledged frame",
+        "timeout": 90
+      },
+      {
+        "wait_marker": "WING_DWM_UI_FIXTURE actual selected Web/Network replies; awaits real close input",
+        "timeout": 90
+      },
+      {
+        "execute": "screendump",
+        "arguments": {
+          "filename": "mapped.ppm"
+        }
+      },
+      {
+        "execute": "send-key",
+        "arguments": {
+          "keys": [
+            {
+              "type": "qcode",
+              "data": "meta_l"
+            },
+            {
+              "type": "qcode",
+              "data": "q"
+            }
+          ],
+          "hold-time": 80
+        }
+      },
+      {
+        "delay_ms": 180
+      },
+      {
+        "wait_marker": "WING_GRACE_FIXTURE_PASS actual GUI close and clean auxiliary retire",
+        "timeout": 90
+      },
+      {
+        "wait_marker": "WING-COHORT: reaped actual roles=5; private endpoints closed (UI actual DWM reap report)",
+        "timeout": 90
+      },
+      {
+        "execute": "send-key",
+        "arguments": {
+          "keys": [
+            {
+              "type": "qcode",
+              "data": "meta_l"
+            },
+            {
+              "type": "qcode",
+              "data": "spc"
+            }
+          ],
+          "hold-time": 80
+        }
+      },
+      {
+        "delay_ms": 180
+      },
+      {
+        "execute": "send-key",
+        "arguments": {
+          "keys": [
+            {
+              "type": "qcode",
+              "data": "ret"
+            }
+          ],
+          "hold-time": 80
+        }
+      },
+      {
+        "delay_ms": 180
+      },
+      {
+        "delay_ms": 600
+      },
+      {
+        "wait_marker": "[NETD] DHCP bound 10.0.2.15",
+        "timeout": 35
+      },
+      {
+        "execute": "screendump",
+        "arguments": {
+          "filename": "closed.ppm"
+        }
+      }
+    ]
+  },
+  "required": [
+    "[INIT] start: PID 1 userspace service manager",
+    "[NET] packet queue driver=e1000",
+    "[NETD] DHCP bound 10.0.2.15",
+    "WING-DWM-COHORT: authenticated DWM READY; awaits one selected launch",
+    "WING-DWM-COHORT: actual sealed DWM child started pid=",
+    "WING-DWM-COHORT: authenticated actual DWM-owned UI child pid=",
+    "WING-DWM-COHORT: authenticated DWM Bootstrap sent and registered UI pid=",
+    "WING_REPLACEMENT_FIXTURE actual four typed UI endpoints; report absent; network denied",
+    "WING_DWM_UI_FIXTURE actual SDK ARGB draw and acknowledged frame",
+    "WING_COHORT_FIXTURE WEB own two typed endpoints, network denied",
+    "WING_COHORT_FIXTURE NET actual TCP socket opened and closed",
+    "WING_COHORT_FIXTURE NET actual scoped grant accepted, UDP denied, ACK sent",
+    "WING-COHORT: two actual auxiliary children started; scope=2 delivered only to NetworkProcess role",
+    "WING-COHORT: authentic Network role ACK; selected children ready",
+    "WING-DWM-COHORT: replacement actual old=",
+    "WING-COHORT: reaped role=Web kind=0 code=0",
+    "WING-DWM-COHORT: replacement old actual wait kind=0 code=0 old=",
+    "WING_REPLACEMENT_FIXTURE NET actual second peer exchange, old peer EOF, same Network responds",
+    "WING_REPLACEMENT_FIXTURE actual transitioned peer exchange; PID1 old reap confirmed; unchanged Network still live",
+    "WING_DWM_UI_FIXTURE actual selected Web/Network replies; awaits real close input",
+    "WING_DWM_UI_FIXTURE actual DWM close request",
+    "WING_GRACE_FIXTURE both exact selected role prepare replies received",
+    "WING_GRACE_FIXTURE authenticated READY matched both actual STARTED PIDs",
+    "WING-COHORT: reaped role=WebReplacement kind=0 code=0",
+    "WING-COHORT: reaped role=Network kind=0 code=0",
+    "WING-DWM-COHORT: graceful actual Web and Network reaps kind=0 code=0; authenticated RETIRED sent",
+    "WING_GRACE_FIXTURE_PASS actual GUI close and clean auxiliary retire",
+    "[GUI-EXIT] app=wing kind=0 code=0",
+    "WING-DWM-COHORT: authenticated actual DWM UI reap pid=",
+    "WING-COHORT: reaped actual roles=5; private endpoints closed (UI actual DWM reap report)",
+    "WING_PAIR_FIXTURE unchanged Network has no audio peer",
+    "WING_PAIR_FIXTURE original real PCM HELLO on sole fd23",
+    "WING_PAIR_FIXTURE original real PCM STATUS",
+    "WING-AUDIO: actual fixed two-peer service pid=",
+    "WING-COHORT: reaped role=Audio kind=0 code=0",
+    "WING_PAIR_FIXTURE replacement real PCM HELLO on sole fd23",
+    "WING_PAIR_FIXTURE replacement real PCM STATUS after old wait"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[USER-FAULT]",
+    "[INIT] PANIC in init",
+    "[INIT] netd: faulted",
+    "[INIT] netd: restart",
+    "gui_server: FAIL",
+    "WING_DWM_UI_FIXTURE_FAIL",
+    "WING_COHORT_FIXTURE_FAIL",
+    "[WING-DWM-LEASE] failure",
+    "[WING-DWM-LEASE] status write failed",
+    "[WING-DWM-LEASE] invalid private startup",
+    "UI reap unconfirmed",
+    "DWM reports no UI child",
+    "DWM reports UI launch/Bootstrap failure",
+    "malformed, duplicate or wrong-owner report",
+    "endpoint close failed; retaining owner",
+    "retirement deadline exceeded",
+    "partial launch or grant failure",
+    "graceful retirement failed;",
+    "WING_GRACE_FIXTURE_NEGATIVE_PASS",
+    "WING_COHORT_FIXTURE_FAIL",
+    "WING_DWM_UI_FIXTURE_FAIL",
+    "partial launch or grant failure"
+  ]
+}

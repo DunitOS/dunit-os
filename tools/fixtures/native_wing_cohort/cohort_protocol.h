@@ -23,6 +23,18 @@
 #define WING_COHORT_GRACEFUL_RETIRE 6 /* UI->PID1; exact selected IDs, all other fields zero */
 #define WING_COHORT_GRACEFUL_READY 7 /* PID1->UI; exact selected IDs+actual STARTED PIDs, status/reserved zero */
 #define WING_COHORT_GRACEFUL_DEADLINE_MS 15000
+/* Default-off one-transition DWM build only; constants do not enable it.
+ * Fields: new Web core, original Network core, then PID/status/reserved.
+ * Requests have zero PID fields. Replies identify the actual retained
+ * children indicated below; the Network PID and grant never change. */
+#define WING_UI_REPLACEMENT_WEB_FD 23
+#define WING_NETWORK_REPLACEMENT_WEB_FD 22
+#define WING_COHORT_REPLACE_REQUEST 8 /* UI->PID1 */
+#define WING_COHORT_REPLACE_STARTED 9 /* PID1->UI: new Web PID, original Network PID */
+#define WING_COHORT_REPLACE_COMMITTED 10 /* UI->PID1: genuine main-frame commit */
+#define WING_COHORT_REPLACE_OLD_REAPED 11 /* PID1->UI: old Web PID, original Network PID */
+#define WING_COHORT_REPLACE_COMMIT_READY 12 /* PID1->UI: old Web PID, original Network PID */
+#define WING_COHORT_REPLACE_DEADLINE_MS 60000
 #define WING_COHORT_WEB_CORE_OFFSET 8
 #define WING_COHORT_NET_CORE_OFFSET 16
 #define WING_COHORT_WEB_PID_OFFSET 24

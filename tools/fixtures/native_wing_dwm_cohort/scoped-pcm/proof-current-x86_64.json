@@ -1,0 +1,69 @@
+{
+  "claims": [
+    "Current x86-64 native lifecycle/PCM control only",
+    "Not a WebKit, website, network-egress, video or PCM-playback proof"
+  ],
+  "kernel_source": "bb5388841f0bbc9b6360b06c8f17f4408feaa4e3",
+  "kernel_sha256": "6a3b1fc9425ec45f02228f9ba9e31fe72f1b286c9a5b953ee106b9f46a1795dd",
+  "dwm_source_base": "3ee2d821db7f8b66a22f7642ddddf748618b50db",
+  "input_pins": {
+    "rustc_commit": "86e1353db4c8212dfaf83a171a1202b20ee1cbe6",
+    "LLVM": "23.1.5",
+    "libc.a": "eb29b923b8aa88ef19c141c26805a790a09a7e25929e4aa4237f76b35d2fcd53",
+    "builtins": "510e2761d5daef95e1471638cc59062e848461755715c26cb8be0c2113fb8030"
+  },
+  "qemu": "10.0.13; TCG q35, 2 vCPUs, 1 GiB, E1000 SLIRP restrict=on",
+  "static_owners": {
+    "init": "05773a3f3f2c5422ce8c99601cbb428c61172b3c4f17741a0abc3dc81db54509",
+    "dwm": "761e1b9d61ca2cbf2664e61beef9d913baaa0241d53e2b009bee4bc1a8317602",
+    "pcm-service": "f60dbdd92e5abb52d460c0fa4a152f0645ab9e09c501844a0c2f6efe71e0b117"
+  },
+  "test": {
+    "noswap": {
+      "iso_sha256": "ebacea577cb654b6e4507a09a46f5feb7abfabf4afd6713cf0b66832f23948f1",
+      "initrd_sha256": "e4a36fa4092ad1e3de04dc925dba77b6b58ecd8ef06df87c99929c7ee3a8ab26",
+      "serial_sha256": "73a7ebfe2fa77c5247b0318d80db7aa5a76eefbd6aea21d9ae068fc2208ef0a6",
+      "overlay_manifest_sha256": "c07b06b558d16b5415748bccb205f257d853747f8620b7d89c0bba8b8b46af81",
+      "pids": {
+        "dwm": 3,
+        "ui": 6,
+        "audio": 7,
+        "web": 8,
+        "network": 9
+      },
+      "zero_waits": [
+        "web",
+        "network",
+        "audio",
+        "ui"
+      ],
+      "grant_count": 1,
+      "mapped_ppm_sha256": "c5094dd84251beee36da430c4371282253b530e7a2e5a7aed7f1ed531ff4dd0a",
+      "closed_ppm_sha256": "e2d9b8f85bfae26ca89f72f41abe667e0c32bd7ba8fd88ba4f6913c9fd96003c"
+    },
+    "swap": {
+      "iso_sha256": "bdd3f610a596fdb2f9a57e9c5177f07b2afa3688c321d514f5acd7a443b1c094",
+      "initrd_sha256": "5804bc385baf818328f766fd2707a5f1b96bc889dbc83134339f74d5ec0bf254",
+      "serial_sha256": "b82981e96b02a3f7e3a72f7d217dfdfef5675761d24ff4c2359f52907bdfecd1",
+      "overlay_manifest_sha256": "25431e0367fa45d4ab1a4db2e110ce22db05f1841c966ce69b587773a143579a",
+      "pids": {
+        "dwm": 3,
+        "ui": 6,
+        "audio": 7,
+        "web": 8,
+        "network": 9,
+        "replacement": 10
+      },
+      "zero_waits": [
+        "web",
+        "replacement",
+        "network",
+        "audio",
+        "ui"
+      ],
+      "grant_count": 1,
+      "mapped_ppm_sha256": "c5094dd84251beee36da430c4371282253b530e7a2e5a7aed7f1ed531ff4dd0a",
+      "closed_ppm_sha256": "f20d145ba16229cca299bb4309a2823f021c43043bb21ceffce98831253a13e9"
+    }
+  }
+}

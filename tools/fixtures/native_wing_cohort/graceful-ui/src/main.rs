@@ -59,9 +59,14 @@ fn ready(fd:u32)->Option<[u8;40]> {
     let expected=sys::arg(2).unwrap_or("");
     let pid=expected.parse::<u32>().ok().filter(|&p|p>1 && p!=u32::MAX && p!=sys::get_pid());
     check(pid.is_some() && !expected.starts_with('0') && expected.bytes().all(|c|c.is_ascii_digit()),"canonical real DWM metadata");
-    check((20..=22).all(local) && (3..1024).filter(|fd|!(20..=22).contains(fd)).all(|fd|sys::syscall3(sys::SYSCALL_FCNTL,fd,0,0)==sys::EBADF),"only selected typed UI endpoints");
+    #[cfg(feature="one-web-transition")] let last=23;
+    #[cfg(not(feature="one-web-transition"))] let last=22;
+    check((20..=last).all(local) && (3..1024).filter(|fd|!(20..=last).contains(fd)).all(|fd|sys::syscall3(sys::SYSCALL_FCNTL,fd,0,0)==sys::EBADF),"only selected typed UI endpoints");
     check(no_net(),"no direct network grant");
+    #[cfg(not(feature="one-web-transition"))]
     sys::println("WING_DWM_UI_FIXTURE actual own three typed UI endpoints; report absent; network denied");
+    #[cfg(feature="one-web-transition")]
+    sys::println("WING_REPLACEMENT_FIXTURE actual four typed UI endpoints; report absent; network denied");
     let connection=Window::connect_private_wing(PixelFormat::Argb8888,pid.unwrap()).unwrap_or_else(|_|{ check(false,"actual expected DWM SDK connect");unreachable!() });
     check(connection.screen_info().is_some(),"actual DWM ScreenInfo");
     let mut window=connection.create(480,240).unwrap_or_else(|_|{check(false,"actual surface creation");unreachable!()});
@@ -76,6 +81,26 @@ fn ready(fd:u32)->Option<[u8;40]> {
     let mut started=ready(20).unwrap_or_else(||{check(false,"actual selected auxiliaries");unreachable!()});
     check(sys::write(21,b"UI-WEB")==6 && sys::write(22,b"UI-NET")==6
         && same(21,b"WEB-UI") && same(22,b"NET-UI"),"actual auxiliary data replies");
+    #[cfg(any(not(feature="one-web-transition"),feature="scoped-pair-no-swap"))] let (web_fd,web_core)=(21,101);
+    #[cfg(all(feature="one-web-transition",not(feature="scoped-pair-no-swap")))] let (web_fd,web_core)={
+        let old_pid=u32at(&started,24); let net_pid=u32at(&started,28);
+        check(sys::write(20,&packet(8,103,102))==40,"request sole replacement");
+        let mut next=[0;40];check(recv(20,&mut next)==40,"real candidate start reply");
+        let fresh=u32at(&next,24);let mut expected=packet(9,103,102);
+        expected[24..28].copy_from_slice(&fresh.to_le_bytes());expected[28..32].copy_from_slice(&net_pid.to_le_bytes());
+        check(next==expected && fresh>1 && fresh!=u32::MAX && fresh!=old_pid && fresh!=net_pid,"same actual Network and distinct new Web");
+        check(sys::write(23,b"UI-WEB")==6 && same(23,b"WEB-UI"),"real new peer identity and new UI endpoint");
+        check(sys::write(21,b"PREPARE")==7 && same(21,b"PREPARED"),"old child prepared; same existing UI endpoint");
+        // Fixture's explicit handover, not main-frame WebKit commit.
+        check(sys::write(20,&packet(10,103,102))==40,"actual fixture handover");
+        let mut owner=expected;owner[6..8].copy_from_slice(&12u16.to_le_bytes());owner[24..28].copy_from_slice(&old_pid.to_le_bytes());
+        check(same(20,&owner),"real old PID bound to COMMIT_READY");
+        check(sys::write(21,b"SHUTDOWN")==8,"normal shutdown exact old Web");owner[6..8].copy_from_slice(&11u16.to_le_bytes());
+        check(same(20,&owner),"PID1 acknowledged old's real zero wait");
+        check(sys::write(22,b"STILL-NET")==9 && same(22,b"SAME-NET"),"same Network live after old Web peer EOF");
+        started=next;sys::println("WING_REPLACEMENT_FIXTURE actual transitioned peer exchange; PID1 old reap confirmed; unchanged Network still live");
+        (23,103)
+    };
     sys::println("WING_DWM_UI_FIXTURE actual selected Web/Network replies; awaits real close input");
     let start=Instant::now().unwrap_or_else(|_|sys::exit(1));
     loop {
@@ -89,17 +114,17 @@ fn ready(fd:u32)->Option<[u8;40]> {
     sys::println("WING_DWM_UI_FIXTURE actual DWM close request");
     // These are actual fixture-specific protocol requests on the initial
     // two authenticated selected role sockets. They are NOT WebKit IPC.
-    check(sys::write(21,b"PREPARE")==7 && sys::write(22,b"PREPARE")==7
-        && same(21,b"PREPARED") && same(22,b"PREPARED"),"both actual role prepare replies");
+    check(sys::write(web_fd,b"PREPARE")==7 && sys::write(22,b"PREPARE")==7
+        && same(web_fd as u32,b"PREPARED") && same(22,b"PREPARED"),"both actual role prepare replies");
     sys::println("WING_GRACE_FIXTURE both exact selected role prepare replies received");
-    check(sys::write(20,&packet(6,101,102))==40,"actual graceful request");
+    check(sys::write(20,&packet(6,web_core,102))==40,"actual graceful request");
     started[6..8].copy_from_slice(&7u16.to_le_bytes());
     check(same(20,&started),"actual GRACEFUL_READY preserves STARTED identities");
     sys::println("WING_GRACE_FIXTURE authenticated READY matched both actual STARTED PIDs");
     #[cfg(not(feature="negative-net-exit"))]
     {
-        check(sys::write(21,b"SHUTDOWN")==8 && sys::write(22,b"SHUTDOWN")==8,"actual direct shutdown of both roles");
-        check(same(20,&packet(4,101,102)),"actual clean RETIRED receipt");
+        check(sys::write(web_fd,b"SHUTDOWN")==8 && sys::write(22,b"SHUTDOWN")==8,"actual direct shutdown of both roles");
+        check(same(20,&packet(4,web_core,102)),"actual clean RETIRED receipt");
         sys::println("WING_GRACE_FIXTURE actual zero-status RETIRED received");
     }
     #[cfg(feature="negative-net-exit")]
@@ -107,14 +132,14 @@ fn ready(fd:u32)->Option<[u8;40]> {
         // Leave the actual prepared Web role live. Actual Network returns 1;
         // supervisor must cancel that remaining Web, not declare clean.
         check(sys::write(22,b"SHUTDOWN")==8,"actual Network shutdown");
-        let mut failed=packet(5,101,102);failed[32..36].copy_from_slice(&5u32.to_le_bytes());
+        let mut failed=packet(5,web_core,102);failed[32..36].copy_from_slice(&5u32.to_le_bytes());
         check(same(20,&failed),"actual MEMBER_EXIT FAILED receipt");
         failed[6..8].copy_from_slice(&4u16.to_le_bytes());
         check(same(20,&failed),"actual nonzero RETIRED receipt after cancellation");
         sys::println("WING_GRACE_FIXTURE actual nonzero Network retirement rejected; nonzero RETIRED received");
     }
     check(window.close().is_ok(),"actual SDK disconnect");
-    check((20..=22).all(|fd|sys::close(fd)==0),"close owned role endpoints");
+    check((20..=last).all(|fd|sys::close(fd)==0),"close owned role endpoints");
     #[cfg(not(feature="negative-net-exit"))]
     sys::println("WING_GRACE_FIXTURE_PASS actual GUI close and clean auxiliary retire");
     #[cfg(feature="negative-net-exit")]
