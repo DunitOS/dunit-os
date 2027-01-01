@@ -11,6 +11,12 @@ impl FileCapability {
     fn new(fs: Backend, handle: FileHandle) -> Self {
         Self { fs, handle }
     }
+    #[cfg(feature = "private-managed-storage-fixture")]
+    pub(super) fn open_managed_root(data: Arc<crate::sync::SpinLock<crate::fs::dunitfs::DunitFs>>, domain: usize) -> Result<Arc<Self>> {
+        let handle = data.lock().open_managed_root(domain)?;
+        let fs: Backend = data;
+        Arc::try_new(Self::new(fs,handle)).map_err(|_| VfsError::OutOfMemory)
+    }
     pub(super) fn open(fs: Backend, path: &str, flags: OpenFlags) -> Result<Arc<Self>> {
         let handle = fs.lock().cap_open(path, flags)?;
         Ok(Arc::new(Self::new(fs, handle)))

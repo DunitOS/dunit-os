@@ -30,10 +30,20 @@ static MOUNTED_FS: crate::sync::OnceCell<alloc::sync::Arc<crate::sync::SpinLock<
 
 pub fn is_mounted() -> bool { MOUNTED_FS.get().is_some() }
 
+#[cfg(feature="private-managed-storage-fixture")]
+pub(crate) fn fixture_managed_grant(data:&alloc::sync::Arc<crate::sync::SpinLock<DunitFs>>) -> Result<alloc::sync::Arc<super::file_cap::FileCapability>> {
+    super::file_cap::FileCapability::open_managed_root(data.clone(),0)
+}
+
+#[path = "dunitfs_authority.rs"]
+mod authority;
+use authority::{ManagedDomains, WriteAuthority};
+
 struct OpenHandle {
     node: usize,
     offset: usize,
     flags: OpenFlags,
+    authority: WriteAuthority,
 }
 
 pub struct DunitFs {
@@ -47,6 +57,7 @@ pub struct DunitFs {
     slot_image: Vec<u8>,
     nodes: Vec<Option<Node>>,
     handles: Vec<(FileHandle, OpenHandle)>,
+    managed_domains: ManagedDomains,
     next_handle: FileHandle,
     dirty: bool,
     /// A v3 payload transfer may have reached media even when its syscall
@@ -73,8 +84,9 @@ pub fn mount_global(
     partition_blocks: u64,
 ) -> core::result::Result<(), DunitFsError> {
     if MOUNTED_FS.get().is_some() { return Err(DunitFsError::AlreadyMounted); }
-    let fs = alloc::sync::Arc::try_new(crate::sync::SpinLock::new(
-        DunitFs::load(device, partition_start, partition_blocks)?))
+    let mut backend = DunitFs::load(device, partition_start, partition_blocks)?;
+    backend.seal_managed_domains();
+    let fs = alloc::sync::Arc::try_new(crate::sync::SpinLock::new(backend))
         .map_err(|_| DunitFsError::OutOfMemory)?;
     vfs.mount(path, fs.clone()).map_err(DunitFsError::Vfs)?;
     MOUNTED_FS.set(fs).map_err(|_| DunitFsError::AlreadyMounted)?;
@@ -142,7 +154,16 @@ impl InstalledVolumes {
     }
 
     pub(crate) fn publish_session(self) -> core::result::Result<(), &'static str> {
-        self.publish(VirtualFileSystem::publish_installed_session)
+        self.publish(VirtualFileSystem::publish_installed_session, |_| Ok(()))
+    }
+
+    #[cfg(feature="private-managed-storage-fixture")]
+    pub(crate) fn configure_managed_fixture(&mut self, root:&str)->Result<()> {
+        self.data.configure_managed_domains(&[root])
+    }
+    #[cfg(feature="private-managed-storage-fixture")]
+    pub(crate) fn publish_session_prepared(self, prepare: impl FnOnce(&alloc::sync::Arc<crate::sync::SpinLock<DunitFs>>) -> core::result::Result<(), &'static str>) -> core::result::Result<(), &'static str> {
+        self.publish(VirtualFileSystem::publish_installed_session, prepare)
     }
 
     fn publish(
@@ -150,11 +171,15 @@ impl InstalledVolumes {
         publish: impl FnOnce(
             &mut VirtualFileSystem, super::vfs::Backend, super::vfs::Backend,
         ) -> Result<()>,
+        prepare: impl FnOnce(&alloc::sync::Arc<crate::sync::SpinLock<DunitFs>>) -> core::result::Result<(), &'static str>,
     ) -> core::result::Result<(), &'static str> {
         use alloc::sync::Arc;
         use crate::sync::SpinLock;
         let data = Arc::try_new(SpinLock::new(self.data)).map_err(|_| "data-backend-memory")?;
         let system = Arc::try_new(SpinLock::new(self.system)).map_err(|_| "system-backend-memory")?;
+        prepare(&data)?;
+        data.lock().seal_managed_domains();
+        system.lock().seal_managed_domains();
         let mut vfs = crate::fs::vfs::get_vfs().ok_or("vfs-unavailable")?;
         if MOUNTED_FS.get().is_some() {
             return Err("vfs-already-mounted");
@@ -173,7 +198,7 @@ pub(crate) fn activate_installed(
     selected: crate::storage::boot_disk::SystemPartition,
 ) -> core::result::Result<(), &'static str> {
     InstalledVolumes::load(selected, InstalledProfile::Legacy)?
-        .publish(VirtualFileSystem::publish_installed_root)
+        .publish(VirtualFileSystem::publish_installed_root, |_| Ok(()))
 }
 
 fn verify_legacy_system(system: &mut DunitFs) -> core::result::Result<(), &'static str> {
@@ -259,6 +284,58 @@ pub fn auto_mount(vfs: &mut VirtualFileSystem) -> bool {
     false
 }
 impl DunitFs {
+    /// Only the trusted pre-publication boot owner may configure existing roots.
+    pub(crate) fn configure_managed_domains(&mut self, roots: &[&str]) -> Result<()> {
+        if self.geom.version != Version::V3 || self.read_only || self.managed_domains.is_sealed()
+            || self.managed_domains.is_configured() || !self.handles.is_empty() {
+            return Err(VfsError::PermissionDenied);
+        }
+        let table = ManagedDomains::prepare(roots)?;
+        for path in roots {
+            let index = self.node_index(path).ok_or(VfsError::NotFound)?;
+            if self.nodes[index].as_ref().unwrap().file_type != FileType::Directory {
+                return Err(VfsError::NotADirectory);
+            }
+        }
+        self.managed_domains = table;
+        Ok(())
+    }
+    /// A backend description, not a userspace handle. No public path can mint this.
+    pub(crate) fn open_managed_root(&mut self, domain: usize) -> Result<FileHandle> {
+        if self.managed_domains.is_sealed() { return Err(VfsError::PermissionDenied); }
+        let path = owned_path(self.managed_domains.root(domain)?)?;
+        self.cap_open_authorized(&path, OpenFlags::READ_WRITE, WriteAuthority::Managed(domain))
+    }
+    pub(crate) fn seal_managed_domains(&mut self) { self.managed_domains.seal(); }
+    fn handle_authority(&self, handle: FileHandle) -> Result<WriteAuthority> {
+        let i = self.handle_index(handle).ok_or(VfsError::InvalidDescriptor)?;
+        Ok(self.handles[i].1.authority)
+    }
+    fn child_authority(&self, parent: FileHandle, flags: OpenFlags) -> Result<WriteAuthority> {
+        let i = self.handle_index(parent).ok_or(VfsError::InvalidDescriptor)?;
+        let h = &self.handles[i].1;
+        if matches!(h.authority, WriteAuthority::Managed(_)) &&
+            (!flags.is_valid() || flags.can_read() && !h.flags.can_read()
+            || (flags.can_write() || flags.create() || flags.trunc()) && !h.flags.can_write()) {
+            return Err(VfsError::PermissionDenied);
+        }
+        Ok(h.authority)
+    }
+    fn cap_open_authorized(&mut self, path: &str, flags: OpenFlags, authority: WriteAuthority) -> Result<FileHandle> {
+        if matches!(authority, WriteAuthority::Managed(_)) && !flags.is_valid() { return Err(VfsError::PermissionDenied); }
+        let mutating = flags.can_write() || flags.create() || flags.trunc();
+        if mutating { self.check_writable_access()?; }
+        let clean = Self::clean(path);
+        self.managed_domains.authorize(clean, authority, mutating)?;
+        let node = if clean.is_empty() { usize::MAX } else { self.node_index(clean).ok_or(VfsError::NotFound)? };
+        self.reserve_handle()?;
+        Ok(self.publish_handle(node, 0, flags, authority))
+    }
+    fn authorize_node_mutation(&self, index: usize, authority: WriteAuthority) -> Result<()> {
+        let node = self.nodes.get(index).and_then(Option::as_ref).ok_or(VfsError::NotFound)?;
+        self.managed_domains.mutation(&node.path, authority, false)
+    }
+
     /// Protect the two real directories published as mount aliases, even
     /// when a caller obtains the same node through /persist or a file handle.
     /// This is adopted only by the explicit session profile; no write on load.
@@ -349,10 +426,10 @@ impl DunitFs {
         self.handles.try_reserve(1).map_err(|_| VfsError::OutOfMemory)
     }
 
-    fn publish_handle(&mut self, node: usize, offset: usize, flags: OpenFlags) -> FileHandle {
+    fn publish_handle(&mut self, node: usize, offset: usize, flags: OpenFlags, authority: WriteAuthority) -> FileHandle {
         let handle = self.next_handle;
         self.next_handle += 1;
-        self.handles.push((handle, OpenHandle { node, offset, flags }));
+        self.handles.push((handle, OpenHandle { node, offset, flags, authority }));
         handle
     }
 
@@ -449,9 +526,10 @@ impl DunitFs {
         Ok(length)
     }
 
-    fn create_node(&mut self, path: &str, file_type: FileType) -> Result<usize> {
+    fn create_node(&mut self, path: &str, file_type: FileType, authority: WriteAuthority) -> Result<usize> {
         self.check_writable_access()?;
         let clean = Self::clean(path);
+        self.managed_domains.mutation(clean, authority, true)?;
         if !self.valid_node_path(clean) || !self.parent_exists(clean) {
             return Err(VfsError::InvalidPath);
         }
@@ -479,10 +557,12 @@ impl DunitFs {
         Ok(index)
     }
 
-    fn rename_node(&mut self, old: &str, new: &str) -> Result<()> {
+    fn rename_node(&mut self, old: &str, new: &str, authority: WriteAuthority) -> Result<()> {
         self.check_writable_access()?;
         let old_clean = Self::clean(old);
         let new_clean = Self::clean(new);
+        self.managed_domains.mutation(old_clean, authority, true)?;
+        self.managed_domains.mutation(new_clean, authority, true)?;
         self.check_installed_anchor_change(old_clean)?;
         self.check_installed_anchor_change(new_clean)?;
         let index = self.node_index(old_clean).ok_or(VfsError::NotFound)?;
@@ -541,11 +621,62 @@ impl DunitFs {
         } else {
             self.handles[handle_index].1.offset
         };
-        let written = self.write_node(node, offset, buf)?;
+        let written = self.write_node(node, offset, buf, self.handles[handle_index].1.authority)?;
         self.handles[handle_index].1.offset = offset + written;
         Ok(written)
     }
 
+
+    fn remove_file_authorized(&mut self, path: &str, authority: WriteAuthority) -> Result<()> {
+        self.check_writable_access()?;
+        let clean = Self::clean(path);
+        self.managed_domains.mutation(clean, authority, true)?;
+        let index = self.node_index(clean).ok_or(VfsError::NotFound)?;
+        if self.nodes[index].as_ref().unwrap().file_type != FileType::File {
+            return Err(VfsError::IsADirectory);
+        }
+        self.ensure_writable()?;
+        self.trim_extents(index, 0);
+        self.nodes[index] = None;
+        self.handles.retain(|entry| entry.1.node != index);
+        self.dirty = true;
+        self.commit()
+    }
+
+    fn remove_dir_authorized(&mut self, path: &str, authority: WriteAuthority) -> Result<()> {
+        self.check_writable_access()?;
+        let clean=Self::clean(path);
+        self.managed_domains.mutation(clean, authority, true)?;
+        if clean.is_empty(){return Err(VfsError::PermissionDenied);}
+        self.check_installed_anchor_change(clean)?;
+        let index=self.node_index(clean).ok_or(VfsError::NotFound)?;
+        if self.nodes[index].as_ref().unwrap().file_type!=FileType::Directory {return Err(VfsError::NotADirectory);}
+        if self.nodes.iter().flatten().any(|n| descendant(clean, &n.path).is_some()) {
+            return Err(VfsError::DirectoryNotEmpty);
+        }
+        self.ensure_writable()?;
+        self.nodes[index]=None;
+        self.handles.retain(|entry|entry.1.node!=index);
+        self.dirty=true;self.commit()
+    }
+
+    fn truncate_authorized(&mut self, path: &str, authority: WriteAuthority) -> Result<()> {
+        self.check_writable_access()?;
+        let clean = Self::clean(path);
+        self.managed_domains.mutation(clean, authority, false)?;
+        let index = self.node_index(clean).ok_or(VfsError::NotFound)?;
+        if self.nodes[index].as_ref().unwrap().file_type != FileType::File {
+            return Err(VfsError::IsADirectory);
+        }
+        self.ensure_writable()?;
+        self.trim_extents(index, 0);
+        let node = self.nodes[index].as_mut().unwrap();
+        node.size = 0;
+        node.mtime_ns = clock::monotonic_ns();
+        node.cache_id = fresh_cache_id();
+        self.dirty = true;
+        self.commit()
+    }
 }
 
 impl FileSystem for DunitFs {
@@ -556,13 +687,7 @@ impl FileSystem for DunitFs {
     }
 
     fn cap_open(&mut self, path: &str, flags: OpenFlags) -> Result<FileHandle> {
-        if flags.can_write() || flags.create() || flags.trunc() {
-            self.check_writable_access()?;
-        }
-        let clean = Self::clean(path);
-        let node = if clean.is_empty() { usize::MAX } else { self.node_index(clean).ok_or(VfsError::NotFound)? };
-        self.reserve_handle()?;
-        Ok(self.publish_handle(node, 0, flags))
+        self.cap_open_authorized(path, flags, WriteAuthority::Ambient)
     }
 
     fn cap_child(&mut self, parent: FileHandle, path: &str, flags: OpenFlags) -> Result<FileHandle> {
@@ -572,8 +697,9 @@ impl FileSystem for DunitFs {
         if self.stat_handle(parent)?.file_type != FileType::Directory {
             return Err(VfsError::NotADirectory);
         }
+        let authority = self.child_authority(parent, flags)?;
         let path = child_path(self.capability_path(parent)?, path)?;
-        self.cap_open(&path, flags)
+        self.cap_open_authorized(&path, flags, authority)
     }
 
     fn cap_readdir(&mut self, handle: FileHandle) -> Result<Vec<DirEntry>> {
@@ -585,14 +711,15 @@ impl FileSystem for DunitFs {
         if !self.handles[index].1.flags.can_write() {
             return Err(VfsError::PermissionDenied);
         }
+        let authority = self.handles[index].1.authority;
         let path = self.capability_path(handle)?;
         if path.is_empty() {
             return Err(VfsError::PermissionDenied);
         }
         let path = owned_path(path)?;
         match self.stat_handle(handle)?.file_type {
-            FileType::File => self.remove(&path),
-            FileType::Directory => self.remove_dir(&path),
+            FileType::File => self.remove_file_authorized(&path, authority),
+            FileType::Directory => self.remove_dir_authorized(&path, authority),
             FileType::Device => Err(VfsError::Unsupported),
         }
     }
@@ -607,6 +734,8 @@ impl FileSystem for DunitFs {
                 return Err(VfsError::PermissionDenied);
             }
         }
+        let authority = self.handle_authority(source)?;
+        if authority != self.handle_authority(destination)? { return Err(VfsError::PermissionDenied); }
         if self.stat_handle(destination)?.file_type != FileType::Directory {
             return Err(VfsError::NotADirectory);
         }
@@ -616,7 +745,7 @@ impl FileSystem for DunitFs {
         }
         let old = owned_path(old)?;
         let new = child_path(self.capability_path(destination)?, leaf)?;
-        self.rename_node(&old, &new)
+        self.rename_node(&old, &new, authority)
     }
 
     fn cap_create_child(&mut self, parent: FileHandle, leaf: &str, kind: FileType, flags: OpenFlags) -> Result<FileHandle> {
@@ -633,10 +762,11 @@ impl FileSystem for DunitFs {
         if kind == FileType::Device {
             return Err(VfsError::Unsupported);
         }
+        let authority = self.child_authority(parent, flags)?;
         let path = child_path(self.capability_path(parent)?, leaf)?;
         self.reserve_handle()?;
-        let index = self.create_node(&path, kind)?;
-        Ok(self.publish_handle(index, 0, flags))
+        let index = self.create_node(&path, kind, authority)?;
+        Ok(self.publish_handle(index, 0, flags, authority))
     }
 
     fn open(&mut self, path: &str, flags: OpenFlags) -> Result<FileHandle> {
@@ -647,6 +777,7 @@ impl FileSystem for DunitFs {
             self.check_writable_access()?;
         }
         let clean = Self::clean(path);
+        self.managed_domains.authorize(clean, WriteAuthority::Ambient, flags.can_write() || flags.create() || flags.trunc())?;
         // O_EXCL: exclusive create must fail if the path already exists.
         if flags.create() && flags.is_exclusive() && self.node_index(clean).is_some() {
             return Err(VfsError::AlreadyExists);
@@ -654,7 +785,7 @@ impl FileSystem for DunitFs {
         self.reserve_handle()?;
         let index = match self.node_index(clean) {
             Some(index) => index,
-            None if flags.create() => self.create_node(clean, FileType::File)?,
+            None if flags.create() => self.create_node(clean, FileType::File, WriteAuthority::Ambient)?,
             None => return Err(VfsError::NotFound),
         };
         if self.nodes[index].as_ref().unwrap().file_type != FileType::File {
@@ -668,7 +799,7 @@ impl FileSystem for DunitFs {
         } else {
             0
         };
-        Ok(self.publish_handle(index, offset, flags))
+        Ok(self.publish_handle(index, offset, flags, WriteAuthority::Ambient))
     }
 
     fn read(&mut self, handle: FileHandle, buf: &mut [u8]) -> Result<usize> {
@@ -782,7 +913,7 @@ impl FileSystem for DunitFs {
         if meta.file_type != FileType::File {
             return Err(VfsError::IsADirectory);
         }
-        self.resize_node(node, len)
+        self.resize_node(node, len, self.handles[hidx].1.authority)
     }
 
     fn cache_identity(&mut self, handle: FileHandle) -> Option<u64> {
@@ -813,63 +944,27 @@ impl FileSystem for DunitFs {
     }
 
     fn create(&mut self, path: &str) -> Result<()> {
-        self.create_node(path, FileType::File).map(|_| ())
+        self.create_node(path, FileType::File, WriteAuthority::Ambient).map(|_| ())
     }
 
     fn mkdir(&mut self, path: &str) -> Result<()> {
-        self.create_node(path, FileType::Directory).map(|_| ())
+        self.create_node(path, FileType::Directory, WriteAuthority::Ambient).map(|_| ())
     }
 
     fn remove(&mut self, path: &str) -> Result<()> {
-        self.check_writable_access()?;
-        let clean = Self::clean(path);
-        let index = self.node_index(clean).ok_or(VfsError::NotFound)?;
-        if self.nodes[index].as_ref().unwrap().file_type != FileType::File {
-            return Err(VfsError::IsADirectory);
-        }
-        self.ensure_writable()?;
-        self.trim_extents(index, 0);
-        self.nodes[index] = None;
-        self.handles.retain(|entry| entry.1.node != index);
-        self.dirty = true;
-        self.commit()
+        self.remove_file_authorized(path, WriteAuthority::Ambient)
     }
 
     fn remove_dir(&mut self,path:&str)->Result<()> {
-        self.check_writable_access()?;
-        let clean=Self::clean(path);
-        if clean.is_empty(){return Err(VfsError::PermissionDenied);}
-        self.check_installed_anchor_change(clean)?;
-        let index=self.node_index(clean).ok_or(VfsError::NotFound)?;
-        if self.nodes[index].as_ref().unwrap().file_type!=FileType::Directory {return Err(VfsError::NotADirectory);}
-        if self.nodes.iter().flatten().any(|n| descendant(clean, &n.path).is_some()) {
-            return Err(VfsError::DirectoryNotEmpty);
-        }
-        self.ensure_writable()?;
-        self.nodes[index]=None;
-        self.handles.retain(|entry|entry.1.node!=index);
-        self.dirty=true;self.commit()
+        self.remove_dir_authorized(path, WriteAuthority::Ambient)
     }
 
     fn rename(&mut self, old: &str, new: &str) -> Result<()> {
-        self.rename_node(old, new)
+        self.rename_node(old, new, WriteAuthority::Ambient)
     }
 
     fn truncate(&mut self, path: &str) -> Result<()> {
-        self.check_writable_access()?;
-        let clean = Self::clean(path);
-        let index = self.node_index(clean).ok_or(VfsError::NotFound)?;
-        if self.nodes[index].as_ref().unwrap().file_type != FileType::File {
-            return Err(VfsError::IsADirectory);
-        }
-        self.ensure_writable()?;
-        self.trim_extents(index, 0);
-        let node = self.nodes[index].as_mut().unwrap();
-        node.size = 0;
-        node.mtime_ns = clock::monotonic_ns();
-        node.cache_id = fresh_cache_id();
-        self.dirty = true;
-        self.commit()
+        self.truncate_authorized(path, WriteAuthority::Ambient)
     }
 
     fn stat(&mut self, path: &str) -> Result<FileStat> {

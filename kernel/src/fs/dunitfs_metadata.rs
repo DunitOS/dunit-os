@@ -377,6 +377,7 @@ impl DunitFs {
             slot_image,
             nodes,
             handles: Vec::new(),
+            managed_domains: super::ManagedDomains::new(),
             next_handle: 1,
             dirty: false,
             payload_needs_barrier: false,

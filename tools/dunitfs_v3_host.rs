@@ -674,3 +674,108 @@ fn aligned_short_payload_and_failed_zero_growth_keep_ordering_obligation() {
         }
     }
 }
+
+#[test]
+fn managed_domains_deny_ambient_mutation_and_limit_delegation() {
+    use crate::{memfs::MemFs, sync::SpinLock, vfs::VirtualFileSystem};
+    use std::sync::Arc;
+    let _kernel = crate::KERNEL.lock().unwrap();
+    let mut slot = empty();
+    for (i, kind, path) in [
+        (0, FileType::Directory, "users"), (1, FileType::Directory, "var"),
+        (2, FileType::Directory, "var/managed-a"), (3, FileType::Directory, "var/managed-b"),
+        (4, FileType::File, "var/managed-a/base"), (5, FileType::File, "var/outside"),
+        (6, FileType::Directory, "var/managed-a2"), (7, FileType::Directory, "var/managed-a/empty"),
+    ] { node(&mut slot,i,kind,path,&[]); }
+    init(&slot,None);
+    let mut fs = load().unwrap();
+    fs.pin_installed_anchors().unwrap();
+    assert_eq!(fs.configure_managed_domains(&[]),Err(E::InvalidPath));
+    assert_eq!(fs.configure_managed_domains(&["var", "var/managed-a"]),Err(E::InvalidPath));
+    assert_eq!(fs.configure_managed_domains(&["var/managed-a", "var/managed-a"]),Err(E::InvalidPath));
+    assert_eq!(fs.configure_managed_domains(&["var/../users"]),Err(E::InvalidPath));
+    assert_eq!(fs.configure_managed_domains(&["var/missing"]),Err(E::NotFound));
+    assert_eq!(fs.configure_managed_domains(&["var/outside"]),Err(E::NotADirectory));
+    let pre = fs.cap_open("var",F::READ_WRITE).unwrap();
+    assert_eq!(fs.configure_managed_domains(&["var/managed-a"]),Err(E::PermissionDenied));
+    fs.close(pre).unwrap();
+    fs.configure_managed_domains(&["var/managed-a", "var/managed-b"]).unwrap();
+    assert_eq!(fs.open_managed_root(2),Err(E::PermissionDenied));
+    let a = fs.open_managed_root(0).unwrap();
+    let b = fs.open_managed_root(1).unwrap();
+    fs.seal_managed_domains();
+    assert_eq!(fs.open_managed_root(0),Err(E::PermissionDenied));
+    assert_eq!(fs.configure_managed_domains(&["users"]),Err(E::PermissionDenied));
+    let f = fs.cap_child(a,"base",F::READ_WRITE).unwrap();
+    let ro = fs.cap_child(a,"base",F::READ).unwrap();
+    assert_eq!(fs.write(ro,b"deny"),Err(E::PermissionDenied));
+    assert_eq!(fs.ftruncate_handle(ro,1),Err(E::PermissionDenied));
+    let empty = fs.cap_child(a,"empty",F::READ_WRITE).unwrap();
+    let ro_dir = fs.cap_child(a,"empty",F::READ).unwrap();
+    assert_eq!(fs.cap_create_child(ro_dir,"deny",FileType::File,F::WRITE),Err(E::PermissionDenied));
+    assert_eq!(fs.cap_child(ro_dir,"deny",F::WRITE),Err(E::PermissionDenied));
+    assert_eq!(fs.cap_remove(a),Err(E::PermissionDenied));
+    assert_eq!(fs.cap_move_to(a,b,"no"),Err(E::PermissionDenied));
+    assert_eq!(fs.cap_move_to(f,b,"no"),Err(E::PermissionDenied));
+    let ambient = fs.cap_open("var",F::READ_WRITE).unwrap();
+    assert_eq!(fs.cap_move_to(f,ambient,"escape"),Err(E::PermissionDenied));
+    let outside = fs.cap_child(ambient,"outside",F::READ_WRITE).unwrap();
+    assert_eq!(fs.cap_move_to(outside,a,"import"),Err(E::PermissionDenied));
+    let data = Arc::new(SpinLock::new(fs));
+    let mut vfs = VirtualFileSystem::new();
+    vfs.mount("/",Arc::new(SpinLock::new(MemFs::without_base_dirs()))).unwrap();
+    let sys = Arc::new(SpinLock::new(MemFs::without_base_dirs()));
+    vfs.publish_installed_session(sys,data.clone()).unwrap();
+    let denied_open = F::from_bits(F::READ.bits()|F::CREATE.bits());
+    let trunc = F::from_bits(F::READ_WRITE.bits()|F::TRUNC.bits());
+    for path in ["/persist/var/managed-a/base", "/var/managed-a/base", "/var/managed-a/../managed-a/base"] {
+        let read = vfs.open(path,F::READ).unwrap();
+        vfs.close(read).unwrap();
+        assert_eq!(vfs.open(path,F::WRITE),Err(E::PermissionDenied));
+        assert_eq!(vfs.open(path,denied_open),Err(E::PermissionDenied));
+        assert_eq!(vfs.open(path,trunc),Err(E::PermissionDenied));
+        assert_eq!(vfs.open_capability("/",path,F::READ_WRITE).err(),Some(E::PermissionDenied));
+        assert_eq!(vfs.remove_at("/",path),Err(E::PermissionDenied));
+        assert_eq!(vfs.truncate_at("/",path),Err(E::PermissionDenied));
+        assert_eq!(vfs.rename_at("/",path,"/var/escape"),Err(E::PermissionDenied));
+    }
+    assert_eq!(vfs.open("/var/managed-a/new",denied_open),Err(E::PermissionDenied));
+    assert_eq!(vfs.create_at("/","/var/managed-a/new"),Err(E::PermissionDenied));
+    assert_eq!(vfs.mkdir_at("/","/persist/var/managed-a/new"),Err(E::PermissionDenied));
+    assert_eq!(vfs.remove_dir_at("/","/var/managed-a/empty"),Err(E::PermissionDenied));
+    assert_eq!(vfs.remove_dir_at("/","/persist/var/managed-a"),Err(E::PermissionDenied));
+    assert_eq!(vfs.rename_at("/","/var","/persist/other"),Err(E::PermissionDenied));
+    assert_eq!(vfs.rename_at("/","/var/outside","/persist/var/managed-a/incoming"),Err(E::PermissionDenied));
+    let vcap = vfs.open_capability("/","/var",F::READ_WRITE).unwrap();
+    assert_eq!(vcap.child("managed-a/base",F::READ_WRITE).err(),Some(E::PermissionDenied));
+    assert_eq!(vcap.create_child("managed-a",FileType::Directory,F::READ_WRITE).err(),Some(E::PermissionDenied));
+    let read = vcap.child("managed-a/base",F::READ).unwrap();
+    assert_eq!(read.write_at(0,b"deny"),Err(E::PermissionDenied));
+    assert_eq!(read.remove(),Err(E::PermissionDenied));
+    drop(read); drop(vcap);
+    { let disk=DISK.lock().unwrap(); assert!(disk.writes.is_empty()); assert_eq!(disk.barriers,0); }
+    {
+        let mut fs = data.lock();
+        assert_eq!(fs.write(f,b"owner"),Ok(5));
+        fs.fsync(f).unwrap();
+        let new = fs.cap_create_child(empty,"new",FileType::File,F::READ_WRITE).unwrap();
+        assert_eq!(fs.write(new,b"next"),Ok(4));
+        fs.fsync(new).unwrap();
+        fs.cap_move_to(new,a,"selected").unwrap();
+        fs.ftruncate_handle(new,5).unwrap();
+        fs.ftruncate_handle(new,4).unwrap();
+        fs.close(new).unwrap();
+        fs.cap_remove(empty).unwrap();
+        for h in [f,ro,outside,ambient,a,b] { fs.close(h).unwrap(); }
+    }
+    vfs.create_at("/","/var/managed-a2/ordinary").unwrap();
+    drop(vfs); drop(data);
+    assert!(matches!(fsck(),FsckVerdict::Clean));
+    let mut fs=load().unwrap();
+    fs.configure_managed_domains(&["var/managed-a","var/managed-b"]).unwrap();
+    let a=fs.open_managed_root(0).unwrap(); fs.seal_managed_domains();
+    let h=fs.cap_child(a,"selected",F::READ).unwrap();
+    let mut bytes=[0;4]; assert_eq!(fs.read(h,&mut bytes),Ok(4)); assert_eq!(&bytes,b"next");
+    assert_eq!(fs.open("var/managed-a/base",F::WRITE),Err(E::PermissionDenied));
+    assert!(fs.stat("var/managed-a2/ordinary").is_ok());
+}

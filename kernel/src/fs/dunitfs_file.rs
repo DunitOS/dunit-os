@@ -1,7 +1,7 @@
 //! Extent allocation and data updates under the mounted filesystem lock.
 use super::bitmap::{bit_get, mark_free, mark_used};
 use super::{
-    alloc_run, clock, extent_run, fresh_cache_id, io, DunitFs, Result, VfsError, BLOCK_SIZE, MAX_EXTENTS,
+    alloc_run, clock, extent_run, fresh_cache_id, io, DunitFs, Result, VfsError, WriteAuthority, BLOCK_SIZE, MAX_EXTENTS,
 };
 
 impl DunitFs {
@@ -136,7 +136,8 @@ impl DunitFs {
         Ok(())
     }
 
-    pub(super) fn resize_node(&mut self, index: usize, size: u64) -> Result<()> {
+    pub(super) fn resize_node(&mut self, index: usize, size: u64, authority: WriteAuthority) -> Result<()> {
+        self.authorize_node_mutation(index, authority)?;
         let current = self.nodes[index].as_ref().ok_or(VfsError::NotFound)?.size;
         if size == current {
             return Ok(());
@@ -157,7 +158,9 @@ impl DunitFs {
         index: usize,
         offset: usize,
         input: &[u8],
+        authority: WriteAuthority,
     ) -> Result<usize> {
+        self.authorize_node_mutation(index, authority)?;
         self.check_writable_access()?;
         if input.is_empty() {
             return Ok(0);

@@ -76,6 +76,12 @@ impl InstalledSession {
 
 pub(crate) fn activate(selected: SystemPartition, launch: Launch) -> Result<InstalledSession, &'static str> {
     let mut volumes = InstalledVolumes::load(selected, InstalledProfile::SessionV1)?;
+    #[cfg(feature="private-managed-storage-fixture")]
+    let managed = if launch==Launch::Terminal { contract::verified_managed_fixture(&mut volumes.system)? } else {None};
+    #[cfg(feature="private-managed-storage-fixture")]
+    if let Some(ref root) = managed {
+        volumes.configure_managed_fixture(root).map_err(|_|"managed-fixture-data")?;
+    }
     let (path, name, mode, elf_error, create_error, image) = match launch {
         Launch::Terminal => (INIT_PATH, "init", INIT_MODE, "session-init-elf", "session-init-process",
                              verified_init_bytes(&mut volumes.system)?),
@@ -85,7 +91,7 @@ pub(crate) fn activate(selected: SystemPartition, launch: Launch) -> Result<Inst
     let checked = crate::elf::StaticProcessImage::validate(&image, MAX_INIT_MAPPED_BYTES)
         .map_err(|_| elf_error)?;
     let mut argv = alloc::vec::Vec::new();
-    argv.try_reserve_exact(2).map_err(|_| "session-init-memory")?;
+    argv.try_reserve_exact(3).map_err(|_| "session-init-memory")?;
     argv.push(owned(name)?);
     argv.push(owned(mode)?);
     let pid = process::create_user_process_record(owned(path)?, true, false)
@@ -93,6 +99,19 @@ pub(crate) fn activate(selected: SystemPartition, launch: Launch) -> Result<Inst
     let mut session = InstalledSession { pid, launch, seat: None };
     // Empty environment and new-process stdio. This is not the archive
     // supervisor: no bootstrap NetRoot, IO, administrative or disk grant.
+    #[cfg(feature="private-managed-storage-fixture")]
+    if managed.is_some() {
+        volumes.publish_session_prepared(|data| {
+            let grant=crate::fs::dunitfs::fixture_managed_grant(data).map_err(|_|"managed-fixture-grant")?;
+            use crate::handle::{RIGHT_READ,RIGHT_WRITE,RIGHT_TRANSFER};
+            let h=process::with_process_mut(pid,|p|Ok(p.handle_create_file(grant,RIGHT_READ|RIGHT_WRITE|RIGHT_TRANSFER))).map_err(|_|"managed-fixture-init")?;
+            let mut value=crate::FmtBuf::new(); value.push_str("--managed-root-handle="); value.push_u64(h as u64);
+            argv.push(owned(value.as_str())?);
+            checked.prepare(pid,&argv).map_err(|_|elf_error)
+        })?;
+        drop(image);
+        return Ok(session);
+    }
     checked.prepare(pid, &argv).map_err(|_| elf_error)?;
     drop(image);
     if launch == Launch::Dwm {

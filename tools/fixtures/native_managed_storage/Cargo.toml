@@ -1,0 +1,12 @@
+[package]
+name = "native_managed_storage"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+libdunit = { path = "../../../userspace/libdunit" }
+
+[[bin]]
+name = "native_managed_storage"
+path = "src/main.rs"
+test = false
