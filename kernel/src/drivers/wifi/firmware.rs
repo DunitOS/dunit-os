@@ -54,6 +54,39 @@ const SCAN_VERSIONS: [[u8; 4]; 10] = [
     [0x0d, 0x01, 15, 0], // SCAN_REQ_UMAC
     [0xc1, 0x00, 99, 4], // REPLY_RX_MPDU_CMD
 ];
+// Read-only evidence for later station command layouts. Linux v6.15
+// fw/img.c maps a legacy command group to LONG_GROUP (1), but notification
+// lookup uses its exact group. fw/file.h reserves version 99 as unknown.
+#[derive(Clone, Copy)]
+struct StationVersionSpec {
+    name: &'static str,
+    opcode: u8,
+    group: u8,
+    notification: bool,
+}
+const STATION_VERSIONS: [StationVersionSpec; 11] = [
+    StationVersionSpec {name:"PHY_CONTEXT",opcode:0x08,group:1,notification:false},
+    StationVersionSpec {name:"MAC_CONTEXT",opcode:0x28,group:1,notification:false},
+    StationVersionSpec {name:"BINDING_CONTEXT",opcode:0x2b,group:1,notification:false},
+    StationVersionSpec {name:"ADD_STA",opcode:0x18,group:1,notification:false},
+    StationVersionSpec {name:"REMOVE_STA",opcode:0x19,group:1,notification:false},
+    StationVersionSpec {name:"TIME_EVENT",opcode:0x29,group:1,notification:false},
+    StationVersionSpec {name:"TIME_EVENT_NOTIF",opcode:0x2a,group:0,notification:true},
+    StationVersionSpec {name:"TX_CMD",opcode:0x1c,group:1,notification:false},
+    StationVersionSpec {name:"TX_NOTIF",opcode:0x1c,group:0,notification:true},
+    StationVersionSpec {name:"SCD_QUEUE_CFG",opcode:0x1d,group:1,notification:false},
+    StationVersionSpec {name:"SCD_QUEUE_CONFIG",opcode:0x17,group:5,notification:false},
+];
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum VersionWitness {
+    #[default]
+    Missing,
+    Version(u8),
+    Unknown,
+    Duplicate,
+}
+
 const CPU_SEPARATOR: u32 = 0xffff_cccc;
 const PAGING_SEPARATOR: u32 = 0xaaaa_bbbb;
 const PAGE_BYTES: usize = 4096;
@@ -291,6 +324,7 @@ struct Gen2Metadata {
     scan_channels: Option<u32>,
     scan_versions: u16,
     incompatible_scan_version: bool,
+    station_versions: [VersionWitness; STATION_VERSIONS.len()],
 }
 
 impl Gen2Metadata {
@@ -322,6 +356,16 @@ impl Gen2Metadata {
                         && self.alive_version.replace(entry[3]).is_some()
                     {
                         return Err(Error::Metadata);
+                    }
+                    for (spec, witness) in STATION_VERSIONS.iter().zip(&mut self.station_versions) {
+                        if entry[..2] == [spec.opcode, spec.group] {
+                            let version = entry[if spec.notification { 3 } else { 2 }];
+                            *witness = match *witness {
+                                VersionWitness::Missing if version == 99 => VersionWitness::Unknown,
+                                VersionWitness::Missing => VersionWitness::Version(version),
+                                _ => VersionWitness::Duplicate,
+                            };
+                        }
                     }
                     if let Some(index) = SCAN_VERSIONS
                         .iter()
@@ -373,6 +417,7 @@ pub(crate) struct Gen2Sections<'a> {
     nvm_v4: bool,
     lar_supported: bool,
     passive_scan: bool,
+    station_versions: [VersionWitness; STATION_VERSIONS.len()],
 }
 
 impl Gen2Sections<'_> {
@@ -390,6 +435,12 @@ impl Gen2Sections<'_> {
 
     pub(crate) fn supports_passive_scan(&self) -> bool {
         self.passive_scan
+    }
+
+    /// Immutable metadata witnesses; none of these imply a supported TX or
+    /// association body, and they remain available after iterating DMA sections.
+    pub(crate) fn station_versions(&self) -> impl Iterator<Item=(&'static str, VersionWitness)> + '_ {
+        STATION_VERSIONS.iter().zip(self.station_versions).map(|(spec, witness)|(spec.name, witness))
     }
 }
 
@@ -444,6 +495,7 @@ pub(crate) fn gen2_sections(bytes: &[u8], api: u32) -> Result<Gen2Sections<'_>, 
         nvm_v4: metadata.api & API_REGULATORY_NVM_INFO != 0,
         lar_supported: metadata.capabilities[0] & CAPA_LAR_SUPPORT != 0,
         passive_scan: metadata.supports_passive_scan(),
+        station_versions: metadata.station_versions,
     })
 }
 

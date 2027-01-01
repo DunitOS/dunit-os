@@ -221,6 +221,14 @@ fn probe_device(
         .ok_or(Error::Identity)?;
     let image = wifi::firmware_bytes(archive, path).map_err(Error::Archive)?;
     let sections = firmware::gen2_sections(image, API).map_err(Error::Image)?;
+    // Metadata only: do not infer an association/TX body or issue a command.
+    serial::write_record(|log| {
+        let _ = write!(log, "[WIFI] Gen2 station version witnesses:");
+        for (name, witness) in sections.station_versions() {
+            let _ = write!(log, " {name}={witness:?}");
+        }
+        let _ = write!(log, "\r\n");
+    });
     if scan_requested && !sections.supports_passive_scan() {
         return Err(Error::ScanFirmware);
     }

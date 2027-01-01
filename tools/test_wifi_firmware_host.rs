@@ -707,6 +707,7 @@ fn check_gen2_context(filename: &str, bytes: &[u8], info: &firmware::FirmwareInf
     assert!(sections.nvm_v4());
     assert!(sections.lar_supported());
     assert!(sections.supports_passive_scan(), "{filename}");
+    println!("{filename} station version witnesses={:?}",sections.station_versions().collect::<Vec<_>>());
     let mut map = gen2_context::DramMap::new();
     let mut address = 0x10_0000;
     let mut counts = [0; 3];
@@ -753,4 +754,35 @@ fn gen2_nvm_capabilities_follow_their_tlv_word_indexes() {
         firmware::gen2_sections(&bytes, 77).err(),
         Some(Error::Metadata)
     );
+}
+
+#[test]
+fn gen2_station_versions_are_read_only_exact_group_witnesses() {
+    use firmware::VersionWitness::{Missing,Version,Unknown,Duplicate};
+    let mut bytes=image(77,Layout::Unified);
+    append_tlv(&mut bytes,23,&0x0033_0018u32.to_le_bytes());
+    append_tlv(&mut bytes,48,&[1,0,99,6]);
+    let empty=firmware::gen2_sections(&bytes,77).unwrap();
+    assert!(empty.station_versions().all(|(_,v)|v==Missing));
+    // Legacy command lookup is group 1; notifications keep exact group 0.
+    append_tlv(&mut bytes,48,&[0x08,0,10,11,0x08,1,0,99,0x28,1,99,3,
+        0x1c,0,99,8,0x1c,1,7,9,0x2a,0,4,0,0x17,5,3,99]);
+    let mut sections=firmware::gen2_sections(&bytes,77).unwrap();
+    let witnesses=sections.station_versions().collect::<Vec<_>>();
+    assert_eq!(witnesses,[
+        ("PHY_CONTEXT",Version(0)),("MAC_CONTEXT",Unknown),("BINDING_CONTEXT",Missing),
+        ("ADD_STA",Missing),("REMOVE_STA",Missing),("TIME_EVENT",Missing),
+        ("TIME_EVENT_NOTIF",Version(0)),("TX_CMD",Version(7)),("TX_NOTIF",Version(8)),
+        ("SCD_QUEUE_CFG",Missing),("SCD_QUEUE_CONFIG",Version(3)),
+    ]);
+    // Metadata is not recovered from a consumed mutable TLV iterator.
+    while sections.next().is_some(){}
+    assert_eq!(sections.station_versions().collect::<Vec<_>>(),witnesses);
+    append_tlv(&mut bytes,48,&[0x08,1,0,99,0x1c,0,7,8,0x28,1,6,0]);
+    let sections=firmware::gen2_sections(&bytes,77).unwrap();
+    let values=sections.station_versions().collect::<Vec<_>>();
+    for (name,value) in values {
+        if matches!(name,"PHY_CONTEXT"|"TX_NOTIF"|"MAC_CONTEXT"){assert_eq!(value,Duplicate);}
+    }
+    assert!(!sections.supports_passive_scan());
 }

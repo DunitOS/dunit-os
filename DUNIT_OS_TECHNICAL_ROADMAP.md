@@ -1019,6 +1019,10 @@ malformed-traffic containment all work; only permitted config/state survives reb
 - [x] Inventory exact Realtek, Qualcomm/Atheros and MediaTek PCI candidates
   from upstream tables, without selecting firmware or claiming a transport.
   [PCI inventory](docs/network/wifi-station.md#pci-inventory-beyond-intel)
+- [x] Observe exact Intel station command/notification version metadata without
+  selecting unqualified association or TX bodies. Missing, unknown and duplicate
+  witnesses are explicit; existing passive scan gate remains unchanged.
+  [Metadata witnesses](docs/network/wifi-station.md#station-command-metadata-witnesses)
 - [ ] Capture ALIVE, NVM, scan results and teardown on the physical AX200
   and AX201 Qu/QuZ. Add the 802.11 data TX queue, firmware association
   contexts and a managed radio queue for `netd` with MPDU and TX completion

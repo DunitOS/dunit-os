@@ -106,6 +106,21 @@ probe emits `[WIFI] Gen2 ALIVE api=77`, `[WIFI] Gen2 NVM version=...` and
 `HW_RF_ID`. Blank RF IDs require a separate CRF identity path. Physical
 ALIVE, NVM and teardown qualification remain open.
 
+### Station command metadata witnesses
+
+The explicit Gen2 diagnostic also reports immutable TLV 48 witness values
+for PHY/MAC/binding and station contexts, time-event command/notification,
+TX command/notification and both legacy/data-path scheduler queue commands.
+These are only observed metadata: version 99 is unknown, version zero is
+valid, duplicate entries are ambiguous and absence is explicit. Legacy
+command lookup uses group 1; notifications retain their exact group, as in
+[Linux fw/img.c](https://github.com/torvalds/linux/blob/v6.15/drivers/net/wireless/intel/iwlwifi/fw/img.c)
+and [fw/file.h](https://github.com/torvalds/linux/blob/v6.15/drivers/net/wireless/intel/iwlwifi/fw/file.h).
+No station command body, association, data TX/RX or new hardware operation
+is enabled by these witnesses. Existing ALIVE and passive scan admission
+criteria remain unchanged. The host fixture exercises missing, zero, 99,
+exact command/notification groups and duplicate records across TLVs.
+
 ### Passive scan
 
 The Limine boot option `wifi_gen2_scan=1` runs firmware initialization and
