@@ -149,7 +149,7 @@ def make_esp(root: Path, config: Path, work: Path, rescue: bytes) -> Path:
     return esp
 
 
-def build(root: Path, stock_archive: Path, target: Path, *, network_v1:bool=False) -> None:
+def build(root: Path, stock_archive: Path, target: Path, *, network_v1:bool=False, fetch_fixture:Path|None=None) -> None:
     root = root.resolve()
     if target.exists() or target.is_symlink() or target.resolve().is_relative_to('/dev'):
         raise RuntimeError('protected bundle requires a fresh ordinary directory')
@@ -159,7 +159,7 @@ def build(root: Path, stock_archive: Path, target: Path, *, network_v1:bool=Fals
     entries = stock_entries(root, stock_archive, config)
     sectors = SYSTEM_BYTES // SECTOR
     geom = _dunitfs_geometry(sectors, 2)
-    session = load_installed_system(root, (sectors-geom['data_start'])*SECTOR, pbc_v1=True,network_v1=network_v1)
+    session = load_installed_system(root, (sectors-geom['data_start'])*SECTOR, pbc_v1=True,network_v1=network_v1,fetch_fixture=fetch_fixture)
     _dunitfs_payload_blocks(geom, system_nodes(session.system_files, session.system_directories))
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.dunit-protected-', dir=target.parent) as tmp:
@@ -225,8 +225,9 @@ def main() -> None:
     p.add_argument('--out-dir', type=Path, required=True)
     p.add_argument('--iso', action='store_true', help='also produce the dedicated UEFI live ISO')
     p.add_argument('--network-v1',action='store_true',help='opt-in single-interface installed netd profile')
+    p.add_argument('--fetch-fixture', type=Path, help='isolated local HTTPS fixture only; not production trust')
     a = p.parse_args()
-    build(ROOT, a.live_archive, a.out_dir,network_v1=a.network_v1)
+    build(ROOT, a.live_archive, a.out_dir,network_v1=a.network_v1,fetch_fixture=a.fetch_fixture)
     if a.iso:
         print(make_live_iso(ROOT,a.out_dir))
 

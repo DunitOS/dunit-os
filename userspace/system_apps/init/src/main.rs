@@ -95,6 +95,7 @@ struct Service {
     net_devices: Vec<u32>,
     net_service: bool,
     net_connect: Option<u32>,
+    unprivileged: bool,
     state: RunState,
     restarts: u32,
     fallback_spawned: bool,
@@ -187,6 +188,7 @@ fn parse_service(text: &str, boot_catalog: bool) -> Option<Service> {
     let mut net_devices: Vec<u32> = Vec::new();
     let mut net_service = false;
     let mut net_connect = None;
+    let mut unprivileged = false;
 
     for raw in text.lines() {
         let line = raw.trim();
@@ -243,6 +245,10 @@ fn parse_service(text: &str, boot_catalog: bool) -> Option<Service> {
                 }
                 net_service = true;
             }
+            "unprivileged" => {
+                if boot_catalog || unprivileged || val != "true" { return None; }
+                unprivileged = true;
+            }
             "net_connect" => {
                 if !boot_catalog || net_connect.is_some() {
                     return None;
@@ -257,7 +263,7 @@ fn parse_service(text: &str, boot_catalog: bool) -> Option<Service> {
         }
     }
 
-    if exec.is_empty() {
+    if exec.is_empty() || (unprivileged && fallback.is_some()) {
         return None;
     }
     if boot_catalog {
@@ -288,6 +294,7 @@ fn parse_service(text: &str, boot_catalog: bool) -> Option<Service> {
         net_devices,
         net_service,
         net_connect,
+        unprivileged,
         state: RunState::Idle,
         restarts: 0,
         fallback_spawned: false,
@@ -368,6 +375,7 @@ fn provision() {
 
 fn spawn_service(svc: &Service, installed_root:Option<u32>) -> dunit::Result<Child> {
     if svc.net_devices.is_empty() && svc.net_connect.is_none() {
+        if svc.unprivileged{return Child::spawn_with_env(&svc.exec,&[&svc.exec],&[])}
         return Child::spawn(&svc.exec);
     }
     let root = match installed_root {

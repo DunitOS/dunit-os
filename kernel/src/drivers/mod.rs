@@ -60,6 +60,10 @@ pub(crate) fn init_persistent_storage(
         crate::storage::installer::installer_self_test();
     }
     nvme::init();
+    if mode==InstalledRootMode::LiveVolatile{
+        crate::serial_write("[DUNIT-ROOT] live-volatile persist=volatile; no disk mount\r\n");
+        return None;
+    }
     let candidate = report_boot_system_partition(boot_identity);
     match mode {
         InstalledRootMode::Default => {
@@ -68,6 +72,7 @@ pub(crate) fn init_persistent_storage(
             }
         }
         InstalledRootMode::Recovery => report_installed_root(Err("explicit-recovery")),
+        InstalledRootMode::LiveVolatile => unreachable!("handled without probing partitions"),
         InstalledRootMode::Installed => report_installed_root(
             candidate.map_err(|error| error.reason()).and_then(crate::fs::dunitfs::activate_installed),
         ),

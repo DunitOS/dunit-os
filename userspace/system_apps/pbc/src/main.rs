@@ -7,6 +7,7 @@ mod copy_stage;
 mod generation;
 mod managed_store;
 mod live;
+mod network_bundle;
 
 use alloc::{collections::BTreeMap, format, vec, vec::Vec};
 use dunit_tls_core::crypto::{sha256, Sha256};
@@ -169,6 +170,9 @@ pub extern "C" fn _start(argc: usize, argv: d::RawArgv, envp: d::RawEnvp) -> ! {
     if let Some(command @ ("--managed-once" | "--managed-current")) = d::arg(1) {
         let result=if command=="--managed-once" {managed_store::run()} else {managed_store::current_read_only()};
         match result {Ok(())=>d::exit(0),Err(e)=>{d::println(&format!("[PBC-MANAGED] refused: {}",e));d::exit(1)}}
+    }
+    if d::arg(1)==Some("--verify-network-bundle") {
+        match network_bundle::verify(){Ok(())=>d::exit(0),Err(e)=>{d::println(&format!("[PBC-NET] refused: {}",e));d::exit(1)}}
     }
     if live::is_command(d::arg(1)) {
         match live::run() {

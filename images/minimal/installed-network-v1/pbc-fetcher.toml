@@ -1,0 +1,6 @@
+name = "pbc-fetcher"
+exec = "/system/libexec/pbc_fetcher"
+net_connect = 2
+restart = "never"
+critical = false
+max_restarts = 0

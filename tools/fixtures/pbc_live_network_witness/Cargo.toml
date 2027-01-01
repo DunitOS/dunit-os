@@ -1,0 +1,12 @@
+[package]
+name = "pbc_live_network_witness"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+dunit = { path = "../../../runtime/dunit" }
+
+[[bin]]
+name = "pbc_live_network_witness"
+path = "src/main.rs"
+test = false

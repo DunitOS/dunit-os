@@ -43,7 +43,9 @@ The actual installer verifies the complete reviewed tree before writes,
 creates an exclusive fresh volatile candidate under `/tmp/pbc-live-store`,
 copies, syncs and rereads all bytes, and never overwrites an earlier stage.
 The launcher re-verifies the candidate before launching the ordinary native
-child. The explicit output option redirects only to a fresh ordinary
+child. It permits only help, test, and bounded stream compression/decompression
+with regular `/tmp` leaves, clears BZIP/BZIP2 and bounds child lifetime. The
+explicit output option redirects only to a fresh ordinary
 `/tmp` leaf and uses real process file actions. This is a controlled Live
 test, not adversarial execution isolation; MemFS has ambient writable paths.
 No global PATH changes, protected persistent grant, OS selection, Internet

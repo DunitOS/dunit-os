@@ -5,7 +5,10 @@ use super::{Service,RunState,RestartPolicy};
 const MARKER:&str="/system/share/dunit-network.v1";
 const MARKER_BYTES:&[u8]=b"DUNIT-INSTALLED-NETWORK-V1\n";
 const MANIFEST:&str="/system/boot-services/netd.toml";
-pub(super) struct Network{root:u32,netd:Service}
+const FETCH_MANIFEST:&str="/system/boot-services/pbc-fetcher.toml";
+const FETCH_POLICY:&[u8]=b"name = \"pbc-fetcher\"\nexec = \"/system/libexec/pbc_fetcher\"\nnet_connect = 2\nrestart = \"never\"\ncritical = false\nmax_restarts = 0\n";
+struct Fetcher { service:Service, started:Option<dunit::time::Instant> }
+pub(super) struct Network{root:u32,netd:Service,fetcher:Option<Fetcher>}
 impl Network{
     pub(super) fn from_boot()->Result<Option<Self>,&'static str>{
         let marked=match dunit::fs::read_bounded(MARKER,64){
@@ -36,12 +39,47 @@ impl Network{
                 ||svc.policy!=RestartPolicy::OnFailure||svc.max_restarts==0||svc.max_restarts>5{
                 return Err("unsupported installed netd scope")
             }
-            Ok(Self{root,netd:svc})
+            let fetcher=match dunit::fs::read_bounded(FETCH_MANIFEST,1024){
+                Err(e) if e.raw_os_error()==d::ENOENT=>None,
+                Ok(raw) if raw.as_slice()==FETCH_POLICY=>{
+                    let text=core::str::from_utf8(&raw).map_err(|_|"invalid fetcher manifest")?;
+                    let service=super::parse_service(text,true).ok_or("invalid fetcher manifest")?;
+                    if service.net_connect!=Some(2)||!service.net_devices.is_empty()||service.net_service
+                        ||service.policy!=RestartPolicy::Never||service.critical||service.max_restarts!=0{
+                        return Err("invalid installed fetcher scope")
+                    }
+                    Some(Fetcher{service,started:None})
+                }
+                _=>return Err("invalid installed fetcher policy"),
+            };
+            Ok(Self{root,netd:svc,fetcher})
         })();
         match result{Ok(n)=>Ok(Some(n)),Err(e)=>{let _=d::handle_close(root);Err(e)}}
     }
-    pub(super) fn tick(&mut self){super::step_with_root(&mut self.netd,Some(self.root));}
+    pub(super) fn tick(&mut self){
+        super::step_with_root(&mut self.netd,Some(self.root));
+        if let Some(fetch)=&mut self.fetcher{
+            if let RunState::Running(ref mut child)=fetch.service.state{
+                let expired=fetch.started.and_then(|t|t.elapsed().ok()).is_none_or(|d|d>=dunit::time::Duration::from_secs(75));
+                if expired{
+                    if child.terminate_and_wait().is_ok(){fetch.service.state=RunState::Stopped;super::log("pbc-fetcher: deadline retired");}
+                    return
+                }
+            }
+            if matches!(fetch.service.state,RunState::Idle)&&fetch.started.is_none(){
+                fetch.started=dunit::time::Instant::now().ok();
+                if fetch.started.is_none(){fetch.service.state=RunState::Stopped;return}
+            }
+            super::step_with_root(&mut fetch.service,Some(self.root));
+        }
+    }
     pub(super) fn shutdown(&mut self)->Result<(),&'static str>{
+        if let Some(fetch)=&mut self.fetcher{
+            if let RunState::Running(ref mut child)=fetch.service.state{
+                child.terminate_and_wait().map_err(|_|"installed fetcher retirement failed")?;
+            }
+            fetch.service.state=RunState::Stopped;
+        }
         if let RunState::Running(ref mut child)=self.netd.state{
             child.terminate_and_wait().map_err(|_|"installed netd retirement failed")?;
         }

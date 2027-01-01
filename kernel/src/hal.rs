@@ -51,9 +51,11 @@ pub(crate) enum InstalledRootMode {
     Recovery,
     SessionV1,
     DwmV1,
+    LiveVolatile,
 }
 
 impl InstalledRootMode {
+    pub(crate) fn uses_live_seat(self)->bool{matches!(self,Self::Default|Self::LiveVolatile)}
     pub(crate) fn uses_pinned_system(self) -> bool {
         matches!(self, Self::SessionV1 | Self::DwmV1)
     }
@@ -65,6 +67,7 @@ pub(crate) fn installed_root_mode() -> InstalledRootMode {
         2 => InstalledRootMode::Recovery,
         3 => InstalledRootMode::SessionV1,
         4 => InstalledRootMode::DwmV1,
+        5 => InstalledRootMode::LiveVolatile,
         _ => InstalledRootMode::Default,
     }
 }

@@ -61,8 +61,11 @@ impl BootOptions {
     pub fn parse(line: &[u8]) -> Self {
         let token = |value: &[u8]| cmdline_has_token(line, value);
         Self {
-            installed_root: if token(b"dunit.root=recovery") {
+            installed_root: if token(b"dunit.root=recovery") || (token(b"dunit.root=live-volatile") &&
+                [b"dunit.root=dwm-v1".as_slice(), b"dunit.root=session-v1", b"dunit.root=installed"].into_iter().any(token)) {
                 2
+            } else if token(b"dunit.root=live-volatile") {
+                5
             } else if token(b"dunit.root=dwm-v1") {
                 4
             } else if token(b"dunit.root=session-v1") {
@@ -101,7 +104,7 @@ impl BootOptions {
     /// Preserve the legacy substring check (it only forces terminal mode,
     /// never grants access to the privileged desktop supervisor).
     pub unsafe fn terminal_mode(self, cmdline: *const u8) -> bool {
-        self.installed_root != 0
+        (self.installed_root != 0 && self.installed_root != 5)
             || (!cmdline.is_null()
                 && CStr::from_ptr(cmdline.cast())
                     .to_bytes()
@@ -218,6 +221,15 @@ mod tests {
             BootOptions::parse(b"dunit.root=recovery dunit.root=dwm-v1").installed_root,
             2
         );
+        let live=BootOptions::parse(b"mode=gui dunit.root=live-volatile");
+        assert_eq!(live.installed_root,5);assert_eq!(BootOptions::from_bits(live.bits()),live);
+        for line in [b"dunit.root=live-volatile dunit.root=installed".as_slice(), b"dunit.root=installed dunit.root=live-volatile",
+            b"dunit.root=live-volatile dunit.root=session-v1",b"dunit.root=session-v1 dunit.root=live-volatile",
+            b"dunit.root=live-volatile dunit.root=dwm-v1",b"dunit.root=dwm-v1 dunit.root=live-volatile",
+            b"dunit.root=live-volatile dunit.root=recovery",b"dunit.root=recovery dunit.root=live-volatile"]{
+            assert_eq!(BootOptions::parse(line).installed_root,2);
+        }
+        unsafe{assert!(!live.terminal_mode(core::ptr::null()));assert!(live.terminal_mode(b"mode=terminal\0".as_ptr()));}
         let plain = BootOptions::parse(b"dunit.root=installed-extra");
         assert_eq!(plain.installed_root, 0);
         unsafe {

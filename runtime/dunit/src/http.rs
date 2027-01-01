@@ -4,7 +4,7 @@ use crate::{
     io::{Read, Write},
     net::{NetGrant, TcpStream},
     rand,
-    time::{realtime_secs, Duration},
+    time::{realtime_secs, Duration, Instant},
 };
 use alloc::vec::Vec;
 pub use dunit_http_core::{
@@ -15,42 +15,60 @@ use dunit_tls_core::{ByteStream, Certificate, TlsClient, TlsError};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
-struct TcpByteStream(TcpStream);
-
+fn remaining(deadline: Option<Instant>, timeout: Duration) -> core::result::Result<Duration, HttpError> {
+    match deadline {
+        None => Ok(timeout),
+        Some(end) => {
+            let now=Instant::now().map_err(|e|HttpError::Transport(e.raw_os_error()))?;
+            if now>=end{return Err(HttpError::Transport(libdunit::EAGAIN))}
+            Ok(timeout.min(end.saturating_duration_since(now)))
+        }
+    }
+}
+struct TcpByteStream { stream: TcpStream, timeout: Duration, deadline: Option<Instant> }
+impl TcpByteStream {
+    fn before(&self)->core::result::Result<Duration, TlsError>{
+        remaining(self.deadline,self.timeout).map_err(|e|match e{
+            HttpError::Transport(code)=>TlsError::Transport(code),
+            _=>TlsError::Transport(libdunit::EIO),
+        })
+    }
+}
 impl ByteStream for TcpByteStream {
     fn read_bytes(&mut self, buf: &mut [u8]) -> core::result::Result<usize, TlsError> {
-        self.0
-            .read(buf)
-            .map_err(|err| TlsError::Transport(err.raw_os_error()))
+        if self.deadline.is_some(){let timeout=self.before()?;
+            self.stream.set_read_timeout(Some(timeout)).map_err(|e|TlsError::Transport(e.raw_os_error()))?;}
+        self.stream.read(buf).map_err(|err| TlsError::Transport(err.raw_os_error()))
     }
 
-    fn write_all_bytes(&mut self, buf: &[u8]) -> core::result::Result<(), TlsError> {
-        self.0
-            .write_all(buf)
-            .map_err(|err| TlsError::Transport(err.raw_os_error()))
+    fn write_all_bytes(&mut self, mut buf: &[u8]) -> core::result::Result<(), TlsError> {
+        if self.deadline.is_none(){return self.stream.write_all(buf).map_err(|e|TlsError::Transport(e.raw_os_error()))}
+        while !buf.is_empty(){let timeout=self.before()?;
+            self.stream.set_write_timeout(Some(timeout)).map_err(|e|TlsError::Transport(e.raw_os_error()))?;
+            let n=self.stream.write(buf).map_err(|e|TlsError::Transport(e.raw_os_error()))?;
+            if n==0||n>buf.len(){return Err(TlsError::Transport(libdunit::EIO))}
+            buf=&buf[n..];
+        }
+        Ok(())
     }
 }
 
 enum HttpTransport {
-    Plain(TcpStream),
+    Plain(TcpByteStream),
     Tls(TlsClient<TcpByteStream>),
 }
 
 impl Transport for HttpTransport {
     fn read(&mut self, buf: &mut [u8]) -> core::result::Result<usize, HttpError> {
         match self {
-            Self::Plain(tcp) => tcp
-                .read(buf)
-                .map_err(|err| HttpError::Transport(err.raw_os_error())),
+            Self::Plain(tcp) => tcp.read_bytes(buf).map_err(map_tls_error),
             Self::Tls(tls) => tls.read(buf).map_err(map_tls_error),
         }
     }
 
     fn write_all(&mut self, buf: &[u8]) -> core::result::Result<(), HttpError> {
         match self {
-            Self::Plain(tcp) => tcp
-                .write_all(buf)
-                .map_err(|err| HttpError::Transport(err.raw_os_error())),
+            Self::Plain(tcp) => tcp.write_all_bytes(buf).map_err(map_tls_error),
             Self::Tls(tls) => tls.write_all(buf).map_err(map_tls_error),
         }
     }
@@ -70,6 +88,7 @@ fn map_tls_error(err: TlsError) -> HttpError {
 struct NetConnector<'a> {
     grant: &'a NetGrant,
     timeout: Duration,
+    deadline: Option<Instant>,
     roots: Vec<Certificate>,
 }
 
@@ -82,7 +101,8 @@ impl<'a> Connector for NetConnector<'a> {
         host: &str,
         port: u16,
     ) -> core::result::Result<Self::Conn, HttpError> {
-        let mut stream = TcpStream::connect_host_timeout(self.grant, host, port, self.timeout)
+        let timeout=remaining(self.deadline,self.timeout)?;
+        let mut stream = TcpStream::connect_host_timeout(self.grant, host, port, timeout)
             .map_err(|err| HttpError::Transport(err.raw_os_error()))?;
         stream
             .set_read_timeout(Some(self.timeout))
@@ -90,6 +110,7 @@ impl<'a> Connector for NetConnector<'a> {
         stream
             .set_write_timeout(Some(self.timeout))
             .map_err(|err| HttpError::Transport(err.raw_os_error()))?;
+        let stream=TcpByteStream{stream,timeout:self.timeout,deadline:self.deadline};
         match scheme {
             Scheme::Http => Ok(HttpTransport::Plain(stream)),
             Scheme::Https => {
@@ -100,7 +121,7 @@ impl<'a> Connector for NetConnector<'a> {
                 let eph_priv = rand::bytes::<32>()
                     .map_err(|_| HttpError::Tls(TlsFailure::EntropyUnavailable))?;
                 let tls = TlsClient::connect(
-                    TcpByteStream(stream),
+                    stream,
                     host,
                     &self.roots,
                     now_unix,
@@ -133,11 +154,22 @@ impl<'a> Client<'a> {
         limits: Limits,
         timeout: Duration,
     ) -> Self {
+        Self::with_optional_deadline(grant,roots,limits,timeout,None)
+    }
+
+    /// A single monotonic deadline shared by DNS, connect, TLS and every
+    /// transport read/write. Repeated short reads cannot restart this budget.
+    pub fn with_roots_until(grant:&'a NetGrant,roots:Vec<Certificate>,limits:Limits,timeout:Duration,deadline:Instant)->Self {
+        Self::with_optional_deadline(grant,roots,limits,timeout,Some(deadline))
+    }
+
+    fn with_optional_deadline(grant:&'a NetGrant,roots:Vec<Certificate>,limits:Limits,timeout:Duration,deadline:Option<Instant>)->Self {
         Self {
             session: Session::new(
                 NetConnector {
                     grant,
                     timeout,
+                    deadline,
                     roots,
                 },
                 limits,

@@ -24,6 +24,11 @@ const SIG_ECDSA_P256_SHA256: u16 = 0x0403;
 const SIG_RSA_PSS_RSAE_SHA256: u16 = 0x0804;
 const MAX_PLAINTEXT: usize = 16384;
 const MAX_RECORD: usize = MAX_PLAINTEXT + 256;
+const MAX_HANDSHAKE_MESSAGE: usize = 128 * 1024;
+const MAX_HANDSHAKE_BUFFER: usize = MAX_HANDSHAKE_MESSAGE + 4 + MAX_RECORD;
+const MAX_HANDSHAKE_RECORDS: usize = 64;
+const MAX_CHAIN_CERTS: usize = 8;
+const MAX_CERT_DER: usize = 16 * 1024;
 const HRR_RANDOM: [u8; 32] = [
     0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91,
     0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c,
@@ -278,7 +283,10 @@ impl<S: ByteStream> TlsClient<S> {
         if out.is_empty() {
             return Ok(0);
         }
+        let mut records=0;
         while self.rx_buf.is_empty() {
+            records+=1;
+            if records>MAX_HANDSHAKE_RECORDS{return Err(TlsError::HandshakeFailed)}
             if self.closed {
                 return Ok(0);
             }
@@ -327,16 +335,11 @@ impl<S: ByteStream> TlsClient<S> {
     }
 
     fn handle_post_handshake(&mut self, chunk: &[u8]) -> Result<(), TlsError> {
-        self.hs_buf.extend_from_slice(chunk);
-        while self.hs_buf.len() >= 4 {
-            let msg_len =
-                ((self.hs_buf[1] as usize) << 16) | ((self.hs_buf[2] as usize) << 8) | (self.hs_buf[3] as usize);
-            if self.hs_buf.len() < 4 + msg_len {
-                break;
-            }
-            let msg_type = self.hs_buf[0];
-            let body = self.hs_buf[4..4 + msg_len].to_vec();
-            self.hs_buf.drain(..4 + msg_len);
+        append_handshake(&mut self.hs_buf,chunk)?;
+        let mut messages=0;
+        while let Some(message)=pop_hs_message(&mut self.hs_buf)? {
+            messages+=1;if messages>MAX_HANDSHAKE_RECORDS{return Err(TlsError::HandshakeFailed)}
+            let msg_type=message[0];let body=&message[4..];
             match msg_type {
                 4 => {} // NewSessionTicket: stateless/single-connection ignored.
                 24 => {
@@ -362,6 +365,7 @@ fn read_exact_stream<S: ByteStream>(stream: &mut S, mut out: &mut [u8]) -> Resul
     let mut read_any = false;
     while !out.is_empty() {
         let n = stream.read_bytes(out)?;
+        if n>out.len(){return Err(TlsError::HandshakeFailed)}
         if n == 0 {
             return if !read_any {
                 Ok(false)
@@ -395,7 +399,7 @@ fn read_record_encrypted<S: ByteStream>(
     stream: &mut S,
     rx_key: &mut TrafficKey,
 ) -> Result<Option<(u8, Vec<u8>)>, TlsError> {
-    loop {
+    for _ in 0..4 {
         let Some((hdr, body)) = read_raw_record(stream)? else {
             return Ok(None);
         };
@@ -412,60 +416,43 @@ fn read_record_encrypted<S: ByteStream>(
         let (ctype, inner) = rx_key.open_record(&hdr, &body)?;
         return Ok(Some((ctype, inner)));
     }
+    Err(TlsError::HandshakeFailed)
 }
 
-fn pop_hs_message(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
-    if buf.len() < 4 {
-        return None;
-    }
+fn append_handshake(buf:&mut Vec<u8>,chunk:&[u8])->Result<(),TlsError>{
+    if buf.len().checked_add(chunk.len()).is_none_or(|n|n>MAX_HANDSHAKE_BUFFER){return Err(TlsError::HandshakeFailed)}
+    buf.try_reserve(chunk.len()).map_err(|_|TlsError::HandshakeFailed)?;
+    buf.extend_from_slice(chunk);Ok(())
+}
+fn pop_hs_message(buf: &mut Vec<u8>) -> Result<Option<Vec<u8>>,TlsError> {
+    if buf.len() < 4 { return Ok(None); }
     let msg_len = ((buf[1] as usize) << 16) | ((buf[2] as usize) << 8) | (buf[3] as usize);
-    if buf.len() < 4 + msg_len {
-        return None;
-    }
-    Some(buf.drain(..4 + msg_len).collect())
+    if msg_len>MAX_HANDSHAKE_MESSAGE{return Err(TlsError::HandshakeFailed)}
+    if buf.len() < 4 + msg_len {return Ok(None);}
+    Ok(Some(buf.drain(..4+msg_len).collect()))
 }
 
 fn read_handshake_plain<S: ByteStream>(stream: &mut S, buf: &mut Vec<u8>) -> Result<Vec<u8>, TlsError> {
-    loop {
-        if let Some(msg) = pop_hs_message(buf) {
-            return Ok(msg);
-        }
-        let Some((hdr, body)) = read_raw_record(stream)? else {
-            return Err(TlsError::UnexpectedEof);
-        };
-        if hdr[0] == 20 && body == [1] {
-            continue;
-        }
-        if hdr[0] == 21 {
-            return Err(TlsError::Alert(body.get(1).copied().unwrap_or(0)));
-        }
-        if hdr[0] != 22 {
-            return Err(TlsError::HandshakeFailed);
-        }
-        buf.extend_from_slice(&body);
+    for _ in 0..MAX_HANDSHAKE_RECORDS {
+        if let Some(msg) = pop_hs_message(buf)? { return Ok(msg); }
+        let Some((hdr, body)) = read_raw_record(stream)? else {return Err(TlsError::UnexpectedEof);};
+        if hdr[0] == 20 && body == [1] {continue;}
+        if hdr[0] == 21 {return Err(TlsError::Alert(body.get(1).copied().unwrap_or(0)));}
+        if hdr[0] != 22 {return Err(TlsError::HandshakeFailed);}
+        append_handshake(buf,&body)?;
     }
+    Err(TlsError::HandshakeFailed)
 }
 
-fn read_handshake_encrypted<S: ByteStream>(
-    stream: &mut S,
-    rx_key: &mut TrafficKey,
-    buf: &mut Vec<u8>,
-) -> Result<Vec<u8>, TlsError> {
-    loop {
-        if let Some(msg) = pop_hs_message(buf) {
-            return Ok(msg);
-        }
-        let Some((ctype, body)) = read_record_encrypted(stream, rx_key)? else {
-            return Err(TlsError::UnexpectedEof);
-        };
-        if ctype == 21 {
-            return Err(TlsError::Alert(body.get(1).copied().unwrap_or(0)));
-        }
-        if ctype != 22 {
-            return Err(TlsError::HandshakeFailed);
-        }
-        buf.extend_from_slice(&body);
+fn read_handshake_encrypted<S: ByteStream>(stream:&mut S,rx_key:&mut TrafficKey,buf:&mut Vec<u8>)->Result<Vec<u8>,TlsError>{
+    for _ in 0..MAX_HANDSHAKE_RECORDS {
+        if let Some(msg)=pop_hs_message(buf)?{return Ok(msg)}
+        let Some((ctype,body))=read_record_encrypted(stream,rx_key)? else{return Err(TlsError::UnexpectedEof)};
+        if ctype==21{return Err(TlsError::Alert(body.get(1).copied().unwrap_or(0)))}
+        if ctype!=22{return Err(TlsError::HandshakeFailed)}
+        append_handshake(buf,&body)?;
     }
+    Err(TlsError::HandshakeFailed)
 }
 
 fn build_client_hello(hostname: &str, random: &[u8; 32], x25519_pub: &[u8; 32]) -> Vec<u8> {
@@ -601,7 +588,7 @@ fn parse_server_hello(msg: &[u8]) -> Result<(Suite, [u8; 32]), TlsError> {
 }
 
 fn parse_certificate_msg(body: &[u8]) -> Result<Vec<Vec<u8>>, TlsError> {
-    if body.len() < 4 {
+    if body.len() < 4 || body.len()>MAX_HANDSHAKE_MESSAGE || body[0]!=0 {
         return Err(TlsError::InvalidCertificate);
     }
     let ctx_len = usize::from(body[0]);
@@ -622,7 +609,7 @@ fn parse_certificate_msg(body: &[u8]) -> Result<Vec<Vec<u8>>, TlsError> {
         }
         let clen = ((body[pos] as usize) << 16) | ((body[pos + 1] as usize) << 8) | (body[pos + 2] as usize);
         pos += 3;
-        if pos + clen + 2 > end {
+        if clen==0||clen>MAX_CERT_DER||out.len()>=MAX_CHAIN_CERTS||pos+clen+2>end {
             return Err(TlsError::InvalidCertificate);
         }
         out.push(body[pos..pos + clen].to_vec());
@@ -634,6 +621,7 @@ fn parse_certificate_msg(body: &[u8]) -> Result<Vec<Vec<u8>>, TlsError> {
         }
         pos += ext_len;
     }
+    if out.is_empty(){return Err(TlsError::InvalidCertificate)}
     Ok(out)
 }
 

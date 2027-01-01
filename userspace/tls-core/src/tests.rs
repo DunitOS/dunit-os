@@ -111,3 +111,27 @@ fn p256_ecdsa_vector() {
     bad_r[0] ^= 0xff;
     assert!(!ecdsa_p256::verify_p256_sha256(&q_sec1, &digest, &bad_r, s));
 }
+
+#[test]
+fn handshake_header_is_bounded_before_waiting_for_body() {
+    let mut huge=vec![11,0xff,0xff,0xff];
+    assert_eq!(pop_hs_message(&mut huge),Err(TlsError::HandshakeFailed));
+    let mut split=vec![11,0,0,3,1];
+    assert_eq!(pop_hs_message(&mut split),Ok(None));
+    append_handshake(&mut split,&[2,3]).unwrap();
+    assert_eq!(pop_hs_message(&mut split),Ok(Some(vec![11,0,0,3,1,2,3])));
+    let mut bounded=vec![0;MAX_HANDSHAKE_BUFFER];
+    assert_eq!(append_handshake(&mut bounded,&[1]),Err(TlsError::HandshakeFailed));
+}
+
+#[test]
+fn server_certificate_list_has_bounded_nonempty_der_and_count() {
+    fn chain(n:usize,len:usize)->Vec<u8>{
+        let mut list=Vec::new();for _ in 0..n{list.extend_from_slice(&[(len>>16)as u8,(len>>8)as u8,len as u8]);list.resize(list.len()+len,1);list.extend_from_slice(&[0,0]);}
+        let size=list.len();let mut body=vec![0,(size>>16)as u8,(size>>8)as u8,size as u8];body.extend(list);body
+    }
+    assert_eq!(parse_certificate_msg(&chain(1,1)),Ok(vec![vec![1]]));
+    for body in [chain(0,0),chain(1,0),chain(MAX_CHAIN_CERTS+1,1),chain(1,MAX_CERT_DER+1),vec![0,0,0,3,0,0,1]] {
+        assert_eq!(parse_certificate_msg(&body),Err(TlsError::InvalidCertificate));
+    }
+}

@@ -950,6 +950,21 @@ def run(args: argparse.Namespace) -> RunResult:
     if installed_dhcp_phase not in (None,"seed","recover"):
         raise ValueError("unsupported installed network phase")
     net_installed_dhcp = installed_dhcp_phase is not None
+    pbc_https_fixture = run_defaults.get("net_pbc_https")
+    net_pbc_https = pbc_https_fixture is not None
+    if net_pbc_https and (not isinstance(pbc_https_fixture,dict) or set(pbc_https_fixture) not in ({"fixture","mode"},{"fixture","mode","scratch"})
+            or not isinstance(pbc_https_fixture["fixture"],str) or pbc_https_fixture["mode"] not in ("good","corrupt","redirect")):
+        raise ValueError("unsupported package HTTPS fixture")
+    pbc_https_scratch=None
+    if net_pbc_https and "scratch" in pbc_https_fixture:
+        scratch=pbc_https_fixture["scratch"]
+        if not isinstance(scratch,str) or not args.iso or not args.workdir:
+            raise ValueError("package HTTPS scratch requires explicit fixture ISO and workdir")
+        pbc_https_scratch=Path(scratch)
+        if (pbc_https_scratch.is_symlink() or not pbc_https_scratch.is_file()
+                or not pbc_https_scratch.resolve().is_relative_to(Path(args.workdir).resolve())
+                or not 0<pbc_https_scratch.stat().st_size<=1024*1024*1024):
+            raise ValueError("package HTTPS scratch must be a bounded disposable regular file within workdir")
 
     net_dhcp_dns = run_defaults.get("net_dhcp_dns_handoff") is True
     net_static = bool(getattr(args, "net_static", False) or run_defaults.get("net_static"))
@@ -976,18 +991,18 @@ def run(args: argparse.Namespace) -> RunResult:
     viewer_identity = getattr(args, "net_browser_private_viewer_identity_sha256", None)
     if (worker_sha256 is not None or viewer_identity is not None) and not browser_private:
         raise ValueError("private fixture digests require --net-browser-private")
-    peers = sum((net_test, net_live, net_dhcp, net_installed_dhcp, net_dhcp_dns, net_static, net_socket, net_dns, net_probe, net_dns_posix, net_listen, net_listen_posix, net_reno, net_reliability, net_link_recovery, net_dhcp_link_recovery, net_http, net_https, net_ipv6, net_acceptance, net_browser, bool(browser_private)))
+    peers = sum((net_test, net_live, net_dhcp, net_installed_dhcp, net_pbc_https, net_dhcp_dns, net_static, net_socket, net_dns, net_probe, net_dns_posix, net_listen, net_listen_posix, net_reno, net_reliability, net_link_recovery, net_dhcp_link_recovery, net_http, net_https, net_ipv6, net_acceptance, net_browser, bool(browser_private)))
     if peers > 1:
         raise ValueError("choose one network test peer")
     if peers and block_commands:
         raise ValueError("command block statistics do not mix with network test peers")
-    if net_installed_dhcp:
-        disk_path=Path(args.disk) if args.disk else None
-        if (not disk_path or not disk_path.is_file() or disk_path.is_symlink() or args.iso
-                or args.build_disk or args.build or args.interactive or args.variant
-                or args.scratch_disk or args.qemu_arg or not args.uefi):
-            raise ValueError("installed DHCP peer requires one explicit regular disposable UEFI disk")
-    if peers and (args.interactive or args.variant or (args.disk and not net_installed_dhcp) or args.build_disk):
+    if net_installed_dhcp or net_pbc_https:
+        image_path=Path(args.disk or args.iso) if (args.disk or args.iso) else None
+        if (not image_path or not image_path.is_file() or image_path.is_symlink()
+                or (net_installed_dhcp and not args.disk) or args.build_disk or args.build
+                or args.interactive or args.variant or args.scratch_disk or args.qemu_arg or not args.uefi):
+            raise ValueError("installed DHCP or package HTTPS peer requires one explicit regular disposable UEFI image")
+    if peers and (args.interactive or args.variant or (args.disk and not (net_installed_dhcp or net_pbc_https)) or args.build_disk):
         raise ValueError("network peers require an automated developer ISO run")
     nic_model = getattr(args, "net_nic_model", None)
     if nic_model is not None and not peers:
@@ -1045,7 +1060,7 @@ def run(args: argparse.Namespace) -> RunResult:
     entropy_contract = run_defaults.get("trusted_entropy", False)
     if not isinstance(entropy_contract, bool):
         raise ValueError("trusted_entropy must be a boolean")
-    if entropy_contract or net_https or net_ipv6 or net_acceptance or net_browser or bool(browser_private):
+    if entropy_contract or net_https or net_pbc_https or net_ipv6 or net_acceptance or net_browser or bool(browser_private):
         if witness_required:
             raise ValueError("trusted entropy fixture cannot change a pinned KVM witness")
         extra_args = trusted_entropy_arguments(extra_args, arch)
@@ -1123,6 +1138,8 @@ def run(args: argparse.Namespace) -> RunResult:
             extra_args += ["-drive", f"file={scratch},format=raw,if=ide"]
         print(f"[qemu_test] blank scratch disk: {scratch} "
               f"({args.scratch_disk} MiB, bus={args.scratch_bus})", file=sys.stderr)
+    if pbc_https_scratch is not None:
+        extra_args += nvme_drive_arguments(pbc_https_scratch)
     qmp_transport = getattr(args, "qmp_transport", "unix")
     peer = None
     if peers:
@@ -1181,6 +1198,9 @@ def run(args: argparse.Namespace) -> RunResult:
             elif net_dhcp_dns:
                 from net_dhcp_dns_handoff import DhcpDnsPeer
                 peer = DhcpDnsPeer(workdir, serial_log)
+            elif net_pbc_https:
+                from net_pbc_https_transport import PbcHttpsPeer
+                peer = PbcHttpsPeer(workdir, Path(pbc_https_fixture["fixture"]), pbc_https_fixture["mode"])
             elif net_installed_dhcp:
                 from net_installed_dhcp_transport import InstalledDhcpPeer
                 peer = InstalledDhcpPeer(workdir, installed_dhcp_phase)
@@ -1375,7 +1395,7 @@ def run(args: argparse.Namespace) -> RunResult:
             if not peer.wait_complete(remaining()):
                 raise RuntimeError("network peer did not complete the wire exchange")
         else:
-            if (net_dhcp or net_installed_dhcp or net_dhcp_dns or net_static or net_socket or net_dns or net_probe or net_dns_posix or net_listen or net_listen_posix or net_reno or net_reliability or net_http or net_https or net_acceptance or net_browser) and not peer.wait_complete(remaining()):
+            if (net_dhcp or net_installed_dhcp or net_pbc_https or net_dhcp_dns or net_static or net_socket or net_dns or net_probe or net_dns_posix or net_listen or net_listen_posix or net_reno or net_reliability or net_http or net_https or net_acceptance or net_browser) and not peer.wait_complete(remaining()):
                 raise RuntimeError("network peer did not complete the wire exchange")
             run_command_actions(qmp, serial, run_defaults.get("actions", []),
                                 0, hard_deadline)

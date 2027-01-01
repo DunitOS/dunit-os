@@ -269,7 +269,7 @@ fn dispatch_native_call(call: NativeCall) -> i64 {
         | Syscall::DisplaySetCursor | Syscall::DisplayMoveCursor | Syscall::DisplayPresentShared | Syscall::DisplayGpuOp
         | Syscall::HandleInputAcquire | Syscall::GetKey | Syscall::GetChar | Syscall::GetKeyEvent
         | Syscall::GetMousePos | Syscall::GetMouseState | Syscall::ReadPointerEvent)
-        && crate::hal::installed_root_mode() != crate::hal::InstalledRootMode::Default
+        && !crate::hal::installed_root_mode().uses_live_seat()
         && !installed_seat_allows(syscall)
     {
         return EPERM;
@@ -1255,7 +1255,7 @@ fn sys_fsck(out: *mut UserFsckReport) -> i64 {
             | crate::hal::InstalledRootMode::DwmV1 => {
                 crate::fs::dunitfs::installed_data_partition()
             },
-            crate::hal::InstalledRootMode::Recovery => None,
+            crate::hal::InstalledRootMode::Recovery | crate::hal::InstalledRootMode::LiveVolatile => None,
         };
         let (device, start, blocks) = target.ok_or(ENOENT)?;
         crate::fs::dunitfs::fsck(device, start, blocks).map_err(native_fsck::checker_errno)

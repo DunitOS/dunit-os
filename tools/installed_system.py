@@ -188,10 +188,12 @@ def _native_c_files(root: Path, remaining: int) -> tuple[dict[str, bytes], froze
     return files, executables
 
 
-def load_installed_system(root: Path, system_limit: int, *, native_c_v1: bool = False, pbc_v1: bool = False, network_v1: bool = False) -> InstalledSystem:
+def load_installed_system(root: Path, system_limit: int, *, native_c_v1: bool = False, pbc_v1: bool = False, network_v1: bool = False, fetch_fixture: Path | None = None) -> InstalledSystem:
     """Load only declared artifacts, bounding reads before image staging."""
     if native_c_v1 and pbc_v1:
         raise RuntimeError("installed PBC and native-C add-ons must remain separate")
+    if fetch_fixture is not None and not network_v1:
+        raise RuntimeError("HTTPS fixture requires sealed network profile")
     if network_v1 and not pbc_v1:
         raise RuntimeError("installed network profile requires protected PBC")
     root = root.resolve()
@@ -300,6 +302,28 @@ def load_installed_system(root: Path, system_limit: int, *, native_c_v1: bool = 
             raise RuntimeError("installed network add-on overlaps System inventory")
         system_files.update(extra)
         executables |= frozenset(("/system/libexec/netd",))
+    if fetch_fixture is not None:
+        # Never a default production trust store. This is a generated, isolated
+        # OpenSSL fixture for a single exact reviewed binary bundle.
+        from pbc_network_fixture import POLICY
+        if fetch_fixture.is_symlink() or not fetch_fixture.is_dir():
+            raise RuntimeError("HTTPS fixture must be a regular directory")
+        policy = _read_bounded(fetch_fixture.resolve(), "pbc-fetch.v1", 1024)
+        roots = _read_bounded(fetch_fixture.resolve(), "roots.dcrt", 16 * 1024)
+        if policy != POLICY or not roots.startswith(b"DCRT"):
+            raise RuntimeError("invalid isolated HTTPS package fixture")
+        exe = _read_program(root, "build/userspace/pbc_fetcher", remaining)
+        remaining -= len(exe)
+        service = _read_bounded(root, "images/minimal/installed-network-v1/pbc-fetcher.toml", min(1024, remaining))
+        expected_service = b'name = "pbc-fetcher"\nexec = "/system/libexec/pbc_fetcher"\nnet_connect = 2\nrestart = "never"\ncritical = false\nmax_restarts = 0\n'
+        if service != expected_service or len(policy) + len(roots) + len(service) > remaining:
+            raise RuntimeError("invalid installed HTTPS fixture service")
+        extra = {"/system/libexec/pbc_fetcher": exe, "/system/boot-services/pbc-fetcher.toml": service,
+                 "/system/boot-services/pbc-fetch.v1": policy, "/system/boot-services/pbc-roots.dcrt": roots}
+        if system_files.keys() & extra.keys():
+            raise RuntimeError("HTTPS fixture overlaps System inventory")
+        system_files.update(extra)
+        executables |= frozenset(("/system/libexec/pbc_fetcher",))
     return InstalledSystem(directories, system_files, executables, data_dirs, rescue_archive)
 
 

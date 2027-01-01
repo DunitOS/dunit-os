@@ -1,0 +1,14 @@
+[package]
+name = "pbc_fetcher"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+dunit = { path = "../../../runtime/dunit" }
+libdunit = { path = "../../libdunit" }
+dunit_tls_core = { path = "../../tls-core" }
+
+[[bin]]
+name = "pbc_fetcher"
+path = "src/main.rs"
+test = false

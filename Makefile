@@ -81,7 +81,7 @@ USERSPACE_APPS += init
 ifeq ($(INSTALLED_PBC_V1),1)
 USERSPACE_APPS += pbc
 ifeq ($(INSTALLED_NETWORK_V1),1)
-USERSPACE_APPS += netd
+USERSPACE_APPS += netd pbc_fetcher
 endif
 endif
 ifeq ($(INSTALLED_DWM_V1),1)

@@ -109,9 +109,10 @@ pub(crate) fn run_boot_supervisor(
     path: &str,
     input: &mut impl ExecInput,
 ) -> Result<(String, ProcessExit), ExecRunError> {
-    // The opt-in terminal has no supervisor. Fail closed even if a future
-    // caller attempts to start one while ELF interpreter lookup uses the VFS.
-    if crate::hal::installed_root_mode() != crate::hal::InstalledRootMode::Default {
+    // Only the archive-based Live modes may launch this supervisor. The
+    // volatile mode receives existing owner-bound network control, never
+    // the default installer system-control privilege.
+    if !crate::hal::installed_root_mode().uses_live_seat() {
         return Err(ExecRunError::Vfs(String::from(path), VfsError::PermissionDenied));
     }
     run_foreground("/", path, ProcessOutputSink::SerialOnly, input, true)
@@ -149,8 +150,7 @@ fn run_foreground(
     };
     // The supervisor is archive-only. In either installed terminal mode,
     // VFS executables and their descendants never inherit system-control.
-    let privileged = boot_supervisor
-        || crate::hal::installed_root_mode() == crate::hal::InstalledRootMode::Default;
+    let privileged = crate::hal::installed_root_mode() == crate::hal::InstalledRootMode::Default;
     let pid = process::create_user_process_record(normalized.clone(), true, privileged)
         .map_err(|_| ExecRunError::ProcessCreate)?;
 
