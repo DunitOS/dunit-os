@@ -3,6 +3,7 @@
 //! Native read-only verification of a previously reviewed, local PBC stage.
 extern crate alloc;
 mod manifest;
+mod copy_stage;
 
 use alloc::{collections::BTreeMap, format, vec, vec::Vec};
 use dunit_tls_core::crypto::{sha256, Sha256};
@@ -120,10 +121,12 @@ fn verify_tree(handle: &Handle, tree: &Tree<'_>) -> Result<()> {
     listing(handle, tree)
 }
 
-fn run() -> Result<(usize, u64)> {
-    if d::argc() != 5 || d::arg(1) != Some("--verify-stage") {
-        return Err("usage: pbc --verify-stage ROOT MANIFEST TRUSTED_MANIFEST_SHA256");
-    }
+fn run() -> Result<(usize, u64, bool)> {
+    let staging = match (d::arg(1), d::argc()) {
+        (Some("--verify-stage"), 5) => false,
+        (Some("--stage"), 6) => true,
+        _ => return Err("usage: pbc --verify-stage ROOT MANIFEST PIN | --stage ROOT MANIFEST PIN /persist/pbc-stage-NAME"),
+    };
     let root = d::arg(2).ok_or("missing root")?;
     let path = d::arg(3).ok_or("missing manifest")?;
     let expected = digest(d::arg(4).ok_or("missing manifest digest")?)?;
@@ -133,9 +136,18 @@ fn run() -> Result<(usize, u64)> {
     #[cfg(target_arch = "aarch64")]
     let target = "aarch64";
     let review = manifest::parse(&raw, target)?;
-    let stage = Handle::open_read(root)?;
-    verify_tree(&stage, &review.tree)?;
-    Ok((review.files, review.bytes))
+    let leaf = if staging {
+        Some(copy_stage::destination_leaf(d::arg(5).ok_or("missing destination")?, &review.tree)?)
+    } else { None };
+    let source = Handle::open_read(root)?;
+    verify_tree(&source, &review.tree)?;
+    if let Some(leaf) = leaf {
+        if let Err(reason) = copy_stage::copy_to_new(&source, &review.tree, &raw, expected, leaf) {
+            d::println("[PBC] no activation; destination may contain incomplete candidate data");
+            return Err(reason);
+        }
+    }
+    Ok((review.files, review.bytes, staging))
 }
 
 #[panic_handler]
@@ -148,8 +160,12 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
 pub extern "C" fn _start(argc: usize, argv: d::RawArgv, envp: d::RawEnvp) -> ! {
     d::init_runtime(argc, argv, envp);
     match run() {
-        Ok((files, bytes)) => {
-            d::println(&format!("[PBC] pinned stage bytes verified: {} files, {} bytes; no install or ABI/mode claim", files, bytes));
+        Ok((files, bytes, staging)) => {
+            if staging {
+                d::println(&format!("[PBC] fresh candidate synced and read back: {} files, {} bytes; no activation or persistence claim", files, bytes));
+            } else {
+                d::println(&format!("[PBC] pinned stage bytes verified: {} files, {} bytes; no install or ABI/mode claim", files, bytes));
+            }
             d::exit(0)
         }
         Err(reason) => {
