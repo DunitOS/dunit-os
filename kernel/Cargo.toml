@@ -28,6 +28,7 @@ fdt = "=0.1.5"
 [features]
 default = []
 boot-smoke-tests = []
+nouveau-boot0-probe = []
 # Private external ELF / EL0 exception mechanism qualification only.
 arm-el0-probe = []
 # Bounded firmware-described secondary startup/park qualification only.

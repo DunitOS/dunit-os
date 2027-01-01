@@ -7,6 +7,7 @@ use crate::sync::SpinLock;
 use crate::memory::pmm::PhysicalAddress;
 
 pub mod bochs;
+mod drm;
 pub mod virtio_gpu;
 
 #[derive(Clone, Copy)]
@@ -231,6 +232,8 @@ pub unsafe fn init_boot(address: usize, width: u32, height: u32, pitch: u32) -> 
 /// Device detection and full-VRAM mapping happen once, before userspace. The
 /// selected backend owns its MMIO mapping for the entire published lifetime.
 pub fn init() {
+    #[cfg(not(test))]
+    drm::discover();
     let boot = {
         let mut state = STATE.lock();
         assert!(
