@@ -173,6 +173,9 @@ pub extern "C" fn _start(argc: usize, argv: d::RawArgv, envp: d::RawEnvp) -> ! {
         let result=if command=="--managed-once" {managed_store::run()} else {managed_store::current_read_only()};
         match result {Ok(())=>d::exit(0),Err(e)=>{d::println(&format!("[PBC-MANAGED] refused: {}",e));d::exit(1)}}
     }
+    if d::arg(1)==Some("--prepare-network-bundle") {
+        match network_bundle::prepare(){Ok(())=>d::exit(0),Err(e)=>{d::println(&format!("[PBC-NET] refused: {}",e));d::exit(1)}}
+    }
     if d::arg(1)==Some("--verify-network-bundle") {
         match network_bundle::verify(){Ok(())=>d::exit(0),Err(e)=>{d::println(&format!("[PBC-NET] refused: {}",e));d::exit(1)}}
     }

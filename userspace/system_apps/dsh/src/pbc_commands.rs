@@ -17,7 +17,7 @@ pub(super) fn command(rest:&str){
     let fd=FD.load(Ordering::Relaxed) as usize;
     let words=match command_line::words(rest){Ok(v)=>v,Err(_)=>{out("pbc: invalid arguments\n");return;}};
     let request=words.join(" ");
-    if pbc_control::parse(request.as_bytes()).is_err(){out("pbc: use init | stage INPUT pbc-stage-NAME MANIFEST_PIN | select/rollback STAGE MANIFEST_PIN HEAD | current HEAD | reconcile BEFORE AFTER\n");return;}
+    if pbc_control::parse(request.as_bytes()).is_err(){out("pbc: use -i bzip2 [--binary] | run bzip2 -h | init | stage INPUT pbc-stage-NAME MANIFEST_PIN | select/rollback STAGE MANIFEST_PIN HEAD | current HEAD | reconcile BEFORE AFTER\n");return;}
     let mut sent=false;
     for _ in 0..1000{let n=libdunit::write(fd,request.as_bytes());if n==libdunit::EAGAIN{libdunit::sleep_ms(10);continue;}sent=n==request.len() as isize;break;}
     if !sent{out("pbc: request not sent; no retry\n");return;}

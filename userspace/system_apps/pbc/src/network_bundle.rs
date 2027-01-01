@@ -76,6 +76,23 @@ impl Bundle {
         copy_stage::sync(&root)?;verify_tree(&root,&review.tree)?;
         Ok(root)
     }
+    pub(super) fn prepare(&self,review:&manifest::Review<'_>)->Result<()> {
+        // The installed /tmp is a distinct volatile mount whose synthetic
+        // root intentionally has no inode capability. Pin an exclusive child.
+        let path="/tmp/pbc-network-prepared";
+        let r=d::mkdir(path);if r<0{return Err(d::error_name(r))}
+        let root=Handle::new(cap::open(path,RW))?;
+        let packages=copy_stage::create(&root,"packages",d::FILE_TYPE_DIRECTORY)?;
+        let mut at=self.end;self.visit(&review.tree,&mut at,Some(&packages))?;
+        if at!=self.bytes.len(){return Err("network bundle trailing content")}
+        copy_stage::sync(&packages)?;verify_tree(&packages,&review.tree)?;
+        let manifest=copy_stage::create(&root,"review.json",d::FILE_TYPE_FILE)?;
+        copy_stage::write_all(&manifest,0,self.raw())?;copy_stage::sync(&manifest)?;
+        super::verify_file(&manifest,&super::File{size:self.raw().len()as u64,sha:super::digest(PIN)?})?;
+        copy_stage::sync(&root)?;
+        d::println("[PBC-NET] fresh volatile package input prepared; no protected write");Ok(())
+    }
+
 }
 
 pub(super) fn verify()->Result<()> {
@@ -83,4 +100,9 @@ pub(super) fn verify()->Result<()> {
     let bundle=Bundle::read()?;let review=bundle.review()?;
     d::println(&alloc::format!("[PBC-NET] independently pinned bundle verified: {} files, {} bytes; no activation",review.files,review.bytes));
     Ok(())
+}
+
+pub(super) fn prepare()->Result<()> {
+    if d::argc()!=2{return Err("usage: pbc --prepare-network-bundle")}
+    let bundle=Bundle::read()?;let review=bundle.review()?;bundle.prepare(&review)
 }

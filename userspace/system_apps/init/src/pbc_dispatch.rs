@@ -6,6 +6,10 @@ use crate::pbc_control::{self as wire,Request};
 const CTRL:&str="pbc-generations-main";
 const ROOT:&str="/persist/var/pbc";
 const PBC:&str="/system/bin/pbc";
+const BZIP2_STAGE:&str="pbc-stage-bzip2";
+const BZIP2_PIN:&str="efbed50f87a571fcf3f87874c0819d7c0c328f51d861765ddebb02879b699aac";
+const BZIP2_HEAD:&str="861ff850f8ed34b2ab382197079696df0dc5e1ec00558ae8295eba5d80e05653";
+const BZIP2_EXE:&str="/persist/var/pbc/pbc-stage-bzip2/packages/bzip2/app/bzip2";
 const CONFIG:&str="/system/services/pbc.toml";
 const CONFIG_BYTES:&[u8]=b"name = \"pbc\"\nexec = \"/system/bin/pbc\"\nroot = \"var/pbc\"\ninbox = \"var/pbc-inbox\"\n";
 const RW:u32=d::RIGHT_READ|d::RIGHT_WRITE;const RT:u32=d::RIGHT_READ|d::RIGHT_TRANSFER;
@@ -68,8 +72,46 @@ impl Broker {
     let st=self.wait_child(child)?;
     ensure(st.exited()&&st.code==0,"PBC worker refused/failed; inspect its result")
  }
+ fn ordinary(&mut self,path:&str,args:&[&str],env:&[&str])->Result<(),&'static str>{
+    let start=dunit::time::Instant::now().map_err(|_|"ordinary worker clock unavailable")?;
+    let child=pid(d::process::spawn_args_env(path,args,env))?;
+    loop{
+        self.tick_network();let mut status=d::WaitStatus::empty();let raw=d::wait(child,&mut status);
+        if raw==child as isize{return ensure(status.exited()&&status.code==0,"ordinary PBC operation refused")}
+        if raw!=d::EAGAIN{return Err("ordinary worker wait failed")}
+        if start.elapsed().map_err(|_|"ordinary worker clock unavailable")?>=dunit::time::Duration::from_secs(30){
+            let _=d::kill(child);let _=self.wait_child(child);return Err("ordinary PBC operation deadline")
+        }
+        d::sleep_ms(10);
+    }
+ }
+ fn install_binary(&mut self)->Result<(),&'static str>{
+    // First reviewed package only, never silently replace a selected graph.
+    let raw=c::open_child(self.root.0,CTRL,d::RIGHT_READ);
+    let fresh=raw==d::ENOENT;
+    if !fresh{drop(handle(raw)?);self.ordinary(PBC,&["pbc","--managed-current",ROOT,CTRL,"none"],&[])?;}
+    // Do not create any protected journal or candidate until an ordinary
+    // worker has independently verified the fetched bytes.
+    self.ordinary(PBC,&["pbc","--prepare-network-bundle"],&[])?;
+    if fresh{self.worker(&["--init-generations",CTRL],None)?;}
+
+    let source=handle(c::open("/tmp/pbc-network-prepared/packages",RT))?;
+    let review=handle(c::open("/tmp/pbc-network-prepared/review.json",RT))?;
+    self.worker(&["--stage",BZIP2_STAGE,BZIP2_PIN],Some((&source,&review)))?;
+    self.worker(&["--activate",CTRL,BZIP2_STAGE,BZIP2_PIN,"none"],None)?;
+    super::emit("PBC: reviewed bzip2 package generation selected; no OS activation");Ok(())
+ }
+ fn run_bzip2_help(&mut self)->Result<(),&'static str>{
+    // Reopen the protected first generation read-only; the shell has no
+    // write grant. This first fixed package runner accepts help only.
+    self.ordinary(PBC,&["pbc","--managed-current",ROOT,CTRL,BZIP2_HEAD],&[])?;
+    self.ordinary(BZIP2_EXE,&["bzip2","-h"],&["BZIP=","BZIP2="])
+ }
  fn dispatch(&mut self,req:Request<'_>)->Result<(),&'static str>{match req {
     Request::Init=>self.worker(&["--init-generations",CTRL],None),
+    Request::InstallBinary=>self.install_binary(),
+    Request::InstallSource=>Err("installed source compiler context not provisioned; no binary fallback"),
+    Request::RunBzip2Help=>self.run_bzip2_help(),
     Request::Stage{input,leaf,pin}=>{
       let base=format!("/persist/var/pbc-inbox/{}",input);
       let source=handle(c::open(&format!("{}/packages",base),RT))?;let manifest=handle(c::open(&format!("{}/review.json",base),RT))?;

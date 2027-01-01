@@ -1,7 +1,7 @@
 //! Private userspace request grammar for the installed PBC operator shell.
 pub const MAX_REQUEST:usize=512;
 #[derive(Debug,PartialEq,Eq)]
-pub enum Request<'a>{Init,Stage{input:&'a str,leaf:&'a str,pin:&'a str},Select{leaf:&'a str,pin:&'a str,head:&'a str},Rollback{leaf:&'a str,pin:&'a str,head:&'a str},Current{head:&'a str},Reconcile{before:&'a str,after:&'a str}}
+pub enum Request<'a>{Init,InstallBinary,InstallSource,RunBzip2Help,Stage{input:&'a str,leaf:&'a str,pin:&'a str},Select{leaf:&'a str,pin:&'a str,head:&'a str},Rollback{leaf:&'a str,pin:&'a str,head:&'a str},Current{head:&'a str},Reconcile{before:&'a str,after:&'a str}}
 fn name(v:&str)->bool{!v.is_empty()&&v.len()<=48&&v.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||matches!(b,b'-'|b'_'))}
 fn stage(v:&str)->bool{v.len()<=48&&v.strip_prefix("pbc-stage-").is_some_and(name)}
 fn pin(v:&str)->bool{v.len()==64&&v.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))&&v.bytes().any(|b|b!=b'0')}
@@ -16,6 +16,9 @@ pub fn parse(raw:&[u8])->Result<Request<'_>,&'static str>{
     for arg in args.by_ref(){if len==parts.len()||arg.is_empty(){return Err("invalid request arguments");}parts[len]=arg;len+=1;}
     let req=match (cmd,&parts[..len]){
         ("init",[])=>Request::Init,
+        ("-i",["bzip2","--binary"])=>Request::InstallBinary,
+        ("-i",["bzip2"])=>Request::InstallSource,
+        ("run",["bzip2","-h"])=>Request::RunBzip2Help,
         ("stage",[input,leaf,p]) if name(input)&&stage(leaf)&&pin(p)=>Request::Stage{input,leaf,pin:p},
         ("select",[leaf,p,h]) if stage(leaf)&&pin(p)&&head(h)=>Request::Select{leaf,pin:p,head:h},
         ("rollback",[leaf,p,h]) if stage(leaf)&&pin(p)&&head(h)=>Request::Rollback{leaf,pin:p,head:h},
@@ -30,6 +33,9 @@ mod tests{
     const PIN:&str="1111111111111111111111111111111111111111111111111111111111111111";
     #[test]fn authorized_grammar(){
         assert_eq!(parse(b"init"),Ok(Request::Init));
+        assert_eq!(parse(b"-i bzip2 --binary"),Ok(Request::InstallBinary));
+        assert_eq!(parse(b"-i bzip2"),Ok(Request::InstallSource));
+        assert_eq!(parse(b"run bzip2 -h"),Ok(Request::RunBzip2Help));
         let input=format!("stage a pbc-stage-a {PIN}");
         assert_eq!(parse(input.as_bytes()),Ok(Request::Stage{input:"a",leaf:"pbc-stage-a",pin:PIN}));
         for valid in [format!("select pbc-stage-a {PIN} none"),format!("rollback pbc-stage-a {PIN} {PIN}"),format!("current {PIN}"),format!("reconcile none {PIN}")]{
