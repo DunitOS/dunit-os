@@ -44,13 +44,18 @@ def build(stock:Path,stage:Path,review:Path,out:Path):
     data=read_regular(stock,32*1024*1024);entries=read_archive(data);verify_entries(entries,"minimal")
     extras=reviewed(stage,review)
     extras["/app/pbc"]=_read_program(ROOT,"build/userspace/pbc",8*1024*1024)
+    make_iso(entries,extras,out)
+
+def make_iso(entries,extras,out,kernel=None):
+    if out.exists() or out.is_symlink() or out.resolve().is_relative_to("/dev"):
+        raise RuntimeError("fresh regular ISO output required")
     if entries.keys()&extras.keys():raise RuntimeError("Live payload overlap")
     out.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".pbc-live-",dir=out.parent) as tmp:
         work=Path(tmp);tree=work/"tree"
         (tree/"boot/limine").mkdir(parents=True);(tree/"EFI/BOOT").mkdir(parents=True)
         (tree/"boot/root-archive.bin").write_bytes(pack(sorted((entries|extras).items())))
-        for src,dst in ((ROOT/"build/kernel.elf","boot/kernel.elf"),(ROOT/"limine/BOOTX64.EFI","EFI/BOOT/BOOTX64.EFI")):
+        for src,dst in ((kernel or ROOT/"build/kernel.elf","boot/kernel.elf"),(ROOT/"limine/BOOTX64.EFI","EFI/BOOT/BOOTX64.EFI")):
             shutil.copyfile(src,tree/dst)
         for name in ("limine-bios.sys","limine-bios-cd.bin","limine-uefi-cd.bin"):
             shutil.copyfile(ROOT/"limine"/name,tree/"boot/limine"/name)

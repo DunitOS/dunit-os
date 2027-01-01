@@ -25,7 +25,7 @@ pub(super) fn target()->&'static str{
 }
 fn install()->Result<i32>{
     if d::arg(2)!=Some("bzip2"){return Err("package not in this Live catalog")}
-    if d::argc()==3{return Err("source install not available in this Live profile; use explicit --binary")}
+    if d::argc()==3{return super::source_live::install()}
     if d::argc()!=4{return Err("usage: pbc -i bzip2 --binary | --network")}
     if d::arg(3)==Some("--network"){
         let bundle=super::network_bundle::Bundle::read()?;
@@ -59,12 +59,12 @@ fn volatile_file(path:&str)->bool{
         &&leaf.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'.'))
         &&!matches!(leaf,"."|".."))
 }
-fn wait_child(child:u32)->Result<i32>{
+pub(super) fn wait_child(child:u32,timeout:u64)->Result<i32>{
     use d::wait_set::{self,Interest,Event};
     let mut status=d::WaitStatus::empty();
     let mut raw=d::wait(child,&mut status);
     if raw==d::EAGAIN{
-        let result=wait_set::wait(&[Interest::process(child,0)],&mut[Event::default()],30_000_000_000);
+        let result=wait_set::wait(&[Interest::process(child,0)],&mut[Event::default()],timeout);
         if matches!(result,Ok(n) if n!=0){raw=d::wait(child,&mut status)}
         if raw==d::EAGAIN{
             let _=d::kill(child);
@@ -116,7 +116,7 @@ fn launch()->Result<i32>{
     }else{d::process::spawn_args_env(EXE,&argv,&env)};
     if child<0{if let Some(fd)=output{let _=d::close(fd as usize);}return Err(d::error_name(child))}
     let child=u32::try_from(child).map_err(|_|"invalid spawned pid")?;
-    let result=wait_child(child);
+    let result=wait_child(child,30_000_000_000);
     if let Some(fd)=output{let synced=d::fsync(fd as usize);let closed=d::close(fd as usize);
         if synced<0||closed<0{return Err("Live output sync/close failed")}}
     result

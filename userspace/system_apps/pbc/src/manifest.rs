@@ -215,3 +215,47 @@ pub fn parse<'a>(input: &'a [u8], target: &str) -> Result<Review<'a>> {
     }
     Ok(result)
 }
+
+/// The exact reviewed source capsule is a closed native bzip2 recipe, not an
+/// arbitrary executable build script. Its external hash is checked by caller.
+pub(super) fn parse_source(input:&[u8])->Result<Tree<'_>>{
+    if input.len()>MAX_MANIFEST{return Err("source manifest size")}
+    let mut p=Parser{input,pos:0,budget:512};let mut top=object(p.value(0)?,10)?;p.whitespace();
+    if p.pos!=input.len()||number(&mut top,"format")?!=1||text(&mut top,"kind")?!="offline-source-review"
+        ||text(&mut top,"name")?!="bzip2"||text(&mut top,"origin")?!="dunit"||text(&mut top,"target")?!="x86_64"{
+        return Err("source context mismatch")
+    }
+    for (key,expected) in [
+        ("plan_sha256","618e8eef5436c27bcdf41ade5777138ea1c3281ccec68b39e490fac637c00f59"),
+        ("sdk_sha256","12955f582754713ff9558d39892664b841eb07593ae1a469f5e8f4fc2e31d650"),
+        ("abi_sha256","cc71f26bb443a90817cb52179c141ed136e5bbd4bcfddc232d8bf54894c1bf01"),
+        ("source_sha256","ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269")]{
+        if text(&mut top,key)?!=expected{return Err("source pin context mismatch")}
+    }
+    let rows=array(top.remove("files").ok_or("source files absent")?)?;
+    if rows.len()!=11||!top.is_empty(){return Err("source inventory mismatch")}
+    let mut tree=Tree::new();
+    for row in rows{
+        let mut row=object(row,3)?;let path=text(&mut row,"path")?;
+        if !matches!(path,"blocksort.c"|"huffman.c"|"crctable.c"|"randtable.c"|"compress.c"|"decompress.c"|"bzlib.c"|"bzip2.c"|"bzlib.h"|"bzlib_private.h"|"LICENSE"){
+            return Err("source path outside fixed recipe")
+        }
+        let size=number(&mut row,"size")?;let sha=digest(text(&mut row,"sha256")?)?;
+        if size==0||size>128*1024||tree.insert(path,Node::File(File{size,sha})).is_some(){return Err("invalid source inventory")}
+    }
+    Ok(tree)
+}
+
+pub(super) fn parse_sdk(input:&[u8])->Result<Vec<(&str,[u8;32])>>{
+    if input.len()>512*1024{return Err("SDK manifest size")}
+    let mut p=Parser{input,pos:0,budget:12000};let rows=array(p.value(0)?)?;p.whitespace();
+    if p.pos!=input.len()||rows.len()!=2252{return Err("SDK inventory count")}
+    let mut out=Vec::new();let mut previous="";
+    for row in rows{
+        let mut row=object(row,2)?;let path=text(&mut row,"path")?;
+        if path<=previous||path.len()>120||!path.starts_with("/clang-sdk/")&&!path.starts_with("/clang-res/include/")
+            ||path_parts(path.trim_start_matches('/')).is_err(){return Err("SDK path mismatch")}
+        let sha=digest(text(&mut row,"sha256")?)?;out.push((path,sha));previous=path;
+    }
+    Ok(out)
+}
