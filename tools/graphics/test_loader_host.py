@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 
-from build import HERE, ROOT, run, unpack
+from build import HERE, ROOT, run, unpack, vulkan_client
 
 
 def check(icd):
@@ -19,7 +19,7 @@ def check(icd):
             f"HEADERS={headers}", "DCC=cc", cwd=loader)
         probe = work / "graphics_vk"
         run("cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", f"-I{headers}",
-            "userspace/ctests/graphics_vk.c", f"-L{work}", "-l:libvulkan.so.1", "-o", probe)
+            *vulkan_client(work), f"-L{work}", "-l:libvulkan.so.1", "-o", probe)
         paths = os.environ.get("LD_LIBRARY_PATH")
         env = dict(os.environ, XDG_CACHE_HOME=str(work / "cache"),
                    LD_LIBRARY_PATH=str(work) + (":" + paths if paths else ""))
@@ -29,6 +29,7 @@ def check(icd):
         run(probe, "--expect-no-icd", env=env)
         env["VK_DRIVER_FILES"] = str(icd.resolve())
         run(probe, env=env)
+        run(probe, "--render", env=env)
 
 
 if __name__ == "__main__":

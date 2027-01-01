@@ -9,3 +9,20 @@
  {
     const GLfloat *src = get_src_register_pointer(source, machine);
     ASSERT(src);
+--- a/include/GL/glext.h
++++ b/include/GL/glext.h
+@@ -4626,10 +4626,10 @@
+ GLAPI void APIENTRY glMultiTexCoord4iv (GLenum, const GLint *);
+ GLAPI void APIENTRY glMultiTexCoord4s (GLenum, GLshort, GLshort, GLshort, GLshort);
+ GLAPI void APIENTRY glMultiTexCoord4sv (GLenum, const GLshort *);
+-GLAPI void APIENTRY glLoadTransposeMatrixf (const GLfloat *);
+-GLAPI void APIENTRY glLoadTransposeMatrixd (const GLdouble *);
+-GLAPI void APIENTRY glMultTransposeMatrixf (const GLfloat *);
+-GLAPI void APIENTRY glMultTransposeMatrixd (const GLdouble *);
++GLAPI void APIENTRY glLoadTransposeMatrixf (const GLfloat m[16]);
++GLAPI void APIENTRY glLoadTransposeMatrixd (const GLdouble m[16]);
++GLAPI void APIENTRY glMultTransposeMatrixf (const GLfloat m[16]);
++GLAPI void APIENTRY glMultTransposeMatrixd (const GLdouble m[16]);
+ #endif /* GL_GLEXT_PROTOTYPES */
+ typedef void (APIENTRYP PFNGLCLIENTACTIVETEXTUREPROC) (GLenum texture);
+ typedef void (APIENTRYP PFNGLMULTITEXCOORD1DPROC) (GLenum target, GLdouble s);

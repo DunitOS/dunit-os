@@ -4,14 +4,17 @@
 #include <string.h>
 #include <stdlib.h>
 
+int render_triangle(VkPhysicalDevice, VkDevice, VkQueue, VkCommandPool, VkBuffer, VkDeviceMemory);
+
 /* One transfer queue, bounded fence, coherent memory and complete readback.
  * This path requires an actual ICD. It never substitutes a CPU memcpy. */
-static int transfer(VkPhysicalDevice gpu) {
+static int transfer(VkPhysicalDevice gpu, int render) {
     VkQueueFamilyProperties families[32];
     uint32_t count = 32, family = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(gpu, &count, families);
-    while (family < count && !(families[family].queueFlags &
-           (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT))) family++;
+    VkQueueFlags allowed = render ? VK_QUEUE_GRAPHICS_BIT :
+        (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT);
+    while (family < count && !(families[family].queueFlags & allowed)) family++;
     if (family == count) return 4;
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(gpu, &props);
@@ -97,19 +100,22 @@ static int transfer(VkPhysicalDevice gpu) {
         if (((uint32_t *)mapped)[i] != pattern) { status = 8; break; }
     }
     vkUnmapMemory(device, memory);
+    if (!status) puts("[VK] submit, fence and 4096-byte readback PASS");
+    if (!status && render) status = render_triangle(gpu, device, queue, pool, buffer, memory);
 done:
     vkDestroyFence(device, fence, NULL);
     vkDestroyCommandPool(device, pool, NULL);
     vkDestroyBuffer(device, buffer, NULL);
     vkFreeMemory(device, memory, NULL);
     vkDestroyDevice(device, NULL);
-    if (!status) puts("[VK] submit, fence and 4096-byte readback PASS");
     return status;
 }
 
 
 int main(int argc, char **argv) {
     int empty = argc == 2 && !strcmp(argv[1], "--expect-no-icd");
+    int render = argc == 2 && !strcmp(argv[1], "--render");
+    if (argc != 1 && !empty && !render) return 12;
     uint32_t version = 0, count = 0;
     if (vkEnumerateInstanceVersion(&version) != VK_SUCCESS || version < VK_API_VERSION_1_0 ||
         !vkGetInstanceProcAddr(NULL, "vkCreateInstance") ||
@@ -132,7 +138,7 @@ int main(int argc, char **argv) {
     result = vkEnumeratePhysicalDevices(instance, &count, &first);
     int status = 3;
     if (!empty && (result == VK_SUCCESS || result == VK_INCOMPLETE) && count == 1)
-        status = transfer(first);
+        status = transfer(first, render);
     vkDestroyInstance(instance, NULL);
     return status;
 }
