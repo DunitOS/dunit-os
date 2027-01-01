@@ -49,6 +49,14 @@ def dwm_default_source(assets_dir: Path, config: str | None) -> Path:
 def collect(args: argparse.Namespace) -> list[tuple[str, bytes]]:
     entries: dict[str, bytes] = {}
     profile = load_profile(getattr(args, "profile", "full"))
+    # Welcome owns a modal installer window for the stock Live desktop.
+    # An SDK/smoke DWM image may also carry an installer module, but manually
+    # launching its compositor must not start this unrelated client.
+    config = os.path.basename(args.config) if args.config is not None else profile["boot_config"]
+    if profile["name"] == "dwm" and config != profile["boot_config"]:
+        profile = {**profile, "boot_services": [
+            name for name in profile.get("boot_services", []) if name != "live-welcome.policy"
+        ]}
 
     def add(vfs_path: str, host_path: Path, *, executable: bool = False) -> None:
         payload = host_path.read_bytes()

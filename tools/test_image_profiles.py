@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Host regressions for profile selection and the unchanged DUNITRD1 archive."""
 import argparse
+import json
 from pathlib import Path
 import tempfile
 import subprocess
@@ -115,6 +116,26 @@ class ImageProfiles(unittest.TestCase):
         self.assertNotIn("/app/netd", entries)
         for path in ("/app/test_only", "/assets/images/demo.gif", "/system/services/probe.toml"):
             self.assertNotIn(path, entries)
+
+    def test_welcome_policy_is_only_for_stock_live_dwm_config(self):
+        self.args.profile = "dwm"
+        policy = "/system/boot-services/live-welcome.policy"
+        for config in ("limine_sdk_terminal.conf", "limine_test_gui.conf",
+                       "limine_test_terminal.conf"):
+            with self.subTest(config=config):
+                self.args.config = config
+                entries = dict(collect(self.args))
+                self.assertNotIn(policy, entries)
+                self.assertIn("/system/libexec/gui_welcome", entries)
+                self.assertIn("/system/boot-services/netd.toml", entries)
+                metadata = json.loads(entries["/system/share/dunit-image.json"])
+                self.assertNotIn("live-welcome.policy", metadata["boot_services"])
+        for config in ("limine_dwm.conf", None):
+            self.args.config = config
+            entries = dict(collect(self.args))
+            self.assertIn(policy, entries)
+            metadata = json.loads(entries["/system/share/dunit-image.json"])
+            self.assertIn("live-welcome.policy", metadata["boot_services"])
 
     def test_keyboard_layout_examples_ship_as_optional_desktop_assets(self):
         source = Path(__file__).resolve().parents[1] / "assets/dwm/keyboard"

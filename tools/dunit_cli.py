@@ -301,7 +301,9 @@ def boot(args, app, artifact, tests, native_environment):
                                  {"type": "qcode", "data": "meta_l"}, {"type": "qcode", "data": "q"}], "hold-time": 80}}]
                 steps.append({"wait_marker": f"[GUI-EXIT] app={app.id} ", "timeout": args.timeout})
                 markers["run"] = {"command_actions": {"exec /app/gui_server": steps}}
-                markers["forbidden"] += ["gui_server: FAIL", "gui_server: PANIC"]
+                markers["forbidden"] += ["gui_server: FAIL", "gui_server: PANIC",
+                                         "[WELCOME] Live DWM client started",
+                                         "[WELCOME-INSTALLER] private worker ready"]
             marker_path = staging / "markers.json"
             marker_path.write_text(json.dumps(markers))
             kernel_features=[] if app.kind=="gui" else ["--features","boot-smoke-tests"]

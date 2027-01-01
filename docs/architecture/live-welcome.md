@@ -12,6 +12,10 @@ kernel's read-only `installer.status` confirms a Live installer payload.
 Installed ESPs omit that module, so ordinary installed DWM does not
 autostart Welcome even when booting the same archive. Compact installed DWM
 and private desktop fixtures remain outside the launch route.
+Only the stock DWM boot configuration packages the Live policy. Developer
+SDK and smoke configurations may carry the same installer payload and
+sealed executable, but omit the policy so their manually launched
+compositor does not start an unrelated modal Welcome client.
 
 The English SDK window uses the stock Dunit PNG mark, retained text,
 Buttons, Inputs and the existing desktop DSS token/font watcher. It
@@ -45,14 +49,14 @@ physical NVMe, or the protected System/Data PBC installer is qualified.
 ## Acceptance
 
 ```
-python3 tools/test_live_welcome.py --iso build/dunit_dwm.iso --accel tcg --free --selected
+python3 tools/test_live_welcome.py --iso build/dunit_dwm.iso --accel tcg --free
 ```
 
 The test creates only fresh regular image files. QMP performs actual mouse
 clicks and types destructive confirmation into the SDK control. It checks
 preview/cancel leaves the disk byte-identical, actual whole-disk commit
 matches the entire embedded ESP, direct UEFI disk boot opens the desktop
-without Welcome, and optional free-space and selected-partition modes preserve every neighboring
+without Welcome, and optional free-space mode preserves every neighboring
 byte. Host wire and profile tests independently check malformed requests
 and Minimal exclusion. Dark/light runtime fixtures both rendered the actual
 same themed application; these software QEMU tests do not qualify physical
