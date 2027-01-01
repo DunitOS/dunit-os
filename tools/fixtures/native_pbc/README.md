@@ -75,3 +75,41 @@ succeeded, a different valid candidate with the same destination refused
 `EEXIST`, and independent verification of the original copied tree returned
 3 files/4,782 bytes. Both successful and nine refused executions released
 all VFS handles. No required markers missing, no forbidden hits.
+
+## Installed DunitFS v3 Data persistence fixture
+
+Use the existing host Rust compiler, already built native PBC ELF in the
+stage overlay archive, linked release kernel and existing Limine binaries:
+
+```
+rustc --edition=2021 tools/fixtures/native_pbc/gpt_fixture.rs -o <work>/gpt_fixture
+python3 tools/fixtures/native_pbc/make_installed_fixture.py \
+  --gpt-writer <work>/gpt_fixture --kernel <kernel.elf> \
+  --stage-archive <stage-overlay-archive> --limine-dir <limine> \
+  --out-dir <work>/new-installed
+```
+
+The fixture calls the actual kernel GPT writer against an in-memory block
+backend, then exports only a new regular 192 MiB image. Existing host
+installer helpers format and verify the ESP, System v2 and Data v3, with
+inert prior candidate data. No raw device or production installed disk is
+modified. The fixtures use the stock legacy installed-root path.
+
+Boot that same file via the official harness twice, first with
+`stage-markers.json`, then `reopen-markers.json`, using separate workdirs
+and JSON results. Use `--disk <installed.img> --disk-bus ahci --accel tcg
+--cpus 2 --mem 512M --qmp-transport stdio --boot-timeout 180
+--cmd-timeout 90 --timeout 420 --settle 2 --json`. After each run use
+`check_installed_fixture.py <fixture> stage|reopen --result <result.json>`.
+A separate optional poweroff marker may be run alone. This is orderly
+emulator stop and remount, not sudden-power-loss qualification.
+
+2027-01-01: actual BIOS QEMU AHCI boot selected installed read-only System,
+Data at `/persist`. All five stage commands and three reopen commands passed,
+including independent pin verification of the preserved prior and new
+candidate files. On both runs native fsck reported clean generation 15,
+22/22 nodes, zero issues, both superblocks and slot CRC valid. Offline
+verification found identical System and ESP bytes throughout, Data changed
+from generation 1 to 15 during staging, then was byte-identical after the
+read-only reopen. No physical PC, UEFI, publisher trust, active-generation
+selection, package execution or interruption-safety claim is made.
