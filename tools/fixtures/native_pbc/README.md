@@ -113,3 +113,46 @@ verification found identical System and ESP bytes throughout, Data changed
 from generation 1 to 15 during staging, then was byte-identical after the
 read-only reopen. No physical PC, UEFI, publisher trust, active-generation
 selection, package execution or interruption-safety claim is made.
+
+## Historical real zlib package byte review
+
+`make_cached_zlib_review.py` is an optional read-only fixture generator for a
+locally retained zlib 1.4 Dunit-PB package. It runs the existing metadata
+resolver and host stage verifier, not the package build script. Supply the
+current Dunit-PB checkout, the retained artifact `system` prefix, the
+historical Wing selected-files inventory and its recovered cache manifest,
+and an independently selected local SDK tree. These files are local test
+inputs; absence of the original cache is not a reason to synthesize outputs.
+
+```
+python3 tools/fixtures/native_pbc/make_cached_zlib_review.py \
+  --pb-root <Dunit-PB> --artifact-system <cached-system> \
+  --artifact-inventory <expected-selected-files.json> \
+  --cache-inventory <candidate-prefix-manifest.json> \
+  --sdk-root <selected-local-sdk> --out-dir <work>/review
+```
+
+The five files (266,850 bytes) must match the pinned original source revision
+`99623ef7097352da7993ba614161fd6a311e046e`, package proof and pkg-config
+receipt for native zlib 1.4, and both retained exact historical inventories.
+The SDK and ABI inventory hashes are separate current *review-context*
+identities. They are neither the historical build key nor evidence of binary
+compatibility with the current OS. The original musl revision remains recorded
+in `review-context.json`. The fixture does not obtain, execute or install code.
+
+To qualify byte placement on installed DunitFS, place the generated `stage`
+contents under `/pbc-test/good` and the generated `review.json` under
+`/pbc-test` in the same disposable Minimal overlay with `/app/pbc`. Pack
+using the existing initrd tool, then run `make_installed_fixture.py` and both
+stage/reopen gates above. The previous and new candidates remain inert data.
+
+2027-01-01: actual cached zlib (all five recipe artifacts) matched the host
+review and exact pinned manifest. One-byte corruption of a separate archive
+copy was refused by the host verifier. The same 192 MiB installed AHCI
+fixture with the release PCI-discovery kernel completed both native gates:
+five stage and three read-only reopen commands, 266,850 bytes verified,
+prior candidate preserved, no missing/forbidden markers or leaked handles.
+Native fsck reported clean generation 23 and 32/32 nodes on both boots;
+System and ESP remained byte-identical, and Data remained byte-identical
+across the read-only reopen. No fresh package build, publisher trust,
+activation, execution of zlib, or current SDK/ABI compatibility is claimed.
