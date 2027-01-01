@@ -520,6 +520,11 @@ full Rust std remains a separate port. An explicitly experimental, host-crossed
 [stage-6 std witness](tools/fixtures/rust_std_public/README.md) runs ordinary
 Rust main, time, allocator, threads and synchronization on Dunit in BIOS/UEFI
 TCG guests; it retains restricted_std and does not change the production SDK.
+The separate [stage-7 filesystem witness](tools/fixtures/rust_std_fs/README.md)
+adds real native file descriptors, file type/size, bounded short I/O,
+positioning, cloning, truncation and unlink in volatile BIOS/UEFI tests.
+Permissions/timestamps, atomic rename, directory enumeration and broad
+filesystem semantics remain unqualified.
 On-device Rust compilation still requires its own rustc/toolchain work. Low-level ABI/kernel/C
 fixtures stay on libdunit. Services (`gui_server`, `init`) consume lower shared
 runtime/protocol APIs. Applications migrate fully to SDK, retaining functionality

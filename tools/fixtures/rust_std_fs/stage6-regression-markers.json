@@ -1,0 +1,71 @@
+{
+  "run": {
+    "cmd": [
+      "exec /app/rust_std_public probe",
+      "exec /app/sync_public",
+      "exec /app/threads_public"
+    ],
+    "command_actions": {
+      "exec /app/rust_std_public probe": [
+        {
+          "wait_marker": "DUNIT_PUBLIC_RUST_STD_PASS alloc=41 argv=probe clock=ok hash=ok",
+          "timeout": 60
+        },
+        {
+          "wait_marker": "[EXEC] /app/rust_std_public returned code=37",
+          "timeout": 20
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean",
+          "timeout": 20
+        }
+      ],
+      "exec /app/sync_public": [
+        {
+          "wait_marker": "DUNIT_PUBLIC_RUST_SYNC_PASS mutex=ok monotonic-timeout=ok once=1 rwlock=7",
+          "timeout": 90
+        },
+        {
+          "wait_marker": "[EXEC] /app/sync_public returned code=45",
+          "timeout": 20
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean",
+          "timeout": 20
+        }
+      ],
+      "exec /app/threads_public": [
+        {
+          "wait_marker": "DUNIT_PUBLIC_RUST_THREADS_PASS join=3 tls=4 once=1 rwlock=6 parker=ok detach=observed",
+          "timeout": 90
+        },
+        {
+          "wait_marker": "[EXEC] /app/threads_public returned code=46",
+          "timeout": 20
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean",
+          "timeout": 20
+        }
+      ]
+    },
+    "trusted_entropy": true
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "trusted=ready source=virtio",
+    "DUNIT_PUBLIC_RUST_STD_PASS alloc=41 argv=probe clock=ok hash=ok",
+    "[EXEC] /app/rust_std_public returned code=37",
+    "[PROCESS-RUN] VFS handles clean",
+    "DUNIT_PUBLIC_RUST_SYNC_PASS mutex=ok monotonic-timeout=ok once=1 rwlock=7",
+    "[EXEC] /app/sync_public returned code=45",
+    "DUNIT_PUBLIC_RUST_THREADS_PASS join=3 tls=4 once=1 rwlock=6 parker=ok detach=observed",
+    "[EXEC] /app/threads_public returned code=46"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[USER-FAULT]",
+    "[PROCESS-RUN] VFS handles leaked",
+    "panicked at"
+  ]
+}

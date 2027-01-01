@@ -1,0 +1,42 @@
+#![feature(restricted_std,open_options_nofollow)]
+use std::{fs::{self,OpenOptions},io::{self,Read,Write,Seek,SeekFrom},path::Path};
+fn main(){
+    let dir=Path::new("/tmp/rust-fs-stage7");
+    assert!(dir.is_absolute());assert!(!Path::new("relative").is_absolute());
+    fs::create_dir(dir).unwrap();assert!(fs::metadata(dir).unwrap().is_dir());
+    let p=dir.join("данные.bin");
+    let mut f=OpenOptions::new().read(true).write(true).create_new(true).open(&p).unwrap();
+    assert_eq!(OpenOptions::new().write(true).create_new(true).open(&p).unwrap_err().kind(),io::ErrorKind::AlreadyExists);
+    assert_eq!(OpenOptions::new().open(&p).unwrap_err().kind(),io::ErrorKind::InvalidInput);
+    assert_eq!(OpenOptions::new().read(true).create(true).open(&p).unwrap_err().kind(),io::ErrorKind::InvalidInput);
+    assert_eq!(OpenOptions::new().read(true).nofollow(true).open(&p).unwrap_err().kind(),io::ErrorKind::Unsupported);
+    let data:Vec<u8>=(0..100_001usize).map(|i|(i%251)as u8).collect();
+    let n=f.write(&data).unwrap();assert_eq!(n,4_096);
+    f.write_all(&data[n..]).unwrap();f.flush().unwrap();f.sync_all().unwrap();f.sync_data().unwrap();
+    assert_eq!(f.metadata().unwrap().len(),data.len()as u64);
+    assert!(f.metadata().unwrap().is_file());assert_eq!(fs::read(&p).unwrap(),data);
+    f.seek(SeekFrom::Start(0)).unwrap();
+    let mut b=f.try_clone().unwrap();let mut first=[0;11];b.read_exact(&mut first).unwrap();
+    assert_eq!(&first,&data[..11]);assert_eq!(f.stream_position().unwrap(),11);drop(b);
+    f.set_len(10).unwrap();assert_eq!(f.stream_position().unwrap(),11);
+    f.set_len(16).unwrap();assert_eq!(f.stream_position().unwrap(),11);
+    f.seek(SeekFrom::Start(0)).unwrap();let mut got=[0xff;16];f.read_exact(&mut got).unwrap();
+    assert_eq!(&got[..10],&data[..10]);assert_eq!(&got[10..],&[0;6]);
+    assert_eq!(f.seek(SeekFrom::Start(u64::MAX)).unwrap_err().kind(),io::ErrorKind::InvalidInput);
+    assert_eq!(f.stream_position().unwrap(),16);
+    assert_eq!(f.set_len(u64::MAX).unwrap_err().kind(),io::ErrorKind::InvalidInput);
+    let mut append=OpenOptions::new().append(true).open(&p).unwrap();
+    append.seek(SeekFrom::Start(0)).unwrap();append.write_all(b"XY").unwrap();drop(append);
+    assert_eq!(f.metadata().unwrap().len(),18);
+    assert_eq!(f.metadata().unwrap().modified().unwrap_err().kind(),io::ErrorKind::Unsupported);
+    let mut permission=f.metadata().unwrap().permissions();permission.set_readonly(true);
+    assert_eq!(f.set_permissions(permission).unwrap_err().kind(),io::ErrorKind::Unsupported);
+    assert_eq!(fs::rename(&p,dir.join("other")).unwrap_err().kind(),io::ErrorKind::Unsupported);
+    assert_eq!(fs::File::open(dir.join("nul\0name")).unwrap_err().kind(),io::ErrorKind::InvalidInput);
+    fs::remove_file(&p).unwrap();assert!(!p.exists());
+    assert_eq!(f.metadata().unwrap().len(),18);
+    f.seek(SeekFrom::End(-2)).unwrap();let mut tail=[0;2];f.read_exact(&mut tail).unwrap();assert_eq!(&tail,b"XY");
+    drop(f);fs::remove_dir(dir).unwrap();assert!(!dir.exists());
+    println!("DUNIT_PUBLIC_RUST_FS_PASS io=100001 native_short=4096 clone=shared truncate=zeros append=ok unlink=open");
+    std::process::exit(47);
+}

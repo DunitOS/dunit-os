@@ -1,0 +1,55 @@
+{
+  "run": {
+    "cmd": [
+      "exec /app/native-fs-witness",
+      "exec /app/rust_std_fs"
+    ],
+    "command_actions": {
+      "exec /app/native-fs-witness": [
+        {
+          "wait_marker": "DUNIT_NATIVE_FS_CABI_PASS stat=144 type=size clone=shared truncate=zeros append=ok unlink=open native_short=4096",
+          "timeout": 60
+        },
+        {
+          "wait_marker": "[EXEC] /app/native-fs-witness returned code=48",
+          "timeout": 20
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean",
+          "timeout": 20
+        }
+      ],
+      "exec /app/rust_std_fs": [
+        {
+          "wait_marker": "DUNIT_PUBLIC_RUST_FS_PASS io=100001 native_short=4096 clone=shared truncate=zeros append=ok unlink=open",
+          "timeout": 60
+        },
+        {
+          "wait_marker": "[EXEC] /app/rust_std_fs returned code=47",
+          "timeout": 20
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean",
+          "timeout": 20
+        }
+      ]
+    },
+    "trusted_entropy": true
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "trusted=ready source=virtio",
+    "DUNIT_NATIVE_FS_CABI_PASS stat=144 type=size clone=shared truncate=zeros append=ok unlink=open native_short=4096",
+    "[EXEC] /app/native-fs-witness returned code=48",
+    "DUNIT_PUBLIC_RUST_FS_PASS io=100001 native_short=4096 clone=shared truncate=zeros append=ok unlink=open",
+    "[EXEC] /app/rust_std_fs returned code=47",
+    "[PROCESS-RUN] VFS handles clean"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[USER-FAULT]",
+    "[PROCESS-RUN] VFS handles leaked",
+    "DUNIT_NATIVE_FS_FAIL",
+    "panicked at"
+  ]
+}

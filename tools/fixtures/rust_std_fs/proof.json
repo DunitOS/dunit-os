@@ -1,0 +1,152 @@
+{
+  "scope": "host-crossed experimental Dunit restricted_std file I/O, actual x86_64 TCG guest, no native rustc/Cargo or persistent storage",
+  "kernel": {
+    "source_commit": "ac6b3c935fb59c85c7b45c8036ebd7e1afb62ae0",
+    "bytes": 5178168,
+    "sha256": "a889761ad2b5888c58e255eaa0c6950fdba1e002e45997755a0125eebfa96b92"
+  },
+  "rustc_commit": "6f5af70d544a37fcfaffeca6e18b7dd13ba9deaf",
+  "overlay7_replay": "exact byte-identical selectors and source",
+  "c_abi": {
+    "stat_bytes": 144,
+    "stat_align": 8,
+    "mode_offset": 24,
+    "size_offset": 48,
+    "native_musl_short_count": 4096,
+    "native_elf": {
+      "bytes": 51368,
+      "sha256": "a82df91cbddc4b0c7a4ed87bd69d7173013268963f518b06a8e66be66eda211e",
+      "static_non_wx": true
+    },
+    "independent_replay_elf": {
+      "bytes": 51368,
+      "sha256": "a82df91cbddc4b0c7a4ed87bd69d7173013268963f518b06a8e66be66eda211e",
+      "static_non_wx": true
+    }
+  },
+  "known_failed_initial_c_witness": {
+    "pass": false,
+    "result": {
+      "bytes": 5770,
+      "sha256": "97f49848b3c46a9e9d121c2412ae5db61537e7e0e23db0a9267cbf75c7deebdf"
+    },
+    "serial": {
+      "bytes": 4915,
+      "sha256": "0ad839c44bd7181e322f3955ebbbf0a9b427a727aa1feb34d6ad6c2d920f94fc"
+    },
+    "observed": "errno=0 on oversized musl write; incorrectly expected raw-kernel EINVAL. Exact Dunit musl transfer helper caps to 4096 and corrected actual C count measured 4096."
+  },
+  "programs": {
+    "rust_std_fs": {
+      "bytes": 176880,
+      "sha256": "d8576b4d9b7de513fd64dbf3479b06ede6ca3ef827a14beea50f4708c4096f2d",
+      "static_non_wx": true
+    },
+    "rust_std_public": {
+      "bytes": 165688,
+      "sha256": "3188612e96fb1dc68aae1b050aef4ac3bc743550df48b8f62a20460b71c4b846",
+      "static_non_wx": true
+    },
+    "sync_public": {
+      "bytes": 131432,
+      "sha256": "902157c97abdaa5e181edfb72ed8df2618336e5aa1930ae9e2b5e7816f6e6ad2",
+      "static_non_wx": true
+    },
+    "threads_public": {
+      "bytes": 199408,
+      "sha256": "e19cb79f22e5dcd8b6c98786bb030a09170fa57d8c9176e86c536f61ec3603c4",
+      "static_non_wx": true
+    }
+  },
+  "fresh_replay_fs": {
+    "bytes": 180960,
+    "sha256": "d80882ac71bd2ab216308c672b9078cbb403f6a836ee23408acfa325bf52b8a7",
+    "static_non_wx": true
+  },
+  "native_fs": {
+    "bios": {
+      "pass": true,
+      "result": {
+        "bytes": 6370,
+        "sha256": "0598e107ad0fbd61dc128c839b5392f75936749b54df000df10a8e501f7adcc5"
+      },
+      "serial": {
+        "bytes": 5441,
+        "sha256": "91cf5afc2c569498bcb57fd653e17b1df0b0d12003abd3ac4b9118d1d2a87364"
+      }
+    },
+    "uefi": {
+      "pass": true,
+      "result": {
+        "bytes": 6823,
+        "sha256": "56d86a71ac4a7a0e0aad88fd9779b5b122e318182e044c017264ee611e22971d"
+      },
+      "serial": {
+        "bytes": 5783,
+        "sha256": "271588206764c165f7fef73f15df985b48f66c01660feb16d68602603d475722"
+      }
+    }
+  },
+  "stage6_rebuilt_regression": {
+    "bios": {
+      "pass": true,
+      "result": {
+        "bytes": 7361,
+        "sha256": "0ad4a8b9b41c4608625f7aa926563325524035ec49a51c411f31556ad299af3b"
+      },
+      "serial": {
+        "bytes": 6265,
+        "sha256": "6678ac53e7ae545dafb344649f860d536a1e7183ef6b31605fc8271932a955f5"
+      }
+    },
+    "uefi": {
+      "pass": true,
+      "result": {
+        "bytes": 7812,
+        "sha256": "8a56f6a6b47519f5e7b46d64e64df01e548e94f79001a2952954a08944f34bf2"
+      },
+      "serial": {
+        "bytes": 6606,
+        "sha256": "067baf2456c5ddea6cf738523b8e1ae13e7bb2af6b16437fe0c644f833f9b262"
+      }
+    }
+  },
+  "replay_native_fs": {
+    "bios": {
+      "pass": true,
+      "result": {
+        "bytes": 6365,
+        "sha256": "e3d71aadbc99079c98838bd3a02c24f716a1cae218a629944d702671efe8cf79"
+      },
+      "serial": {
+        "bytes": 5440,
+        "sha256": "d5004a90289277e5728158b5eb5102c52705dcc615557f7c4f8d4036b339a079"
+      }
+    },
+    "uefi": {
+      "pass": true,
+      "result": {
+        "bytes": 6818,
+        "sha256": "4df7192d9d7b762192f1f25ede7933d2da636809f3ff5ae3636e372d833850ff"
+      },
+      "serial": {
+        "bytes": 5782,
+        "sha256": "ceda1212afb8c15b71a95755dcdf3f840f4e325d7039f49d3ebf4b7d6ec834e9"
+      }
+    }
+  },
+  "iso": {
+    "bytes": 9934848,
+    "sha256": "be3714b47c8b27b1aa8568768fcbedd2af899e92a63418e76fed3ac9d2a57e25"
+  },
+  "replay_iso": {
+    "bytes": 9443328,
+    "sha256": "7fdeaf422bd7713953851d78c939537d8d097c7052ec7fdde57ed9be116032f5"
+  },
+  "limits": [
+    "no real mode or timestamp/identity metadata; readonly unknown has explicit diagnostic",
+    "no atomic rename, symlinks, directory listing, locking, canonicalize or copy; no broad POSIX",
+    "no persistent-disk durability, no native rustc/Cargo, no broad std or Linux target identity",
+    "existing optional compatibility syscall diagnostics remain"
+  ]
+}
