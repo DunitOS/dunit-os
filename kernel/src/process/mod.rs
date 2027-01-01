@@ -727,19 +727,18 @@ impl Process {
         let backing = shared_vm::pin(id, shared_vm::Pin::Mapping(origin))?;
         let frames = backing.frames();
         let length = frames.len() * USER_PAGE_SIZE;
-        let start = if requested_addr == 0 { self.next_mmap_addr } else { requested_addr };
-        let end = start.checked_add(length).ok_or(ProcessError::InvalidMemoryRange);
-        let valid = start >= USER_MMAP_BASE && start & (USER_PAGE_SIZE - 1) == 0
-            && end.as_ref().map(|end| *end <= USER_MMAP_END).unwrap_or(false);
-        if !valid {
-            self.retire_shared_vm(id, frames.len());
-            return Err(ProcessError::InvalidMemoryRange);
-        }
-        let end = end.unwrap();
-        if lazy_vma::first_conflict_end(&self.lazy_vmas, start, end).is_some() {
-            self.retire_shared_vm(id, frames.len());
-            return Err(ProcessError::AddressInUse);
-        }
+        // A dynamic loader can leave fixed file mappings above the cursor.
+        // Share mmap's gap search and explicit-address checks. Non-fixed
+        // placement never replaces an existing region or retires VMAs.
+        let (start, end) = match self.prepare_mmap_slot(
+            requested_addr, length, false, false, &mut lazy_vma::RetiredLazy::default(),
+        ) {
+            Ok(range) => range,
+            Err(error) => {
+                self.retire_shared_vm(id, frames.len());
+                return Err(error);
+            }
+        };
         let Some(mut address_space) = self.address_space_mut() else {
             self.retire_shared_vm(id, frames.len());
             return Err(ProcessError::NoAddressSpace);

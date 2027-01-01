@@ -71,6 +71,49 @@ fn check_shared_partial_rollback(rw: usize, flags: usize) {
     libdunit::println("vm_test: borrowed prefix rollback and backing reclaim OK");
 }
 
+// Reproduce a file loader leaving a reservation just above the mmap cursor.
+// Both explicit placements must fail. Automatic placement must find a gap
+// without replacing either the eager page or the lazy reservation.
+fn check_shared_gap(rw: usize, flags: usize) {
+    const PAGE: usize = 4096;
+    const LAZY: usize = 512 * 1024;
+    let base = libdunit::vm_map(0, PAGE, rw, flags);
+    if base <= 0 { fail("shared gap base"); }
+    let base = base as usize;
+    let eager = base + PAGE;
+    let lazy = eager + PAGE;
+    if libdunit::vm_map(eager, PAGE, rw, flags) != eager as isize
+        || libdunit::vm_map(lazy, LAZY, rw, flags) != lazy as isize {
+        fail("shared gap reservations");
+    }
+    unsafe { (eager as *mut u8).write_volatile(0x54); }
+    let handle = libdunit::handle_create_shared(2 * PAGE);
+    if handle <= 0 { fail("shared gap create"); }
+    let handle = handle as u32;
+    if libdunit::handle_map(handle, eager, 2 * PAGE) >= 0
+        || libdunit::handle_map(handle, lazy, 2 * PAGE) >= 0 {
+        fail("shared explicit collision");
+    }
+    let address = libdunit::handle_map(handle, 0, 2 * PAGE);
+    if address <= 0 { fail("shared automatic gap"); }
+    let address = address as usize;
+    if address < lazy + LAZY && address + 2 * PAGE > base {
+        fail("shared automatic overlap");
+    }
+    unsafe {
+        (address as *mut u8).write_volatile(0xc3);
+        if (eager as *const u8).read_volatile() != 0x54
+            || (lazy as *const u8).read_volatile() != 0 {
+            fail("shared gap data");
+        }
+    }
+    if libdunit::shared_buffer::release(handle, address, 2 * PAGE) != 0
+        || libdunit::vm_unmap(base, 2 * PAGE + LAZY) != 0 {
+        fail("shared gap release");
+    }
+    libdunit::println("vm_test: shared placement skips eager and lazy ranges OK");
+}
+
 fn check_mixed_coverage(rw: usize, flags: usize) {
     const PAGE: usize = 4096;
     const LAZY: usize = 2 * 1024 * 1024;
@@ -199,6 +242,7 @@ pub extern "C" fn _start() -> ! {
     }
 
     check_shared_partial_rollback(rw, flags);
+    check_shared_gap(rw, flags);
 
     const SHARED_BYTES: usize = 8 * 1024 * 1024;
     if libdunit::shared_vm_create(0) != libdunit::EINVAL
