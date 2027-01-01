@@ -690,7 +690,9 @@ fn busy_submit_does_not_extend_deadline_or_publish_again() {
         session.submit_command(id,&[2,0,0,0]).unwrap();
         assert!(matches!(session.submit_command(id,&[]),Err(Error::Command(_,command::Error::Busy))));
         assert!(matches!(session.step(),Err(Error::CommandTimeout(c)) if c==id));
-        assert!(matches!(session.submit_command(id,&[]),Err(Error::Command(_,command::Error::Busy))));
+        assert!(matches!(session.step(),Err(Error::Poisoned)));
+        assert!(matches!(session.submit_command(id,&[]),Err(Error::Poisoned)));
+        assert!(matches!(session.await_notification(100, |_,_| true),Err(Error::Poisoned)));
     });
     assert_eq!(commands,[INIT_CONFIG]);
 }
@@ -723,6 +725,33 @@ fn worker_observes_notification_before_matching_reply() {
             other=>panic!("expected notification: {other:?}"),
         }
         assert!(matches!(session.step().unwrap(),Step::Reply{command,..} if command==id));
+    });
+    assert_eq!(commands,[INIT_CONFIG]);
+}
+
+#[test]
+fn fatal_controller_interrupt_is_latched_before_matching_ack() {
+    let id=CommandId{opcode:3,group:2,version:0};
+    let ((),commands)=with_session(&[Reply{frames:&[INIT_ACK],extra_cause:INT_SW_ERROR}],0,|session|{
+        session.submit_command(id,&[2,0,0,0]).unwrap();
+        assert!(matches!(session.step(),Err(Error::Registers(registers::Error::ControllerError(_)))));
+        assert!(matches!(session.step(),Err(Error::Poisoned)));
+        assert!(matches!(session.submit_command(id,&[]),Err(Error::Poisoned)));
+        assert!(matches!(session.await_notification(100, |_,_| true),Err(Error::Poisoned)));
+    });
+    assert_eq!(commands,[INIT_CONFIG]);
+}
+
+#[test]
+fn idle_thermal_notification_poison_prevents_further_dma_commands() {
+    let id=CommandId{opcode:3,group:2,version:0};
+    let frames=[INIT_ACK,Frame{header:[0xfe,4,0,0x80],body:&[115,0,0,0]}];
+    let ((),commands)=with_session(&[Reply::receive(&frames)],0,|session|{
+        session.submit_command(id,&[2,0,0,0]).unwrap();
+        assert!(matches!(session.step().unwrap(),Step::Reply{command,..} if command==id));
+        assert!(matches!(session.step(),Err(Error::ThermalKill)));
+        assert!(matches!(session.step(),Err(Error::Poisoned)));
+        assert!(matches!(session.submit_command(id,&[]),Err(Error::Poisoned)));
     });
     assert_eq!(commands,[INIT_CONFIG]);
 }

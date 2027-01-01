@@ -34,6 +34,7 @@ pub(super) enum Error {
     InitCompleteTimeout,
     Nvm(nvm::Error),
     ThermalKill,
+    Poisoned,
 }
 
 impl fmt::Display for Error {
@@ -50,6 +51,7 @@ impl fmt::Display for Error {
             Self::InitCompleteTimeout => f.write_str("init-complete=timeout"),
             Self::Nvm(error) => write!(f, "nvm={error:?}"),
             Self::ThermalKill => f.write_str("firmware=thermal-kill"),
+            Self::Poisoned => f.write_str("firmware=session-poisoned"),
         }
     }
 }
@@ -60,6 +62,7 @@ pub(super) struct Session<'a, R> {
     queue: &'a mut CommandQueue,
     payload: [u8; alive::BUFFER_BYTES],
     init_complete: bool,
+    poisoned: bool,
 }
 
 impl<'a, R: Registers> Session<'a, R> {
@@ -76,6 +79,7 @@ impl<'a, R: Registers> Session<'a, R> {
             queue,
             payload: [0; alive::BUFFER_BYTES],
             init_complete: false,
+            poisoned: false,
         })
     }
 
@@ -84,6 +88,13 @@ impl<'a, R: Registers> Session<'a, R> {
         nvm_v4: bool,
         lar_supported: bool,
     ) -> Result<(nvm::Info, [u8; 6]), Error> {
+        self.ensure_healthy()?;
+        let result = self.read_nvm_inner(nvm_v4, lar_supported);
+        if result.is_err() { self.poisoned = true; }
+        result
+    }
+
+    fn read_nvm_inner(&mut self, nvm_v4: bool, lar_supported: bool) -> Result<(nvm::Info, [u8; 6]), Error> {
         self.send_init(nvm::INIT_CONFIG)?;
         self.send_init(nvm::NVM_COMPLETE)?;
         self.await_init_complete()?;
@@ -101,14 +112,22 @@ impl<'a, R: Registers> Session<'a, R> {
         self.exchange(id, body, |_, _| {})
     }
 
+    fn ensure_healthy(&self) -> Result<(), Error> {
+        if self.poisoned { Err(Error::Poisoned) } else { Ok(()) }
+    }
+
     /// Publish once. Busy never changes the outstanding command's deadline
     /// or DMA ownership; a timeout deliberately leaves the pending buffer pinned.
     pub(super) fn submit_command(&mut self, id: CommandId, body: &[u8]) -> Result<(), Error> {
+        self.ensure_healthy()?;
         if self.queue.pending_id().is_some() {
             return Err(Error::Command(id, command::Error::Busy));
         }
         self.io.begin_phase(PHASE_US);
-        registers::poll_interrupts(self.io).map_err(Error::Registers)?;
+        if let Err(error) = registers::poll_interrupts(self.io) {
+            self.poisoned = true;
+            return Err(Error::Registers(error));
+        }
         let producer = self.queue.submit(id, body).map_err(|e| Error::Command(id, e))?;
         self.io.write32(command::DOORBELL, producer);
         Ok(())
@@ -117,17 +136,24 @@ impl<'a, R: Registers> Session<'a, R> {
     /// Bounded worker step, no sleeps and no implicit deadline reset. With no
     /// outstanding command, idle notifications remain observable indefinitely.
     pub(super) fn step(&mut self) -> Result<Step, Error> {
+        self.ensure_healthy()?;
         let pending = self.queue.pending_id();
         match self.receive_once(pending.is_some())? {
-            Receive::Expired => Err(Error::CommandTimeout(pending.expect("checked pending"))),
+            Receive::Expired => {
+                self.poisoned = true;
+                Err(Error::CommandTimeout(pending.expect("checked pending")))
+            }
             Receive::Step(ReceiveStep::Idle) => Ok(Step::Idle),
             Receive::Step(ReceiveStep::Progress) => Ok(Step::Progress),
             Receive::Step(ReceiveStep::Packet(packet)) => {
                 if let Some(id) = pending {
-                    if self.queue.complete(packet.opcode, packet.group, packet.sequence)
-                        .map_err(|e| Error::Command(id, e))?
-                    {
-                        return Ok(Step::Reply { command: id, packet });
+                    match self.queue.complete(packet.opcode, packet.group, packet.sequence) {
+                        Ok(true) => return Ok(Step::Reply { command: id, packet }),
+                        Ok(false) => {},
+                        Err(error) => {
+                            self.poisoned = true;
+                            return Err(Error::Command(id, error));
+                        }
                     }
                 }
                 Ok(Step::Notification(packet))
@@ -150,11 +176,15 @@ impl<'a, R: Registers> Session<'a, R> {
         loop {
             match self.step()? {
                 Step::Reply { command, packet } if command == id => return Ok(self.payload(packet)),
-                Step::Reply { command, .. } => return Err(Error::Command(command, command::Error::Busy)),
+                Step::Reply { command, .. } => {
+                    self.poisoned = true;
+                    return Err(Error::Command(command, command::Error::Busy));
+                }
                 Step::Notification(packet) => observe(packet, self.payload(packet)),
                 Step::Progress => {}
                 Step::Idle => {
                     if !self.io.delay_us(POLL_US) {
+                        self.poisoned = true;
                         return Err(Error::CommandTimeout(id));
                     }
                 }
@@ -167,6 +197,7 @@ impl<'a, R: Registers> Session<'a, R> {
         timeout_us: u32,
         mut observe: impl FnMut(Packet, &[u8]) -> bool,
     ) -> Result<bool, Error> {
+        self.ensure_healthy()?;
         if let Some(id) = self.queue.pending_id() {
             return Err(Error::Command(id, command::Error::Busy));
         }
@@ -193,6 +224,7 @@ impl<'a, R: Registers> Session<'a, R> {
         self.io.begin_phase(PHASE_US);
         while !self.init_complete {
             if self.next_packet()?.is_none() {
+                self.poisoned = true;
                 return Err(Error::InitCompleteTimeout);
             }
         }
@@ -200,6 +232,13 @@ impl<'a, R: Registers> Session<'a, R> {
     }
 
     fn receive_once(&mut self, deadline: bool) -> Result<Receive, Error> {
+        self.ensure_healthy()?;
+        let result = self.receive_inner(deadline);
+        if result.is_err() { self.poisoned = true; }
+        result
+    }
+
+    fn receive_inner(&mut self, deadline: bool) -> Result<Receive, Error> {
         registers::poll_interrupts(self.io).map_err(Error::Registers)?;
         if deadline && self.io.phase_expired() {
             return Ok(Receive::Expired);
