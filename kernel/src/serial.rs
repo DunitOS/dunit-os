@@ -3,31 +3,23 @@
 //! carrying its own copy of the port I/O loop.
 
 use core::sync::atomic::{AtomicBool, Ordering};
-use core::fmt::{self, Write};
+use core::fmt::Write;
+use crate::arch::uart::Transmitter;
 
-static PORT: crate::sync::SpinLock<()> = crate::sync::SpinLock::new(());
-
-struct Writer;
-impl Write for Writer {
-    fn write_str(&mut self, text: &str) -> fmt::Result {
-        for byte in text.bytes() {
-            serial_write_byte(byte);
-        }
-        Ok(())
-    }
-}
+static PORT: crate::sync::SpinLock<Transmitter> = crate::sync::SpinLock::new(Transmitter::new());
 
 pub(crate) fn write_record(write: impl FnOnce(&mut dyn Write)) {
-    let _guard = PORT.lock();
-    write(&mut Writer);
+    write(&mut *PORT.lock());
 }
 
 #[cfg(not(test))]
 pub(crate) fn write_panic(info: &core::panic::PanicInfo<'_>) {
     // A panic may have interrupted the owner of the UART. Keep the fallback
     // local to this writer so ongoing records on other CPUs stay serialized.
-    let _guard = PORT.try_lock();
-    let _ = write!(Writer, "\r\n[PANIC] {}\r\n", info);
+    let mut guard = PORT.try_lock();
+    let mut fallback = Transmitter::new();
+    let writer = guard.as_deref_mut().unwrap_or(&mut fallback);
+    let _ = write!(writer, "\r\n[PANIC] {}\r\n", info);
 }
 
 /// When false (default), high-frequency debug traces on hot paths
@@ -52,13 +44,6 @@ pub fn trace(s: &str) {
     if debug_trace_enabled() {
         serial_write(s);
     }
-}
-
-/// Write one byte to COM1, spinning until the transmitter holding register is
-/// empty.
-#[inline]
-fn serial_write_byte(byte: u8) {
-    unsafe { crate::arch::uart::write_byte(byte); }
 }
 
 /// Write a UTF-8 string to COM1 byte-for-byte.

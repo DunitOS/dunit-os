@@ -44,6 +44,22 @@ DRM driver or IRQ number cannot establish the corresponding Dunit path. Check
 firmware settings, cables and device labels on the candidate. Review the JSON
 and any logs before publication. [Collector](../../tools/bare_metal_preflight.py)
 
+### UART-independent live boot
+
+Use a normal release ISO with non-test disks disconnected. For the control run,
+capture the active COM1 at 38400 8N1 and check the capture with
+`tools/check_bare_metal_boot.py`. For a PC with no usable legacy transmitter,
+record the exact model and observed firmware configuration. Cold-boot Minimal,
+use the physical keyboard to run `exec /app/dufetch` and record visible output;
+then cold-boot DWM, open Terminal and type with the same keyboard. An unplugged
+serial cable alone does **not** make the transmitter busy. A visual/input
+receipt without serial is not a pass of the COM1 evidence matrix.
+
+The x86 writer drops the unfinished record if its transmit polling budget
+expires, rather than waiting forever before framebuffer initialization. It
+probes on later writes and resumes normal transmission when ready. An absent
+or truncated log is not evidence that the kernel or GUI reached readiness.
+
 ## Reference record template
 
 Copy this record into the local evidence directory. Give unknown values an

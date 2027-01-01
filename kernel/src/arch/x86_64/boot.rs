@@ -9,6 +9,7 @@ use crate::{
 };
 use core::{
     ffi::CStr,
+    fmt::Write,
     ptr,
     sync::atomic::{AtomicU32, Ordering},
 };
@@ -54,12 +55,7 @@ pub extern "C" fn hal_bsp_pit_irq_masked() -> i32 {
     i32::from(options().bsp_pit_irq_masked)
 }
 
-unsafe fn write(s: &str) {
-    for b in s.bytes() {
-        uart::write_byte(b);
-    }
-}
-unsafe fn copy_memmap() {
+unsafe fn copy_memmap(write: &mut impl FnMut(&str)) {
     write("[BOOT] memmap START\r\n");
     if let Some(map) = limine::MEMMAP.response().filter(|m| !m.entries.is_null()) {
         let mut count = 0;
@@ -122,6 +118,9 @@ fn payload(file: Option<&limine::File>) -> (*const u8, u64) {
 pub unsafe extern "C" fn boot_main() -> ! {
     ptr::addr_of_mut!(boot_mem_region_count).write(0);
     uart::serial_init();
+    // Early diagnostics are best effort and use only BSP-local state.
+    let mut tx = uart::Transmitter::new();
+    let mut write = |text: &str| { let _ = tx.write_str(text); };
     write("[BOOT] START\r\n");
     let hhdm = if let Some(h) = limine::HHDM.response() {
         write("[BOOT] hhdm OK\r\n");
@@ -130,7 +129,7 @@ pub unsafe extern "C" fn boot_main() -> ! {
         write("[BOOT] hhdm FAIL\r\n");
         0
     };
-    copy_memmap();
+    copy_memmap(&mut write);
     match limine::FIRMWARE.response() {
         Some(f) if f.value == 0 => write("[BOOT] firmware=BIOS\r\n"),
         Some(_) => write("[BOOT] firmware=UEFI\r\n"),
