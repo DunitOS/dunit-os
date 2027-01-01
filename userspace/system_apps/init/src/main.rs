@@ -601,7 +601,19 @@ pub extern "C" fn _start(argc: usize, argv: libdunit::RawArgv, envp: libdunit::R
             matches!(path, "/app/gui_server" | "gui_server" | wire::DWM)
                 || libdunit::process::resolve_program(path).ok().as_deref().is_some_and(|p| matches!(p, "/app/gui_server" | wire::DWM))
         };
-        if cohort_supervisor::stock_gui_manifest_present() || boot_services.iter().any(|svc|
+        #[cfg(feature = "private-wing-audio-fixture")]
+        let audio_conflict = cohort_supervisor::audio_catalog_present() && {
+            use libdunit::private_wing_audio_fixture as audio;
+            let conflict = |path: &str| path == audio::SERVICE
+                || libdunit::process::resolve_program(path).ok().as_deref() == Some(audio::SERVICE);
+            boot_services.iter().any(|svc| conflict(&svc.exec) || svc.fallback.as_deref().is_some_and(conflict))
+        };
+        #[cfg(not(feature = "private-wing-audio-fixture"))]
+        let audio_conflict = false;
+        if audio_conflict {
+            log("WING-AUDIO: existing fixed service conflicts; no private launch or grant");
+            None
+        } else if cohort_supervisor::stock_gui_manifest_present() || boot_services.iter().any(|svc|
             svc.name == "gui-server" || conflicts(&svc.exec) || svc.fallback.as_deref().is_some_and(conflicts)) {
             log("WING-DWM-COHORT: existing GUI service conflicts; no private launch or grant; ordinary services preserved");
             None

@@ -11,6 +11,7 @@ crate-type = ["rlib"]
 private-viewer-fixture = []
 private-wing-cohort-fixture = []
 private-wing-dwm-cohort-fixture = ["private-wing-cohort-fixture"]
+private-wing-audio-fixture = ["private-wing-dwm-cohort-fixture"]
 
 [dependencies]
 dunit_file_cap_abi = { path = "../../abi/file-cap" }

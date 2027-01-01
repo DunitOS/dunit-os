@@ -121,6 +121,10 @@ pub enum WingCohortLaunch {
     #[cfg(feature = "private-wing-dwm-cohort-fixture")]
     DwmUi,
     Web { core_id: u64, peer_core_id: u64, fds: [u32; 2] },
+    #[cfg(feature = "private-wing-audio-fixture")]
+    WebWithAudio { core_id: u64, peer_core_id: u64, fds: [u32; 3] },
+    #[cfg(feature = "private-wing-audio-fixture")]
+    AudioService { fd: u32 },
     Network { core_id: u64, peer_core_id: u64, fds: [u32; 2] },
 }
 
@@ -181,6 +185,32 @@ pub fn spawn_with_wing_role(path: &str, role: WingCohortLaunch) -> isize {
                 SpawnAction::Dup { src: fds[1], dst: 21 },
                 SpawnAction::Dup { src: fds[2], dst: 22 }];
             spawn_actions_block(path, &[path, "--dunit-private-cohort"], blank.into_iter(), &actions)
+        }
+        #[cfg(feature = "private-wing-audio-fixture")]
+        WingCohortLaunch::AudioService { fd } => {
+            use crate::private_wing_audio_fixture as audio;
+            if path != audio::SERVICE || !valid_fds(&[fd]) || fd == audio::AUDIO_FD { return crate::EINVAL; }
+            if !private_dwm_boot_authority() { return crate::EACCES; }
+            if !private_packet_ready(fd) { return crate::EBADF; }
+            if !no_ambient_spawn_fds() { return crate::EBUSY; }
+            let actions = [SpawnAction::Dup { src: fd, dst: audio::AUDIO_FD }];
+            // Exactly one typed service-side peer; no inherited service roots.
+            spawn_actions_block(path, &[path, audio::ARG], core::iter::empty::<&str>(), &actions)
+        }
+        #[cfg(feature = "private-wing-audio-fixture")]
+        WingCohortLaunch::WebWithAudio { core_id, peer_core_id, fds } => {
+            use crate::{private_wing_audio_fixture as audio, private_wing_dwm_fixture as dwm};
+            if path != dwm::WEB || !valid_ids(core_id, peer_core_id) || !valid_fds(&fds)
+                || fds.contains(&audio::AUDIO_FD) { return crate::EINVAL; }
+            if !private_dwm_boot_authority() { return crate::EACCES; }
+            if !fds.iter().copied().all(private_packet_ready) { return crate::EBADF; }
+            if !no_ambient_spawn_fds() { return crate::EBUSY; }
+            let id = format!("{core_id}");
+            let peer = format!("{peer_core_id}");
+            let actions = [SpawnAction::Dup { src: fds[0], dst: 20 },
+                SpawnAction::Dup { src: fds[1], dst: 21 },
+                SpawnAction::Dup { src: fds[2], dst: audio::AUDIO_FD }];
+            spawn_actions_block(path, &[path, &id, "20", &peer, audio::ARG], blank.into_iter(), &actions)
         }
         WingCohortLaunch::Web { core_id, peer_core_id, fds }
             if valid_ids(core_id, peer_core_id) && valid_fds(&fds) => {

@@ -7,6 +7,7 @@ edition = "2021"
 # Explicit developer-only profile; ordinary stock init never activates it.
 private-wing-cohort-fixture = ["dunit/private-wing-cohort-fixture", "libdunit/private-wing-cohort-fixture"]
 private-wing-dwm-cohort-fixture = ["private-wing-cohort-fixture", "dunit/private-wing-dwm-cohort-fixture", "libdunit/private-wing-dwm-cohort-fixture"]
+private-wing-audio-fixture = ["private-wing-dwm-cohort-fixture", "dunit/private-wing-audio-fixture", "libdunit/private-wing-audio-fixture"]
 
 [dependencies]
 dunit = { path = "../../../runtime/dunit" }
