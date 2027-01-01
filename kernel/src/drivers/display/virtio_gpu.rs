@@ -12,6 +12,8 @@ use crate::memory::vmm;
 use crate::virtio_split_ring::{before_notify, Layout, DESC_BYTES};
 use core::sync::atomic::{fence, Ordering};
 
+#[path = "virtio_gpu/edid.rs"]
+mod edid;
 #[path = "virtio_gpu/g3.rs"]
 mod g3;
 #[path = "virtio_gpu/g3_shader.rs"]
@@ -20,7 +22,7 @@ mod g3_shader;
 mod shared;
 #[path = "virtio_gpu/shared_batch.rs"]
 mod shared_batch;
-use shared::SharedSlot;
+use super::scanout::{allocate_id, dma_runs, xrgb_bytes, RetiredPins, ScanoutSlots, SharedSlot};
 
 const VIRTIO_VENDOR_ID: u16 = 0x1AF4;
 const VIRTIO_GPU_DEVICE_ID: u16 = 0x1050;
@@ -79,7 +81,6 @@ const CONTROL_FENCE_ID: u64 = 1;
 const VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM: u32 = 1;
 const VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM: u32 = 2;
 const CURSOR_DIM: u32 = 64;
-const MAX_SHARED_SLOTS: usize = 3;
 const BACKING_DMA_PAGES: usize = 24;
 const CURSOR_DMA_PAGES: usize = 4;
 const MAX_SCANOUTS: usize = 16;
@@ -457,6 +458,7 @@ pub struct VirtioGpu {
     budget_px: u32,
     cur_w: u32,
     cur_h: u32,
+    preferred: Option<Mode>,
     max_w: u32,
     max_h: u32,
     kernel_resource_id: u32,
@@ -465,7 +467,7 @@ pub struct VirtioGpu {
     cursor_resource_id: u32,
     cursor_hot_x: u32,
     cursor_hot_y: u32,
-    shared_slots: alloc::vec::Vec<SharedSlot>,
+    shared_slots: ScanoutSlots,
     fence_seq: u64,
     failed: bool,
     reset_confirmed: bool,
@@ -503,15 +505,17 @@ impl VirtioGpu {
 
         // Production must never negotiate VirGL or send capset probes, even if
         // a GL-capable host offers it. G3 and its recovery remain private.
+        common.write_u32(COMMON_DEVICE_FEATURE_SELECT, 0);
+        let features = common.read_u32(COMMON_DEVICE_FEATURE);
         let config = if cfg!(feature = "private-g3-virgl") {
-            common.write_u32(COMMON_DEVICE_FEATURE_SELECT, 0);
-            let offered = common.read_u32(COMMON_DEVICE_FEATURE) & g3::FEATURE != 0;
+            let offered = features & g3::FEATURE != 0;
             caps.config.as_ref().filter(|c| offered && c.offset % 4 == 0)
                 .and_then(|c| map_cap_prefix(dev, c, 16))
         } else {
             None
         };
-        if !accept_features(&common, if config.is_some() { g3::FEATURE } else { 0 }) {
+        let selected = (features & edid::FEATURE) | if config.is_some() { g3::FEATURE } else { 0 };
+        if !accept_features(&common, selected) {
             fail_device(&common);
             return None;
         }
@@ -571,6 +575,7 @@ impl VirtioGpu {
             budget_px,
             cur_w: boot.width,
             cur_h: boot.height,
+            preferred: None,
             max_w: boot.width.max(DEFAULT_MAX_W).min(ABS_MAX_W),
             max_h: boot.height.max(DEFAULT_MAX_H).min(ABS_MAX_H),
             kernel_resource_id: 1,
@@ -579,7 +584,7 @@ impl VirtioGpu {
             cursor_resource_id: 0,
             cursor_hot_x: 0,
             cursor_hot_y: 0,
-            shared_slots: alloc::vec::Vec::new(),
+            shared_slots: ScanoutSlots::default(),
             fence_seq: 0,
             failed: false,
             reset_confirmed: false,
@@ -593,6 +598,16 @@ impl VirtioGpu {
 
         if let Some(info) = gpu.get_display_info() {
             if info.enabled != 0 && info.r.width > 0 && info.r.height > 0 {
+                if selected & edid::FEATURE != 0 {
+                    gpu.preferred = gpu.read_preferred_mode();
+                    if let Some(mode) = gpu.preferred {
+                        crate::serial_write("[DISPLAY] EDID preferred ");
+                        crate::serial::write_dec(mode.width.into());
+                        crate::serial_write("x");
+                        crate::serial::write_dec(mode.height.into());
+                        crate::serial_write("\r\n");
+                    }
+                }
                 gpu.max_w = gpu.max_w.max(info.r.width).min(ABS_MAX_W);
                 gpu.max_h = gpu.max_h.max(info.r.height).min(ABS_MAX_H);
                 if !gpu.accepts(gpu.cur_w, gpu.cur_h) && gpu.accepts(info.r.width, info.r.height) {
@@ -645,11 +660,12 @@ impl VirtioGpu {
         }
         if self.failed { return 0; }
         let mut n = 0;
-        for &(w, h) in CANDIDATE_MODES.iter() {
+        let preferred = self.preferred.map(|mode| (mode.width, mode.height));
+        for (w, h) in preferred.into_iter().chain(CANDIDATE_MODES.iter().copied()) {
             if n >= out.len() {
                 break;
             }
-            if self.accepts(w, h) {
+            if self.accepts(w, h) && !out[..n].iter().any(|m| (m.width, m.height) == (w, h)) {
                 out[n] = Mode {
                     width: w,
                     height: h,
@@ -696,13 +712,12 @@ impl VirtioGpu {
             return Ok(());
         }
 
+        let new_id = allocate_id(&mut self.next_resource_id)?;
         let new_bytes = (width as usize) * (height as usize) * 4;
         unsafe {
             core::ptr::write_bytes(self.fb_dma.virt as *mut u8, 0, new_bytes);
         }
 
-        let new_id = self.next_resource_id;
-        self.next_resource_id = self.next_resource_id.wrapping_add(1).max(1);
         let old_id = self.kernel_resource_id;
 
         if self.activate_scanout(new_id, width, height).is_err() {
@@ -851,8 +866,7 @@ impl VirtioGpu {
 
     fn ensure_cursor_resource(&mut self) -> Result<(), DisplayError> {
         if self.cursor_resource_id == 0 {
-            let rid = self.next_resource_id;
-            self.next_resource_id = self.next_resource_id.wrapping_add(1).max(1);
+            let rid = allocate_id(&mut self.next_resource_id)?;
             let create = CmdResourceCreate2d {
                 hdr: CtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_CREATE_2D),
                 resource_id: rid,
@@ -919,7 +933,7 @@ impl VirtioGpu {
     pub fn fence_completed(&self, seq: u64) -> bool {
         // A legacy fallback generates no new GPU fences. Only a sequence
         // that was actually completed before reset can remain successful.
-        (!self.failed || self.legacy_framebuffer.is_some()) && self.fence_seq >= seq
+        (!self.failed || self.legacy_framebuffer.is_some()) && seq != 0 && self.fence_seq >= seq
     }
 
     fn submit_cursor_cmd(&mut self, req: &CmdUpdateCursor) -> Result<(), DisplayError> {

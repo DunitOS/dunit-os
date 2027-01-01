@@ -50,6 +50,7 @@ impl FakeDevice {
             budget_px: 1,
             cur_w: 1,
             cur_h: 1,
+            preferred: None,
             max_w: 1,
             max_h: 1,
             kernel_resource_id: 1,
@@ -58,10 +59,12 @@ impl FakeDevice {
             cursor_resource_id: 0,
             cursor_hot_x: 0,
             cursor_hot_y: 0,
-            shared_slots: vec![
-                SharedSlot { resource_id: 2, shared_id: 20, width: 1, height: 1 },
-                SharedSlot { resource_id: 3, shared_id: 30, width: 1, height: 1 },
-            ],
+            shared_slots: {
+                let mut slots = ScanoutSlots::default();
+                slots.attach(SharedSlot { resource_id: 2, shared_id: 20, width: 1, height: 1 });
+                slots.attach(SharedSlot { resource_id: 3, shared_id: 30, width: 1, height: 1 });
+                slots
+            },
             fence_seq: 0,
             failed: false,
             reset_confirmed: false,
@@ -75,7 +78,7 @@ fn unconfirmed_reset_keeps_all_resident_pins() {
     let mut gpu = device.driver();
     gpu.failed = true;
     assert!(gpu.release_shared_slots().is_empty());
-    assert_eq!(gpu.shared_slots.len(), 2);
+    assert_eq!(gpu.shared_slots.entries().len(), 2);
     let mut pins = SharedPins::default();
     assert_eq!(
         gpu.present_shared(99, &[PhysicalAddress::from_usize(0x1000)], 1, 1, &[], &mut pins),
@@ -94,8 +97,8 @@ fn bad_unref_completion_preserves_ownership_until_confirmed_reset() {
     let mut gpu = device.driver();
     assert_eq!(gpu.retire_oldest_shared_slot(), Err(DisplayError::DeviceLost));
     assert!(gpu.reset_confirmed);
-    assert_eq!(gpu.shared_slots.len(), 2);
-    assert_eq!(gpu.release_shared_slots(), [20, 30]);
+    assert_eq!(gpu.shared_slots.entries().len(), 2);
+    assert_eq!(gpu.release_shared_slots().as_slice(), [20, 30]);
     assert!(gpu.release_shared_slots().is_empty());
 }
 
@@ -105,7 +108,7 @@ fn attach_rejects_completions_with_wrong_descriptor_identity() {
     device.ring[512] = (7 << 32) | (1 << 16);
     let mut gpu = device.driver();
     assert_eq!(
-        gpu.submit_attach_backing_pages(4, &[PhysicalAddress::from_usize(0x1000)], 4),
+        gpu.submit_attach_backing_pages(4, 1),
         Err(DisplayError::DeviceLost)
     );
     assert_eq!(gpu.queues[0].used_idx, 0);
@@ -131,7 +134,7 @@ fn recovered_fixed_vga_never_accepts_new_shared_slots_or_unknown_fences() {
     gpu.failed = true;
     assert!(gpu.usable_framebuffer().is_none());
     gpu.reset_confirmed = true;
-    assert_eq!(gpu.release_shared_slots(), [20, 30]);
+    assert_eq!(gpu.release_shared_slots().as_slice(), [20, 30]);
     let before = gpu.fence_seq;
     let fb = Framebuffer { address: 0x1234, width: 1, height: 1, pitch: 4 };
     // Synthetic proof of already-qualified legacy dispatch only; activation
@@ -188,7 +191,7 @@ fn stale_batch_completion_quarantines_before_new_scratch_or_public_fence() {
     let mut gpu = device.driver();
     gpu.cur_w = 4;
     gpu.cur_h = 1;
-    gpu.shared_slots[0].width = 4;
+    gpu.shared_slots.entries()[0].width = 4;
     gpu.active_resource_id = 2;
     let mut pins = SharedPins::default();
     assert_eq!(gpu.present_shared(20, &[PhysicalAddress::from_usize(0x1000)],
@@ -198,10 +201,10 @@ fn stale_batch_completion_quarantines_before_new_scratch_or_public_fence() {
     assert_eq!(device.command[0], 0x1122334455667788);
     assert_eq!(gpu.queues[0].avail_idx, 0);
     assert_eq!(gpu.fence_seq, 0);
-    assert_eq!(gpu.shared_slots.len(), 2);
+    assert_eq!(gpu.shared_slots.entries().len(), 2);
     assert!(!pins.retained && pins.retired.is_empty());
     assert!(!gpu.fence_completed(1));
-    let mut retired = gpu.release_shared_slots();
+    let mut retired = gpu.release_shared_slots().as_slice().to_vec();
     retired.sort_unstable();
     assert_eq!(retired, [20,30]);
 }
@@ -212,7 +215,7 @@ fn incomplete_published_batch_keeps_independent_dma_and_never_flushes_or_advance
     let mut gpu = device.driver();
     gpu.cur_w = 4;
     gpu.cur_h = 1;
-    gpu.shared_slots[0].width = 4;
+    gpu.shared_slots.entries()[0].width = 4;
     gpu.active_resource_id = 2;
     let mut pins = SharedPins::default();
     let regions = [(0,0,1,1),(3,0,1,1)];
@@ -240,8 +243,45 @@ fn incomplete_published_batch_keeps_independent_dma_and_never_flushes_or_advance
     assert_eq!(gpu.queues[0].used_idx, 0);
     assert_eq!(gpu.fence_seq, 0);
     assert!(gpu.failed && gpu.reset_confirmed);
-    assert_eq!(gpu.shared_slots.len(), 2);
+    assert_eq!(gpu.shared_slots.entries().len(), 2);
     assert_eq!(gpu.present_shared(20, &[PhysicalAddress::from_usize(0x1000)],
         4, 1, &regions, &mut pins), Err(DisplayError::DeviceLost));
     assert_eq!(gpu.queues[0].avail_idx, 2);
+}
+
+#[test]
+fn exhausted_namespaces_never_publish_or_reuse_resources() {
+    let mut device = FakeDevice::new();
+    let mut gpu = device.driver();
+    gpu.next_resource_id = u32::MAX;
+    assert_eq!(gpu.ensure_cursor_resource(), Err(DisplayError::Unavailable));
+    assert_eq!(gpu.next_resource_id, u32::MAX);
+    gpu.fence_seq = u64::MAX;
+    let mut pins = SharedPins::default();
+    assert_eq!(gpu.present_shared(20, &[PhysicalAddress::from_usize(0x1000)],
+        1, 1, &[], &mut pins), Err(DisplayError::Unavailable));
+    assert!(!gpu.fence_completed(0));
+    assert!(gpu.fence_completed(u64::MAX));
+    assert_eq!(gpu.shared_slots.oldest().unwrap().shared_id, 20);
+    assert_eq!(gpu.queues[0].avail_idx, 0);
+    assert!(!pins.retained && pins.retired.is_empty());
+}
+
+#[test]
+fn monitor_preference_cannot_expand_scanout_budget_or_duplicate_modes() {
+    let mut device = FakeDevice::new();
+    let mut gpu = device.driver();
+    gpu.max_w = 2560;
+    gpu.max_h = 1440;
+    gpu.budget_px = 1920 * 1080;
+    let mut modes = [Mode { width: 0, height: 0 }; 10];
+    gpu.preferred = Some(Mode { width: 1920, height: 1080 });
+    let count = gpu.query_modes(&mut modes);
+    assert_eq!((modes[0].width, modes[0].height), (1920, 1080));
+    assert_eq!(modes[..count].iter().filter(|m| m.width == 1920).count(), 1);
+    gpu.preferred = Some(Mode { width: 2560, height: 1440 });
+    assert_eq!(gpu.query_modes(&mut modes), count);
+    assert_eq!((modes[0].width, modes[0].height), (1024, 768));
+    assert!(!modes[..count].iter().any(|m| m.width == 2560));
+    assert_eq!(gpu.query_modes(&mut []), 0);
 }

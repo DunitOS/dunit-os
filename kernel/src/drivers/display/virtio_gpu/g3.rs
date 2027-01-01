@@ -180,6 +180,7 @@ impl VirtioGpu {
                 .write_u8(COMMON_DEVICE_STATUS, STATUS_ACKNOWLEDGE);
             self.common
                 .write_u8(COMMON_DEVICE_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER);
+            self.preferred = None;
             if !accept_features(&self.common, 0) {
                 return Err(DisplayError::DeviceLost);
             }
@@ -306,8 +307,7 @@ impl VirtioGpu {
             .ok_or(DisplayError::InvalidMode)?;
         let dma = DmaRegion::allocate((bytes as usize).div_ceil(4096))
             .ok_or(DisplayError::Unavailable)?;
-        let id = self.next_resource_id;
-        self.next_resource_id = id.checked_add(1).ok_or(DisplayError::Unavailable)?;
+        let id = super::allocate_id(&mut self.next_resource_id)?;
         if id <= 1
             || id == self.active_resource_id
             || id == self.kernel_resource_id

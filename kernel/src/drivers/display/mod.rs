@@ -8,6 +8,9 @@ use crate::memory::pmm::PhysicalAddress;
 
 pub mod bochs;
 mod drm;
+mod edid;
+mod scanout;
+use scanout::RetiredPins;
 pub mod virtio_gpu;
 
 #[derive(Clone, Copy)]
@@ -29,7 +32,7 @@ pub enum DisplayError {
 #[derive(Default)]
 struct SharedPins {
     retained: bool,
-    retired: alloc::vec::Vec<u64>,
+    retired: RetiredPins,
 }
 
 /// Kernel mapping descriptor. Copying it grants no pixel access; use the
@@ -78,8 +81,8 @@ trait DisplayBackend {
     ) -> Result<u64, DisplayError> {
         Err(DisplayError::Unsupported)
     }
-    fn release_shared_slots(&mut self) -> alloc::vec::Vec<u64> {
-        alloc::vec::Vec::new()
+    fn release_shared_slots(&mut self) -> RetiredPins {
+        RetiredPins::default()
     }
     fn fence_completed(&self, _seq: u64) -> bool {
         true
@@ -171,10 +174,10 @@ impl DisplayBackend for Backend {
         }
     }
 
-    fn release_shared_slots(&mut self) -> alloc::vec::Vec<u64> {
+    fn release_shared_slots(&mut self) -> RetiredPins {
         match self {
             Backend::VirtioGpu(device) => device.release_shared_slots(),
-            _ => alloc::vec::Vec::new(),
+            _ => RetiredPins::default(),
         }
     }
 
@@ -297,14 +300,14 @@ pub fn release(pid: u64) {
                 state.owner = 0;
                 state.backend.release_shared_slots()
             } else {
-                alloc::vec::Vec::new()
+                RetiredPins::default()
             }
         } else {
-            alloc::vec::Vec::new()
+            RetiredPins::default()
         }
     };
     if !retired.is_empty() {
-        crate::process::unpin_shared_frames(&retired);
+        crate::process::unpin_shared_frames(retired.as_slice());
     }
 }
 
@@ -401,7 +404,7 @@ pub fn set_mode(pid: u64, width: u32, height: u32) -> Result<(), DisplayError> {
                 drop(state);
                 drop(_access);
                 if !retired.is_empty() {
-                    crate::process::unpin_shared_frames(&retired);
+                    crate::process::unpin_shared_frames(retired.as_slice());
                 }
                 return Err(DisplayError::DeviceLost);
             }
@@ -409,7 +412,7 @@ pub fn set_mode(pid: u64, width: u32, height: u32) -> Result<(), DisplayError> {
                 drop(state);
                 drop(_access);
                 if !retired.is_empty() {
-                    crate::process::unpin_shared_frames(&retired);
+                    crate::process::unpin_shared_frames(retired.as_slice());
                 }
                 return Err(error);
             }
@@ -424,7 +427,7 @@ pub fn set_mode(pid: u64, width: u32, height: u32) -> Result<(), DisplayError> {
         )
     };
     if !retired.is_empty() {
-        crate::process::unpin_shared_frames(&retired);
+        crate::process::unpin_shared_frames(retired.as_slice());
     }
     let mut line = crate::FmtBuf::new();
     line.push_str("[DISPLAY] ");
@@ -513,7 +516,7 @@ pub(crate) fn present_shared(
         crate::process::unpin_shared_frames(&[shared_id]);
     }
     if !pins.retired.is_empty() {
-        crate::process::unpin_shared_frames(&pins.retired);
+        crate::process::unpin_shared_frames(pins.retired.as_slice());
     }
     result
 }
@@ -567,10 +570,10 @@ fn gpu_operation(
                     let recovered=device.g3_recover_display().ok();
                     (result,retired,recovered)
                 } else {
-                    (result,alloc::vec::Vec::new(),None)
+                    (result,RetiredPins::default(),None)
                 }
             },
-            _=>(Err(DisplayError::Unsupported),alloc::vec::Vec::new(),None),
+            _=>(Err(DisplayError::Unsupported),RetiredPins::default(),None),
         };
         if result == Err(DisplayError::DeviceLost) {
             // Never hand the CPU or compositor an old quarantined DMA
@@ -585,7 +588,7 @@ fn gpu_operation(
         }
         (result,retired)
     };
-    if !retired.is_empty(){crate::process::unpin_shared_frames(&retired);}
+    if !retired.is_empty(){crate::process::unpin_shared_frames(retired.as_slice());}
     result
 }
 pub(crate) fn gpu_canary(pid:u64,width:u32,height:u32,xrgb:u32)->Result<(),DisplayError> {

@@ -6,17 +6,9 @@ use super::shared_batch::PresentRects;
 #[path = "shared_tests.rs"]
 mod tests;
 
-#[derive(Clone, Copy)]
-pub(super) struct SharedSlot {
-    resource_id: u32,
-    shared_id: u64,
-    width: u32,
-    height: u32,
-}
-
 impl VirtioGpu {
-    pub(in super::super) fn release_shared_slots(&mut self) -> alloc::vec::Vec<u64> {
-        let mut retired = alloc::vec::Vec::new();
+    pub(in super::super) fn release_shared_slots(&mut self) -> RetiredPins {
+        let mut retired = RetiredPins::default();
         while !self.failed && !self.shared_slots.is_empty() {
             match self.retire_oldest_shared_slot() {
                 Ok(id) => retired.push(id),
@@ -24,7 +16,9 @@ impl VirtioGpu {
             }
         }
         if self.reset_confirmed {
-            retired.extend(self.shared_slots.drain(..).map(|slot| slot.shared_id));
+            while !self.shared_slots.is_empty() {
+                retired.push(self.shared_slots.retire_oldest());
+            }
         }
         retired
     }
@@ -43,12 +37,12 @@ impl VirtioGpu {
     }
 
     fn retire_oldest_shared_slot(&mut self) -> Result<u64, DisplayError> {
-        let slot = self.shared_slots[0];
+        let slot = self.shared_slots.oldest().ok_or(DisplayError::Unavailable)?;
         if self.active_resource_id == slot.resource_id {
             self.switch_shared_scanout(self.kernel_resource_id)?;
         }
         self.unref_resource(slot.resource_id)?;
-        Ok(self.shared_slots.remove(0).shared_id)
+        Ok(self.shared_slots.retire_oldest())
     }
 
     /// The slot takes ownership before backing can become visible to the device.
@@ -71,31 +65,30 @@ impl VirtioGpu {
         if rects.len() > PresentRects::MAX {
             return Err(DisplayError::InvalidMode);
         }
-        let needed_bytes = (width as usize)
-            .checked_mul(height as usize)
-            .and_then(|px| px.checked_mul(4))
-            .ok_or(DisplayError::InvalidMode)?;
-        if pages.len() * 4096 < needed_bytes {
-            return Err(DisplayError::InvalidMode);
-        }
-
-        // A newly created host image has no valid previous pixels. This is
-        // especially important after confirmed reset/recreated scanout.
-        let fresh = !self.shared_slots.iter().any(|s|s.shared_id==shared_id&&s.width==width&&s.height==height);
-        let res_id = if let Some(pos) = self
-            .shared_slots
-            .iter()
-            .position(|s| s.shared_id == shared_id && s.width == width && s.height == height)
-        {
-            let slot = self.shared_slots.remove(pos);
-            self.shared_slots.push(slot);
-            slot.resource_id
+        let needed_bytes = xrgb_bytes(width, height, pages.len())?;
+        // Reserve before changing any device state. Publish only after every
+        // transfer and flush fence has completed, including on cache hits.
+        let sequence = self.fence_seq.checked_add(1).ok_or(DisplayError::Unavailable)?;
+        let cached = self.shared_slots.promote(shared_id, width, height);
+        let regions = PresentRects::clip(rects, width, height, cached.is_none())?;
+        let res_id = if let Some(id) = cached {
+            id
         } else {
-            if self.shared_slots.len() >= MAX_SHARED_SLOTS {
+            // Validate and stage the entire mapping before evicting any pin.
+            // UNREF, SET_SCANOUT and CREATE use cmd_dma, never backing_dma.
+            self.ensure_queues_idle()?;
+            let dst = self.backing_dma.virt as *mut MemEntry;
+            let capacity = self.backing_dma.pages * 4096 / core::mem::size_of::<MemEntry>();
+            let entries = dma_runs(pages, needed_bytes, capacity, |index, addr, length| {
+                // dma_runs bounds each index by the allocated scratch extent.
+                unsafe {
+                    core::ptr::write_volatile(dst.add(index), MemEntry { addr, length, padding: 0 });
+                }
+            })?;
+            let rid = allocate_id(&mut self.next_resource_id)?;
+            if self.shared_slots.is_full() {
                 pins.retired.push(self.retire_oldest_shared_slot()?);
             }
-            let rid = self.next_resource_id;
-            self.next_resource_id = self.next_resource_id.wrapping_add(1).max(1);
             let create = CmdResourceCreate2d {
                 hdr: CtrlHdr::fenced(VIRTIO_GPU_CMD_RESOURCE_CREATE_2D),
                 resource_id: rid,
@@ -104,21 +97,21 @@ impl VirtioGpu {
                 height,
             };
             self.submit_fenced(&create)?;
-            self.shared_slots.push(SharedSlot {
+            self.shared_slots.attach(SharedSlot {
                 resource_id: rid,
                 shared_id,
                 width,
                 height,
             });
             pins.retained = true;
-            if let Err(error) = self.submit_attach_backing_pages(rid, pages, needed_bytes) {
+            if let Err(error) = self.submit_attach_backing_pages(rid, entries) {
                 if error == DisplayError::DeviceLost {
                     self.quarantine();
                 } else {
                     // The attach was rejected before publication or returned a
                     // validated error response. Retire the resource explicitly.
                     self.unref_resource(rid)?;
-                    self.shared_slots.pop();
+                    self.shared_slots.cancel_attach();
                     pins.retained = false;
                 }
                 return Err(error);
@@ -128,81 +121,17 @@ impl VirtioGpu {
 
         self.switch_shared_scanout(res_id)?;
 
-        let regions = PresentRects::clip(rects, width, height, fresh)?;
         self.present_rects(res_id, &regions)?;
-
-        self.fence_seq = self.fence_seq.saturating_add(1);
-        Ok(self.fence_seq)
+        self.fence_seq = sequence;
+        Ok(sequence)
     }
 
     fn submit_attach_backing_pages(
         &mut self,
         resource_id: u32,
-        pages: &[PhysicalAddress],
-        mut remaining: usize,
+        entries: usize,
     ) -> Result<(), DisplayError> {
         self.ensure_queues_idle()?;
-        let mut entries: usize = 0;
-        let max_entries = (BACKING_DMA_PAGES * 4096) / core::mem::size_of::<MemEntry>();
-        let dst = self.backing_dma.virt as *mut MemEntry;
-        let mut run_addr: Option<u64> = None;
-        let mut run_len: u32 = 0;
-
-        for &phys in pages {
-            if remaining == 0 {
-                break;
-            }
-            let chunk = remaining.min(4096) as u32;
-            remaining -= chunk as usize;
-            let addr = phys.as_usize() as u64;
-            match run_addr {
-                Some(base) if base + run_len as u64 == addr && run_len.checked_add(chunk).is_some() => {
-                    run_len += chunk;
-                }
-                Some(base) => {
-                    if entries >= max_entries {
-                        return Err(DisplayError::InvalidMode);
-                    }
-                    unsafe {
-                        core::ptr::write_volatile(
-                            dst.add(entries),
-                            MemEntry {
-                                addr: base,
-                                length: run_len,
-                                padding: 0,
-                            },
-                        );
-                    }
-                    entries += 1;
-                    run_addr = Some(addr);
-                    run_len = chunk;
-                }
-                None => {
-                    run_addr = Some(addr);
-                    run_len = chunk;
-                }
-            }
-        }
-        if let Some(base) = run_addr {
-            if entries >= max_entries {
-                return Err(DisplayError::InvalidMode);
-            }
-            unsafe {
-                core::ptr::write_volatile(
-                    dst.add(entries),
-                    MemEntry {
-                        addr: base,
-                        length: run_len,
-                        padding: 0,
-                    },
-                );
-            }
-            entries += 1;
-        }
-        if entries == 0 {
-            return Err(DisplayError::InvalidMode);
-        }
-
         let req = CmdAttachHdr {
             hdr: CtrlHdr::fenced(VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING),
             resource_id,
