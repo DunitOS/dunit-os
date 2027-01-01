@@ -72,6 +72,21 @@ The x86_64 release kernel passed two isolated Minimal BIOS QEMU TCG boots
 All required markers and no forbidden markers were observed. This was a
 BIOS-only emulated regression, not UEFI or named physical PC qualification.
 
+### Sparse higher-numbered xHCI root ports (2027-01-01)
+
+The controller register extent already bounds the full firmware-reported
+root-port range. A host test reproduced the old discovery cutoff: a single
+powered device on logical port 40 was counted as zero. The corrected code
+finds powered connected higher ports, never powers ports above 32, and
+retains at most 32 active connected-device probe attempts and the existing
+DMA page/endpoint limits. Invalid all-ones status is not a connected device.
+30 host USB tests passed. A native release kernel and standard hybrid Minimal
+ISO were built; the official image validator passed. The same ISO passed
+both ordinary BIOS QEMU with PS/2 and BIOS QEMU with i8042 disabled and
+an ordinary direct xHCI boot keyboard, including typed Calculator and recall.
+The high-port fixture used host RAM, not an actual high-numbered physical
+port. Named physical hardware and UEFI machine execution remain unqualified.
+
 ### I2C HID touchpad on ThinkPad X390
 
 Boot the X390 in UEFI mode with the Minimal and DWM live images. If using

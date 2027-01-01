@@ -4,7 +4,7 @@ use super::{DmaPage, XhciError, PAGE_SIZE};
 use crate::drivers::dma::DmaRegion;
 use alloc::vec::Vec;
 
-// Maximum scratchpads (512 single-page pointers), direct ports (32) and
+// Maximum scratchpads (512 single-page pointers), connected root-port probes (32) and
 // their bounded contexts/rings/buffers fit well within this ceiling.
 const MAX_PAGES: usize = 1024;
 const DMA32_END: usize = 1usize << 32;

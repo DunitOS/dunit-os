@@ -49,6 +49,7 @@ const PORTSC_PORT_POWER: u32 = 1 << 9;
 const PORTSC_CHANGE_BITS: u32 = (1 << 17) | (1 << 18) | (1 << 20) | (1 << 21) | (1 << 22);
 
 const MAX_CONTROLLERS: usize = 4;
+const MAX_DIRECT_PORT_PROBES: usize = 32;
 const MAX_HID_POINTERS: usize = 4;
 const MAX_HID_ENDPOINTS: usize = MAX_HID_POINTERS + 1;
 const MAX_HID_REPORT_BYTES: usize = 64;
@@ -597,7 +598,7 @@ pub fn init() {
                 diag_dec(controller.context_size);
                 diag_str("\n");
                 log_controller(controller);
-                connected_ports += log_ports(controller);
+                connected_ports += log_ports(controller.mmio_virt + controller.cap_length, controller.max_ports);
                 match setup_and_enumerate(controller, !keyboard_bound) {
                     Ok(Some(mut active)) => {
                         let mut pointers = 0;
@@ -1052,9 +1053,29 @@ fn log_controller(controller: XhciController) {
     serial_write("\r\n");
 }
 
-fn log_ports(controller: XhciController) -> usize {
-    let op = controller.mmio_virt + controller.cap_length;
-    let ports = (controller.max_ports as usize).min(32);
+// The validated register range may exceed the active-probe budget. High
+// numbered root ports are eligible only if firmware already powered them.
+fn directly_visible_port(index: usize, status: u32) -> bool {
+    status != u32::MAX
+        && status & PORTSC_CURRENT_CONNECT_STATUS != 0
+        && (index < MAX_DIRECT_PORT_PROBES || status & PORTSC_PORT_POWER != 0)
+}
+fn root_probe_candidates(
+    max_ports: u8,
+    mut read_status: impl FnMut(usize) -> u32,
+) -> impl Iterator<Item = Result<usize, XhciError>> {
+    (0..usize::from(max_ports))
+        .filter_map(move |index| {
+            let status = read_status(index);
+            if status == u32::MAX {
+                return Some(Err(XhciError::RegisterExtent));
+            }
+            directly_visible_port(index, status).then_some(Ok(index))
+        })
+        .take(MAX_DIRECT_PORT_PROBES)
+}
+fn log_ports(op: usize, max_ports: u8) -> usize {
+    let ports = usize::from(max_ports);
 
     let mut connected = 0usize;
     let mut powered_on = false;
@@ -1066,7 +1087,7 @@ fn log_ports(controller: XhciController) -> usize {
             break;
         }
 
-        if (portsc & PORTSC_PORT_POWER) == 0 {
+        if port_index < MAX_DIRECT_PORT_PROBES && (portsc & PORTSC_PORT_POWER) == 0 {
             write32(
                 op,
                 portsc_offset,
@@ -1074,9 +1095,10 @@ fn log_ports(controller: XhciController) -> usize {
             );
             powered_on = true;
             portsc = read32(op, portsc_offset);
+            if portsc == u32::MAX { break; }
         }
 
-        if (portsc & PORTSC_CURRENT_CONNECT_STATUS) != 0 {
+        if directly_visible_port(port_index, portsc) {
             connected += 1;
             diag_str("  port ");
             diag_dec(port_index + 1);
@@ -1109,7 +1131,8 @@ fn log_ports(controller: XhciController) -> usize {
             for port_index in 0..ports {
                 let portsc_offset = OP_PORTS_BASE + port_index * OP_PORT_STRIDE;
                 let portsc = read32(op, portsc_offset);
-                if (portsc & PORTSC_CURRENT_CONNECT_STATUS) != 0 {
+                if portsc == u32::MAX { break; }
+                if directly_visible_port(port_index, portsc) {
                     connected += 1;
                     diag_str("  port ");
                     diag_dec(port_index + 1);
@@ -1224,17 +1247,11 @@ fn prepare_endpoints(
     let mut endpoints = [const { None }; MAX_HID_ENDPOINTS];
     let mut pointer_count = 0usize;
     let mut keyboard_count = 0usize;
-    let ports = (controller.max_ports as usize).min(32);
-
-    for port_idx in 0..ports {
+    for candidate in root_probe_candidates(controller.max_ports, |index| {
+        read32(op, OP_PORTS_BASE + index * OP_PORT_STRIDE)
+    }) {
+        let port_idx = candidate?;
         let portsc_off = OP_PORTS_BASE + port_idx * OP_PORT_STRIDE;
-        let portsc = read32(op, portsc_off);
-        if portsc == u32::MAX {
-            return Err(XhciError::RegisterExtent);
-        }
-        if (portsc & PORTSC_CURRENT_CONNECT_STATUS) == 0 {
-            continue;
-        }
         let speed = match reset_port(op, portsc_off) {
             Ok(speed) => speed,
             Err(err) => {

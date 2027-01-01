@@ -277,3 +277,64 @@ fn command_completion_requires_exact_outstanding_trb_pointer() {
     assert!(matches!(consumer.wait_command(0x4000), Ok((2, 1))));
     assert_eq!(consumer.index, 2);
 }
+
+#[test]
+fn detects_sparse_powered_high_number_root_port() {
+    use super::{log_ports, OP_PORTS_BASE, OP_PORT_STRIDE, PORTSC_PORT_POWER as POWER,
+        PORTSC_CURRENT_CONNECT_STATUS as CONNECT, PORTSC_PORT_ENABLED as ENABLED};
+    let ports = 40u8;
+    let mut regs = alloc::vec![0u32; (OP_PORTS_BASE + usize::from(ports) * OP_PORT_STRIDE) / 4];
+    let word = |index: usize| (OP_PORTS_BASE + index * OP_PORT_STRIDE) / 4;
+    for index in 0..usize::from(ports) { regs[word(index)] = POWER; }
+    regs[word(39)] = CONNECT | POWER | ENABLED | (1 << 10);
+    assert_eq!(log_ports(regs.as_mut_ptr() as usize, ports), 1);
+}
+
+#[test]
+fn powered_sparse_high_port_is_visible_without_powering_other_high_ports() {
+    use super::{log_ports, root_probe_candidates, OP_PORTS_BASE, OP_PORT_STRIDE,
+        PORTSC_PORT_POWER as POWER, PORTSC_CURRENT_CONNECT_STATUS as CONNECT,
+        PORTSC_PORT_ENABLED as ENABLED};
+    let ports = 40u8;
+    let mut regs = alloc::vec![0u32; (OP_PORTS_BASE + usize::from(ports) * OP_PORT_STRIDE) / 4];
+    let word = |index: usize| (OP_PORTS_BASE + index * OP_PORT_STRIDE) / 4;
+    for index in 0..usize::from(ports) { regs[word(index)] = POWER; }
+    regs[word(0)] = 0;
+    regs[word(34)] = CONNECT;
+    regs[word(39)] = CONNECT | POWER | ENABLED | (1 << 10);
+    assert_eq!(log_ports(regs.as_mut_ptr() as usize, ports), 1);
+    assert_eq!(regs[word(0)], POWER, "retain old lower-port power-on path");
+    assert_eq!(regs[word(34)], CONNECT, "never power high ports");
+    let mut selected = root_probe_candidates(ports, |index| regs[word(index)]);
+    assert!(matches!(selected.next(), Some(Ok(39))));
+    assert!(selected.next().is_none());
+}
+#[test]
+fn root_probe_budget_counts_only_connected_candidates() {
+    use super::{root_probe_candidates, MAX_DIRECT_PORT_PROBES,
+        PORTSC_PORT_POWER as POWER, PORTSC_CURRENT_CONNECT_STATUS as CONNECT};
+    let mut reads = 0usize;
+    let mut candidates = root_probe_candidates(255, |_| {
+        reads += 1;
+        CONNECT | POWER
+    });
+    for index in 0..MAX_DIRECT_PORT_PROBES {
+        assert!(matches!(candidates.next(), Some(Ok(got)) if got == index));
+    }
+    assert!(candidates.next().is_none());
+    drop(candidates);
+    assert_eq!(reads, MAX_DIRECT_PORT_PROBES);
+}
+#[test]
+fn invalid_high_port_status_is_not_a_visible_device() {
+    use super::{log_ports, root_probe_candidates, XhciError, OP_PORTS_BASE,
+        OP_PORT_STRIDE, PORTSC_PORT_POWER as POWER};
+    let ports = 40u8;
+    let mut regs = alloc::vec![0u32; (OP_PORTS_BASE + usize::from(ports) * OP_PORT_STRIDE) / 4];
+    let word = |index: usize| (OP_PORTS_BASE + index * OP_PORT_STRIDE) / 4;
+    for index in 0..usize::from(ports) { regs[word(index)] = POWER; }
+    regs[word(39)] = u32::MAX;
+    assert_eq!(log_ports(regs.as_mut_ptr() as usize, ports), 0);
+    assert!(matches!(root_probe_candidates(ports, |index| regs[word(index)]).next(),
+        Some(Err(XhciError::RegisterExtent))));
+}
