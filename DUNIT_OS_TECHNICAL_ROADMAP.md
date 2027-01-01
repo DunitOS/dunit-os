@@ -1025,6 +1025,8 @@ malformed-traffic containment all work; only permitted config/state survives reb
 - [x] Observe exact Intel station command/notification version metadata without
   selecting unqualified association or TX bodies. Missing, unknown and duplicate
   witnesses are explicit; existing passive scan gate remains unchanged.
+  Record only the narrow wide PHY v4/single-LMAC/RLC v2 layout tuple; no
+  command body or hardware operation is enabled.
   [Metadata witnesses](docs/network/wifi-station.md#station-command-metadata-witnesses)
 - [ ] Capture ALIVE, NVM, scan results and teardown on the physical AX200
   and AX201 Qu/QuZ. Add the 802.11 data TX queue, firmware association

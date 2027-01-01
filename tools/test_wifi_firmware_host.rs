@@ -707,7 +707,7 @@ fn check_gen2_context(filename: &str, bytes: &[u8], info: &firmware::FirmwareInf
     assert!(sections.nvm_v4());
     assert!(sections.lar_supported());
     assert!(sections.supports_passive_scan(), "{filename}");
-    println!("{filename} station version witnesses={:?}",sections.station_versions().collect::<Vec<_>>());
+    println!("{filename} station version witnesses={:?} phy-layout-only={:?}",sections.station_versions().collect::<Vec<_>>(),sections.phy_layout_witness());
     let mut map = gen2_context::DramMap::new();
     let mut address = 0x10_0000;
     let mut counts = [0; 3];
@@ -773,7 +773,7 @@ fn gen2_station_versions_are_read_only_exact_group_witnesses() {
         ("PHY_CONTEXT",Version(0)),("MAC_CONTEXT",Unknown),("BINDING_CONTEXT",Missing),
         ("ADD_STA",Missing),("REMOVE_STA",Missing),("TIME_EVENT",Missing),
         ("TIME_EVENT_NOTIF",Version(0)),("TX_CMD",Version(7)),("TX_NOTIF",Version(8)),
-        ("SCD_QUEUE_CFG",Missing),("SCD_QUEUE_CONFIG",Version(3)),
+        ("SCD_QUEUE_CFG",Missing),("SCD_QUEUE_CONFIG",Version(3)),("RLC_CONFIG",Missing),
     ]);
     // Metadata is not recovered from a consumed mutable TLV iterator.
     while sections.next().is_some(){}

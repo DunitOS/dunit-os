@@ -227,7 +227,7 @@ fn probe_device(
         for (name, witness) in sections.station_versions() {
             let _ = write!(log, " {name}={witness:?}");
         }
-        let _ = write!(log, "\r\n");
+        let _ = write!(log, " phy-layout-only={:?}\r\n", sections.phy_layout_witness());
     });
     if scan_requested && !sections.supports_passive_scan() {
         return Err(Error::ScanFirmware);

@@ -96,8 +96,7 @@ fn gen2_exports_borrowed_sections_in_device_order() {
     }
 }
 
-#[test]
-fn scan_requires_the_matching_firmware_protocol() {
+fn scan_metadata() -> Vec<u8> {
     let mut bytes = image(1, 4, Some(0x0033_0018), 6);
     tlv(&mut bytes, 31, &67u32.to_le_bytes());
     for (kind, word, flags) in [
@@ -112,7 +111,10 @@ fn scan_requires_the_matching_firmware_protocol() {
         record[4..].copy_from_slice(&flags.to_le_bytes());
         tlv(&mut bytes, kind, &record);
     }
-    let versions = [
+    bytes
+}
+
+const SCAN_TEST_VERSIONS: [[u8;4];10] = [
         [0x98, 1, 1, 0],
         [0x9b, 1, 6, 0],
         [1, 2, 2, 0],
@@ -124,6 +126,11 @@ fn scan_requires_the_matching_firmware_protocol() {
         [0x0d, 1, 15, 0],
         [0xc1, 0, 99, 4],
     ];
+
+#[test]
+fn scan_requires_the_matching_firmware_protocol() {
+    let mut bytes=scan_metadata();
+    let versions=SCAN_TEST_VERSIONS;
     let mut incomplete = bytes.clone();
     tlv(&mut incomplete, 48, versions[..9].as_flattened());
     let mut incompatible = bytes.clone();
@@ -142,6 +149,40 @@ fn scan_requires_the_matching_firmware_protocol() {
         assert!(!firmware::gen2_sections(&candidate, 77)
             .unwrap()
             .supports_passive_scan());
+    }
+}
+
+#[test]
+fn station_phy_layout_is_narrow_read_only_metadata() {
+    use firmware::PhyLayoutWitness::V4WideSingleLmacRlc2;
+    let mut base=scan_metadata();
+    tlv(&mut base,48,SCAN_TEST_VERSIONS.as_flattened());
+    // Capability 48 = word 1 bit 16. The existing passive-scan gate is unchanged.
+    let mut wide=base.clone();
+    tlv(&mut wide,30,&[1,0,0,0,0,0,1,0]);
+    let exact=[0x08,1,4,0,0x08,5,2,0];
+    let mut accepted=wide.clone();tlv(&mut accepted,48,&exact);
+    let mut sections=firmware::gen2_sections(&accepted,77).unwrap();
+    assert!(sections.supports_passive_scan());
+    assert_eq!(sections.phy_layout_witness(),Some(V4WideSingleLmacRlc2));
+    while sections.next().is_some() {}
+    assert_eq!(sections.phy_layout_witness(),Some(V4WideSingleLmacRlc2));
+
+    let mut no_uhb=base;tlv(&mut no_uhb,48,&exact);
+    let mut cdb=accepted.clone();tlv(&mut cdb,30,&[1,0,0,0,0,1,0,0]);
+    let mut duplicate=accepted.clone();tlv(&mut duplicate,48,&exact[..4]);
+    let mut duplicate_rlc=accepted.clone();tlv(&mut duplicate_rlc,48,&exact[4..]);
+    let mut no_scan=scan_metadata();tlv(&mut no_scan,30,&[1,0,0,0,0,0,1,0]);tlv(&mut no_scan,48,&exact);
+    for candidate in [no_uhb,cdb,duplicate,duplicate_rlc,no_scan] {
+        assert_eq!(firmware::gen2_sections(&candidate,77).unwrap().phy_layout_witness(),None);
+    }
+    for (phy,rlc) in [(0,2),(2,2),(3,2),(5,2),(6,2),(99,2),(4,0),(4,1),(4,3),(4,99)] {
+        let mut candidate=wide.clone();tlv(&mut candidate,48,&[0x08,1,phy,0,0x08,5,rlc,0]);
+        assert_eq!(firmware::gen2_sections(&candidate,77).unwrap().phy_layout_witness(),None);
+    }
+    for records in [&exact[..4],&exact[4..],&[0x08,0,4,0,0x08,5,2,0][..]] {
+        let mut candidate=wide.clone();tlv(&mut candidate,48,records);
+        assert_eq!(firmware::gen2_sections(&candidate,77).unwrap().phy_layout_witness(),None);
     }
 }
 

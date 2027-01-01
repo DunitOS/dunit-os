@@ -31,6 +31,9 @@ const API_SCAN_EXT_CHAN_VER: u64 = 1 << 58;
 const CAPA_LAR_SUPPORT: u32 = 1 << 1;
 const CAPA_UMAC_SCAN: u32 = 1 << 2;
 const CAPA_DQA_SUPPORT: u32 = 1 << 12;
+// Capability word 1: Linux v6.15 fw/file.h, bits 40 and 48.
+const CAPA_CDB_SUPPORT_WORD1: u32 = 1 << (40 - 32);
+const CAPA_ULTRA_HB_CHANNELS_WORD1: u32 = 1 << (48 - 32);
 const SCAN_REQUIRED_CAPABILITIES: [u32; 3] = [
     CAPA_LAR_SUPPORT | CAPA_UMAC_SCAN,
     (1 << (37 - 32)) | (1 << (50 - 32)), // SOC latency and Gen2 LTR.
@@ -64,7 +67,7 @@ struct StationVersionSpec {
     group: u8,
     notification: bool,
 }
-const STATION_VERSIONS: [StationVersionSpec; 11] = [
+const STATION_VERSIONS: [StationVersionSpec; 12] = [
     StationVersionSpec {name:"PHY_CONTEXT",opcode:0x08,group:1,notification:false},
     StationVersionSpec {name:"MAC_CONTEXT",opcode:0x28,group:1,notification:false},
     StationVersionSpec {name:"BINDING_CONTEXT",opcode:0x2b,group:1,notification:false},
@@ -76,6 +79,7 @@ const STATION_VERSIONS: [StationVersionSpec; 11] = [
     StationVersionSpec {name:"TX_NOTIF",opcode:0x1c,group:0,notification:true},
     StationVersionSpec {name:"SCD_QUEUE_CFG",opcode:0x1d,group:1,notification:false},
     StationVersionSpec {name:"SCD_QUEUE_CONFIG",opcode:0x17,group:5,notification:false},
+    StationVersionSpec {name:"RLC_CONFIG",opcode:0x08,group:5,notification:false},
 ];
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -85,6 +89,15 @@ pub(crate) enum VersionWitness {
     Version(u8),
     Unknown,
     Duplicate,
+}
+
+/// Layout evidence only: Linux v6.15 phy-ctxt.c and the independent iwx
+/// implementation agree on the wide 32-byte PHY v4 layout with separately
+/// configured RLC v2 for this tuple. Legacy non-UHB layouts disagree across
+/// implementations; accepting either is not a station or TX permission.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PhyLayoutWitness {
+    V4WideSingleLmacRlc2,
 }
 
 const CPU_SEPARATOR: u32 = 0xffff_cccc;
@@ -383,6 +396,21 @@ impl Gen2Metadata {
         }
     }
 
+    fn station_command(&self, opcode: u8, group: u8) -> VersionWitness {
+        STATION_VERSIONS.iter().zip(self.station_versions)
+            .find_map(|(spec, witness)| (!spec.notification && spec.opcode == opcode && spec.group == group).then_some(witness))
+            .unwrap_or(VersionWitness::Missing)
+    }
+
+    fn phy_layout_witness(&self) -> Option<PhyLayoutWitness> {
+        (self.supports_passive_scan()
+            && self.station_command(0x08, 1) == VersionWitness::Version(4)
+            && self.station_command(0x08, 5) == VersionWitness::Version(2)
+            && self.capabilities[1] & CAPA_ULTRA_HB_CHANNELS_WORD1 != 0
+            && self.capabilities[1] & CAPA_CDB_SUPPORT_WORD1 == 0)
+            .then_some(PhyLayoutWitness::V4WideSingleLmacRlc2)
+    }
+
     fn supports_passive_scan(&self) -> bool {
         self.scan_channels == Some(67)
             && self.scan_versions == (1 << SCAN_VERSIONS.len()) - 1
@@ -417,6 +445,7 @@ pub(crate) struct Gen2Sections<'a> {
     nvm_v4: bool,
     lar_supported: bool,
     passive_scan: bool,
+    phy_layout: Option<PhyLayoutWitness>,
     station_versions: [VersionWitness; STATION_VERSIONS.len()],
 }
 
@@ -435,6 +464,11 @@ impl Gen2Sections<'_> {
 
     pub(crate) fn supports_passive_scan(&self) -> bool {
         self.passive_scan
+    }
+
+    /// Read-only metadata; does not encode or send PHY/RLC commands.
+    pub(crate) fn phy_layout_witness(&self) -> Option<PhyLayoutWitness> {
+        self.phy_layout
     }
 
     /// Immutable metadata witnesses; none of these imply a supported TX or
@@ -495,6 +529,7 @@ pub(crate) fn gen2_sections(bytes: &[u8], api: u32) -> Result<Gen2Sections<'_>, 
         nvm_v4: metadata.api & API_REGULATORY_NVM_INFO != 0,
         lar_supported: metadata.capabilities[0] & CAPA_LAR_SUPPORT != 0,
         passive_scan: metadata.supports_passive_scan(),
+        phy_layout: metadata.phy_layout_witness(),
         station_versions: metadata.station_versions,
     })
 }

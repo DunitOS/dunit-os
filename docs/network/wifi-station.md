@@ -110,7 +110,8 @@ ALIVE, NVM and teardown qualification remain open.
 
 The explicit Gen2 diagnostic also reports immutable TLV 48 witness values
 for PHY/MAC/binding and station contexts, time-event command/notification,
-TX command/notification and both legacy/data-path scheduler queue commands.
+TX command/notification, both legacy/data-path scheduler queue commands and
+RLC configuration.
 These are only observed metadata: version 99 is unknown, version zero is
 valid, duplicate entries are ambiguous and absence is explicit. Legacy
 command lookup uses group 1; notifications retain their exact group, as in
@@ -120,6 +121,20 @@ No station command body, association, data TX/RX or new hardware operation
 is enabled by these witnesses. Existing ALIVE and passive scan admission
 criteria remain unchanged. The host fixture exercises missing, zero, 99,
 exact command/notification groups and duplicate records across TLVs.
+
+The PHY layout-only diagnostic accepts one unambiguous tuple: API 77 with
+the existing passive-scan profile, unique PHY_CONTEXT version 4, unique
+RLC_CONFIG version 2, UHB channel capability (bit 48) and no CDB (bit 40).
+[Linux v6.15 PHY context](https://github.com/torvalds/linux/blob/v6.15/drivers/net/wireless/intel/iwlwifi/mvm/phy-ctxt.c)
+and its [data-path definitions](https://github.com/torvalds/linux/blob/v6.15/drivers/net/wireless/intel/iwlwifi/fw/api/datapath.h)
+identify the wide 32-byte PHY context with separate RLC v2; the independent
+[OpenBSD iwx driver](https://github.com/openbsd/src/blob/master/sys/dev/pci/if_iwx.c)
+also distinguishes the wide and legacy layouts. Do not select the legacy
+shape or other versions by inference. This is a read-only metadata witness:
+neither command is constructed or issued, and passive scanning does not
+authorize association or TX. Fixtures exercise capability, version, missing
+and duplicate negatives. Actual firmware and physical station operation remain
+unqualified.
 
 ### Passive scan
 
