@@ -4,6 +4,7 @@
 extern crate alloc;
 mod manifest;
 mod copy_stage;
+mod generation;
 
 use alloc::{collections::BTreeMap, format, vec, vec::Vec};
 use dunit_tls_core::crypto::{sha256, Sha256};
@@ -52,6 +53,10 @@ impl Drop for Handle {
 
 fn read_manifest(path: &str, expected: &[u8; 32]) -> Result<Vec<u8>> {
     let file = Handle::open_read(path)?;
+    read_manifest_handle(&file, expected)
+}
+
+fn read_manifest_handle(file: &Handle, expected: &[u8; 32]) -> Result<Vec<u8>> {
     let len = file.regular_size()?;
     if len == 0 || len > MAX_MANIFEST as u64 { return Err("manifest size limit"); }
     let mut buffer = vec![0; len as usize];
@@ -159,6 +164,15 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
 #[no_mangle]
 pub extern "C" fn _start(argc: usize, argv: d::RawArgv, envp: d::RawEnvp) -> ! {
     d::init_runtime(argc, argv, envp);
+    if generation::is_command(d::arg(1)) {
+        match generation::run() {
+            Ok(()) => d::exit(0),
+            Err(reason) => {
+                d::println(&format!("[PBC-GEN] refused: {}", reason));
+                d::exit(1)
+            }
+        }
+    }
     match run() {
         Ok((files, bytes, staging)) => {
             if staging {

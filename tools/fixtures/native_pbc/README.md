@@ -156,3 +156,61 @@ Native fsck reported clean generation 23 and 32/32 nodes on both boots;
 System and ESP remained byte-identical, and Data remained byte-identical
 across the read-only reopen. No fresh package build, publisher trust,
 activation, execution of zlib, or current SDK/ABI compatibility is claimed.
+
+## Pinned generation journal (inert selection and rollback)
+
+The native PBC developer command supports an append-only generation selection
+journal separate from each verified candidate. The operator must supply an
+independently trusted manifest and current-head pin; `none` is accepted only
+for a genuinely empty control directory.
+
+```
+/app/pbc --init-generations /persist/pbc-generations-NAME
+/app/pbc --activate CONTROL /persist/pbc-stage-A MANIFEST_PIN none
+/app/pbc --activate CONTROL /persist/pbc-stage-B MANIFEST_PIN HEAD_A
+/app/pbc --current CONTROL HEAD_B
+/app/pbc --rollback CONTROL /persist/pbc-stage-A ORIGINAL_MANIFEST_PIN HEAD_B
+/app/pbc --reconcile CONTROL EXPECTED_BEFORE EXPECTED_AFTER
+```
+
+The command computes canonical numbered records (64 maximum) with the
+previous record SHA-256, candidate path and manifest pin. A selection must
+name a fresh verified candidate; rollback must reference a previously
+selected candidate and its exact original manifest. It never rewrites or
+deletes a record, candidate or application file. Publication creates a fresh
+`pending-NNNNNN` file, syncs and reads it back, moves it to the new absent
+`commit-NNNNNN` name, syncs control and independently rereads both the selected
+and preceding candidate. On an uncertain Move or Sync status, the caller
+must reconcile exact external before/after pins after recovery; incomplete
+or invalid pending records are retained and fail closed. No blind retry.
+
+The control area is still an ordinary writable Data directory; it is not an
+exclusive system-managed namespace. External pins and quiescent files are
+required. No loader, PATH, `/app`, `/system`, package execution or boot
+activation changes. No publisher signature or running ABI check. The
+protected manager/launch integration is separate work. The native command
+cannot identify filesystem version; persistence is qualified only in the
+installed DunitFS v3 fixture, not volatile live `/persist`.
+
+For native tests, build the release PBC ELF and create the fresh installed
+fixture above. Before any VM boots, run `prepare_generation_fixture.py
+<fixture>` to seed distinct inert A and B candidates and separate pending,
+collision, partial and corrupted-record controls. Run `generation-markers.json`
+and `generation-reopen-markers.json` on the same disposable regular image
+using the existing AHCI QEMU harness. Allow at least 1200 seconds for the
+24 first-boot terminal commands. After each run use
+`check_generation_fixture.py <fixture> stage|reopen --result <result.json>`.
+This verifies actual record hashes from the CRC-checked V3 journal as well as
+complete System/ESP hashes and unchanged Data on read-only reopen. Seeded
+partial/pending records exercise reconciliation logic, not real power loss.
+
+2027-01-01: the new x86_64 PBC ELF was compiled offline against exact
+1799b2c source ABI and run on the independently recovered COM1 regression
+kernel (SHA-256 `b688be19ead6ec792fed6d0b517704ec736e5bfaf49b365518f0b2d38a25fd76`),
+not on a freshly rebuilt latest kernel. All 24 installed BIOS AHCI stage
+commands and five same-disk reopen commands passed with clean handles.
+A→B→A selection persisted across reboot, stale/invalid pins, wrong rollback,
+tampered bytes and incomplete records were refused. A complete preseeded
+pending record was reconciled. Native fsck showed generation 12 and 40/40
+nodes clean on both boots; offline exact journal records matched independent
+pins, System/ESP unchanged, Data byte-identical across read-only reopen.

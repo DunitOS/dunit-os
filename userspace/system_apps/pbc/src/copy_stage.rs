@@ -7,12 +7,15 @@ const RW: u32 = d::RIGHT_READ | d::RIGHT_WRITE;
 // conservatively even on a volatile /persist; do not partially copy long paths.
 const DEST_PATH_LIMIT: usize = 120;
 
+pub(super) fn valid_named_leaf(leaf: &str, prefix: &str) -> bool {
+    leaf.strip_prefix(prefix).is_some_and(|suffix| !suffix.is_empty() && leaf.len() <= 48 &&
+        suffix.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'))
+}
+
 pub fn destination_leaf<'a>(path: &'a str, tree: &Tree<'_>) -> Result<&'a str> {
     let leaf = path.strip_prefix("/persist/").ok_or("destination must be /persist/pbc-stage-NAME")?;
-    let suffix = leaf.strip_prefix("pbc-stage-").ok_or("destination must be /persist/pbc-stage-NAME")?;
-    if suffix.is_empty() || leaf.len() > 48 ||
-        !suffix.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
-    { return Err("invalid fresh stage name"); }
+    leaf.strip_prefix("pbc-stage-").ok_or("destination must be /persist/pbc-stage-NAME")?;
+    if !valid_named_leaf(leaf, "pbc-stage-") { return Err("invalid fresh stage name"); }
     fn check(tree: &Tree<'_>, prefix: usize) -> Result<()> {
         for (&name, node) in tree {
             let length = prefix + 1 + name.len();
@@ -25,25 +28,25 @@ pub fn destination_leaf<'a>(path: &'a str, tree: &Tree<'_>) -> Result<&'a str> {
     Ok(leaf)
 }
 
-fn relation(a: &Handle, b: &Handle) -> Result<cap::Relation> {
+pub(super) fn relation(a: &Handle, b: &Handle) -> Result<cap::Relation> {
     let raw = cap::relation(a.0, b.0);
     if raw < 0 { return Err(d::error_name(raw)); }
     cap::Relation::from_raw(u32::try_from(raw).map_err(|_| "invalid relation")?)
         .ok_or("invalid relation")
 }
 
-fn create(parent: &Handle, name: &str, kind: u32) -> Result<Handle> {
+pub(super) fn create(parent: &Handle, name: &str, kind: u32) -> Result<Handle> {
     // Existing backend CreateChild is exclusive. Never call OpenChild with
     // write rights or reuse an existing destination after EEXIST.
     Handle::new(cap::create_child(parent.0, name, kind, RW))
 }
 
-fn sync(handle: &Handle) -> Result<()> {
+pub(super) fn sync(handle: &Handle) -> Result<()> {
     let result = cap::sync(handle.0);
     if result == 0 { Ok(()) } else { Err(d::error_name(result)) }
 }
 
-fn write_all(handle: &Handle, mut offset: u64, mut data: &[u8]) -> Result<()> {
+pub(super) fn write_all(handle: &Handle, mut offset: u64, mut data: &[u8]) -> Result<()> {
     while !data.is_empty() {
         let amount = data.len().min(4096);
         let raw = cap::write_at(handle.0, offset, &data[..amount]);
