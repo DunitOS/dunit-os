@@ -8,6 +8,9 @@ use crate::fs::vfs::VirtualFileSystem;
 use crate::storage::gpt::{self, PartitionSpec};
 use crate::storage::policy;
 
+#[path = "installer_verify.rs"]
+mod verify_payload;
+
 const BLOCK_SIZE: usize = 512;
 const ESP_START: u64 = 2048;
 const GPT_TRAILING_BLOCKS: u64 = 34;
@@ -232,6 +235,11 @@ fn run_transaction(device: BlockDeviceInfo, fault: Fault) -> Result<InstallLayou
     let filesystem = PreparedFormat::new(device, plan.root_start, plan.root_blocks)
         .map_err(|error| InstallError::from_fs(error, InstallError::FormatFailed))?;
 
+    let mut esp_scratch = zeroed_buffer(
+        plan.payload.len().min(block::BLOCK_DMA_BUFFER_BYTES),
+        InstallError::MetadataMemory,
+    )?;
+
     // Snapshot the GPT regions BEFORE any destructive write. FRONT = protective
     // MBR + primary header + primary entries (LBA 0..=33). BACK = backup entries
     // + backup header (LBA blocks-33..=blocks-1). install_bios writes its Limine
@@ -242,7 +250,7 @@ fn run_transaction(device: BlockDeviceInfo, fault: Fault) -> Result<InstallLayou
     let front = snapshot_region(device, 0, front_blocks)?;
     let back = snapshot_region(device, back_lba, back_blocks)?;
 
-    match commit(device, &plan, filesystem, fault) {
+    match commit(device, &plan, filesystem, &mut esp_scratch, fault) {
         Ok(()) => {
             crate::serial_write("[INSTALL] transaction committed root_start=");
             serial_write_u64(plan.root_start);
@@ -266,6 +274,7 @@ fn commit(
     device: BlockDeviceInfo,
     plan: &InstallPlan,
     mut filesystem: PreparedFormat,
+    esp_scratch: &mut [u8],
     fault: Fault,
 ) -> Result<(), InstallError> {
     // partition
@@ -286,7 +295,7 @@ fn commit(
 
     // verify (read the layout back and prove it is consistent before we commit
     // to making the disk bootable)
-    verify_install(device, plan, &mut filesystem)?;
+    verify_install(device, plan, &mut filesystem, esp_scratch)?;
     drop(filesystem);
 
     // UEFI boot files already reside in the ESP. Dual-boot targets also need
@@ -303,11 +312,12 @@ fn commit(
 }
 /// Verify phase: the partition table must read back with both the ESP and the
 /// DunitFS system partition, the freshly formatted root must fsck Clean, and the
-/// ESP's first block must match the payload we wrote.
+/// every byte of the ESP must match the payload we wrote.
 fn verify_install(
     device: BlockDeviceInfo,
     plan: &InstallPlan,
     filesystem: &mut PreparedFormat,
+    esp_scratch: &mut [u8],
 ) -> Result<(), InstallError> {
     gpt::verify_written_layout(device, plan.disk_guid, &plan.partitions, gpt::GPT_ENTRY_COUNT)
         .map_err(|_| InstallError::VerifyFailed)?;
@@ -317,12 +327,12 @@ fn verify_install(
     if report.verdict != dunitfs::FsckVerdict::Clean {
         return Err(InstallError::VerifyFailed);
     }
-    let mut block = [0u8; BLOCK_SIZE];
-    let read = block::read_block(device.name, ESP_START, &mut block)
-        .map_err(|_| InstallError::VerifyFailed)?;
-    if read != BLOCK_SIZE || block[..] != plan.payload[..BLOCK_SIZE] {
+    if !verify_payload::matches_blocks(ESP_START, BLOCK_SIZE, plan.payload, esp_scratch,
+        |lba, output| block::read_block(device.name, lba, output).ok())
+    {
         return Err(InstallError::VerifyFailed);
     }
+    crate::serial_write("[INSTALL] ESP payload read-back verified\r\n");
     Ok(())
 }
 

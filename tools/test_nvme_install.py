@@ -18,7 +18,8 @@ LIVE = "m8_live_profile_markers.json"
 INSTALLED = "m8_installed_profile_markers.json"
 NO_SCRATCH = "[INSTALL-TEST] skipped: no scratch target"
 INSTALL = "install.dunit nvme0n1"
-NO_INSTALL_WRITES = ("[INSTALL-TEST] target=", "[INSTALL] transaction committed", "[INSTALL] rollback")
+NO_INSTALL_WRITES = ("[INSTALL-TEST] target=", "[INSTALL] ESP payload read-back verified",
+                     "[INSTALL] transaction committed", "[INSTALL] rollback")
 PERSIST_PATH = "/persist/nvme-install.txt"
 PERSIST_CONTENT = "dunit-nvme-install-persist"
 
@@ -85,6 +86,7 @@ def check_install(log_dir, accel, disk, reuse_image):
             f"echo {PERSIST_CONTENT} >{PERSIST_PATH}": None,
         },
         required=(NO_SCRATCH, "Installing Dunit OS to nvme0n1 (UEFI)...",
+                  "[INSTALL] ESP payload read-back verified",
                   "[INSTALL] transaction committed root_start=", "Dunit OS installed successfully"),
         forbidden=("[INSTALL-TEST] target=", "[INSTALL] rollback", "install.dunit: ", "echo: "),
     )
