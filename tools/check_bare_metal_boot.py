@@ -15,6 +15,7 @@ BOOT_START = "[BOOT] START"
 FIRMWARE = "[BOOT] firmware="
 TERMINAL_MODE = "[BOOT] Starting terminal mode"
 GUI_LAUNCH = "[GUI] launching /app/init"
+DWM_PREFIX = [GUI_LAUNCH, "gui_server: shell font loaded (TTF)"]
 DUFETCH_EXIT = "/app/dufetch returned code=0"
 VFS_CLEAN = "[PROCESS-RUN] VFS handles clean"
 CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -40,12 +41,24 @@ def sequence_end(lines, markers, cursor=0):
     return cursor
 
 
+def independent_end(lines, markers, cursor):
+    # Concurrent workers do not have a fixed order, but every marker must
+    # be an exact record after the ordered boot/font prefix.
+    end = cursor
+    for marker in markers:
+        try:
+            end = max(end, lines.index(marker, cursor) + 1)
+        except ValueError:
+            return None
+    return end
+
+
 def check_capture(text, firmware, edition):
     # Firmware terminal control codes can precede the first HAL line.
     lines = []
     for raw_line in text.splitlines():
         line = CSI.sub("", raw_line).strip()
-        if line.startswith("[STDOUT] gui_server:"):
+        if line.startswith(("[STDOUT] gui_server:", "[STDOUT] [WELCOME] ", "[STDOUT] [WELCOME-INSTALLER] ")):
             line = line.removeprefix("[STDOUT] ")
         lines.append(SERIAL_VARIANTS.get(line, line))
     lines_present = set(lines)
@@ -63,6 +76,7 @@ def check_capture(text, firmware, edition):
         "[KERNEL] OK",
     ]
     release, forbidden, _ = load_markers(str(TOOLS / CONTRACTS[edition]), None, None)
+    independent = []
     if edition == "minimal":
         ready = boot + [TERMINAL_MODE, DEFAULT_READY_MARKER]
         # The release budget uses a substring. Require the actual exit record
@@ -70,7 +84,8 @@ def check_capture(text, firmware, edition):
         utility = ["[EXEC] " + DUFETCH_EXIT, VFS_CLEAN]
         release = [utility[0] if marker == DUFETCH_EXIT else marker for marker in release]
     else:
-        ready = boot + release
+        ready = boot + DWM_PREFIX
+        independent = [marker for marker in release if marker not in DWM_PREFIX]
         utility = []
         forbidden.append(TERMINAL_MODE)
 
@@ -84,8 +99,10 @@ def check_capture(text, firmware, edition):
     if firmware_records != [firmware.upper()]:
         errors.append(f"expected one {firmware.upper()} firmware record")
     ready_end = sequence_end(lines, ready)
+    if ready_end is not None:
+        ready_end = independent_end(lines, independent, ready_end)
     serial_ready = ready_end is not None and not errors
-    if ready_end is None and all(marker in lines_present for marker in ready):
+    if ready_end is None and all(marker in lines_present for marker in ready + independent):
         errors.append("boot and readiness markers are out of order")
 
     utility_passed = None

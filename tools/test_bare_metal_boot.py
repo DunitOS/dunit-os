@@ -26,6 +26,9 @@ def capture(firmware="UEFI", edition="minimal", utility=True):
         lines += [
             "[GUI] launching /app/init (userspace service manager)",
             "[STDOUT] gui_server: shell font loaded (TTF)",
+            "[STDOUT] [WELCOME-INSTALLER] private worker ready",
+            "[STDOUT] [WELCOME] Live DWM client started",
+            "[STDOUT] [WELCOME] native SDK window presented; direct installer denied",
             "[STDOUT] gui_server: desktop ready",
         ]
     return "\r\n".join(lines) + "\r\n"
@@ -94,6 +97,40 @@ class BareMetalBootTests(unittest.TestCase):
         result = check_capture(log, "uefi", "dwm")
         self.assertFalse(result["serial_ready"])
         self.assertIn("boot and readiness markers are out of order", result["errors"])
+
+
+    def test_dwm_welcome_markers_required_after_handoff(self):
+        complete = capture(edition="dwm")
+        for marker in ("[WELCOME-INSTALLER] private worker ready",
+                       "[WELCOME] Live DWM client started",
+                       "[WELCOME] native SDK window presented; direct installer denied"):
+            with self.subTest(marker=marker):
+                record = "[STDOUT] " + marker + "\r\n"
+                self.assertIn(record, complete)
+                omitted = complete.replace(record, "")
+                missing = check_capture(omitted, "uefi", "dwm")
+                self.assertFalse(missing["serial_ready"])
+                self.assertIn(marker, missing["missing_markers"])
+                early = check_capture(record + omitted, "uefi", "dwm")
+                self.assertFalse(early["serial_ready"])
+                self.assertNotIn(marker, early["missing_markers"])
+                self.assertIn("boot and readiness markers are out of order", early["errors"])
+
+    def test_dwm_worker_and_desktop_markers_may_interleave(self):
+        base = capture(edition="dwm")
+        marker_records = ["[STDOUT] [WELCOME-INSTALLER] private worker ready",
+            "[STDOUT] [WELCOME] Live DWM client started",
+            "[STDOUT] [WELCOME] native SDK window presented; direct installer denied",
+            "[STDOUT] gui_server: desktop ready"]
+        for record in marker_records:
+            self.assertIn(record + "\r\n", base)
+            base = base.replace(record + "\r\n", "")
+        for order in ([0,1,2,3], [1,0,3,2], [1,3,2,0]):
+            with self.subTest(order=order):
+                log = base + "".join(marker_records[i] + "\r\n" for i in order)
+                result = check_capture(log, "uefi", "dwm")
+                self.assertTrue(result["ok"])
+                self.assertTrue(result["serial_ready"])
 
 
 if __name__ == "__main__":
