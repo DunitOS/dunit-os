@@ -1,0 +1,8 @@
+[package]
+name = "pbc_public_root_witness"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+dunit_tls_core = { path = "../../../userspace/tls-core" }
+dunit_cert_store = { path = "../../../userspace/cert-store" }
