@@ -163,8 +163,7 @@ fn scan(control: &Handle) -> Result<Journal> {
     Ok(Journal { records, pending })
 }
 
-fn candidate(control: &Handle, record: &Record) -> Result<()> {
-    let parent = Handle::open_read("/persist")?;
+fn candidate(parent:&Handle, control: &Handle, record: &Record) -> Result<()> {
     let root = parent.child(&record.candidate)?;
     if relation(control, &root)? != cap::Relation::Unrelated {
         return Err("generation and control must be separate on same backing");
@@ -184,34 +183,29 @@ fn candidate(control: &Handle, record: &Record) -> Result<()> {
     verify_file(&review, &File{size: manifest.len() as u64, sha: record.manifest})?;
     listing(&root, &envelope)
 }
-fn verify_head(control: &Handle, journal: &Journal) -> Result<()> {
-    if let Some(record) = journal.records.last() { candidate(control, record)?; }
+fn verify_head(parent:&Handle, control: &Handle, journal: &Journal) -> Result<()> {
+    if let Some(record) = journal.records.last() { candidate(parent,control, record)?; }
     Ok(())
 }
-fn verify_predecessor(control: &Handle, journal: &Journal) -> Result<()> {
-    if let Some(record) = journal.records.iter().rev().nth(1) { candidate(control, record)?; }
+fn verify_predecessor(parent:&Handle, control: &Handle, journal: &Journal) -> Result<()> {
+    if let Some(record) = journal.records.iter().rev().nth(1) { candidate(parent,control, record)?; }
     Ok(())
 }
 
-fn open_control(path: &str, rights: u32) -> Result<Handle> {
-    leaf(path,"pbc-generations-")?;
-    Handle::new(cap::open(path, rights))
+fn open_control(parent:&Handle,name:&str,rights:u32)->Result<Handle>{
+    if !valid_named_leaf(name,"pbc-generations-") {return Err("invalid generation control name");}
+    Handle::new(cap::open_child(parent.0,name,rights))
 }
-fn init(path: &str) -> Result<()> {
-    let name = leaf(path,"pbc-generations-")?;
-    let parent = Handle::new(cap::open("/persist", RW))?;
-    let control = create(&parent, name, d::FILE_TYPE_DIRECTORY)?;
-    drop(parent);
-    sync(&control)?;
-    listing(&control, &BTreeMap::new())?;
-    d::println("[PBC-GEN] new empty control; trusted head=none");
-    Ok(())
+fn init(parent:&Handle,name:&str)->Result<()> {
+    let control=create(parent,name,d::FILE_TYPE_DIRECTORY)?;
+    sync(&control)?; listing(&control,&BTreeMap::new())?;
+    d::println("[PBC-GEN] new empty control; trusted head=none"); Ok(())
 }
 
 fn planned(before: Option<Hash>, after: Hash) {
     d::println(&format!("[PBC-GEN] planned head={}; new record={}", head_text(before), hex(&after)));
 }
-fn publish(control: &Handle, pending: &Handle, record: &Record) -> Result<()> {
+fn publish(parent:&Handle, control: &Handle, pending: &Handle, record: &Record) -> Result<()> {
     let current = scan(control)?;
     current.require_head(record.previous)?;
     if current.pending != Some(record.seq) { return Err("pending generation missing"); }
@@ -236,72 +230,72 @@ fn publish(control: &Handle, pending: &Handle, record: &Record) -> Result<()> {
     if readback.head()!=Some(record.hash) || readback.pending.is_some() {
         return Err("publication uncertain; reconcile after recovery");
     }
-    verify_head(control,&readback).map_err(|_| "selected bytes not verified; reconcile after recovery")?;
-    verify_predecessor(control,&readback).map_err(|_| "prior bytes not verified; reconcile after recovery")?;
+    verify_head(parent,control,&readback).map_err(|_| "selected bytes not verified; reconcile after recovery")?;
+    verify_predecessor(parent,control,&readback).map_err(|_| "prior bytes not verified; reconcile after recovery")?;
     d::println(&format!("[PBC-GEN] selected {} head={}; record synced/read back; no OS activation", record.candidate, hex(&record.hash)));
     Ok(())
 }
-fn select(control_path: &str, stage_path: &str, manifest: &str, expected: &str, action: Action) -> Result<()> {
-    let stage = leaf(stage_path,"pbc-stage-")?;
+fn select(parent:&Handle,control_name:&str,stage:&str,manifest:&str,expected:&str,action:Action)->Result<()> {
+    if !valid_named_leaf(stage,"pbc-stage-") {return Err("invalid generation candidate");}
     let pin = super::digest(manifest)?;
     let expected = head_pin(expected)?;
-    let control = open_control(control_path,RW)?;
+    let control = open_control(parent,control_name,RW)?;
     let journal = scan(&control)?;
     journal.require_head(expected)?;
     if journal.pending.is_some() { return Err("pending generation requires explicit reconciliation"); }
-    verify_head(&control,&journal)?;
+    verify_head(parent,&control,&journal)?;
     let record = Record::new(journal.records.len()+1, action, stage, pin, expected);
     validate_next(&journal.records,&record)?;
-    candidate(&control,&record)?;
+    candidate(parent,&control,&record)?;
     planned(expected, record.hash);
     let pending = create(&control,&pending_name(record.seq),d::FILE_TYPE_FILE)?;
     if pending.regular_size()? != 0 { return Err("fresh pending file not empty"); }
     write_all(&pending,0,&record.bytes())?;
-    publish(&control,&pending,&record)
+    publish(parent,&control,&pending,&record)
 }
-fn current(control_path: &str, expected: &str) -> Result<()> {
-    let control = open_control(control_path,d::RIGHT_READ)?;
+fn current(parent:&Handle,control_name:&str,expected:&str)->Result<()> {
+    let control = open_control(parent,control_name,d::RIGHT_READ)?;
     let journal = scan(&control)?;
     journal.require_head(head_pin(expected)?)?;
     if journal.pending.is_some() { return Err("pending generation requires explicit reconciliation"); }
-    verify_head(&control,&journal)?;
+    verify_head(parent,&control,&journal)?;
     match journal.records.last() {
         Some(record) => d::println(&format!("[PBC-GEN] current {} head={}; bytes verified only", record.candidate, hex(&record.hash))),
         None => d::println("[PBC-GEN] no committed selection; head=none"),
     }
     Ok(())
 }
-fn reconcile(control_path: &str, before: &str, after: &str) -> Result<()> {
+fn reconcile(parent:&Handle,control_name:&str,before:&str,after:&str)->Result<()> {
     let before = head_pin(before)?;
     let after = super::digest(after)?;
     if before == Some(after) { return Err("reconciliation pins must differ"); }
-    let control = open_control(control_path,RW)?;
+    let control = open_control(parent,control_name,RW)?;
     let journal = scan(&control)?;
     if journal.head() == Some(after) {
         let last = journal.records.last().ok_or("missing published generation")?;
         if last.previous != before || journal.pending.is_some() { return Err("unexpected reconciliation history"); }
-        verify_head(&control,&journal)?;
-        verify_predecessor(&control,&journal)?;
+        verify_head(parent,&control,&journal)?;
+        verify_predecessor(parent,&control,&journal)?;
         sync(&control).map_err(|_| "reconciliation sync failed; remount and retry exact pins")?;
         let checked = scan(&control)?;
         checked.require_head(Some(after))?;
         if checked.pending.is_some() { return Err("unexpected pending after reconciliation"); }
-        verify_head(&control,&checked)?;
-        verify_predecessor(&control,&checked)?;
+        verify_head(parent,&control,&checked)?;
+        verify_predecessor(parent,&control,&checked)?;
         d::println(&format!("[PBC-GEN] reconciled committed {} head={}; no OS activation", last.candidate,hex(&after)));
         return Ok(());
     }
     journal.require_head(before)?;
-    verify_head(&control,&journal)?;
+    verify_head(parent,&control,&journal)?;
     if let Some(seq) = journal.pending {
         let name = pending_name(seq);
         let pending = Handle::new(cap::open_child(control.0,&name,RW))?;
         let record = read_record(&pending)?;
         if record.hash != after { return Err("pending record differs from trusted planned pin; retained"); }
         validate_next(&journal.records,&record)?;
-        candidate(&control,&record)?;
+        candidate(parent,&control,&record)?;
         planned(before,after);
-        return publish(&control,&pending,&record);
+        return publish(parent,&control,&pending,&record);
     }
     d::println(&format!("[PBC-GEN] no new committed record; retained head={}",head_text(before)));
     Ok(())
@@ -311,13 +305,31 @@ fn arg(n: usize) -> Result<&'static str> { d::arg(n).ok_or("missing generation a
 pub fn is_command(value: Option<&str>) -> bool {
     matches!(value, Some("--init-generations"|"--activate"|"--rollback"|"--current"|"--reconcile"))
 }
-pub fn run() -> Result<()> {
-    match (d::arg(1),d::argc()) {
-        (Some("--init-generations"),3) => init(arg(2)?),
-        (Some("--activate"),6) => select(arg(2)?,arg(3)?,arg(4)?,arg(5)?,Action::Select),
-        (Some("--rollback"),6) => select(arg(2)?,arg(3)?,arg(4)?,arg(5)?,Action::Rollback),
-        (Some("--current"),4) => current(arg(2)?,arg(3)?),
-        (Some("--reconcile"),5) => reconcile(arg(2)?,arg(3)?,arg(4)?),
-        _ => Err("invalid generation arguments; explicit external manifest and head pins required"),
+pub(super) fn run_at(parent:&Handle,parent_len:usize,args:&[&str])->Result<()> {
+    let control=args.get(1).ok_or("missing generation control")?;
+    if !valid_named_leaf(control,"pbc-generations-") {return Err("invalid generation control name");}
+    // Include longest pending/commit record component before any creation.
+    let base=parent_len.checked_add(usize::from(parent_len!=0)).and_then(|n|n.checked_add(control.len())).ok_or("generation path limit")?;
+    if base+"/pending-000001".len()>super::copy_stage::DEST_PATH_LIMIT {return Err("generation control path exceeds current DunitFS limit");}
+    match args {
+        ["--init-generations",name]=>init(parent,name),
+        ["--activate",name,stage,pin,head]=>select(parent,name,stage,pin,head,Action::Select),
+        ["--rollback",name,stage,pin,head]=>select(parent,name,stage,pin,head,Action::Rollback),
+        ["--current",name,head]=>current(parent,name,head),
+        ["--reconcile",name,before,after]=>reconcile(parent,name,before,after),
+        _=>Err("invalid generation arguments; explicit external manifest and head pins required"),
+    }
+}
+pub fn run()->Result<()> {
+    let cmd=arg(1)?;
+    let control=leaf(arg(2)?,"pbc-generations-")?;
+    let rights=if cmd=="--current" {d::RIGHT_READ}else{RW};
+    let parent=Handle::new(cap::open("/persist",rights))?;
+    match (cmd,d::argc()) {
+        ("--init-generations",3)=>run_at(&parent,0,&[cmd,control]),
+        ("--activate"|"--rollback",6)=>run_at(&parent,0,&[cmd,control,leaf(arg(3)?,"pbc-stage-")?,arg(4)?,arg(5)?]),
+        ("--current",4)=>run_at(&parent,0,&[cmd,control,arg(3)?]),
+        ("--reconcile",5)=>run_at(&parent,0,&[cmd,control,arg(3)?,arg(4)?]),
+        _=>Err("invalid generation arguments; explicit external manifest and head pins required"),
     }
 }

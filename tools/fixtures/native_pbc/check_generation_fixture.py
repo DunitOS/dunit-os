@@ -15,7 +15,7 @@ from test_installed_disk_root import digest
 from test_dunitfs_recovery import headers, assert_slot_crc, regular_image
 
 
-def journal_bytes(disk, part, header):
+def journal_bytes(disk, part, header, prefix=""):
     """Read only small journal files from the independently CRC-checked slot."""
     tables = {}
     bitmap, = struct.unpack_from("<I", header.raw, 44)
@@ -34,7 +34,10 @@ def journal_bytes(disk, part, header):
             if not 0 < n <= 120:
                 raise ValueError("invalid active node path")
             path = node[132:132+n].decode()
-            if not path.startswith("pbc-generations-") or "/" not in path:
+            if prefix and not path.startswith(prefix):
+                continue
+            relative = path.removeprefix(prefix)
+            if not relative.startswith("pbc-generations-") or "/" not in relative:
                 continue
             if node[1] != 1 or zlib.crc32(node[:252]) != struct.unpack_from("<I", node, 252)[0]:
                 raise ValueError("invalid journal node")

@@ -214,3 +214,10 @@ tampered bytes and incomplete records were refused. A complete preseeded
 pending record was reconciled. Native fsck showed generation 12 and 40/40
 nodes clean on both boots; offline exact journal records matched independent
 pins, System/ESP unchanged, Data byte-identical across read-only reopen.
+
+## Scoped managed PBC transactions
+
+The existing generation and copy operations have a capability-rooted form.
+The opt-in [native managed PBC fixture](../native_managed_pbc) exercises the
+actual PBC worker with separately attenuated store/source/manifest capabilities.
+Production init/service integration and OS activation are distinct gates.
