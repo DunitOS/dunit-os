@@ -41,10 +41,12 @@
     "gui-server.toml"
   ],
   "boot_services": [
-    "netd.toml"
+    "netd.toml",
+    "live-welcome.policy"
   ],
   "libexec": [
-    "netd"
+    "netd",
+    "gui_welcome"
   ],
   "c_apps": [
     "dwm_lua",

@@ -16,8 +16,8 @@ pub(crate) enum Request { Partition(u32), Free { mib: u64, start: Option<u64> } 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Error {
     Unsupported, Gpt, InvalidSelection, Plan(plan::Error), NoPending, Stale,
-    DuplicateDisk, Memory, Payload, Fs, Io, Verification, GptCommitRestored,
-    GptCommitUncertain, Mount,
+    DuplicateDisk, Busy, Memory, Payload, Fs, Io, Verification, GptCommitRestored,
+    GptCommitUncertain, Mount, Whole(InstallError),
 }
 impl Error {
     pub(crate) fn as_str(self) -> &'static str {
@@ -32,6 +32,7 @@ impl Error {
             Self::NoPending => "no current preserving plan; preview first",
             Self::Stale => "disk or GPT changed since preview; no GPT commit",
             Self::DuplicateDisk => "ambiguous duplicate disk GUID",
+            Self::Busy => "another installer plan is active",
             Self::Memory => "not enough installer memory",
             Self::Payload => "invalid installer ESP payload",
             Self::Fs => "target filesystem format failed",
@@ -40,6 +41,7 @@ impl Error {
             Self::GptCommitRestored => "GPT commit failed; original GPT restored (selected content may be lost)",
             Self::GptCommitUncertain => "GPT commit failed; original GPT restoration could not be verified",
             Self::Mount => "installation committed but new filesystem could not be mounted",
+            Self::Whole(error) => error.as_str(),
         }
     }
 }
@@ -100,6 +102,7 @@ fn check_duplicate(device:BlockDeviceInfo,guid:[u8;16])->Result<(),Error>{
     Ok(())
 }
 struct Pending {
+    owner: Option<u64>,
     device: BlockDeviceInfo,
     original: Raw,
     entries: Vec<u8>,
@@ -108,7 +111,15 @@ struct Pending {
     plan: plan::Plan,
 }
 static PENDING:SpinLock<Option<Pending>>=SpinLock::new(None);
-pub(crate) fn cancel(){ *PENDING.lock()=None; }
+fn owner()->Option<u64>{crate::process::with_current_process(|process|process.pid.0)}
+pub(crate) fn cancel(){
+    let current=owner();
+    let mut pending=PENDING.lock();
+    if pending.as_ref().is_some_and(|p|p.owner==current){*pending=None;}
+    drop(pending);
+    let mut whole=WHOLE_PENDING.lock();
+    if whole.as_ref().is_some_and(|p|p.owner==current){*whole=None;}
+}
 
 /// Produce and retain an exact read-only plan. A failed or new preview
 /// invalidates any earlier one. Explicit confirmation is a separate command.
@@ -160,7 +171,10 @@ pub(crate) fn preview(device:BlockDeviceInfo,request:Request)->Result<plan::Plan
     let(mut primary,mut backup)=([0;BLOCK_SIZE],[0;BLOCK_SIZE]);
     preserve::prepare(device,&original.view(),raw_target,&placements,&mut entries,&mut primary,&mut backup).map_err(|_|Error::Gpt)?;
     drop(parts);
-    *PENDING.lock()=Some(Pending{device,original,entries,primary,backup,plan:chosen});
+    let current=owner();
+    let mut pending=PENDING.lock();
+    if pending.is_some() || WHOLE_PENDING.lock().is_some(){return Err(Error::Busy)}
+    *pending=Some(Pending{owner:current,device,original,entries,primary,backup,plan:chosen});
     Ok(chosen)
 }
 
@@ -208,7 +222,12 @@ fn commit_gpt(p:&Pending,readback:&mut Raw)->Result<(),Error>{
 
 pub(crate) fn apply(device:BlockDeviceInfo,vfs:&mut VirtualFileSystem)->Result<(),Error>{
     // Consume on every attempt; a retry must preview current media again.
-    let p=PENDING.lock().take().ok_or(Error::NoPending)?;
+    let current=owner();
+    let p={
+        let mut pending=PENDING.lock();
+        if !pending.as_ref().is_some_and(|p|p.owner==current){return Err(Error::NoPending)}
+        pending.take().ok_or(Error::NoPending)?
+    };
     check_device(device)?;
     if !same_device(p.device,device){return Err(Error::Stale)}
     check_duplicate(device,p.plan.disk_guid)?;
@@ -245,4 +264,41 @@ pub(crate) fn apply(device:BlockDeviceInfo,vfs:&mut VirtualFileSystem)->Result<(
     crate::serial_write("[INSTALL-PRESERVE] both GPT copies committed; PMBR unchanged\r\n");
     drop(fs);
     dunitfs::mount_global(vfs,"/persist",device,system.range.start,root_blocks).map_err(|_|Error::Mount)
+}
+
+
+struct WholePending { owner: Option<u64>, device: BlockDeviceInfo, front: Vec<u8>, back: Vec<u8>, back_lba: u64 }
+static WHOLE_PENDING:SpinLock<Option<WholePending>>=SpinLock::new(None);
+#[derive(Clone,Copy)]
+pub(crate) struct WholePreview { pub blocks:u64, pub root_start:u64, pub root_blocks:u64 }
+/// Separate destructive whole-disk preview, bound to the exact device and
+/// original metadata sectors. GUI never uses the unpreviewed legacy command.
+pub(crate) fn preview_whole(device:BlockDeviceInfo)->Result<WholePreview,Error>{
+    cancel();
+    check_device(device)?;
+    let layout=super::plan(device).map_err(Error::Whole)?;
+    let back_lba=device.blocks-33;
+    let front=super::snapshot_region(device,0,34).map_err(Error::Whole)?;
+    let back=super::snapshot_region(device,back_lba,33).map_err(Error::Whole)?;
+    let preview=WholePreview{blocks:device.blocks,root_start:layout.root_start,root_blocks:layout.root_blocks};
+    let current=owner();
+    let other=PENDING.lock();
+    let mut pending=WHOLE_PENDING.lock();
+    if other.is_some()||pending.is_some(){return Err(Error::Busy)}
+    *pending=Some(WholePending{owner:current,device,front,back,back_lba});
+    Ok(preview)
+}
+pub(crate) fn apply_whole(device:BlockDeviceInfo,vfs:&mut VirtualFileSystem)->Result<(),Error>{
+    let current=owner();
+    let pending={
+        let mut guard=WHOLE_PENDING.lock();
+        if !guard.as_ref().is_some_and(|p|p.owner==current){return Err(Error::NoPending)}
+        guard.take().ok_or(Error::NoPending)?
+    };
+    check_device(device)?;
+    if !same_device(pending.device,device){return Err(Error::Stale)}
+    let front=super::snapshot_region(device,0,34).map_err(Error::Whole)?;
+    let back=super::snapshot_region(device,pending.back_lba,33).map_err(Error::Whole)?;
+    if front!=pending.front||back!=pending.back{return Err(Error::Stale)}
+    super::install(device,vfs).map_err(Error::Whole)
 }

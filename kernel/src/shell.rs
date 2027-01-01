@@ -708,6 +708,38 @@ fn cmd_install_dunit(out: &mut dyn ShellSink, args: &str) {
         return;
     };
     let option = parts.next();
+    if option == Some("--cancel-plan") {
+        if parts.next().is_some() { out.write_str("install.dunit: unexpected argument\n"); return; }
+        safe::cancel();
+        out.write_str("Installer plan cancelled.\n");
+        return;
+    }
+    if option == Some("--plan-whole") {
+        safe::cancel();
+        if parts.next().is_some() { out.write_str("install.dunit: unexpected argument\n"); return; }
+        let Some(device)=find_block_device(device_name) else {out.write_str("install.dunit: device not found\n");return;};
+        match safe::preview_whole(device) {
+            Ok(plan)=>{
+                out.write_str("WARNING: ALL partitions and files on ");out.write_str(device_name);out.write_str(" will be lost.\n");
+                out.write_str("Disk sectors=");write_u64(out,plan.blocks);out.write_str("\nDUNIT-SYSTEM first-LBA=");
+                write_u64(out,plan.root_start);out.write_str(" sectors=");write_u64(out,plan.root_blocks);
+                out.write_str("\nThis preview made no writes. To confirm this exact plan: install.dunit ");
+                out.write_str(device_name);out.write_str(" --apply-whole --yes\n");
+            }
+            Err(error)=>{out.write_str("install.dunit: ");out.write_str(error.as_str());out.write_str("\n");}
+        }
+        return;
+    }
+    if option == Some("--apply-whole") {
+        if parts.next()!=Some("--yes")||parts.next().is_some(){out.write_str("install.dunit: whole-disk installation requires explicit --yes after preview\n");return;}
+        let Some(device)=find_block_device(device_name) else {safe::cancel();out.write_str("install.dunit: device not found\n");return;};
+        let Some(mut vfs)=vfs::get_vfs() else {safe::cancel();out.write_str("install.dunit: VFS not initialized\n");return;};
+        match safe::apply_whole(device,&mut vfs){
+            Ok(())=>out.write_str("Dunit OS installed successfully (whole disk)\nPersistent filesystem mounted at /persist\n"),
+            Err(error)=>{out.write_str("install.dunit: ");out.write_str(error.as_str());out.write_str("\n");}
+        }
+        return;
+    }
     if matches!(option, Some("--plan-partition" | "--plan-free")) {
         safe::cancel();
         let request = match option {
@@ -1429,6 +1461,12 @@ pub fn run_terminal_diag(out: &mut dyn ShellSink, line: &str) -> bool {
         "devs" => cmd_devs(out),
         "blk" => cmd_blk(out),
         "lsblk" => cmd_lsblk(out),
+        "installer.status" if rest.is_empty() => {
+            if crate::hal::installed_root_mode() == crate::hal::InstalledRootMode::Default
+                && crate::storage::installer::payload_size() != 0
+            { out.write_str("DUNIT-LIVE-INSTALLER-1 available\n"); }
+            else { out.write_str("DUNIT-LIVE-INSTALLER-1 unavailable\n"); }
+        },
         "ahci" => cmd_ahci(out),
         "audio" => audio::run(out, rest),
         "blkread" => cmd_blkread(out, rest),

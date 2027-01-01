@@ -29,6 +29,7 @@ class ImageProfiles(unittest.TestCase):
             "assets/images/demo.gif": b"large demo",
             "services/gui-server.toml": b'exec = "/app/gui_server"\n',
             "services/boot/netd.toml": b'exec = "/system/libexec/netd"\nnet_device = 0\n',
+            "services/boot/live-welcome.policy": b'name = "live-welcome"\nexec = "/system/libexec/gui_welcome"\n',
             "services/test/probe.toml": b"probe", "sysroot/include/header.h": b"header", "sysroot/lib/libdunit_ui.a": b"Rust SDK archive",
             "sysroot/lib/libdunit_posix_sockets.a": b"POSIX socket archive",
         }.items():
@@ -47,7 +48,7 @@ class ImageProfiles(unittest.TestCase):
         self.write("sysroot/lib/libdunit_ui.a", lib.read_bytes())
         self.write("sysroot/lib/libdunit_posix_sockets.a", lib.read_bytes())
         profile = load_profile("dwm")
-        for app in profile["apps"] + profile["c_apps"] + load_profile("full")["libexec"] + ["test_only"]:
+        for app in profile["apps"] + profile["c_apps"] + profile.get("libexec", []) + load_profile("full")["libexec"] + ["test_only"]:
             self.write("apps/" + app, self.program)
 
     def write(self, path, data):
@@ -80,6 +81,8 @@ class ImageProfiles(unittest.TestCase):
         verify_entries(entries, "minimal")
         self.assertEqual(entries, read_archive(pack(sorted(entries.items()))))
         self.assertNotIn("/app/gui_server", entries)
+        self.assertNotIn("/system/libexec/gui_welcome", entries)
+        self.assertNotIn("/system/boot-services/live-welcome.policy", entries)
         self.assertNotIn("/system/include/header.h", entries)
         self.assertNotIn("/system/lib/libdunit_ui.a", entries)
         self.assertNotIn("/system/lib/libdunit_posix_sockets.a", entries)
@@ -104,6 +107,9 @@ class ImageProfiles(unittest.TestCase):
         self.assertNotIn("/system/tcc/libdunit_posix_sockets.a", entries)
         self.assertNotIn("/system/libexec/net_socket_posix", entries)
         self.assertIn("/system/libexec/netd", entries)
+        self.assertIn("/system/libexec/gui_welcome", entries)
+        self.assertIn("/system/boot-services/live-welcome.policy", entries)
+        self.assertNotIn("/app/gui_welcome", entries)
         self.assertIn("/system/boot-services/netd.toml", entries)
         self.assertIn("/system/share/network/defaults.toml", entries)
         self.assertNotIn("/app/netd", entries)

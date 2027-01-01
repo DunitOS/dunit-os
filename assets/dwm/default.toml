@@ -165,6 +165,12 @@ label = "READ"
 name  = "Browser"
 label = "WEB"
 
+[application.gui_welcome]
+name = "Welcome to Dunit"
+label = "DUN"
+exec = "/system/libexec/gui_welcome"
+icon = "/assets/images/logo.rgba"
+
 # Ordered pinned app IDs. Unknown IDs reject the document.
 [dock]
 entries = ["gui_demo", "gui_calc", "gui_stat", "gui_files", "gui_terminal", "gui_settings"]

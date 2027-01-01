@@ -1,0 +1,16 @@
+[package]
+name = "gui_welcome"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+dunit = { path = "../../../runtime/dunit", features = ["gui"] }
+dunit_image = { path = "../../dunit_image" }
+dunit_install_ui = { path = "../../../runtime/dunit-install-ui" }
+libdunit = { path = "../../libdunit" }
+[[bin]]
+name = "gui_welcome"
+path = "src/main.rs"
+[profile.release]
+lto = "fat"
+opt-level = "z"
+codegen-units = 1

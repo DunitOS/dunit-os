@@ -412,6 +412,9 @@ jobs:
             --ready-marker 'gui_server: desktop ready' --linger 3 \
             --boot-timeout 240 --timeout 300
 
+      - name: Verify native Live Welcome installer and installed no-autostart
+        run: python3 tools/test_live_welcome.py --iso build/dunit_dwm.iso --accel tcg
+
       - name: Boot both release images with UEFI
         run: |
           python3 tools/qemu_test.py --iso build/dunit_minimal.iso --uefi \
