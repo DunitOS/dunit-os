@@ -1,7 +1,7 @@
 //! Private userspace request grammar for the installed PBC operator shell.
 pub const MAX_REQUEST:usize=512;
 #[derive(Debug,PartialEq,Eq)]
-pub enum Request<'a>{Init,InstallBinary,InstallSource,RunBzip2Help,Stage{input:&'a str,leaf:&'a str,pin:&'a str},Select{leaf:&'a str,pin:&'a str,head:&'a str},Rollback{leaf:&'a str,pin:&'a str,head:&'a str},Current{head:&'a str},Reconcile{before:&'a str,after:&'a str}}
+pub enum Request<'a>{Init,InstallBinary,InstallSource,RunBzip2Help,RunSelected{package:&'a str,head:&'a str,help:bool},Stage{input:&'a str,leaf:&'a str,pin:&'a str},Select{leaf:&'a str,pin:&'a str,head:&'a str},Rollback{leaf:&'a str,pin:&'a str,head:&'a str},Current{head:&'a str},Reconcile{before:&'a str,after:&'a str}}
 fn name(v:&str)->bool{!v.is_empty()&&v.len()<=48&&v.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||matches!(b,b'-'|b'_'))}
 fn stage(v:&str)->bool{v.len()<=48&&v.strip_prefix("pbc-stage-").is_some_and(name)}
 fn pin(v:&str)->bool{v.len()==64&&v.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))&&v.bytes().any(|b|b!=b'0')}
@@ -12,13 +12,15 @@ pub fn parse(raw:&[u8])->Result<Request<'_>,&'static str>{
     if !t.bytes().all(|b|matches!(b,b' '..=b'~')){return Err("request encoding");}
     let mut args=t.split(' ');
     let cmd=args.next().ok_or("missing operation")?;
-    let mut parts=["";3];let mut len=0;
+    let mut parts=["";4];let mut len=0;
     for arg in args.by_ref(){if len==parts.len()||arg.is_empty(){return Err("invalid request arguments");}parts[len]=arg;len+=1;}
     let req=match (cmd,&parts[..len]){
         ("init",[])=>Request::Init,
         ("-i",["bzip2","--binary"])=>Request::InstallBinary,
         ("-i",["bzip2"])=>Request::InstallSource,
         ("run",["bzip2","-h"])=>Request::RunBzip2Help,
+        ("run",[package,"--head",h]) if name(package)&&pin(h)=>Request::RunSelected{package,head:h,help:false},
+        ("run",[package,"-h","--head",h]) if name(package)&&pin(h)=>Request::RunSelected{package,head:h,help:true},
         ("stage",[input,leaf,p]) if name(input)&&stage(leaf)&&pin(p)=>Request::Stage{input,leaf,pin:p},
         ("select",[leaf,p,h]) if stage(leaf)&&pin(p)&&head(h)=>Request::Select{leaf,pin:p,head:h},
         ("rollback",[leaf,p,h]) if stage(leaf)&&pin(p)&&head(h)=>Request::Rollback{leaf,pin:p,head:h},
@@ -36,6 +38,10 @@ mod tests{
         assert_eq!(parse(b"-i bzip2 --binary"),Ok(Request::InstallBinary));
         assert_eq!(parse(b"-i bzip2"),Ok(Request::InstallSource));
         assert_eq!(parse(b"run bzip2 -h"),Ok(Request::RunBzip2Help));
+        let run=format!("run zlib-proof --head {PIN}");
+        assert_eq!(parse(run.as_bytes()),Ok(Request::RunSelected{package:"zlib-proof",head:PIN,help:false}));
+        let help=format!("run bzip2 -h --head {PIN}");
+        assert_eq!(parse(help.as_bytes()),Ok(Request::RunSelected{package:"bzip2",head:PIN,help:true}));
         let input=format!("stage a pbc-stage-a {PIN}");
         assert_eq!(parse(input.as_bytes()),Ok(Request::Stage{input:"a",leaf:"pbc-stage-a",pin:PIN}));
         for valid in [format!("select pbc-stage-a {PIN} none"),format!("rollback pbc-stage-a {PIN} {PIN}"),format!("current {PIN}"),format!("reconcile none {PIN}")]{
@@ -45,7 +51,7 @@ mod tests{
     #[test]fn refuses_unbounded_or_ambiguous_request(){
         for invalid in [format!("stage ../a pbc-stage-a {PIN}"),format!("stage a/b pbc-stage-a {PIN}"),format!("stage A pbc-stage-a {PIN}"),
             format!("stage a pbc-stage-a {}", "0".repeat(64)),format!("select pbc-stage-a {PIN} none extra"),format!("stage  a pbc-stage-a {PIN}"),
-            format!("stage a pbc-stage-a {PIN}1"),"exec anything".to_string()]{
+            format!("stage a pbc-stage-a {PIN}1"),format!("run ../zlib --head {PIN}"),format!("run zlib --head none"),format!("run zlib --output {PIN}"),"exec anything".to_string()]{
             assert!(parse(invalid.as_bytes()).is_err(),"{invalid}");
         }
         for raw in [b"init\0".as_slice(),b"init\n",b"\xff", &[b'a';MAX_REQUEST+1]]{assert!(parse(raw).is_err());}

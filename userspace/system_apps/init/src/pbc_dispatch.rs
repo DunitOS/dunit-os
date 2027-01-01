@@ -9,7 +9,6 @@ const PBC:&str="/system/bin/pbc";
 const BZIP2_STAGE:&str="pbc-stage-bzip2";
 const BZIP2_PIN:&str="efbed50f87a571fcf3f87874c0819d7c0c328f51d861765ddebb02879b699aac";
 const BZIP2_HEAD:&str="861ff850f8ed34b2ab382197079696df0dc5e1ec00558ae8295eba5d80e05653";
-const BZIP2_EXE:&str="/persist/var/pbc/pbc-stage-bzip2/packages/bzip2/app/bzip2";
 const CONFIG:&str="/system/services/pbc.toml";
 const CONFIG_BYTES:&[u8]=b"name = \"pbc\"\nexec = \"/system/bin/pbc\"\nroot = \"var/pbc\"\ninbox = \"var/pbc-inbox\"\n";
 const RW:u32=d::RIGHT_READ|d::RIGHT_WRITE;const RT:u32=d::RIGHT_READ|d::RIGHT_TRANSFER;
@@ -102,17 +101,18 @@ impl Broker {
     self.worker(&["--activate",CTRL,BZIP2_STAGE,BZIP2_PIN,"none"],None)?;
     super::emit("PBC: reviewed bzip2 package generation selected; no OS activation");Ok(())
  }
- fn run_bzip2_help(&mut self)->Result<(),&'static str>{
-    // Reopen the protected first generation read-only; the shell has no
-    // write grant. This first fixed package runner accepts help only.
-    self.ordinary(PBC,&["pbc","--managed-current",ROOT,CTRL,BZIP2_HEAD],&[])?;
-    self.ordinary(BZIP2_EXE,&["bzip2","-h"],&["BZIP=","BZIP2="])
+ fn run_selected(&mut self,package:&str,head:&str,help:bool)->Result<(),&'static str>{
+    // PBC reopens the exact protected selection and launches unprivileged.
+    let mut args=alloc::vec!["pbc","--managed-run",ROOT,CTRL,head,package];
+    if help{args.push("-h");}
+    self.ordinary(PBC,&args,&[])
  }
  fn dispatch(&mut self,req:Request<'_>)->Result<(),&'static str>{match req {
     Request::Init=>self.worker(&["--init-generations",CTRL],None),
     Request::InstallBinary=>self.install_binary(),
     Request::InstallSource=>Err("installed source compiler context not provisioned; no binary fallback"),
-    Request::RunBzip2Help=>self.run_bzip2_help(),
+    Request::RunBzip2Help=>self.run_selected("bzip2",BZIP2_HEAD,true),
+    Request::RunSelected{package,head,help}=>self.run_selected(package,head,help),
     Request::Stage{input,leaf,pin}=>{
       let base=format!("/persist/var/pbc-inbox/{}",input);
       let source=handle(c::open(&format!("{}/packages",base),RT))?;let manifest=handle(c::open(&format!("{}/review.json",base),RT))?;

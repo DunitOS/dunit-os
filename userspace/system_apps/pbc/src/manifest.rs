@@ -30,7 +30,7 @@ enum Value<'a> {
     Array(Vec<Value<'a>>),
     Text(&'a str),
     UInt(u64),
-    Bool,
+    Bool(bool),
 }
 struct Parser<'a> { input: &'a [u8], pos: usize, budget: usize }
 impl<'a> Parser<'a> {
@@ -104,10 +104,10 @@ impl<'a> Parser<'a> {
                 Ok(Value::UInt(text.parse().map_err(|_| "integer overflow")?))
             }
             Some(b't') if self.input[self.pos..].starts_with(b"true") => {
-                self.pos += 4; Ok(Value::Bool)
+                self.pos += 4; Ok(Value::Bool(true))
             }
             Some(b'f') if self.input[self.pos..].starts_with(b"false") => {
-                self.pos += 5; Ok(Value::Bool)
+                self.pos += 5; Ok(Value::Bool(false))
             }
             _ => Err("unsupported manifest value"),
         }
@@ -153,7 +153,7 @@ fn insert<'a>(tree: &mut Tree<'a>, path: &[&'a str], file: File) -> Result<()> {
     }
 }
 
-fn package_name(name: &str) -> bool {
+pub(super) fn package_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 64 &&
         (name.as_bytes()[0].is_ascii_lowercase() || name.as_bytes()[0].is_ascii_digit()) &&
         name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"+._-".contains(&b))
@@ -166,7 +166,8 @@ fn path_parts(path: &str) -> Result<Vec<&str>> {
     Ok(parts)
 }
 
-pub struct Review<'a> { pub tree: Tree<'a>, pub files: usize, pub bytes: u64 }
+pub struct Review<'a> { pub tree: Tree<'a>, pub files: usize, pub bytes: u64,
+    pub executables: BTreeSet<(&'a str,&'a str)> }
 
 pub fn parse<'a>(input: &'a [u8], target: &str) -> Result<Review<'a>> {
     if input.len() > MAX_MANIFEST { return Err("manifest too large"); }
@@ -182,7 +183,7 @@ pub fn parse<'a>(input: &'a [u8], target: &str) -> Result<Review<'a>> {
     if !top.is_empty() || packages.is_empty() || packages.len() > 128 {
         return Err("invalid package count");
     }
-    let mut result = Review { tree: BTreeMap::new(), files: 0, bytes: 0 };
+    let mut result = Review { tree: BTreeMap::new(), files: 0, bytes: 0, executables:BTreeSet::new() };
     let mut owners = BTreeSet::new();
     for package in packages {
         let mut package = object(package, 2)?;
@@ -199,7 +200,11 @@ pub fn parse<'a>(input: &'a [u8], target: &str) -> Result<Review<'a>> {
             let sha = digest(text(&mut row, "sha256")?)?;
             // Dunit native FileStat has no mode field: validate the declaration,
             // not an unavailable native executable-bit fact.
-            if !matches!(row.remove("executable"), Some(Value::Bool)) { return Err("invalid executable declaration"); }
+            match row.remove("executable"){
+                Some(Value::Bool(true))=>{result.executables.insert((name,path));},
+                Some(Value::Bool(false))=>{},
+                _=>return Err("invalid executable declaration"),
+            }
             if !owners.insert(path) { return Err("duplicate artifact ownership"); }
             result.files += 1;
             result.bytes = result.bytes.checked_add(size).ok_or("stage byte overflow")?;

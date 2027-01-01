@@ -95,3 +95,28 @@ pub(super) fn current_read_only()->Result<()> {
     let root=Handle::open_read(path)?;
     generation::run_at(&root,len,&["--current",d::arg(3).ok_or("missing control")?,d::arg(4).ok_or("missing head")?])
 }
+
+/// Ordinary read-only execution from an externally pinned, protected selection.
+/// The native loader, not the review's declaration, validates executable bytes.
+pub(super) fn run_selected()->Result<i32>{
+    if !matches!(d::argc(),6|7){return Err("usage: pbc --managed-run ROOT CONTROL HEAD PACKAGE [-h]")}
+    let path=d::arg(2).ok_or("missing root")?;root_path_len(path)?;
+    let control=d::arg(3).ok_or("missing control")?;
+    let head=d::arg(4).ok_or("missing trusted head")?;
+    let package=d::arg(5).ok_or("missing package")?;
+    let root=Handle::open_read(path)?;
+    if root.stat()?.file_type!=d::FILE_TYPE_DIRECTORY{return Err("not a protected package root")}
+    let raw=cap::open(path,RW);
+    if raw>=0{drop(Handle::new(raw)?);return Err("ambient store writes are not fenced")}
+    if raw!=d::EACCES{return Err("cannot establish protected store boundary")}
+    let exe=generation::selected_program(&root,path,control,head,package)?;
+    let mut argv=Vec::new();argv.push(package);
+    if d::argc()==7{
+        if d::arg(6)!=Some("-h"){return Err("unsupported package argument")}
+        argv.push("-h");
+    }
+    d::println(&format!("[PBC-GEN] launching declared executable {}",package));
+    let child=d::process::spawn_args_env(&exe,&argv,&["BZIP=","BZIP2="]);
+    if child<0{return Err(d::error_name(child))}
+    super::live::wait_child(child as u32,20_000_000_000)
+}

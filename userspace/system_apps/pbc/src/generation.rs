@@ -163,7 +163,7 @@ fn scan(control: &Handle) -> Result<Journal> {
     Ok(Journal { records, pending })
 }
 
-fn candidate(parent:&Handle, control: &Handle, record: &Record) -> Result<()> {
+fn candidate_review(parent:&Handle, control: &Handle, record: &Record) -> Result<Vec<u8>> {
     let root = parent.child(&record.candidate)?;
     if relation(control, &root)? != cap::Relation::Unrelated {
         return Err("generation and control must be separate on same backing");
@@ -181,7 +181,11 @@ fn candidate(parent:&Handle, control: &Handle, record: &Record) -> Result<()> {
     listing(&root, &envelope)?;
     verify_tree(&root.child("packages")?, &parsed.tree)?;
     verify_file(&review, &File{size: manifest.len() as u64, sha: record.manifest})?;
-    listing(&root, &envelope)
+    listing(&root, &envelope)?;
+    Ok(manifest)
+}
+fn candidate(parent:&Handle,control:&Handle,record:&Record)->Result<()> {
+    candidate_review(parent,control,record).map(|_|())
 }
 fn verify_head(parent:&Handle, control: &Handle, journal: &Journal) -> Result<()> {
     if let Some(record) = journal.records.last() { candidate(parent,control, record)?; }
@@ -264,6 +268,25 @@ fn current(parent:&Handle,control_name:&str,expected:&str)->Result<()> {
         None => d::println("[PBC-GEN] no committed selection; head=none"),
     }
     Ok(())
+}
+/// Resolve an explicitly pinned selection, never an ambient "latest".
+/// The caller checks the root is the protected installed store before launch.
+pub(super) fn selected_program(parent:&Handle,root_path:&str,control_name:&str,expected:&str,package:&str)->Result<String>{
+    if !super::manifest::package_name(package){return Err("invalid package identity")}
+    let pin=super::digest(expected)?;
+    let control=open_control(parent,control_name,d::RIGHT_READ)?;
+    let journal=scan(&control)?;
+    journal.require_head(Some(pin))?;
+    if journal.pending.is_some(){return Err("pending generation requires explicit reconciliation")}
+    let record=journal.records.last().ok_or("no committed selection")?;
+    let raw=candidate_review(parent,&control,record)?;
+    let review=super::manifest::parse(&raw,super::live::target())?;
+    let executable=format!("app/{package}");
+    if !review.executables.iter().any(|&(owner,path)|owner==package&&path==executable){
+        return Err("selected generation has no declared package executable")
+    }
+    d::println(&format!("[PBC-GEN] current {} head={}; bytes verified only",record.candidate,hex(&record.hash)));
+    Ok(format!("{root_path}/{}/packages/{package}/{executable}",record.candidate))
 }
 fn reconcile(parent:&Handle,control_name:&str,before:&str,after:&str)->Result<()> {
     let before = head_pin(before)?;

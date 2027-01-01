@@ -170,6 +170,9 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
 #[no_mangle]
 pub extern "C" fn _start(argc: usize, argv: d::RawArgv, envp: d::RawEnvp) -> ! {
     d::init_runtime(argc, argv, envp);
+    if d::arg(1)==Some("--managed-run"){
+        match managed_store::run_selected(){Ok(code)=>d::exit(code),Err(e)=>{d::println(&format!("[PBC-MANAGED] refused: {}",e));d::exit(1)}}
+    }
     if let Some(command @ ("--managed-once" | "--managed-current")) = d::arg(1) {
         let result=if command=="--managed-once" {managed_store::run()} else {managed_store::current_read_only()};
         match result {Ok(())=>d::exit(0),Err(e)=>{d::println(&format!("[PBC-MANAGED] refused: {}",e));d::exit(1)}}
