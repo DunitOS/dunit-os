@@ -23,7 +23,7 @@ FATAL=['[PANIC]','[USER-FAULT]','[PBC-FETCH] refused','[PBC-LIVE] binary install
 def sha(path):
     with path.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
 
-def run(work,iso,fixture,mode,accel,source_disk=None,desktop=False):
+def run(work,iso,fixture,mode,accel,source_disk=None,desktop=False,sealed=False):
     run=work/mode;run.mkdir();wire_mode='source-public' if mode=='public' else 'source';scratch=None
     spec={'fixture':str(fixture),'mode':wire_mode};required=COMMON.copy();forbidden=FATAL.copy()
     if source_disk is not None:
@@ -35,6 +35,9 @@ def run(work,iso,fixture,mode,accel,source_disk=None,desktop=False):
     else:
         ready=GOOD;required += [EXTRACT,PINNED,'native archive seven exact members PASS','native bzip2 static link PASS','native compiled stream/library witness PASS',BUILT,'Version 1.0.8',GOOD]
         forbidden += ['[PBC-LIVE] refused']
+    if sealed:
+        required+=['[PBC-LIVE-NET-SOURCE] ordinary compiler/SDK mutation denied']
+        if mode!='tamper':required+=['[PBC-SOURCE] sealed compiler and SDK context verified']
     data={'run':{'net_pbc_https':spec,'ready_marker':ready},'required':required,'forbidden':forbidden}
     if desktop:
         data['run']['actions']=[{'wait_marker':'gui_server: desktop ready','timeout':60}];required += ['gui_server: desktop ready']
@@ -56,7 +59,7 @@ def run(work,iso,fixture,mode,accel,source_disk=None,desktop=False):
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     for arg in ('stock','capsule','review','restore','builder','archive','kernel'):p.add_argument('--'+arg,type=Path,required=True)
-    p.add_argument('--source-disk',type=Path);p.add_argument('--desktop-archive',type=Path)
+    p.add_argument('--source-disk',type=Path);p.add_argument('--desktop-archive',type=Path);p.add_argument('--sealed-builder',type=Path)
     p.add_argument('--workdir',type=Path,default=ROOT/'build/pbc-source-network');p.add_argument('--accel',choices=('tcg','kvm'),default='tcg');p.add_argument('--lanes',nargs='+',choices=('local','tamper','public'),default=['local','tamper']);a=p.parse_args()
     a.workdir.mkdir(parents=True,exist_ok=True);work=Path(tempfile.mkdtemp(prefix='pbc-source-network-',dir=a.workdir.resolve()))
     local=work/'fixture';public=work/'proxy-fixture'
@@ -65,5 +68,5 @@ if __name__=='__main__':
     for mode in a.lanes:
         proxy=mode=='public';fixture=public if proxy else local;iso=work/(mode+'.iso')
         desktop=a.desktop_archive if mode=='local' else None
-        build(a.stock,a.capsule,a.review,a.restore,a.builder,fixture,a.kernel,iso,proxy_fixture=proxy,tamper_fixture=mode=='tamper',desktop_archive=desktop)
-        run(work,iso,fixture,mode,a.accel,a.source_disk if mode=='local' else None,desktop=desktop is not None)
+        build(a.stock,a.capsule,a.review,a.restore,a.builder,fixture,a.kernel,iso,proxy_fixture=proxy,tamper_fixture=mode=='tamper',desktop_archive=desktop,sealed_builder=a.sealed_builder)
+        run(work,iso,fixture,mode,a.accel,a.source_disk if mode=='local' else None,desktop=desktop is not None,sealed=a.sealed_builder is not None)

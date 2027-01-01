@@ -6,13 +6,31 @@ from pathlib import Path
 from installed_system import _read_program
 from check_image_profile import read_archive
 from pack_protected_installer import read_regular
-from pack_pbc_source_live import source_entries,ROOT
+from pack_pbc_source_live import source_entries,ROOT,check
 from pack_pbc_network_fixture import make_fixture_iso
 from pbc_network_fixture import SOURCE_POLICY,SOURCE_PUBLIC_POLICY
 
 
-def build(stock,capsule,review,restore,builder,fixture,kernel,out,proxy_fixture=False,tamper_fixture=False,desktop_archive=None):
+def build(stock,capsule,review,restore,builder,fixture,kernel,out,proxy_fixture=False,tamper_fixture=False,desktop_archive=None,sealed_builder=None):
     entries,extras=source_entries(stock,capsule,review,restore,builder,network=True)
+    if sealed_builder is not None:
+        # Same exact reviewed context and SDK pins, relocated into the
+        # already sealed archive-backed libexec namespace. Never add an
+        # authority-bearing path or substitute an unreviewed tool.
+        moved={}
+        for path,data in extras.items():
+            if path.startswith('/assets/pbc-live/'):
+                dest='/system/libexec/pbc-context/'+path.removeprefix('/assets/pbc-live/')
+            elif path.startswith(('/clang-sdk/','/clang-res/')):
+                dest='/system/libexec/pbc-context'+path
+            elif path.startswith('/app/'):
+                dest='/system/libexec/pbc-tools/'+path.removeprefix('/app/')
+                if path=='/app/bzip2-build-guest':
+                    data=check(sealed_builder,'6ad1248c9271bf0a50b977d58970d92e2ea494035892e850cfcd0a926a279cee',50992,True)
+            else:raise RuntimeError('unexpected source context path')
+            if dest in moved:raise RuntimeError('sealed source context overlap')
+            moved[dest]=data
+        extras=moved
     if desktop_archive is not None:
         raw=read_regular(desktop_archive,64*1024*1024)
         if hashlib.sha256(raw).hexdigest()!='f4a470bd818239c63962a879a0e3bcceef9b3062337e0bd489a5570094e949cc':
@@ -41,4 +59,4 @@ def build(stock,capsule,review,restore,builder,fixture,kernel,out,proxy_fixture=
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     for arg in ('stock','capsule','review','restore','builder','fixture','kernel','out'):p.add_argument('--'+arg,type=Path,required=True)
-    p.add_argument("--public-proxy-fixture",action="store_true",help="developer-only configured proxy trust, never production");p.add_argument("--tamper-fixture",action="store_true");p.add_argument("--desktop-archive",type=Path);a=p.parse_args();build(a.stock,a.capsule,a.review,a.restore,a.builder,a.fixture,a.kernel,a.out,a.public_proxy_fixture,a.tamper_fixture,a.desktop_archive)
+    p.add_argument("--public-proxy-fixture",action="store_true",help="developer-only configured proxy trust, never production");p.add_argument("--tamper-fixture",action="store_true");p.add_argument("--desktop-archive",type=Path);p.add_argument("--sealed-builder",type=Path);a=p.parse_args();build(a.stock,a.capsule,a.review,a.restore,a.builder,a.fixture,a.kernel,a.out,a.public_proxy_fixture,a.tamper_fixture,a.desktop_archive,a.sealed_builder)

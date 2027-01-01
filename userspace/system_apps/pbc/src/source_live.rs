@@ -3,21 +3,16 @@
 use super::{cap,copy_stage,d,digest,manifest,read_manifest,verify_file,verify_tree,Handle,Result,File};
 use alloc::{format,vec,vec::Vec};
 use dunit_tls_core::crypto::sha256;
-const SOURCE_PROFILE:&str="/assets/pbc-live/source-profile.v1";
 const SOURCE_MARKER:&[u8]=b"DUNIT-PBC-SOURCE-LIVE-V1\n";
-const SOURCE_REVIEW:&str="/assets/pbc-live/source-review.json";
 const SOURCE_REVIEW_PIN:&str="a73fd10f4c5fdc5631d100c3555be80c494ef89b4c4cceaa651d8bcb1211fbe0";
-const SDK_LIST:&str="/assets/pbc-live/sdk-inventory.json";
 const SDK_PIN:&str="12955f582754713ff9558d39892664b841eb07593ae1a469f5e8f4fc2e31d650";
-const REVIEW:&str="/assets/pbc-live/review.json";
 const PIN:&str=super::network_bundle::PIN;
 const BUILD:&str="/tmp/pbc-build-bzip2";
 const BUILDER:&str="/app/bzip2-build-guest";
-const TOOLS:[(&str,u64,&str);4]=[
+const TOOLS:[(&str,u64,&str);3]=[
     ("/app/clang",68510600,"92833b69842380f9c8dd0368ed230e67238c76e51b118949d246bd8bb7bdec20"),
     ("/app/ld.lld",41485960,"089254bc755cdceffda157952251a126abef01ea27b59bac41eaf69171ad8273"),
     ("/app/llvm-ar",8273928,"a7100803612c2ea99b91477fbaf84059b525cbbab5a724a3d945738bcbabf06e"),
-    (BUILDER,53488,"6bdf20f40b9267b484a214a3496f2b06620bf64a5f84c4035f01cbc0cc43101d"),
 ];
 pub(super) fn read_pin(path:&str,limit:usize,pin:&[u8;32])->Result<Vec<u8>>{
     let file=Handle::open_read(path)?;let n=usize::try_from(file.regular_size()?).map_err(|_|"source context size")?;
@@ -31,7 +26,10 @@ fn absent(path:&str)->Result<()> {
     if raw==d::ENOENT{Ok(())}else if raw>=0{Err("source candidate already exists")}else{Err(d::error_name(raw))}
 }
 pub(super) fn install()->Result<i32>{
-    let f=Handle::open_read(SOURCE_PROFILE).map_err(|_|"source install not available in this Live profile; use explicit --binary")?;
+    let context=super::live::context_root()?;
+    let sealed=context==super::live::SEALED_CONTEXT;
+    let asset=|leaf:&str|format!("{context}/{leaf}");
+    let f=Handle::open_read(&asset("source-profile.v1")).map_err(|_|"source install not available in this Live profile; use explicit --binary")?;
     let mut marker=[0;SOURCE_MARKER.len()];
     if f.regular_size()?!=marker.len()as u64||f.read_at(0,&mut marker)?!=marker.len()||marker!=SOURCE_MARKER{
         return Err("invalid source profile")
@@ -39,26 +37,37 @@ pub(super) fn install()->Result<i32>{
     f.finish_read(marker.len()as u64)?;
     if super::live::target()!="x86_64"{return Err("source profile target mismatch")}
     absent(BUILD)?;absent("/tmp/pbc-live-store")?;
-    let raw=read_manifest(SOURCE_REVIEW,&digest(SOURCE_REVIEW_PIN)?)?;
+    let raw=read_manifest(&asset("source-review.json"),&digest(SOURCE_REVIEW_PIN)?)?;
     let mut sources=manifest::parse_source(&raw)?;
-    let mut origin=d::FileStat::default();let raw_origin=d::stat("/assets/pbc-live/source-origin.v1",&mut origin);
+    let mut origin=d::FileStat::default();let raw_origin=d::stat(&asset("source-origin.v1"),&mut origin);
     if raw_origin!=d::ENOENT{
         if raw_origin<0{return Err(d::error_name(raw_origin))}
-        let f=Handle::open_read("/assets/pbc-live/source-origin.v1")?;const EXPECTED:&[u8]=b"DUNIT-PBC-NET-SOURCE-V1\n";
+        let f=Handle::open_read(&asset("source-origin.v1"))?;const EXPECTED:&[u8]=b"DUNIT-PBC-NET-SOURCE-V1\n";
         let mut bytes=[0;EXPECTED.len()];if f.regular_size()?!=bytes.len()as u64||f.read_at(0,&mut bytes)?!=bytes.len()||bytes!=EXPECTED{return Err("invalid source origin")}
-        f.finish_read(bytes.len()as u64)?;absent("/bzip2-src")?;super::source_archive::extract(&sources)?;
+        f.finish_read(bytes.len()as u64)?;absent("/bzip2-src")?;super::source_archive::extract(&sources,&asset("native_witness.c"))?;
     }
     sources.insert("native_witness.c",manifest::Node::File(File{size:8306,sha:digest("52862e28b9a977a296462a2a89c2ead9c6ebbb64eac7e79555bdfb4278da5dd8")?}));
     verify_tree(&Handle::open_read("/bzip2-src")?,&sources)?;
-    let sdk=read_pin(SDK_LIST,512*1024,&digest(SDK_PIN)?)?;
+    let sdk=read_pin(&asset("sdk-inventory.json"),512*1024,&digest(SDK_PIN)?)?;
     for (path,sha) in manifest::parse_sdk(&sdk)?{
-        let h=Handle::open_read(path)?;let size=h.regular_size()?;if size>16*1024*1024{return Err("SDK file size limit")};verify_file(&h,&File{size,sha})?;
+        let physical=if sealed{format!("{context}{path}")}else{format!("{path}")};
+        let h=Handle::open_read(&physical)?;let size=h.regular_size()?;if size>16*1024*1024{return Err("SDK file size limit")};verify_file(&h,&File{size,sha})?;
     }
-    for (path,size,hash) in TOOLS{verify_file(&Handle::open_read(path)?,&File{size,sha:digest(hash)?})?;}
+    for (path,size,hash) in TOOLS{
+        let physical=if sealed{format!("/system/libexec/pbc-tools/{}",path.strip_prefix("/app/").ok_or("tool path")?)}else{format!("{path}")};
+        verify_file(&Handle::open_read(&physical)?,&File{size,sha:digest(hash)?})?;
+    }
+    let (builder,builder_size,builder_pin)=if sealed{
+        ("/system/libexec/pbc-tools/bzip2-build-guest",50992,"6ad1248c9271bf0a50b977d58970d92e2ea494035892e850cfcd0a926a279cee")
+    }else{
+        (BUILDER,53488,"6bdf20f40b9267b484a214a3496f2b06620bf64a5f84c4035f01cbc0cc43101d")
+    };
+    verify_file(&Handle::open_read(builder)?,&File{size:builder_size,sha:digest(builder_pin)?})?;
+    if sealed{d::println("[PBC-SOURCE] sealed compiler and SDK context verified");}
     d::println("[PBC-SOURCE] exact reviewed source, 2252 SDK entries and native tools verified");
-    let pin=digest(PIN)?;let stage_manifest=read_manifest(REVIEW,&pin)?;let review=manifest::parse(&stage_manifest,super::live::target())?;
+    let pin=digest(PIN)?;let stage_manifest=read_manifest(&asset("review.json"),&pin)?;let review=manifest::parse(&stage_manifest,super::live::target())?;
     copy_stage::check_destination_leaf("pbc-stage-bzip2","tmp/pbc-live-store".len(),&review.tree)?;
-    let child=d::process::spawn_args_env(BUILDER,&["bzip2-build-guest"],&["BZIP=","BZIP2="]);
+    let child=d::process::spawn_args_env(builder,&["bzip2-build-guest"],&["BZIP=","BZIP2="]);
     if child<0{return Err(d::error_name(child))}
     if super::live::wait_child(child as u32,420_000_000_000)?!=0{return Err("native source build failed")}
     let input=Handle::open_read(BUILD)?;verify_tree(&input,&review.tree)?;

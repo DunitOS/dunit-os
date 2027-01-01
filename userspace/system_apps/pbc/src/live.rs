@@ -3,7 +3,13 @@
 //! source recipes remain the default and do not silently fall back.
 use super::{cap,copy_stage,d,digest,manifest,read_manifest,verify_tree,Handle,Result};
 use alloc::{format,vec::Vec};
-const PROFILE:&str="/assets/pbc-live/profile.v1";
+pub(super) const SEALED_CONTEXT:&str="/system/libexec/pbc-context";
+const LEGACY_CONTEXT:&str="/assets/pbc-live";
+pub(super) fn context_root()->Result<&'static str>{
+    let mut stat=d::FileStat::default();
+    let raw=d::stat("/system/libexec/pbc-context/profile.v1",&mut stat);
+    if raw==d::ENOENT{Ok(LEGACY_CONTEXT)}else if raw>=0{Ok(SEALED_CONTEXT)}else{Err(d::error_name(raw))}
+}
 const MARKER:&[u8]=b"DUNIT-PBC-LIVE-V1\n";
 const INPUT:&str="/assets/pbc-live/reviewed-stage";
 const REVIEW:&str="/assets/pbc-live/review.json";
@@ -13,7 +19,7 @@ const INSTALLED:&str="/tmp/pbc-live-store/pbc-stage-bzip2/packages";
 const EXE:&str="/tmp/pbc-live-store/pbc-stage-bzip2/packages/bzip2/app/bzip2";
 const RW:u32=d::RIGHT_READ|d::RIGHT_WRITE;
 fn profile()->Result<()>{
-    let f=Handle::open_read(PROFILE)?;
+    let f=Handle::open_read(&format!("{}/profile.v1",context_root()?))?;
     if f.regular_size()?!=MARKER.len() as u64{return Err("not a dedicated Live PBC profile")}
     let mut bytes=[0;MARKER.len()];
     if f.read_at(0,&mut bytes)?!=bytes.len() || bytes!=MARKER{return Err("not a dedicated Live PBC profile")}
@@ -26,6 +32,7 @@ pub(super) fn target()->&'static str{
 fn install()->Result<i32>{
     if d::arg(2)!=Some("bzip2"){return Err("package not in this Live catalog")}
     if d::argc()==3{return super::source_live::install()}
+    if context_root()?==SEALED_CONTEXT{return Err("sealed source profile has no binary fallback")}
     if d::argc()!=4{return Err("usage: pbc -i bzip2 --binary | --network")}
     if d::arg(3)==Some("--network"){
         let bundle=super::network_bundle::Bundle::read()?;

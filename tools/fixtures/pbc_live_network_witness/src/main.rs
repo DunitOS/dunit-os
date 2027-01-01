@@ -2,9 +2,26 @@
 #![no_std]
 #![no_main]
 use dunit::{errno,fs,process::Child,time::{self,Duration,Instant},Error,Result};
-const PBC:&str="/app/pbc";
+const LEGACY_PBC:&str="/app/pbc";
+const SEALED_PBC:&str="/system/libexec/pbc-tools/pbc";
+fn sealed()->bool{fs::read_bounded("/system/libexec/pbc-context/profile.v1",64).ok().as_deref()==Some(b"DUNIT-PBC-LIVE-V1\n")}
+fn source_origin()->&'static str{if sealed(){"/system/libexec/pbc-context/source-origin.v1"}else{"/assets/pbc-live/source-origin.v1"}}
+fn verify_sealed_context()->Result<()>{
+    if !sealed(){return Ok(())}
+    let denied=|result:dunit::Result<()>|matches!(result,Err(Error(errno::EACCES)));
+    let refused_write=match fs::OpenOptions::new().write(true).open("/system/libexec/pbc-tools/clang"){
+        Err(Error(errno::EACCES))=>true,
+        Ok(file)=>{file.close()?;false},
+        _=>false,
+    };
+    if !refused_write||!denied(fs::create_dir("/system/libexec/pbc-context/forbidden"))||
+        !denied(fs::rename("/system/libexec/pbc-context/clang-sdk","/tmp/forbidden-sdk")){
+        return Err(Error(errno::EIO))
+    }
+    dunit::println!("[PBC-LIVE-NET-SOURCE] ordinary compiler/SDK mutation denied")
+}
 fn run_status(args:&[&str])->Result<bool> {
-    let mut child=Child::spawn_with_env(PBC,args,&[])?;
+    let mut child=Child::spawn_with_env(if sealed(){SEALED_PBC}else{LEGACY_PBC},args,&[])?;
     let timeout=if args==["pbc","-i","bzip2"]{420}else{30};
     if let Some(status)=child.wait_timeout(Duration::from_secs(timeout))?{
         return Ok(status.success())
@@ -19,7 +36,8 @@ fn main()->Result<()> {
         return Err(Error(errno::EACCES))
     }
     dunit::println!("[PBC-LIVE-NET] ordinary witness system-control denied")?;
-    let source=fs::read_bounded("/assets/pbc-live/source-origin.v1",64).ok().as_deref()==Some(b"DUNIT-PBC-NET-SOURCE-V1\n");
+    verify_sealed_context()?;
+    let source=fs::read_bounded(source_origin(),64).ok().as_deref()==Some(b"DUNIT-PBC-NET-SOURCE-V1\n");
     let (download,size)=if source{("/tmp/pbc-net-inbox/bzip2-source.tar.gz",810029)}else{("/tmp/pbc-net-inbox/bzip2.bundle",275186)};
     if fs::metadata(download).is_ok(){return Err(Error(errno::EEXIST))}
     let start=Instant::now()?;

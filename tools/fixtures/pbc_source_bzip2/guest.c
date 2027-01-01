@@ -10,6 +10,19 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef PBC_SEALED_TOOLCHAIN
+#define CLANG "/system/libexec/pbc-tools/clang"
+#define AR "/system/libexec/pbc-tools/llvm-ar"
+#define SDK "--sysroot=/system/libexec/pbc-context/clang-sdk"
+#define RESOURCE "-resource-dir=/system/libexec/pbc-context/clang-res"
+#define TOOLPATH "PATH=/system/libexec/pbc-tools"
+#else
+#define CLANG "/app/clang"
+#define AR "/app/llvm-ar"
+#define SDK "--sysroot=/clang-sdk"
+#define RESOURCE "-resource-dir=/clang-res"
+#define TOOLPATH "PATH=/app:/system/bin"
+#endif
 #define SRC "/bzip2-src"
 #define OUT "/tmp/pbc-build-bzip2"
 #define PKG OUT "/bzip2"
@@ -21,7 +34,7 @@ static void join(char*out,size_t cap,const char*a,const char*b){int n=snprintf(o
 static void named(char*out,size_t cap,const char*dir,const char*stem,const char*ext){int n=snprintf(out,cap,"%s/%s%s",dir,stem,ext);need(n>0&&(size_t)n<cap,"file path bound");}
 static void job(const char*dir,char*const av[],const char*redirect){
  char tmp[128];int n=snprintf(tmp,sizeof tmp,"TMPDIR=%s",dir);need(n>0&&(size_t)n<sizeof tmp,"TMPDIR");
- char*const env[]={"PATH=/app:/system/bin",tmp,NULL};pid_t pid,got;int status,rc;
+ char*const env[]={TOOLPATH,tmp,NULL};pid_t pid,got;int status,rc;
  posix_spawn_file_actions_t actions,*a=NULL;
  if(redirect){rc=posix_spawn_file_actions_init(&actions);if(rc){errno=rc;fail("file actions init");}a=&actions;
   rc=posix_spawn_file_actions_addopen(a,STDOUT_FILENO,redirect,O_WRONLY|O_CREAT|O_EXCL,0600);if(rc){errno=rc;fail("exclusive redirect");}}
@@ -57,7 +70,7 @@ static void copy(const char*src,const char*dst,mode_t mode){
 }
 static void archive_check(const char*dir,char*archive){
  FILE*f=fopen(archive,"rb");char magic[8];need(f&&fread(magic,1,8,f)==8&&!memcmp(magic,"!<arch>\n",8)&&fclose(f)==0,"archive magic");
- char list[128];join(list,sizeof list,dir,"members.txt");char*av[]={"/app/llvm-ar","t",archive,NULL};job(dir,av,list);
+ char list[128];join(list,sizeof list,dir,"members.txt");char*av[]={AR,"t",archive,NULL};job(dir,av,list);
  static const char expected[]="blocksort.o\nhuffman.o\ncrctable.o\nrandtable.o\ncompress.o\ndecompress.o\nbzlib.o\n";
  f=fopen(list,"rb");char out[sizeof expected];need(f&&fread(out,1,sizeof out,f)==sizeof expected-1&&!memcmp(out,expected,sizeof expected-1)&&fgetc(f)==EOF&&fclose(f)==0,"exact archive member order");
 }
@@ -66,14 +79,14 @@ int main(void){
  char obj[8][128],src[128],archive[128],exe[128],witness[128],macro[192];
  join(archive,sizeof archive,dir,"libbz2.a");join(exe,sizeof exe,dir,"bzip2");join(witness,sizeof witness,dir,"witness");
  for(size_t i=0;i<8;i++){named(src,sizeof src,SRC,units[i],".c");named(obj[i],sizeof obj[i],dir,units[i],".o");
-  char*av[]={"/app/clang","--no-default-config","--target=x86_64-unknown-dunit","--sysroot=/clang-sdk","-resource-dir=/clang-res","-O2","-Wall","-D_FILE_OFFSET_BITS=64","-ffunction-sections","-fdata-sections","-c",src,"-o",obj[i],NULL};job(dir,av,NULL);elf(obj[i],ET_REL);
+  char*av[]={CLANG,"--no-default-config","--target=x86_64-unknown-dunit",SDK,RESOURCE,"-O2","-Wall","-D_FILE_OFFSET_BITS=64","-ffunction-sections","-fdata-sections","-c",src,"-o",obj[i],NULL};job(dir,av,NULL);elf(obj[i],ET_REL);
   char line[96];int printed=snprintf(line,sizeof line,"[PBC-NATIVE-BUILD] native object %s PASS\n",units[i]);need(printed>0&&(size_t)printed<sizeof line,"object marker");wr(STDOUT_FILENO,(const unsigned char*)line,(size_t)printed);}
- char*ar[]={"/app/llvm-ar","rcsD",archive,obj[0],obj[1],obj[2],obj[3],obj[4],obj[5],obj[6],NULL};job(dir,ar,NULL);archive_check(dir,archive);
+ char*ar[]={AR,"rcsD",archive,obj[0],obj[1],obj[2],obj[3],obj[4],obj[5],obj[6],NULL};job(dir,ar,NULL);archive_check(dir,archive);
  puts("[PBC-NATIVE-BUILD] native archive seven exact members PASS");fflush(stdout);
- char*link[]={"/app/clang","--no-default-config","--target=x86_64-unknown-dunit","--sysroot=/clang-sdk","-resource-dir=/clang-res",obj[7],archive,"-o",exe,NULL};job(dir,link,NULL);elf(exe,ET_EXEC);
+ char*link[]={CLANG,"--no-default-config","--target=x86_64-unknown-dunit",SDK,RESOURCE,obj[7],archive,"-o",exe,NULL};job(dir,link,NULL);elf(exe,ET_EXEC);
  puts("[PBC-NATIVE-BUILD] native bzip2 static link PASS");fflush(stdout);
  n=snprintf(macro,sizeof macro,"-DBZIP2_EXE=\"%s\"",exe);need(n>0&&(size_t)n<sizeof macro,"witness path macro");
- char*test_compile[]={"/app/clang","--no-default-config","--target=x86_64-unknown-dunit","--sysroot=/clang-sdk","-resource-dir=/clang-res","-O2","-Wall","-I" SRC,macro,SRC "/native_witness.c",archive,"-o",witness,NULL};job(dir,test_compile,NULL);elf(witness,ET_EXEC);
+ char*test_compile[]={CLANG,"--no-default-config","--target=x86_64-unknown-dunit",SDK,RESOURCE,"-O2","-Wall","-I" SRC,macro,SRC "/native_witness.c",archive,"-o",witness,NULL};job(dir,test_compile,NULL);elf(witness,ET_EXEC);
  char*test[]={witness,"stream",NULL};job(dir,test,NULL);puts("[PBC-NATIVE-BUILD] native compiled stream/library witness PASS");fflush(stdout);
  // No persistent writes before all compilation and actual execution checks succeeded.
  for(size_t i=0;i<9;i++){static const char*dirs[]={OUT,PKG,PKG "/app",PKG "/system",PKG "/system/lib",PKG "/system/include",PKG "/system/share",PKG "/system/share/licenses",PKG "/system/share/licenses/bzip2"};mk(dirs[i]);}

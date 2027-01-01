@@ -10,7 +10,6 @@ const SOURCE_PIN:&str="ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0
 const SOURCE_SIZE:usize=810029;
 const TAR_SIZE:usize=3_143_680;
 const PREFIX:&str="bzip2-1.0.8/";
-const WITNESS:&str="/assets/pbc-live/native_witness.c";
 const WITNESS_PIN:&str="52862e28b9a977a296462a2a89c2ead9c6ebbb64eac7e79555bdfb4278da5dd8";
 
 fn octal(raw:&[u8])->Result<usize>{
@@ -62,12 +61,12 @@ fn select<'a>(tar:&'a[u8],tree:&Tree<'_>)->Result<BTreeMap<&'a str,&'a[u8]>> {
     if selected.len()!=tree.len()||selected.len()!=11{return Err("missing reviewed source files")}
     Ok(selected)
 }
-pub(super) fn extract(tree:&Tree<'_>)->Result<()> {
+pub(super) fn extract(tree:&Tree<'_>,witness_path:&str)->Result<()> {
     let compressed=source_live::read_pin(ARCHIVE,SOURCE_SIZE,&digest(SOURCE_PIN)?)?;
     if compressed.len()!=SOURCE_SIZE{return Err("source archive size mismatch")}
     let tar=dunit_http_core::inflate::inflate_gzip(&compressed,TAR_SIZE).map_err(|_|"source gzip verification failed")?;
     let selected=select(&tar,tree)?;
-    let witness=source_live::read_pin(WITNESS,8306,&digest(WITNESS_PIN)?)?;
+    let witness=source_live::read_pin(witness_path,8306,&digest(WITNESS_PIN)?)?;
     if witness.len()!=8306{return Err("source witness size mismatch")}
     // Every selected byte verified before the first fresh volatile directory.
     let r=d::mkdir("/bzip2-src");if r<0{return Err(d::error_name(r))}
