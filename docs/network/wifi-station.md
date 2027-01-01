@@ -162,6 +162,14 @@ also applies while the RX ring is busy.
 [RFH ring](../../kernel/src/drivers/wifi/gen2_alive.rs) ·
 [Firmware session](../../kernel/src/drivers/wifi/gen2_init.rs)
 
+The command/notification worker has a separate bounded notification wait
+after an acknowledged command. It owns the phase deadline exclusively:
+a second wait or command cannot reset it. A single worker step never
+sleeps and reports expiry separately from command timeout. The passive
+survey fences an unresolved or malformed scan completion until device
+stop, rather than reusing the firmware scan UID. Host DMA fixtures verify
+both completion orderings, the deadline and the no-republication fence.
+
 The command TX queue uses a common TFH descriptor encoder for up to 25
 DMA segments. The encoder validates lengths and rejects segments ending
 on or crossing a 4 GiB boundary. A matching firmware reply releases the

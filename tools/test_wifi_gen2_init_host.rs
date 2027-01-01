@@ -440,6 +440,10 @@ fn run_scan(mcc: &[u8], frames: &[Frame<'_>]) -> (Result<Report, ScanError>, Vec
 }
 
 fn run_scan_slots(mcc:&[u8],frames:&[Frame<'_>],sku:u32,slots:&[usize])->(Result<Report,ScanError>,Vec<Vec<u8>>){
+    run_scan_slots_checked(mcc,frames,sku,slots,false)
+}
+
+fn run_scan_slots_checked(mcc:&[u8],frames:&[Frame<'_>],sku:u32,slots:&[usize],expect_fenced:bool)->(Result<Report,ScanError>,Vec<Vec<u8>>){
 
     const INIT_COMPLETE: Frame<'static> = Frame::empty([4, 0, 0, 0x80]);
     const SCAN_CFG_ACK: Frame<'static> = Frame::empty([0x0c, 1, 9, 0]);
@@ -484,7 +488,13 @@ fn run_scan_slots(mcc:&[u8],frames:&[Frame<'_>],sku:u32,slots:&[usize])->(Result
     ]);
     with_session(&replies, 0, |session| {
         let (info, mac) = session.read_nvm(true, true).unwrap();
-        scan_run::run(session, &info, 0x0033_0018, 0x2723, mac)
+        let result=scan_run::run(session, &info, 0x0033_0018, 0x2723, mac);
+        if expect_fenced {
+            assert!(result.is_err());
+            assert!(matches!(session.submit_command(super::scan::SCAN_REQUEST,&[]),Err(Error::Poisoned)));
+            assert!(matches!(session.begin_notification_wait(1),Err(Error::Poisoned)));
+        }
+        result
     })
 }
 
@@ -785,4 +795,56 @@ fn passive_mixed_band_scan_uses_mcc_original_slots_and_filters_5ghz_rx() {
     assert!(wire[72..584].iter().all(|&b|b==0));
     assert_eq!(&wire[648..658],&[1,8,12,18,24,36,48,72,96,108]);
     assert!(wire[658..].iter().all(|&b|b==0));
+}
+
+#[test]
+fn notification_wait_owns_one_deadline_without_sleep_or_republish() {
+    let id=CommandId{opcode:3,group:2,version:0};
+    let ((),commands)=with_session(&[],500_000,|session|{
+        session.begin_notification_wait(1_000_000).unwrap();
+        assert_eq!(session.step().unwrap(),Step::Idle);
+        assert!(matches!(session.begin_notification_wait(9_000_000),Err(Error::NotificationWaitBusy)));
+        assert!(matches!(session.submit_command(id,&[]),Err(Error::Command(_,command::Error::Busy))));
+        assert_eq!(session.step().unwrap(),Step::WaitExpired);
+        assert!(matches!(session.finish_notification_wait(),Err(Error::NoNotificationWait)));
+        assert_eq!(session.step().unwrap(),Step::Idle);
+    });
+    assert!(commands.is_empty());
+}
+
+#[test]
+fn notification_wait_after_ack_ends_only_on_explicit_completion() {
+    let id=CommandId{opcode:3,group:2,version:0};
+    let frames=[INIT_ACK,Frame{header:[0xee,0,0,0x80],body:&[9,8]}];
+    let second=Frame::empty([0x03,0x02,1,0]);
+    let ((),commands)=with_session(&[Reply::receive(&frames),Reply::receive(&[second])],0,|session|{
+        session.submit_command(id,&[2,0,0,0]).unwrap();
+        assert!(matches!(session.begin_notification_wait(100),Err(Error::Command(_,command::Error::Busy))));
+        assert!(matches!(session.step().unwrap(),Step::Reply{command,..} if command==id));
+        session.begin_notification_wait(100).unwrap();
+        match session.step().unwrap(){
+            Step::Notification(packet)=>assert_eq!(session.payload(packet),&[9,8]),
+            other=>panic!("expected notification: {other:?}"),
+        }
+        assert!(matches!(session.submit_command(id,&[]),Err(Error::Command(_,command::Error::Busy))));
+        session.finish_notification_wait().unwrap();
+        session.submit_command(id,&[2,0,0,0]).unwrap();
+        assert!(matches!(session.step().unwrap(),Step::Reply{command,..} if command==id));
+    });
+    assert_eq!(commands.len(),2);
+    assert_eq!(commands[0],INIT_CONFIG);
+    assert_eq!(&commands[1][2..4],&[1,0]);
+}
+
+#[test]
+fn unresolved_scan_uid_cannot_be_reused_after_timeout_or_malformed_completion() {
+    let foreign=scan_complete(1,1);
+    let timeout=[SCAN_ACK,Frame{header:SCAN_COMPLETE,body:&foreign}];
+    let malformed=[SCAN_ACK,Frame{header:SCAN_COMPLETE,body:&[0,0,0,0]}];
+    for (frames,timeout_expected) in [(&timeout[..],true),(&malformed[..],false)] {
+        let (result,commands)=run_scan_slots_checked(&mcc_profile(&[1]),frames,1,&[0],true);
+        if timeout_expected { assert!(matches!(result,Err(ScanError::Timeout))); }
+        else { assert!(matches!(result,Err(ScanError::Protocol(_)))); }
+        assert_eq!(commands.len(),12);
+    }
 }

@@ -16,6 +16,7 @@ const RX_DESCRIPTOR_BUDGET: usize = 8;
 pub(super) enum Step {
     Idle,
     Progress,
+    WaitExpired,
     Notification(Packet),
     Reply { command: CommandId, packet: Packet },
 }
@@ -32,6 +33,8 @@ pub(super) enum Error {
     Command(CommandId, command::Error),
     CommandTimeout(CommandId),
     InitCompleteTimeout,
+    NotificationWaitBusy,
+    NoNotificationWait,
     Nvm(nvm::Error),
     ThermalKill,
     Poisoned,
@@ -49,6 +52,8 @@ impl fmt::Display for Error {
                 write!(f, "command={:02x}:{:02x} timeout", cmd.group, cmd.opcode)
             }
             Self::InitCompleteTimeout => f.write_str("init-complete=timeout"),
+            Self::NotificationWaitBusy => f.write_str("notification-wait=busy"),
+            Self::NoNotificationWait => f.write_str("notification-wait=inactive"),
             Self::Nvm(error) => write!(f, "nvm={error:?}"),
             Self::ThermalKill => f.write_str("firmware=thermal-kill"),
             Self::Poisoned => f.write_str("firmware=session-poisoned"),
@@ -62,6 +67,7 @@ pub(super) struct Session<'a, R> {
     queue: &'a mut CommandQueue,
     payload: [u8; alive::BUFFER_BYTES],
     init_complete: bool,
+    waiting_notification: bool,
     poisoned: bool,
 }
 
@@ -79,6 +85,7 @@ impl<'a, R: Registers> Session<'a, R> {
             queue,
             payload: [0; alive::BUFFER_BYTES],
             init_complete: false,
+            waiting_notification: false,
             poisoned: false,
         })
     }
@@ -120,7 +127,7 @@ impl<'a, R: Registers> Session<'a, R> {
     /// or DMA ownership; a timeout deliberately leaves the pending buffer pinned.
     pub(super) fn submit_command(&mut self, id: CommandId, body: &[u8]) -> Result<(), Error> {
         self.ensure_healthy()?;
-        if self.queue.pending_id().is_some() {
+        if self.queue.pending_id().is_some() || self.waiting_notification {
             return Err(Error::Command(id, command::Error::Busy));
         }
         self.io.begin_phase(PHASE_US);
@@ -134,14 +141,19 @@ impl<'a, R: Registers> Session<'a, R> {
     }
 
     /// Bounded worker step, no sleeps and no implicit deadline reset. With no
-    /// outstanding command, idle notifications remain observable indefinitely.
+    /// outstanding command or notification wait, idle notifications remain
+    /// observable indefinitely.
     pub(super) fn step(&mut self) -> Result<Step, Error> {
         self.ensure_healthy()?;
         let pending = self.queue.pending_id();
-        match self.receive_once(pending.is_some())? {
+        match self.receive_once(pending.is_some() || self.waiting_notification)? {
             Receive::Expired => {
-                self.poisoned = true;
-                Err(Error::CommandTimeout(pending.expect("checked pending")))
+                if let Some(id) = pending {
+                    self.poisoned = true;
+                    return Err(Error::CommandTimeout(id));
+                }
+                self.waiting_notification = false;
+                Ok(Step::WaitExpired)
             }
             Receive::Step(ReceiveStep::Idle) => Ok(Step::Idle),
             Receive::Step(ReceiveStep::Progress) => Ok(Step::Progress),
@@ -182,6 +194,10 @@ impl<'a, R: Registers> Session<'a, R> {
                 }
                 Step::Notification(packet) => observe(packet, self.payload(packet)),
                 Step::Progress => {}
+                Step::WaitExpired => {
+                    self.poisoned = true;
+                    return Err(Error::CommandTimeout(id));
+                }
                 Step::Idle => {
                     if !self.io.delay_us(POLL_US) {
                         self.poisoned = true;
@@ -192,22 +208,64 @@ impl<'a, R: Registers> Session<'a, R> {
         }
     }
 
+    /// Own the phase clock after an ACK until the caller observes its
+    /// notification. No new command or second wait may reset this deadline.
+    pub(super) fn begin_notification_wait(&mut self, timeout_us: u32) -> Result<(), Error> {
+        self.ensure_healthy()?;
+        if let Some(id) = self.queue.pending_id() {
+            return Err(Error::Command(id, command::Error::Busy));
+        }
+        if self.waiting_notification {
+            return Err(Error::NotificationWaitBusy);
+        }
+        self.io.begin_phase(timeout_us);
+        self.waiting_notification = true;
+        Ok(())
+    }
+
+    pub(super) fn finish_notification_wait(&mut self) -> Result<(), Error> {
+        self.ensure_healthy()?;
+        if !self.waiting_notification {
+            return Err(Error::NoNotificationWait);
+        }
+        self.waiting_notification = false;
+        Ok(())
+    }
+
+    /// A protocol timeout is not device teardown. The owner must stop the
+    /// device before reusing a still-unresolved firmware operation/UID.
+    pub(super) fn fence_unresolved_operation(&mut self) {
+        self.poisoned = true;
+    }
+
     pub(super) fn await_notification(
         &mut self,
         timeout_us: u32,
         mut observe: impl FnMut(Packet, &[u8]) -> bool,
     ) -> Result<bool, Error> {
-        self.ensure_healthy()?;
-        if let Some(id) = self.queue.pending_id() {
-            return Err(Error::Command(id, command::Error::Busy));
-        }
-        self.io.begin_phase(timeout_us);
-        while let Some(packet) = self.next_packet()? {
-            if observe(packet, &self.payload[..packet.payload_len]) {
-                return Ok(true);
+        self.begin_notification_wait(timeout_us)?;
+        loop {
+            match self.step()? {
+                Step::Notification(packet) => {
+                    if observe(packet, self.payload(packet)) {
+                        self.finish_notification_wait()?;
+                        return Ok(true);
+                    }
+                }
+                Step::Progress => {}
+                Step::WaitExpired => return Ok(false),
+                Step::Idle => {
+                    if !self.io.delay_us(POLL_US) {
+                        self.waiting_notification = false;
+                        return Ok(false);
+                    }
+                }
+                Step::Reply { command, .. } => {
+                    self.poisoned = true;
+                    return Err(Error::Command(command, command::Error::Busy));
+                }
             }
         }
-        Ok(false)
     }
 
     fn send_init(&mut self, request: nvm::Command) -> Result<&[u8], Error> {

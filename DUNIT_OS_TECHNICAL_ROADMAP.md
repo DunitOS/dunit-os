@@ -1012,7 +1012,9 @@ malformed-traffic containment all work; only permitted config/state survives reb
   [Passive scan](docs/network/wifi-station.md#passive-scan)
 - [x] Recycle Gen2 RFH buffers across ring wrap and share the TFH descriptor
   encoder with the command queue. Exercise sustained exchanges and deadlines
-  in the DMA model. Expose the negotiated AID during WPA2 setup in `wifi-core`.
+  in the DMA model. Bound post-ACK firmware notification waits and fence
+  unresolved scan UIDs until device stop. Expose the negotiated AID during
+  WPA2 setup in `wifi-core`.
   [DMA ring reuse](docs/network/wifi-station.md#dma-ring-reuse)
 - [ ] Capture ALIVE, NVM, scan results and teardown on the physical AX200
   and AX201 Qu/QuZ. Add the 802.11 data TX queue, firmware association

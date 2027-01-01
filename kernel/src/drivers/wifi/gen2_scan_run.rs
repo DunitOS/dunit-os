@@ -131,20 +131,32 @@ pub(super) fn run(
         })
         .map_err(Error::Session)?;
 
-    if progress.completion.is_none()
-        && !session
-            .await_notification(timeout, |packet, payload| {
-                progress.observe(packet, payload)
-            })
-            .map_err(Error::Session)?
-    {
-        return Err(Error::Timeout);
+    if progress.completion.is_none() {
+        match session.await_notification(timeout, |packet, payload| {
+            progress.observe(packet, payload)
+        }) {
+            Ok(true) => {}
+            Ok(false) => {
+                session.fence_unresolved_operation();
+                return Err(Error::Timeout);
+            }
+            Err(error) => {
+                session.fence_unresolved_operation();
+                return Err(Error::Session(error));
+            }
+        }
     }
-    progress
-        .completion
-        .ok_or(Error::Timeout)?
-        .map_err(Error::Protocol)?;
-    Ok(progress.report)
+    match progress.completion {
+        Some(Ok(())) => Ok(progress.report),
+        Some(Err(error)) => {
+            session.fence_unresolved_operation();
+            Err(Error::Protocol(error))
+        }
+        None => {
+            session.fence_unresolved_operation();
+            Err(Error::Timeout)
+        }
+    }
 }
 
 struct Progress {
