@@ -39,6 +39,8 @@ use dunit::{
 mod installed;
 mod installed_policy;
 mod installed_network;
+mod package_fetch;
+mod live_package_fetch;
 mod pbc_dispatch;
 #[path="../../pbc_control.rs"] mod pbc_control;
 #[cfg(feature = "private-wing-cohort-fixture")]
@@ -441,7 +443,8 @@ fn spawn_service(svc: &Service, installed_root:Option<u32>) -> dunit::Result<Chi
     if let Err(error) = grant {
         // A failed delivery must also retire any installed handle. Keep
         // ownership on an unexpected cleanup error so supervision can reap it.
-        if child.terminate_and_wait().is_err() {
+        let _=child.kill();
+        if !matches!(child.wait_timeout(Duration::from_secs(5)),Ok(Some(_))) {
             log_svc(&svc.name, "network grant failed; tracking child until exit");
             return Ok(child);
         }
@@ -591,6 +594,7 @@ pub extern "C" fn _start(argc: usize, argv: libdunit::RawArgv, envp: libdunit::R
     provision();
 
     let mut boot_services = load_services(BOOT_SERVICES_DIR, true, MAX_SERVICES);
+    let mut live_fetch=live_package_fetch::LiveFetch::take_from_catalog(&mut boot_services);
     let services = load_services(SERVICES_DIR, false, MAX_SERVICES - boot_services.len());
     if services.is_empty() && boot_services.is_empty() {
         log("no services registered; idling");
@@ -644,6 +648,7 @@ pub extern "C" fn _start(argc: usize, argv: libdunit::RawArgv, envp: libdunit::R
         for svc in &mut boot_services {
             step(svc);
         }
+        if let Some(fetch)=&mut live_fetch{fetch.tick();}
         #[cfg(feature = "private-wing-cohort-fixture")]
         if let Some(cohort) = wing_cohort.as_mut() { cohort.step(); }
         let _ = time::sleep(Duration::from_millis(POLL_INTERVAL_MS));

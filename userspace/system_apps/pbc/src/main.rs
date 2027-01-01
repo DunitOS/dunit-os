@@ -10,6 +10,7 @@ mod live;
 mod network_bundle;
 mod source_live;
 mod source_archive;
+mod source_request;
 
 use alloc::{collections::BTreeMap, format, vec, vec::Vec};
 use dunit_tls_core::crypto::{sha256, Sha256};

@@ -22,7 +22,7 @@ fn verify_sealed_context()->Result<()>{
 }
 fn run_status(args:&[&str])->Result<bool> {
     let mut child=Child::spawn_with_env(if sealed(){SEALED_PBC}else{LEGACY_PBC},args,&[])?;
-    let timeout=if args==["pbc","-i","bzip2"]{420}else{30};
+    let timeout=if args==["pbc","-i","bzip2"]{550}else{30};
     if let Some(status)=child.wait_timeout(Duration::from_secs(timeout))?{
         return Ok(status.success())
     }else{let _=child.terminate_and_wait();}
@@ -38,38 +38,57 @@ fn main()->Result<()> {
     dunit::println!("[PBC-LIVE-NET] ordinary witness system-control denied")?;
     verify_sealed_context()?;
     let source=fs::read_bounded(source_origin(),64).ok().as_deref()==Some(b"DUNIT-PBC-NET-SOURCE-V1\n");
-    let (download,size)=if source{("/tmp/pbc-net-inbox/bzip2-source.tar.gz",810029)}else{("/tmp/pbc-net-inbox/bzip2.bundle",275186)};
-    if fs::metadata(download).is_ok(){return Err(Error(errno::EEXIST))}
-    let start=Instant::now()?;
-    if fs::read_bounded("/assets/pbc-live/expect-refusal",32).ok().as_deref()==Some(b"REFUSE\n"){
-        while start.elapsed()?<Duration::from_secs(25){
-            if fs::metadata("/tmp/pbc-net-inbox").is_ok() || fs::metadata("/tmp/pbc-live-store").is_ok(){return Err(Error(errno::EIO))}
+    let on_request=fs::metadata("/system/boot-services/pbc-fetch-on-request.policy").is_ok();
+    if on_request {
+        if !source||!sealed(){return Err(Error(errno::EIO))}
+        // Witness only: ensure init is idle before issuing the real command.
+        time::sleep(Duration::from_secs(2))?;
+        for path in ["/tmp/pbc-net-inbox","/tmp/pbc-source-request","/bzip2-src","/tmp/pbc-live-store"]{
+            match fs::metadata(path){Err(Error(errno::ENOENT))=>{},_=>return Err(Error(errno::EIO))}
+        }
+        dunit::println!("[PBC-LIVE-NET-SOURCE] no fetch before install request")?;
+        let expect_failure=fs::read_bounded("/assets/pbc-live/expect-request-failure.v1",64).ok().as_deref()==Some(b"REFUSE-REQUEST\n");
+        if expect_failure {
+            if run_status(&["pbc","-i","bzip2"])?||
+                fs::metadata("/bzip2-src").is_ok()||fs::metadata("/tmp/pbc-build-bzip2").is_ok()||
+                fs::metadata("/tmp/pbc-live-store").is_ok(){return Err(Error(errno::EIO))}
+            return dunit::println!("[PBC-LIVE-NET-SOURCE] requested source refused without candidate PASS")
+        }
+        run(&["pbc","-i","bzip2"])?;
+    }else{
+        let (download,size)=if source{("/tmp/pbc-net-inbox/bzip2-source.tar.gz",810029)}else{("/tmp/pbc-net-inbox/bzip2.bundle",275186)};
+        if fs::metadata(download).is_ok(){return Err(Error(errno::EEXIST))}
+        let start=Instant::now()?;
+        if fs::read_bounded("/assets/pbc-live/expect-refusal",32).ok().as_deref()==Some(b"REFUSE\n"){
+            while start.elapsed()?<Duration::from_secs(25){
+                if fs::metadata("/tmp/pbc-net-inbox").is_ok() || fs::metadata("/tmp/pbc-live-store").is_ok(){return Err(Error(errno::EIO))}
+                time::sleep(Duration::from_millis(100))?;
+            }
+            if run_status(&["pbc","--verify-network-bundle"])?{return Err(Error(errno::EIO))}
+            return dunit::println!("[PBC-LIVE-NET] rejected response left no inbox or package store PASS")
+        }
+        loop{
+            if let Ok(meta)=fs::metadata(download){
+                if meta.len==size{break}
+            }
+            if start.elapsed()? >= Duration::from_secs(70){return Err(Error(errno::EAGAIN))}
             time::sleep(Duration::from_millis(100))?;
         }
-        if run_status(&["pbc","--verify-network-bundle"])?{return Err(Error(errno::EIO))}
-        return dunit::println!("[PBC-LIVE-NET] rejected response left no inbox or package store PASS")
-    }
-    loop{
-        if let Ok(meta)=fs::metadata(download){
-            if meta.len==size{break}
+        if source&&fs::read_bounded("/assets/pbc-live/tamper-fetched-source.v1",64).ok().as_deref()==Some(b"TAMPER-TEST\n"){
+            // Developer-only negative witness. Wait for fetcher readback and
+            // change one verified byte in the ordinary volatile inbox.
+            time::sleep(Duration::from_secs(2))?;
+            let mut file=fs::OpenOptions::new().write(true).open(download)?;
+            file.seek(fs::SeekFrom::Start(0))?;
+            use dunit::io::Write;
+            file.write_all(&[0])?;file.sync_all()?;file.close()?;
+            if run_status(&["pbc","-i","bzip2"])?||fs::metadata("/bzip2-src").is_ok()||fs::metadata("/tmp/pbc-build-bzip2").is_ok()||fs::metadata("/tmp/pbc-live-store").is_ok(){return Err(Error(errno::EIO))}
+            return dunit::println!("[PBC-LIVE-NET-SOURCE] post-fetch source tamper rejected before extraction/build PASS")
         }
-        if start.elapsed()? >= Duration::from_secs(70){return Err(Error(errno::EAGAIN))}
-        time::sleep(Duration::from_millis(100))?;
-    }
-    if source&&fs::read_bounded("/assets/pbc-live/tamper-fetched-source.v1",64).ok().as_deref()==Some(b"TAMPER-TEST\n"){
-        // Developer-only negative witness. Wait for fetcher readback and
-        // change one verified byte in the ordinary volatile inbox.
-        time::sleep(Duration::from_secs(2))?;
-        let mut file=fs::OpenOptions::new().write(true).open(download)?;
-        file.seek(fs::SeekFrom::Start(0))?;
-        use dunit::io::Write;
-        file.write_all(&[0])?;file.sync_all()?;file.close()?;
-        if run_status(&["pbc","-i","bzip2"])?||fs::metadata("/bzip2-src").is_ok()||fs::metadata("/tmp/pbc-build-bzip2").is_ok()||fs::metadata("/tmp/pbc-live-store").is_ok(){return Err(Error(errno::EIO))}
-        return dunit::println!("[PBC-LIVE-NET-SOURCE] post-fetch source tamper rejected before extraction/build PASS")
-    }
-    if source{run(&["pbc","-i","bzip2"])?;}else{
-        run(&["pbc","--verify-network-bundle"])?;
-        run(&["pbc","-i","bzip2","--network"])?;
+        if source{run(&["pbc","-i","bzip2"])?;}else{
+            run(&["pbc","--verify-network-bundle"])?;
+            run(&["pbc","-i","bzip2","--network"])?;
+        }
     }
     run(&["pbc","run","bzip2","-h"])?;
     fs::write("/tmp/pbc-input",b"native-network-live-roundtrip\n")?;

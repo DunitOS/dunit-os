@@ -953,7 +953,7 @@ def run(args: argparse.Namespace) -> RunResult:
     pbc_https_fixture = run_defaults.get("net_pbc_https")
     net_pbc_https = pbc_https_fixture is not None
     if net_pbc_https and (not isinstance(pbc_https_fixture,dict) or set(pbc_https_fixture) not in ({"fixture","mode"},{"fixture","mode","scratch"})
-            or not isinstance(pbc_https_fixture["fixture"],str) or pbc_https_fixture["mode"] not in ("good","corrupt","redirect","source","source-public")):
+            or not isinstance(pbc_https_fixture["fixture"],str) or pbc_https_fixture["mode"] not in ("good","corrupt","redirect","source","source-corrupt","source-public")):
         raise ValueError("unsupported package HTTPS fixture")
     pbc_https_scratch=None
     if net_pbc_https and "scratch" in pbc_https_fixture:

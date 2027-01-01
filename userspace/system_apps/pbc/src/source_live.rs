@@ -40,14 +40,15 @@ pub(super) fn install()->Result<i32>{
     let raw=read_manifest(&asset("source-review.json"),&digest(SOURCE_REVIEW_PIN)?)?;
     let mut sources=manifest::parse_source(&raw)?;
     let mut origin=d::FileStat::default();let raw_origin=d::stat(&asset("source-origin.v1"),&mut origin);
-    if raw_origin!=d::ENOENT{
+    let network_source=raw_origin!=d::ENOENT;
+    if network_source{
         if raw_origin<0{return Err(d::error_name(raw_origin))}
         let f=Handle::open_read(&asset("source-origin.v1"))?;const EXPECTED:&[u8]=b"DUNIT-PBC-NET-SOURCE-V1\n";
         let mut bytes=[0;EXPECTED.len()];if f.regular_size()?!=bytes.len()as u64||f.read_at(0,&mut bytes)?!=bytes.len()||bytes!=EXPECTED{return Err("invalid source origin")}
-        f.finish_read(bytes.len()as u64)?;absent("/bzip2-src")?;super::source_archive::extract(&sources,&asset("native_witness.c"))?;
+        f.finish_read(bytes.len()as u64)?;absent("/bzip2-src")?;
     }
-    sources.insert("native_witness.c",manifest::Node::File(File{size:8306,sha:digest("52862e28b9a977a296462a2a89c2ead9c6ebbb64eac7e79555bdfb4278da5dd8")?}));
-    verify_tree(&Handle::open_read("/bzip2-src")?,&sources)?;
+    let request=super::source_request::enabled()?;
+    if request&&(!sealed||!network_source){return Err("request policy requires sealed network source profile")}
     let sdk=read_pin(&asset("sdk-inventory.json"),512*1024,&digest(SDK_PIN)?)?;
     for (path,sha) in manifest::parse_sdk(&sdk)?{
         let physical=if sealed{format!("{context}{path}")}else{format!("{path}")};
@@ -63,6 +64,12 @@ pub(super) fn install()->Result<i32>{
         (BUILDER,53488,"6bdf20f40b9267b484a214a3496f2b06620bf64a5f84c4035f01cbc0cc43101d")
     };
     verify_file(&Handle::open_read(builder)?,&File{size:builder_size,sha:digest(builder_pin)?})?;
+    if network_source{
+        if request{super::source_request::fetch()?;}
+        super::source_archive::extract(&sources,&asset("native_witness.c"))?;
+    }
+    sources.insert("native_witness.c",manifest::Node::File(File{size:8306,sha:digest("52862e28b9a977a296462a2a89c2ead9c6ebbb64eac7e79555bdfb4278da5dd8")?}));
+    verify_tree(&Handle::open_read("/bzip2-src")?,&sources)?;
     if sealed{d::println("[PBC-SOURCE] sealed compiler and SDK context verified");}
     d::println("[PBC-SOURCE] exact reviewed source, 2252 SDK entries and native tools verified");
     let pin=digest(PIN)?;let stage_manifest=read_manifest(&asset("review.json"),&pin)?;let review=manifest::parse(&stage_manifest,super::live::target())?;

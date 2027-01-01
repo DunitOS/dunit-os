@@ -24,9 +24,9 @@ from pbc_network_fixture import BUNDLE_SHA as EXPECTED, BUNDLE_SIZE as SIZE, ROU
 class PbcHttpsPeer(NetDhcpPeer):
     def __init__(self,workdir:Path,fixture:Path,mode:str):
         super().__init__(workdir)
-        if fixture.is_symlink() or not fixture.is_dir() or mode not in ("good","corrupt","redirect","source"):
+        if fixture.is_symlink() or not fixture.is_dir() or mode not in ("good","corrupt","redirect","source","source-corrupt"):
             raise ValueError("isolated HTTPS fixture arguments")
-        source=mode=="source"
+        source=mode in ("source","source-corrupt")
         filename="bzip2-source.tar.gz" if source else "bzip2.bundle"
         size=SOURCE_SIZE if source else SIZE;expected=SOURCE_SHA if source else EXPECTED
         self.route=SOURCE_ROUTE if source else ROUTE

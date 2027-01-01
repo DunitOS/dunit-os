@@ -5,19 +5,10 @@ use super::{Service,RunState,RestartPolicy};
 const MARKER:&str="/system/share/dunit-network.v1";
 const MARKER_BYTES:&[u8]=b"DUNIT-INSTALLED-NETWORK-V1\n";
 const MANIFEST:&str="/system/boot-services/netd.toml";
-const FETCH_MANIFEST:&str="/system/boot-services/pbc-fetcher.toml";
-const FETCH_POLICY:&[u8]=b"name = \"pbc-fetcher\"\nexec = \"/system/libexec/pbc_fetcher\"\nnet_connect = 2\nrestart = \"never\"\ncritical = false\nmax_restarts = 0\n";
 const FETCH_REQUEST_MARKER:&str="/system/boot-services/pbc-fetch-on-request.v1";
 const FETCH_REQUEST_BYTES:&[u8]=b"DUNIT-PBC-FETCH-ON-REQUEST-V1\n";
-struct Fetcher {
-    service: Service,
-    started: Option<dunit::time::Instant>,
-    on_request: bool,
-    requested: bool,
-    succeeded: bool,
-    retirement_uncertain: bool,
-}
-pub(super) struct Network{root:u32,netd:Service,fetcher:Option<Fetcher>}
+use super::package_fetch::{self,Fetcher,Outcome};
+pub(super) struct Network{root:u32,netd:Service,fetcher:Option<Fetcher>,fetch_on_request:bool}
 impl Network{
     pub(super) fn from_boot()->Result<Option<Self>,&'static str>{
         let marked=match dunit::fs::read_bounded(MARKER,64){
@@ -53,96 +44,46 @@ impl Network{
                 Ok(raw) if raw.as_slice()==FETCH_REQUEST_BYTES=>true,
                 _=>return Err("invalid installed fetch trigger policy"),
             };
-            let fetcher=match dunit::fs::read_bounded(FETCH_MANIFEST,1024){
+            let fetcher=match dunit::fs::read_bounded(package_fetch::MANIFEST,1024){
                 Err(e) if e.raw_os_error()==d::ENOENT&&!on_request=>None,
-                Ok(raw) if raw.as_slice()==FETCH_POLICY=>{
+                Ok(raw) if raw.as_slice()==package_fetch::POLICY=>{
                     let text=core::str::from_utf8(&raw).map_err(|_|"invalid fetcher manifest")?;
                     let service=super::parse_service(text,true).ok_or("invalid fetcher manifest")?;
-                    if service.net_connect!=Some(2)||!service.net_devices.is_empty()||service.net_service
-                        ||service.policy!=RestartPolicy::Never||service.critical||service.max_restarts!=0{
-                        return Err("invalid installed fetcher scope")
-                    }
-                    Some(Fetcher{service,started:None,on_request,requested:!on_request,succeeded:false,retirement_uncertain:false})
+                    Some(Fetcher::from_service(service,!on_request)?)
                 }
                 _=>return Err("invalid installed fetcher policy"),
             };
-            Ok(Self{root,netd:svc,fetcher})
+            Ok(Self{root,netd:svc,fetcher,fetch_on_request:on_request})
         })();
         match result{Ok(n)=>Ok(Some(n)),Err(e)=>{let _=d::handle_close(root);Err(e)}}
     }
     pub(super) fn tick(&mut self){
         super::step_with_root(&mut self.netd,Some(self.root));
-        if let Some(fetch)=&mut self.fetcher{
-            if !fetch.requested{return}
-            if let RunState::Running(ref mut child)=fetch.service.state{
-                if fetch.retirement_uncertain{
-                    if matches!(child.try_wait(),Ok(Some(_))){
-                        fetch.service.state=RunState::Stopped;
-                        super::log("pbc-fetcher: late retirement verified");
-                    }
-                    return
-                }
-                let expired=fetch.started.and_then(|t|t.elapsed().ok()).is_none_or(|d|d>=dunit::time::Duration::from_secs(75));
-                if !expired{
-                    match child.try_wait(){
-                        Ok(None)=>return,
-                        Ok(Some(status))=>{
-                            fetch.succeeded=status.success();
-                            // Never restart a one-shot transfer, including
-                            // a prepared child reaped before its image ran.
-                            super::on_completion(&mut fetch.service,status.success(),status.fault_kind().is_some(),status.raw_code());
-                            return
-                        },
-                        Err(_)=>{},
-                    }
-                }
-                // Failed/expired wait: do not infer the child has retired.
-                // Keep tracking an uncertain child without reissuing a grant.
-                fetch.retirement_uncertain=true;
-                let _=child.kill();
-                if matches!(child.wait_timeout(dunit::time::Duration::from_secs(5)),Ok(Some(_))){
-                    fetch.service.state=RunState::Stopped;
-                    super::log("pbc-fetcher: deadline or wait failure retired");
-                }else{super::log("pbc-fetcher: retirement uncertain; retaining child");}
-                return
-            }
-            if matches!(fetch.service.state,RunState::Idle)&&fetch.started.is_none(){
-                fetch.started=dunit::time::Instant::now().ok();
-                if fetch.started.is_none(){fetch.service.state=RunState::Stopped;return}
-            }
-            super::step_with_root(&mut fetch.service,Some(self.root));
-        }
+        if let Some(fetch)=&mut self.fetcher{fetch.tick(Some(self.root));}
     }
 
     /// The private operator broker is the only caller. The existing immutable
     /// endpoint, digest and scope stay unchanged; no grant is issued to PBC.
     pub(super) fn fetch_for_install(&mut self)->Result<(),&'static str>{
         let Some(fetch)=&mut self.fetcher else{return Ok(())};
-        if !fetch.on_request{return Ok(())}
-        if fetch.requested{return Err("one-shot package fetch already attempted")}
-        fetch.requested=true;
+        if !self.fetch_on_request{return Ok(())}
+        fetch.request()?;
         super::log("pbc-fetcher: operator requested package");
         loop{
             self.tick();
             let fetch=self.fetcher.as_ref().ok_or("fetcher lost")?;
-            if fetch.retirement_uncertain{return Err("requested HTTPS package retirement uncertain")}
-            if matches!(fetch.service.state,RunState::Stopped){
-                return if fetch.succeeded{Ok(())}else{Err("requested HTTPS package fetch failed")};
+            match fetch.outcome(){
+                Outcome::Succeeded=>return Ok(()),
+                Outcome::Failed=>return Err("requested HTTPS package fetch failed"),
+                Outcome::Uncertain=>return Err("requested HTTPS package retirement uncertain"),
+                Outcome::Pending=>{},
             }
             d::sleep_ms(10);
         }
     }
 
     pub(super) fn shutdown(&mut self)->Result<(),&'static str>{
-        if let Some(fetch)=&mut self.fetcher{
-            if let RunState::Running(ref mut child)=fetch.service.state{
-                let _=child.kill();
-                if !matches!(child.wait_timeout(dunit::time::Duration::from_secs(5)),Ok(Some(_))){
-                    return Err("installed fetcher retirement uncertain")
-                }
-            }
-            fetch.service.state=RunState::Stopped;
-        }
+        if let Some(fetch)=&mut self.fetcher{fetch.shutdown()?;}
         if let RunState::Running(ref mut child)=self.netd.state{
             child.terminate_and_wait().map_err(|_|"installed netd retirement failed")?;
         }
