@@ -1,0 +1,13 @@
+[package]
+name = "pbc"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+libdunit = { path = "../../libdunit" }
+dunit_tls_core = { path = "../../tls-core" }
+
+[[bin]]
+name = "pbc"
+path = "src/main.rs"
+test = false
