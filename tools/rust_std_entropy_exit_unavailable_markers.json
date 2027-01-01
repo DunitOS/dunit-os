@@ -1,0 +1,44 @@
+{
+  "run": {
+    "trusted_entropy": false,
+    "cmd": [
+      "exec /app/rust_std_entropy_exit unavailable",
+      "exec /app/rust_std_entropy_exit exit"
+    ],
+    "command_actions": {
+      "exec /app/rust_std_entropy_exit unavailable": [
+        {
+          "wait_marker": "[RUST-STD-ENTROPY-EXIT] unavailable EAGAIN unchanged empty=ok"
+        },
+        {
+          "wait_marker": "[EXEC] /app/rust_std_entropy_exit returned code=0"
+        }
+      ],
+      "exec /app/rust_std_entropy_exit exit": [
+        {
+          "wait_marker": "[RUST-STD-ENTROPY-EXIT] actual musl atexit callback"
+        },
+        {
+          "wait_marker": "[EXEC] /app/rust_std_entropy_exit returned code=37"
+        }
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "trusted=not-ready source=none",
+    "[RUST-STD-ENTROPY-EXIT] unavailable EAGAIN unchanged empty=ok",
+    "[EXEC] /app/rust_std_entropy_exit returned code=0",
+    "[RUST-STD-ENTROPY-EXIT] actual musl atexit callback",
+    "[EXEC] /app/rust_std_entropy_exit returned code=37",
+    "[PROCESS-RUN] VFS handles clean",
+    "AT_RANDOM compatibility-only; no trusted stack entropy"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[USER-FAULT]",
+    "[PROCESS-RUN] VFS handles leaked",
+    "[RUST-STD-ENTROPY-EXIT] subtest=",
+    "trusted=ready"
+  ]
+}

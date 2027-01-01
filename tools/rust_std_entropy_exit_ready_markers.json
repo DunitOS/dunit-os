@@ -1,0 +1,42 @@
+{
+  "run": {
+    "trusted_entropy": true,
+    "cmd": [
+      "exec /app/rust_std_entropy_exit ready",
+      "exec /app/rust_std_entropy_exit exit"
+    ],
+    "command_actions": {
+      "exec /app/rust_std_entropy_exit ready": [
+        {
+          "wait_marker": "[RUST-STD-ENTROPY-EXIT] trusted bulk=9000 guard=clean empty=ok"
+        },
+        {
+          "wait_marker": "[EXEC] /app/rust_std_entropy_exit returned code=0"
+        }
+      ],
+      "exec /app/rust_std_entropy_exit exit": [
+        {
+          "wait_marker": "[RUST-STD-ENTROPY-EXIT] actual musl atexit callback"
+        },
+        {
+          "wait_marker": "[EXEC] /app/rust_std_entropy_exit returned code=37"
+        }
+      ]
+    }
+  },
+  "required": [
+    "[TERM-007] Starting main loop",
+    "trusted=ready source=virtio",
+    "[RUST-STD-ENTROPY-EXIT] trusted bulk=9000 guard=clean empty=ok",
+    "[EXEC] /app/rust_std_entropy_exit returned code=0",
+    "[RUST-STD-ENTROPY-EXIT] actual musl atexit callback",
+    "[EXEC] /app/rust_std_entropy_exit returned code=37",
+    "[PROCESS-RUN] VFS handles clean"
+  ],
+  "forbidden": [
+    "[PANIC]",
+    "[USER-FAULT]",
+    "[PROCESS-RUN] VFS handles leaked",
+    "[RUST-STD-ENTROPY-EXIT] subtest="
+  ]
+}
