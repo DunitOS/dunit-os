@@ -1,0 +1,177 @@
+{
+  "scope": "host-crossed experimental Dunit restricted_std current directory and live native libc environment, volatile x86_64 TCG guest, no native rustc/Cargo or persistent storage",
+  "kernel": {
+    "source_commit": "ac6b3c935fb59c85c7b45c8036ebd7e1afb62ae0",
+    "bytes": 5178168,
+    "sha256": "a889761ad2b5888c58e255eaa0c6950fdba1e002e45997755a0125eebfa96b92"
+  },
+  "rustc_commit": "6f5af70d544a37fcfaffeca6e18b7dd13ba9deaf",
+  "overlay8": {
+    "library/std/src/sys/env/dunit.rs": {
+      "bytes": 2580,
+      "sha256": "39afb4c921e642f192929593883721bb6d716085500ad4f24ef7cccac47a52d6"
+    },
+    "library/std/src/sys/env/mod.rs": {
+      "bytes": 1438,
+      "sha256": "a3c509e3e9ac5e6e970b59e140ee8027a88b479e3625240bc8bc04d4e8a2fca5"
+    },
+    "library/std/src/sys/fs/dunit.rs": {
+      "bytes": 10639,
+      "sha256": "c7e66f1f0b2254c06c457a88bf38ef358a919589eaff0204a915a3288073f462"
+    },
+    "library/std/src/sys/path/unix_like.rs": {
+      "bytes": 3699,
+      "sha256": "8a9916e377001bc3d2b7cf09036c20553cf8ea788bb7ed68a95792048edf29ba"
+    },
+    "library/std/src/sys/paths/dunit.rs": {
+      "bytes": 1270,
+      "sha256": "61a5395a1eaf526e26550f803cf5fe7001c42fc174feb7c891a4870da670ab6a"
+    },
+    "library/std/src/sys/paths/mod.rs": {
+      "bytes": 2472,
+      "sha256": "1e1b85607320f7915033061c8033b5d38bd0aacc83e1e944800547ecbc15df11"
+    }
+  },
+  "overlay8_replay": "exact byte-identical selectors and source",
+  "c_abi": "native getcwd/chdir, environ/getenv/setenv/unsetenv, native short buffer ENAMETOOLONG and sentinel unchanged, binary values, sequence only",
+  "programs": {
+    "native-env-witness": {
+      "original": {
+        "bytes": 56344,
+        "sha256": "8a6d357e711996cbd6928bd399efedef60548bcf64860470be134808d1fe6948",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 56344,
+        "sha256": "8a6d357e711996cbd6928bd399efedef60548bcf64860470be134808d1fe6948",
+        "static_non_wx": true
+      }
+    },
+    "native-fs-witness": {
+      "original": {
+        "bytes": 51368,
+        "sha256": "a82df91cbddc4b0c7a4ed87bd69d7173013268963f518b06a8e66be66eda211e",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 51368,
+        "sha256": "a82df91cbddc4b0c7a4ed87bd69d7173013268963f518b06a8e66be66eda211e",
+        "static_non_wx": true
+      }
+    },
+    "rust_std_env": {
+      "original": {
+        "bytes": 203800,
+        "sha256": "129bf67320021c2b9020873fbb835c395c8bf920158abf1baac2135783bd289c",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 203848,
+        "sha256": "16bcb0289257283712fb6fbc3adec3b478f905d6f33d0994175c5f1fd01a307a",
+        "static_non_wx": true
+      }
+    },
+    "rust_std_fs": {
+      "original": {
+        "bytes": 187032,
+        "sha256": "7a968617776060ed80d15738792d13a65c35696364eb84b118c51d42e8914b6d",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 187088,
+        "sha256": "5f7f982ec4dfda05b704cfbc8c96185e609bcb4aeccd091b5b519cf92dd26de7",
+        "static_non_wx": true
+      }
+    },
+    "rust_std_public": {
+      "original": {
+        "bytes": 170120,
+        "sha256": "fffc1107f9fb7dc568868a1a9ad1756b7e9e0156774b6430a068514f25d6ebc3",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 170184,
+        "sha256": "aa2d92d4cb48b823023904fedc76db0e30ba867ee995de253bde246d6672af5d",
+        "static_non_wx": true
+      }
+    },
+    "sync_public": {
+      "original": {
+        "bytes": 132352,
+        "sha256": "e9ffbca37be1e9ebadfe9fb0ba9a557558dbcea3566443d0707c37216ef0495a",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 132408,
+        "sha256": "13ef7a0fdcae9eb016c88e3f9deb87bbe184be1049513675ddc8ae3c4fc64f16",
+        "static_non_wx": true
+      }
+    },
+    "threads_public": {
+      "original": {
+        "bytes": 205432,
+        "sha256": "5bc537341d9348f6c6d55c3c5304c2ebd3a714113614675a3a4e978098ac0b9c",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 205488,
+        "sha256": "25f2b28d0791bd3bc28029078b488509b10d4f30060180cb29bef3e53dcc8f62",
+        "static_non_wx": true
+      }
+    }
+  },
+  "boots": {
+    "original-bios": {
+      "passed": true,
+      "program_count": 7,
+      "result": {
+        "bytes": 9585,
+        "sha256": "5f6d67f19ebe7195b15ac69f29a574cff9d1dabcd39d1427039c59053888d9fe"
+      },
+      "serial": {
+        "bytes": 7923,
+        "sha256": "1acbba0c66ae21cc1bc440fd3d45e4ec0f944fe0c52f191ce3da5734fc8770a0"
+      },
+      "vfs_clean_markers": 7
+    },
+    "original-uefi": {
+      "passed": true,
+      "program_count": 7,
+      "result": {
+        "bytes": 10039,
+        "sha256": "0cd5982e2cc5f719ea2500fe8cf6fac9c2becbe95a945cd78dbba1a0c61c4a9d"
+      },
+      "serial": {
+        "bytes": 8266,
+        "sha256": "47c96ab669f06744c130aead71d094ae79c93f63a00cd94628507ac6ae66e5b1"
+      },
+      "vfs_clean_markers": 7
+    },
+    "replay-bios": {
+      "passed": true,
+      "program_count": 7,
+      "result": {
+        "bytes": 9600,
+        "sha256": "f76c93200ee768f33ac31a1ecb98c4cdfb992ea3807d7be69f1ec153d4b8f2bf"
+      },
+      "serial": {
+        "bytes": 7923,
+        "sha256": "6fcb3bf1fec902730844ee9fc3f3bd8037ecfa812fdf6e5d309094d26b25faa6"
+      },
+      "vfs_clean_markers": 7
+    },
+    "replay-uefi": {
+      "passed": true,
+      "program_count": 7,
+      "result": {
+        "bytes": 10053,
+        "sha256": "a4f4479797d3fb8daf3e5b465dfef1a50d6cf6f2410666e9604ce35c023eae54"
+      },
+      "serial": {
+        "bytes": 8265,
+        "sha256": "f17bd33ef1732fc963d91100f9bbb797cb75f6d9fcaf966f6b7447f5c735f731"
+      },
+      "vfs_clean_markers": 7
+    }
+  }
+}

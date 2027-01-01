@@ -525,6 +525,10 @@ adds real native file descriptors, file type/size, bounded short I/O,
 positioning, cloning, truncation and unlink in volatile BIOS/UEFI tests.
 Permissions/timestamps, atomic rename, directory enumeration and broad
 filesystem semantics remain unqualified.
+The separate [stage-8 environment witness](tools/fixtures/rust_std_env/README.md)
+adds real process-local cwd, relative file paths and live native libc
+environment variables with owned byte-preserving snapshots; process launch
+and native rustc/Cargo remain unqualified.
 On-device Rust compilation still requires its own rustc/toolchain work. Low-level ABI/kernel/C
 fixtures stay on libdunit. Services (`gui_server`, `init`) consume lower shared
 runtime/protocol APIs. Applications migrate fully to SDK, retaining functionality
