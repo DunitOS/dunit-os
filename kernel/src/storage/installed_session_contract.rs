@@ -103,3 +103,17 @@ pub(super) fn verified_managed_root(fs:&mut impl FileSystem)->Result<Option<allo
 pub(super) fn verified_managed_fixture(fs:&mut impl FileSystem)->Result<Option<alloc::string::String>, &'static str> {
     read_managed_root(fs,"/system/share/dunit-managed-fixture.v1","DUNIT-MANAGED-FIXTURE-V1\n")
 }
+
+/// Optional sealed network-service opt-in. No grant is issued by validation.
+pub(super) fn verified_network_root(fs:&mut impl FileSystem)->Result<bool,&'static str>{
+    const MARKER:&[u8]=b"DUNIT-INSTALLED-NETWORK-V1\n";
+    let path=crate::fs::dunitfs::NETWORK_ROOT_MARKER;
+    match fs.stat(path){
+        Err(VfsError::NotFound)=>return Ok(false),
+        Err(_)=>return Err("network-root-stat"),
+        Ok(_)=>{},
+    }
+    let bytes=read_regular_bounded(fs,path,MARKER.len()).map_err(|_|"network-root-read")?;
+    if bytes!=MARKER{return Err("network-root-format")}
+    Ok(true)
+}

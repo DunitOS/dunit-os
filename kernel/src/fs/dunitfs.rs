@@ -32,6 +32,7 @@ static MOUNTED_FS: crate::sync::OnceCell<alloc::sync::Arc<crate::sync::SpinLock<
 pub fn is_mounted() -> bool { MOUNTED_FS.get().is_some() }
 
 pub(crate) const MANAGED_ROOT_MARKER:&str="/system/share/dunit-managed-root.v1";
+pub(crate) const NETWORK_ROOT_MARKER:&str="/system/share/dunit-network.v1";
 
 pub(crate) fn managed_grant(data:&alloc::sync::Arc<crate::sync::SpinLock<DunitFs>>) -> Result<alloc::sync::Arc<super::file_cap::FileCapability>> {
     super::file_cap::FileCapability::open_managed_root(data.clone(),0)
@@ -89,9 +90,11 @@ pub fn mount_global(
     let mut backend = DunitFs::load(device, partition_start, partition_blocks)?;
     // A managed-profile System must never be mounted writable as an ordinary
     // legacy volume (including default auto-mount and manual mount).
-    match backend.stat(MANAGED_ROOT_MARKER) {
-        Err(VfsError::NotFound) => {},
-        _ => return Err(DunitFsError::Vfs(VfsError::PermissionDenied)),
+    for marker in [MANAGED_ROOT_MARKER,NETWORK_ROOT_MARKER]{
+        match backend.stat(marker) {
+            Err(VfsError::NotFound) => {},
+            _ => return Err(DunitFsError::Vfs(VfsError::PermissionDenied)),
+        }
     }
     backend.seal_managed_domains();
     let fs = alloc::sync::Arc::try_new(crate::sync::SpinLock::new(backend))
@@ -142,9 +145,11 @@ impl InstalledVolumes {
                 return Err("system-degraded");
             }
             verify_legacy_system(&mut system)?;
-            match system.stat(MANAGED_ROOT_MARKER) {
-                Err(VfsError::NotFound) => {},
-                _ => return Err("managed-root-requires-session-init"),
+            for marker in [MANAGED_ROOT_MARKER,NETWORK_ROOT_MARKER]{
+                match system.stat(marker) {
+                    Err(VfsError::NotFound) => {},
+                    _ => return Err("managed-root-requires-session-init"),
+                }
             }
             system.read_only = true;
             system.slot_image = Vec::new();

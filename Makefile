@@ -80,6 +80,9 @@ ifeq ($(IMAGE_PROFILE):$(INSTALLED_SYSTEM_V1),minimal:1)
 USERSPACE_APPS += init
 ifeq ($(INSTALLED_PBC_V1),1)
 USERSPACE_APPS += pbc
+ifeq ($(INSTALLED_NETWORK_V1),1)
+USERSPACE_APPS += netd
+endif
 endif
 ifeq ($(INSTALLED_DWM_V1),1)
 # Build only the compact local applications, never embed them in Minimal Live.

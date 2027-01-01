@@ -188,10 +188,12 @@ def _native_c_files(root: Path, remaining: int) -> tuple[dict[str, bytes], froze
     return files, executables
 
 
-def load_installed_system(root: Path, system_limit: int, *, native_c_v1: bool = False, pbc_v1: bool = False) -> InstalledSystem:
+def load_installed_system(root: Path, system_limit: int, *, native_c_v1: bool = False, pbc_v1: bool = False, network_v1: bool = False) -> InstalledSystem:
     """Load only declared artifacts, bounding reads before image staging."""
     if native_c_v1 and pbc_v1:
         raise RuntimeError("installed PBC and native-C add-ons must remain separate")
+    if network_v1 and not pbc_v1:
+        raise RuntimeError("installed network profile requires protected PBC")
     root = root.resolve()
     try:
         spec = json.loads(_read_bounded(root, str(MANIFEST), 32 * 1024),
@@ -272,6 +274,32 @@ def load_installed_system(root: Path, system_limit: int, *, native_c_v1: bool = 
         system_files.update(extra)
         executables |= frozenset(("/system/bin/pbc",))
         data_dirs += ("/var/pbc", "/var/pbc-inbox")
+    if network_v1:
+        import tomllib
+        extra = {"/system/libexec/netd": _read_program(root, "build/userspace/netd", remaining)}
+        remaining -= len(extra["/system/libexec/netd"])
+        marker = _read_bounded(root, "images/minimal/installed-network-v1/dunit-network.v1", min(64, remaining))
+        if marker != b"DUNIT-INSTALLED-NETWORK-V1\n":
+            raise RuntimeError("invalid installed network marker")
+        extra["/system/share/dunit-network.v1"] = marker
+        remaining -= len(marker)
+        netd = _read_bounded(root, "services/boot/netd.toml", min(1024, remaining))
+        expected = {"name":"netd","exec":"/system/libexec/netd","net_device":0,
+                    "net_service":True,"restart":"on-failure","critical":False,"max_restarts":3}
+        if tomllib.loads(netd.decode("utf-8")) != expected:
+            raise RuntimeError("invalid installed netd single-interface policy")
+        extra["/system/boot-services/netd.toml"]=netd
+        remaining -= len(netd)
+        defaults = _read_bounded(root, "assets/network/defaults.toml", min(1024, remaining))
+        # The controlled profile uses stock DHCP, never an ambient/static override.
+        config=[line.strip() for line in defaults.splitlines() if line.strip() and not line.lstrip().startswith(b"#")]
+        if config != [b"version = 1",b"[nic0]",b"metric = 10",b"dad_probes = 1",b"ipv4 = dhcp",b"ipv6 = none"]:
+            raise RuntimeError("invalid installed DHCP defaults")
+        extra["/system/share/network/defaults.toml"]=defaults
+        if system_files.keys() & extra.keys():
+            raise RuntimeError("installed network add-on overlaps System inventory")
+        system_files.update(extra)
+        executables |= frozenset(("/system/libexec/netd",))
     return InstalledSystem(directories, system_files, executables, data_dirs, rescue_archive)
 
 

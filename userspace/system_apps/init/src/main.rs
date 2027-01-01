@@ -22,9 +22,6 @@
 //! owns the screen. Every lifecycle event is logged with an `[INIT]` prefix so
 //! tools/qemu_test.py can assert the behaviour from the serial log.
 
-#[cfg(all(feature="private-wing-audio-fixture",feature="private-wing-dwm-web-replacement",not(feature="private-wing-scoped-pair-audio")))]
-compile_error!("choose private-wing-scoped-pair-audio explicitly; single-peer audio must not be mixed with replacement");
-
 use core::panic::PanicInfo;
 
 extern crate alloc;
@@ -41,6 +38,7 @@ use dunit::{
 
 mod installed;
 mod installed_policy;
+mod installed_network;
 mod pbc_dispatch;
 #[path="../../pbc_control.rs"] mod pbc_control;
 #[cfg(feature = "private-wing-cohort-fixture")]
@@ -51,8 +49,6 @@ mod cohort_supervisor;
 mod cohort_dwm_policy;
 #[cfg(feature = "private-wing-dwm-cohort-fixture")]
 mod cohort_graceful_policy;
-#[cfg(feature="private-wing-dwm-web-replacement")]
-mod cohort_replacement_policy;
 
 const SERVICES_DIR: &str = "/system/services";
 const BOOT_SERVICES_DIR: &str = "/system/boot-services";
@@ -370,15 +366,18 @@ fn provision() {
 
 // ---- supervision -----------------------------------------------------------
 
-fn spawn_service(svc: &Service) -> dunit::Result<Child> {
+fn spawn_service(svc: &Service, installed_root:Option<u32>) -> dunit::Result<Child> {
     if svc.net_devices.is_empty() && svc.net_connect.is_none() {
         return Child::spawn(&svc.exec);
     }
-    let root = dunit::env::var("DUNIT_NET_ROOT")?
-        .as_deref()
-        .and_then(parse_u32)
-        .filter(|&handle| handle != 0)
-        .ok_or(dunit::Error(dunit::errno::EACCES))?;
+    let root = match installed_root {
+        Some(handle)=>handle,
+        None=>dunit::env::var("DUNIT_NET_ROOT")?
+            .as_deref()
+            .and_then(parse_u32)
+            .filter(|&handle| handle != 0)
+            .ok_or(dunit::Error(dunit::errno::EACCES))?,
+    };
     let mut sender = String::from("DUNIT_NET_SUPERVISOR=");
     push_u32(&mut sender, dunit::process::id());
     let mut count_env = String::from("DUNIT_NET_COUNT=");
@@ -444,8 +443,8 @@ fn spawn_service(svc: &Service) -> dunit::Result<Child> {
     Ok(child)
 }
 
-fn start_service(svc: &mut Service) {
-    let child = match spawn_service(svc) {
+fn start_service(svc: &mut Service, installed_root:Option<u32>) {
+    let child = match spawn_service(svc,installed_root) {
         Ok(child) => child,
         Err(_) => {
             // Count spawn failures against the budget so a bad exec path cannot spin.
@@ -545,7 +544,9 @@ fn on_completion(svc: &mut Service, success: bool, faulted: bool, code: i32) {
     svc.state = RunState::Stopped;
 }
 
-fn step(svc: &mut Service) {
+fn step(svc: &mut Service) { step_with_root(svc,None) }
+
+fn step_with_root(svc: &mut Service, installed_root:Option<u32>) {
     // Fallbacks run once and do not inherit the failed service's restart
     // policy. Retain ownership only to reap their eventual completion.
     if let Some(child) = &mut svc.fallback_child {
@@ -554,7 +555,7 @@ fn step(svc: &mut Service) {
         }
     }
     match &mut svc.state {
-        RunState::Idle => start_service(svc),
+        RunState::Idle => start_service(svc,installed_root),
         RunState::Running(child) => match child.try_wait() {
             Ok(None) => {} // still running
             Ok(Some(status)) => on_exit(svc, status),

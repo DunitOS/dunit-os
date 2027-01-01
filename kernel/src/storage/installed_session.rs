@@ -79,6 +79,7 @@ impl InstalledSession {
 pub(crate) fn verify_protected_candidate(selected: SystemPartition) -> Result<(), &'static str> {
     let mut volumes = InstalledVolumes::load(selected, InstalledProfile::SessionV1)?;
     let root = contract::verified_managed_root(&mut volumes.system)?.ok_or("managed-root-missing")?;
+    contract::verified_network_root(&mut volumes.system)?;
     volumes.configure_managed_root(&root).map_err(|_| "managed-root-data")?;
     let image = verified_init_bytes(&mut volumes.system)?;
     crate::elf::StaticProcessImage::validate(&image, MAX_INIT_MAPPED_BYTES)
@@ -90,6 +91,10 @@ pub(crate) fn activate(selected: SystemPartition, launch: Launch) -> Result<Inst
     let mut volumes = InstalledVolumes::load(selected, InstalledProfile::SessionV1)?;
     let production=contract::verified_managed_root(&mut volumes.system)?;
     let is_production=production.is_some();
+    let network=contract::verified_network_root(&mut volumes.system)?;
+    if network&&(!is_production||launch!=Launch::Terminal){
+        return Err("network-root-requires-protected-init");
+    }
     if is_production && launch!=Launch::Terminal {
         return Err("managed-root-requires-init");
     }
@@ -113,14 +118,15 @@ pub(crate) fn activate(selected: SystemPartition, launch: Launch) -> Result<Inst
     let checked = crate::elf::StaticProcessImage::validate(&image, MAX_INIT_MAPPED_BYTES)
         .map_err(|_| elf_error)?;
     let mut argv = alloc::vec::Vec::new();
-    argv.try_reserve_exact(4).map_err(|_| "session-init-memory")?;
+    argv.try_reserve_exact(if network{5}else{4}).map_err(|_| "session-init-memory")?;
     argv.push(owned(name)?);
     argv.push(owned(mode)?);
     let pid = process::create_user_process_record(owned(path)?, true, false)
         .map_err(|_| create_error)?;
     let mut session = InstalledSession { pid, launch, seat: None };
-    // Empty environment and new-process stdio. This is not the archive
-    // supervisor: no bootstrap NetRoot, IO, administrative or disk grant.
+    // Empty environment and new-process stdio. No IO, admin or disk grant.
+    // The optional sealed network policy gives only the existing owner-bound
+    // NetRoot to this suspended immutable protected init, never to its shell.
     if let Some(ref root)=managed {
         volumes.publish_session_prepared(|data| {
             let grant=crate::fs::dunitfs::managed_grant(data).map_err(|_|"managed-root-grant")?;
@@ -132,6 +138,11 @@ pub(crate) fn activate(selected: SystemPartition, launch: Launch) -> Result<Inst
             }
             let mut value=crate::FmtBuf::new(); value.push_str("--managed-root-handle="); value.push_u64(h as u64);
             argv.push(owned(value.as_str())?);
+            if network {
+                let handle=process::bootstrap_net_root(pid).map_err(|_|"network-root-grant")?;
+                let mut value=crate::FmtBuf::new();value.push_str("--net-root-handle=");value.push_u64(handle as u64);
+                argv.push(owned(value.as_str())?);
+            }
             checked.prepare(pid,&argv).map_err(|_|elf_error)
         })?;
         drop(image);

@@ -946,6 +946,11 @@ def run(args: argparse.Namespace) -> RunResult:
     net_test = bool(getattr(args, "net_test", False) or run_defaults.get("net_test"))
     net_live = bool(getattr(args, "net_live", False) or run_defaults.get("net_live"))
     net_dhcp = bool(getattr(args, "net_dhcp", False) or run_defaults.get("net_dhcp"))
+    installed_dhcp_phase = run_defaults.get("net_installed_dhcp")
+    if installed_dhcp_phase not in (None,"seed","recover"):
+        raise ValueError("unsupported installed network phase")
+    net_installed_dhcp = installed_dhcp_phase is not None
+
     net_dhcp_dns = run_defaults.get("net_dhcp_dns_handoff") is True
     net_static = bool(getattr(args, "net_static", False) or run_defaults.get("net_static"))
     net_socket = bool(getattr(args, "net_socket", False) or run_defaults.get("net_socket"))
@@ -971,12 +976,18 @@ def run(args: argparse.Namespace) -> RunResult:
     viewer_identity = getattr(args, "net_browser_private_viewer_identity_sha256", None)
     if (worker_sha256 is not None or viewer_identity is not None) and not browser_private:
         raise ValueError("private fixture digests require --net-browser-private")
-    peers = sum((net_test, net_live, net_dhcp, net_dhcp_dns, net_static, net_socket, net_dns, net_probe, net_dns_posix, net_listen, net_listen_posix, net_reno, net_reliability, net_link_recovery, net_dhcp_link_recovery, net_http, net_https, net_ipv6, net_acceptance, net_browser, bool(browser_private)))
+    peers = sum((net_test, net_live, net_dhcp, net_installed_dhcp, net_dhcp_dns, net_static, net_socket, net_dns, net_probe, net_dns_posix, net_listen, net_listen_posix, net_reno, net_reliability, net_link_recovery, net_dhcp_link_recovery, net_http, net_https, net_ipv6, net_acceptance, net_browser, bool(browser_private)))
     if peers > 1:
         raise ValueError("choose one network test peer")
     if peers and block_commands:
         raise ValueError("command block statistics do not mix with network test peers")
-    if peers and (args.interactive or args.variant or args.disk or args.build_disk):
+    if net_installed_dhcp:
+        disk_path=Path(args.disk) if args.disk else None
+        if (not disk_path or not disk_path.is_file() or disk_path.is_symlink() or args.iso
+                or args.build_disk or args.build or args.interactive or args.variant
+                or args.scratch_disk or args.qemu_arg or not args.uefi):
+            raise ValueError("installed DHCP peer requires one explicit regular disposable UEFI disk")
+    if peers and (args.interactive or args.variant or (args.disk and not net_installed_dhcp) or args.build_disk):
         raise ValueError("network peers require an automated developer ISO run")
     nic_model = getattr(args, "net_nic_model", None)
     if nic_model is not None and not peers:
@@ -1170,6 +1181,9 @@ def run(args: argparse.Namespace) -> RunResult:
             elif net_dhcp_dns:
                 from net_dhcp_dns_handoff import DhcpDnsPeer
                 peer = DhcpDnsPeer(workdir, serial_log)
+            elif net_installed_dhcp:
+                from net_installed_dhcp_transport import InstalledDhcpPeer
+                peer = InstalledDhcpPeer(workdir, installed_dhcp_phase)
             elif net_dhcp:
                 from net_dhcp_transport import NetDhcpPeer, NetDhcpPersistencePeer
                 phase = run_defaults.get("dhcp_persistence")
@@ -1361,7 +1375,7 @@ def run(args: argparse.Namespace) -> RunResult:
             if not peer.wait_complete(remaining()):
                 raise RuntimeError("network peer did not complete the wire exchange")
         else:
-            if (net_dhcp or net_dhcp_dns or net_static or net_socket or net_dns or net_probe or net_dns_posix or net_listen or net_listen_posix or net_reno or net_reliability or net_http or net_https or net_acceptance or net_browser) and not peer.wait_complete(remaining()):
+            if (net_dhcp or net_installed_dhcp or net_dhcp_dns or net_static or net_socket or net_dns or net_probe or net_dns_posix or net_listen or net_listen_posix or net_reno or net_reliability or net_http or net_https or net_acceptance or net_browser) and not peer.wait_complete(remaining()):
                 raise RuntimeError("network peer did not complete the wire exchange")
             run_command_actions(qmp, serial, run_defaults.get("actions", []),
                                 0, hard_deadline)

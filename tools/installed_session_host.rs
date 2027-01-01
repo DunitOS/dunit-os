@@ -274,3 +274,28 @@ fn managed_root_marker_is_bounded_canonical_and_optional() {
     let mut oversized=make();oversized.add_file(PATH,vec![b'a';161]);
     assert!(verified_managed_root(&mut oversized).is_err());
 }
+
+#[test]
+fn network_root_marker_is_exact_bounded_and_optional() {
+    use crate::installed_session_contract::verified_network_root;
+    const PATH: &str = crate::dunitfs::NETWORK_ROOT_MARKER;
+    let make = || {
+        let mut fs = MemFs::without_base_dirs();
+        for path in DIRS { fs.mkdir(path).unwrap(); }
+        fs
+    };
+    assert_eq!(verified_network_root(&mut make()), Ok(false));
+    let mut valid = make();
+    valid.add_file(PATH, b"DUNIT-INSTALLED-NETWORK-V1\n".to_vec());
+    assert_eq!(verified_network_root(&mut valid), Ok(true));
+    assert_eq!(valid.stats().open_handles, 0);
+    for marker in [b"".as_slice(), b"DUNIT-INSTALLED-NETWORK-V1", b"DUNIT-INSTALLED-NETWORK-V1\nextra", b"wrong"] {
+        let mut fs = make();
+        fs.add_file(PATH, marker.to_vec());
+        assert!(verified_network_root(&mut fs).is_err());
+        assert_eq!(fs.stats().open_handles, 0);
+    }
+    let mut dir = make();
+    dir.mkdir(PATH).unwrap();
+    assert!(verified_network_root(&mut dir).is_err());
+}

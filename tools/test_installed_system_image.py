@@ -165,6 +165,28 @@ class InstalledSystemImageTest(unittest.TestCase):
             path = Path("images/minimal/installed-pbc-v1") / name
             self.write(path, (ROOT / path).read_bytes())
 
+    def test_installed_network_is_explicit_and_scoped(self):
+        self.stage_pbc_sources()
+        for path in ("images/minimal/installed-network-v1/dunit-network.v1",
+                     "services/boot/netd.toml", "assets/network/defaults.toml"):
+            self.write(path, (ROOT / path).read_bytes())
+        self.write("build/userspace/netd", static_elf("netd"))
+        limit = 32 * 1024 * 1024
+        base = load_installed_system(self.root, limit, pbc_v1=True)
+        net = load_installed_system(self.root, limit, pbc_v1=True, network_v1=True)
+        self.assertEqual(net.executables - base.executables,
+                         {"/system/libexec/netd"})
+        self.assertEqual(set(net.system_files) - set(base.system_files), {
+            "/system/libexec/netd", "/system/share/dunit-network.v1",
+            "/system/boot-services/netd.toml", "/system/share/network/defaults.toml"})
+        self.assertEqual(net.data_directories, base.data_directories)
+        self.assertEqual(net.rescue_archive, base.rescue_archive)
+        with self.assertRaisesRegex(RuntimeError, "requires protected PBC"):
+            load_installed_system(self.root, limit, network_v1=True)
+        self.write("services/boot/netd.toml", (ROOT / "services/boot/netd.toml").read_bytes().replace(b"net_device = 0", b"net_device = 1"))
+        with self.assertRaisesRegex(RuntimeError, "invalid installed netd"):
+            load_installed_system(self.root, limit, pbc_v1=True, network_v1=True)
+
     def test_pbc_opt_in_scopes_system_data_and_rescue(self):
         self.stage_pbc_sources()
         base = load_installed_system(self.root, 32 * 1024 * 1024)
