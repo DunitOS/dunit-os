@@ -101,22 +101,46 @@ fn cleanup_endpoint(endpoint:&mut Endpoint){if endpoint.close().is_err(){log("WI
 
 #[cfg(feature = "private-wing-audio-fixture")]
 struct AudioOwner {
- // The separate one-Web profile has exactly one local pair. No endpoint
- // transfer at runtime, no extra grants, and no UI/Network/DWM audio peer.
+ // One pair in the historical profile, two independent pairs in the explicit
+ // replacement profile. No peer transfer or audio authority to UI/Net/DWM.
+ #[cfg(feature="private-wing-scoped-pair-audio")]
+ reserve:[Endpoint;2], // service peer, then dormant future Web client
  service_end:Endpoint, web_end:Endpoint, child:Option<OwnedChild>, wait_failed:bool,
 }
 #[cfg(feature = "private-wing-audio-fixture")]
 impl AudioOwner {
+ #[cfg(not(feature="private-wing-scoped-pair-audio"))]
  fn prepare()->Result<Self>{
   let [service_end,web_end]=pair()?;
   if service_end.fd()?==audio_wire::AUDIO_FD||web_end.fd()?==audio_wire::AUDIO_FD{return Err(Error(libdunit::EACCES));}
   Ok(Self{service_end,web_end,child:None,wait_failed:false})
  }
+ #[cfg(feature="private-wing-scoped-pair-audio")]
+ fn prepare_pair()->Result<Self>{
+  // Called only for an accepted SELECT, after DWM bootstrap, before spawning
+  // any auxiliary. Two separate syscalls; distinct FD numbers alone cannot
+  // establish different underlying socket pairs.
+  let [service_end,web_end]=pair()?;
+  let reserve=pair()?;
+  let fds=[service_end.fd()?,web_end.fd()?,reserve[0].fd()?,reserve[1].fd()?];
+  if !audio_wire::valid_pair_source_fds(&fds){return Err(Error(libdunit::EACCES));}
+  Ok(Self{service_end,web_end,reserve,child:None,wait_failed:false})
+ }
  fn start(&mut self)->Result<()> {
   if self.child.is_some(){return Err(Error(libdunit::EACCES));}
-  let child=spawn("Audio",audio_wire::SERVICE,WingCohortLaunch::AudioService{fd:self.service_end.fd()?})?;
+  #[cfg(not(feature="private-wing-scoped-pair-audio"))]
+  let launch=WingCohortLaunch::AudioService{fd:self.service_end.fd()?};
+  #[cfg(feature="private-wing-scoped-pair-audio")]
+  let launch=WingCohortLaunch::AudioServicePair{fds:[self.service_end.fd()?,self.reserve[0].fd()?]};
+  let child=spawn("Audio",audio_wire::SERVICE,launch)?;
   self.child=Some(child); // retain actual child before any fallible close
   self.service_end.close()?;
+  #[cfg(feature="private-wing-scoped-pair-audio")]
+  {
+   self.reserve[0].close()?;
+   let mut msg=String::from("WING-AUDIO: actual fixed two-peer service pid=");
+   push_u32(&mut msg,self.child.as_ref().unwrap().id());log(&msg);
+  }
   Ok(())
  }
  fn observe(&mut self){
@@ -132,6 +156,10 @@ impl AudioOwner {
  fn retire(&mut self)->bool {
   cleanup_endpoint(&mut self.service_end);cleanup_endpoint(&mut self.web_end);
   let child_done=self.child.as_mut().is_none_or(|child|child.retire().unwrap_or(false));
+  #[cfg(feature="private-wing-scoped-pair-audio")]
+  for ep in &mut self.reserve{cleanup_endpoint(ep);}
+  #[cfg(feature="private-wing-scoped-pair-audio")]
+  let child_done=child_done&&self.reserve.iter().all(|e|e.0.is_none());
   child_done&&self.service_end.0.is_none()&&self.web_end.0.is_none()
  }
 }
@@ -183,7 +211,12 @@ pub fn stock_gui_manifest_present()->bool{path_present("/system/services/gui-ser
 #[cfg(feature = "private-wing-audio-fixture")]
 pub fn audio_catalog_present()->bool{path_present(audio_wire::CATALOG)}
 
+#[cfg(feature="private-wing-dwm-web-replacement")]
+#[path="cohort_supervisor_replacement.rs"] mod replacement;
+
 pub struct Supervisor {
+ #[cfg(feature="private-wing-dwm-web-replacement")]
+ replacement:Option<replacement::Replacement>,
  catalog:policy::Catalog, policy:policy::Policy,
  control:Endpoint, ui_control:Endpoint, ui_web:Endpoint, ui_net:Endpoint,
  web_ui:Endpoint, net_ui:Endpoint, web_net:Endpoint, net_web:Endpoint,
@@ -200,6 +233,8 @@ impl Supervisor {
  pub fn load()->Option<Self>{
   #[cfg(feature = "private-wing-audio-fixture")]
   if audio_catalog_present(){log("WING-AUDIO: exact DWM owner required; no audio or private launch");return None;}
+  #[cfg(feature="private-wing-scoped-pair-audio")]
+  if !dwm_catalog_present(){log("WING-AUDIO: scoped pair requires sealed DWM owner; no private launch");return None;}
   let mut file=match fs::File::open(CATALOG){Ok(v)=>v,Err(_)=>return None};
   let mut bytes=[0u8;513];let mut len=0;
   loop{if len==bytes.len(){log("WING-COHORT: oversized sealed catalog; no launch");return None;}
@@ -219,7 +254,7 @@ impl Supervisor {
  // role-specific startup code still selects only its existing sealed ends.
  fn unlaunched(catalog:policy::Catalog)->Result<Self>{
   let [control,ui_control]=pair()?;let [ui_web,web_ui]=pair()?;let [ui_net,net_ui]=pair()?;let [web_net,net_web]=pair()?;
-  Ok(Self{catalog,policy:policy::Policy::new(),control,ui_control,ui_web,ui_net,web_ui,net_ui,web_net,net_web,
+  Ok(Self{#[cfg(feature="private-wing-dwm-web-replacement")] replacement:None,catalog,policy:policy::Policy::new(),control,ui_control,ui_web,ui_net,web_ui,net_ui,web_net,net_web,
    ui:None,web:None,network:None,#[cfg(feature = "private-wing-dwm-cohort-fixture")] dwm:None,
    #[cfg(feature = "private-wing-dwm-cohort-fixture")] graceful:None,
    #[cfg(feature = "private-wing-audio-fixture")] audio:None,deadline:0,terminal_reply:None,
@@ -259,7 +294,11 @@ impl Supervisor {
   let catalog=policy::Catalog{ui:String::from(dwm_wire::UI),web:String::from(dwm_wire::WEB),network:String::from(dwm_wire::NETWORK)};
   #[cfg(feature = "private-wing-audio-fixture")]
   let audio_requested=if audio_catalog_present(){
-   if !libdunit::read_binary_checked(audio_wire::CATALOG,512).ok().is_some_and(|b|audio_wire::exact_catalog(&b))
+   #[cfg(feature="private-wing-scoped-pair-audio")]
+   let match_catalog=audio_wire::exact_pair_catalog;
+   #[cfg(not(feature="private-wing-scoped-pair-audio"))]
+   let match_catalog=audio_wire::exact_catalog;
+   if !libdunit::read_binary_checked(audio_wire::CATALOG,512).ok().is_some_and(|b|match_catalog(&b))
        ||static_role(audio_wire::SERVICE).is_err(){
     log("WING-AUDIO: exact separate catalog and static service required; no private launch or grant");return None;
    }
@@ -273,17 +312,24 @@ impl Supervisor {
  fn prepare_dwm(catalog:policy::Catalog,#[cfg(feature = "private-wing-audio-fixture")] audio_requested:bool)->Result<Self>{
   let mut result=Self::unlaunched(catalog)?;
   let [report,passed_report]=pair()?;
-  #[cfg(feature = "private-wing-audio-fixture")]
+  #[cfg(feature="private-wing-dwm-web-replacement")]
+  {result.replacement=Some(replacement::Replacement::prepare()?);}
+  #[cfg(all(feature="private-wing-audio-fixture",not(feature="private-wing-scoped-pair-audio")))]
   if audio_requested{result.audio=Some(AudioOwner::prepare()?);}
+  #[cfg(feature="private-wing-scoped-pair-audio")]
+  if !audio_requested{return Err(Error(libdunit::EACCES));}
   // Preserve the DWM-ready deadline from completion of all original
   // ownership allocation, including its dedicated report pair.
   result.deadline=now_ms()?.checked_add(DWM_READY_TIMEOUT_MS).ok_or(Error(libdunit::EIO))?;
-  let child=spawn("DWM",dwm_wire::DWM,WingCohortLaunch::Dwm([result.ui_control.fd()?,result.ui_web.fd()?,result.ui_net.fd()?,passed_report.fd()?]))?;
+  let child=spawn("DWM",dwm_wire::DWM,WingCohortLaunch::Dwm([result.ui_control.fd()?,result.ui_web.fd()?,result.ui_net.fd()?,passed_report.fd()?,
+   #[cfg(feature="private-wing-dwm-web-replacement")] result.replacement.as_ref().unwrap().ui()?]))?;
   let pid=child.id();
   // Retain the actual DWM child plus both report owners before any later
   // fallible cleanup. The parent never gets a Child for the UI grandchild.
   result.dwm=Some(DwmOwner::new(child,report,passed_report));
   let mut close_failed=false;
+  #[cfg(feature="private-wing-dwm-web-replacement")]
+  if result.replacement.as_mut().unwrap().close_ui().is_err(){close_failed=true;}
   for ep in [&mut result.ui_control,&mut result.ui_web,&mut result.ui_net,&mut result.dwm.as_mut().unwrap().passed_report] {
    if ep.close().is_err(){close_failed=true;}
   }
@@ -338,6 +384,11 @@ impl Supervisor {
   #[cfg(feature = "private-wing-dwm-cohort-fixture")]
   if self.dwm.as_ref().is_some_and(|d|!d.tracker.ready_for_select()||d.report_ended||d.child.reaped){return Err(Error(libdunit::EACCES));}
   let root=dunit::env::var("DUNIT_NET_ROOT")?.as_deref().and_then(parse_u32).filter(|x|*x!=0).ok_or(Error(libdunit::EACCES))?;
+  #[cfg(feature="private-wing-scoped-pair-audio")]
+  {
+   if self.audio.is_some()||self.replacement.is_none()||self.dwm.is_none(){return Err(Error(libdunit::EACCES));}
+   self.audio=Some(AudioOwner::prepare_pair()?);
+  }
   let original=WingCohortLaunch::Web{core_id:ids.web,peer_core_id:ids.network,fds:[self.web_ui.fd()?,self.web_net.fd()?]};
   #[cfg(feature = "private-wing-audio-fixture")]
   let original=if let Some(audio)=self.audio.as_mut(){
@@ -349,8 +400,16 @@ impl Supervisor {
   self.web=Some(web);self.web_ui.close()?;self.web_net.close()?;
   #[cfg(feature = "private-wing-audio-fixture")]
   if let Some(audio)=self.audio.as_mut(){audio.web_end.close()?;log("WING-AUDIO: actual fixed service and Web children own distinct local peers; no audio grant to other roles");}
-  let network=spawn("Network",&self.catalog.network,WingCohortLaunch::Network{core_id:ids.network,peer_core_id:ids.web,fds:[self.net_ui.fd()?,self.net_web.fd()?]})?;
+  let ordinary=WingCohortLaunch::Network{core_id:ids.network,peer_core_id:ids.web,fds:[self.net_ui.fd()?,self.net_web.fd()?]};
+  #[cfg(feature="private-wing-dwm-web-replacement")]
+  let ordinary=match &self.replacement {
+   Some(r)=>WingCohortLaunch::NetworkWithReserve{core_id:ids.network,peer_core_id:ids.web,fds:[self.net_ui.fd()?,self.net_web.fd()?,r.network()?]},
+   None=>ordinary,
+  };
+  let network=spawn("Network",&self.catalog.network,ordinary)?;
   let network_pid=network.id();self.network=Some(network);self.net_ui.close()?;self.net_web.close()?;
+  #[cfg(feature="private-wing-dwm-web-replacement")]
+  if let Some(r)=self.replacement.as_mut(){r.close_network()?;}
   #[cfg(feature = "private-wing-dwm-cohort-fixture")]
   if self.dwm.is_some(){
    // Both real children now exist, but granting must still fail closed if
@@ -440,6 +499,14 @@ impl Supervisor {
   if let graceful::Decision::Abort(reason)=state.check(checked_now,self.graceful_owner_live(),true,graceful::Observation::Live,graceful::Observation::Live){
    self.policy.retire(reason);return;
   }
+  #[cfg(feature="private-wing-scoped-pair-audio")]
+  {
+   // Graceful admission consumes the unused future client before READY. The
+   // sole audio service can then see real EOF on *both* peers; no synthetic
+   // ACK or kill substitutes for its actual wait status.
+   let Some(audio)=self.audio.as_mut() else {self.policy.retire(policy::PROTOCOL);return;};
+   if audio.reserve[1].close().is_err(){self.policy.retire(policy::PROTOCOL);return;}
+  }
   let ready=state.ready_packet();self.graceful=Some(state);
   if self.control.send(&ready)!=ready.len() as isize{
    self.policy.retire(policy::PROTOCOL);log("WING-DWM-COHORT: graceful READY delivery failed; canceling actual roles");return;
@@ -524,6 +591,8 @@ impl Supervisor {
   let mut workers_done=true;for child in [&mut self.web,&mut self.network].into_iter().flatten(){if !child.retire().unwrap_or(false){workers_done=false;}}
   #[cfg(feature = "private-wing-audio-fixture")]
   if let Some(audio)=self.audio.as_mut(){workers_done&=audio.retire();}
+  #[cfg(feature="private-wing-dwm-web-replacement")]
+  if let Some(r)=self.replacement.as_mut(){workers_done &= r.retire();}
   if !workers_done{return;}
   if self.terminal_reply.is_none(){self.terminal_reply=self.policy.reaped();self.deadline=now.saturating_add(UI_EXIT_GRACE_MS);}
   if !self.terminal_sent {
@@ -541,6 +610,10 @@ impl Supervisor {
    if self.control.0.is_none()&&owner.report.0.is_none()&&owner.passed_report.0.is_none()
      &&[&self.ui_control,&self.ui_web,&self.ui_net,&self.web_ui,&self.net_ui,&self.web_net,&self.net_web].iter().all(|e|e.0.is_none()){
     let aux=u32::from(self.web.is_some())+u32::from(self.network.is_some());
+    #[cfg(feature="private-wing-dwm-web-replacement")]
+    let aux=aux+self.replacement.as_ref().map_or(0,replacement::Replacement::extra_reaped);
+    #[cfg(feature="private-wing-scoped-pair-audio")]
+    let aux=aux+u32::from(self.audio.as_ref().and_then(|a|a.child.as_ref()).is_some_and(|c|c.reaped));
     if owner.tracker.ui_reaped(){
      let mut msg=String::from("WING-COHORT: reaped actual roles=");push_u32(&mut msg,1+aux);msg.push_str("; private endpoints closed (UI actual DWM reap report)");log(&msg);
     }else if owner.tracker.no_ui(){
@@ -582,6 +655,10 @@ impl Supervisor {
   if self.graceful.is_some(){self.step_graceful(now);return;}
   #[cfg(feature = "private-wing-audio-fixture")]
   if let Some(audio)=self.audio.as_mut(){audio.observe();}
+  #[cfg(feature="private-wing-dwm-web-replacement")]
+  if self.replacement.as_ref().is_some_and(replacement::Replacement::in_transition){
+   if let Err(reason)=self.poll_replacement(){self.policy.retire(reason);self.retire(now);}return;
+  }
   if self.member_exit(){self.policy.retire(policy::MEMBER_EXIT);self.retire(now);return;}
   if !matches!(self.policy.phase,policy::Phase::Running)&&now>=self.deadline{self.policy.retire(policy::TIMEOUT);self.retire(now);return;}
   #[cfg(feature = "private-wing-dwm-cohort-fixture")]
@@ -599,6 +676,10 @@ impl Supervisor {
   else if n!=libdunit::EAGAIN{if n!=b.len() as isize{self.policy.retire(policy::PROTOCOL);}else{
    #[cfg(feature = "private-wing-dwm-cohort-fixture")]
    if self.dwm.is_some()&&graceful::is_graceful_request(&b){self.begin_graceful(&b,now);return;}
+   #[cfg(feature="private-wing-dwm-web-replacement")]
+   if self.replacement.is_some() && super::cohort_replacement_policy::is_request(&b){
+    if let Err(reason)=self.begin_replacement(&b,now){self.policy.retire(reason);self.retire(now);}return;
+   }
    let action=self.policy.control(&b);self.action(action);
   }}
   if matches!(self.policy.phase,policy::Phase::AwaitGrant|policy::Phase::Running){self.ack();}
