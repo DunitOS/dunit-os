@@ -1,0 +1,905 @@
+diff --git a/runtime/dunit/Cargo.toml b/runtime/dunit/Cargo.toml
+index fa9e402..5efc73a 100644
+--- a/runtime/dunit/Cargo.toml
++++ b/runtime/dunit/Cargo.toml
+@@ -23,4 +23,5 @@ dwm_settings = { path = "../../userspace/dwm_settings", optional = true }
+ private-viewer-fixture = ["libdunit/private-viewer-fixture"]
+ private-wing-cohort-fixture = ["libdunit/private-wing-cohort-fixture"]
+ private-wing-dwm-cohort-fixture = ["private-wing-cohort-fixture", "libdunit/private-wing-dwm-cohort-fixture"]
++private-wing-replacement-fixture = ["private-wing-dwm-cohort-fixture", "libdunit/private-wing-replacement-fixture"]
+ gui = ["dep:dunit_render", "dep:dunit_text", "dep:gui_protocol_v1", "dep:dunit_transfer", "dep:dunit_component", "dep:dwm_settings"]
+diff --git a/userspace/libdunit/Cargo.toml b/userspace/libdunit/Cargo.toml
+index 6964948..0d7cd15 100644
+--- a/userspace/libdunit/Cargo.toml
++++ b/userspace/libdunit/Cargo.toml
+@@ -11,6 +11,7 @@ crate-type = ["rlib"]
+ private-viewer-fixture = []
+ private-wing-cohort-fixture = []
+ private-wing-dwm-cohort-fixture = ["private-wing-cohort-fixture"]
++private-wing-replacement-fixture = ["private-wing-dwm-cohort-fixture"]
+ 
+ [dependencies]
+ dunit_file_cap_abi = { path = "../../abi/file-cap" }
+diff --git a/userspace/libdunit/src/lib.rs b/userspace/libdunit/src/lib.rs
+index 8f5e431..63c4b80 100644
+--- a/userspace/libdunit/src/lib.rs
++++ b/userspace/libdunit/src/lib.rs
+@@ -1532,3 +1532,5 @@ fn letter(lower: char, upper: bool) -> char {
+ pub mod private_viewer_fixture;
+ #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+ pub mod private_wing_dwm_fixture;
++#[cfg(feature = "private-wing-replacement-fixture")]
++pub mod private_wing_replacement_fixture;
+diff --git a/userspace/libdunit/src/process.rs b/userspace/libdunit/src/process.rs
+index 1bb1818..0495aef 100644
+--- a/userspace/libdunit/src/process.rs
++++ b/userspace/libdunit/src/process.rs
+@@ -120,6 +120,14 @@ pub enum WingCohortLaunch {
+     Dwm([u32; 4]),
+     #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+     DwmUi,
++    #[cfg(feature = "private-wing-replacement-fixture")]
++    DwmWithReplacement([u32; 5]),
++    #[cfg(feature = "private-wing-replacement-fixture")]
++    DwmUiWithReplacement,
++    #[cfg(feature = "private-wing-replacement-fixture")]
++    NetworkWithReplacement { core_id: u64, peer_core_id: u64, fds: [u32; 3] },
++    #[cfg(feature = "private-wing-replacement-fixture")]
++    WebReplacement { core_id: u64, peer_core_id: u64, fds: [u32; 2] },
+     Web { core_id: u64, peer_core_id: u64, fds: [u32; 2] },
+     Network { core_id: u64, peer_core_id: u64, fds: [u32; 2] },
+ }
+@@ -176,12 +184,78 @@ pub fn spawn_with_wing_role(path: &str, role: WingCohortLaunch) -> isize {
+             // against this spawning process, not arbitrary supplied metadata.
+             spawn_actions_block(path, &[path, wire::UI_ARG, &expected], blank.into_iter(), &actions)
+         }
++        #[cfg(feature = "private-wing-replacement-fixture")]
++        WingCohortLaunch::DwmWithReplacement(fds) => {
++            use crate::{private_wing_dwm_fixture as dwm, private_wing_replacement_fixture as replacement};
++            if path != dwm::DWM || !valid_fds(&fds) || fds.iter().any(|&fd| matches!(fd, 30..=34)) { return crate::EINVAL; }
++            if !private_dwm_boot_authority() { return crate::EACCES; }
++            if !fds.iter().copied().all(private_packet_ready) { return crate::EBADF; }
++            if !no_ambient_spawn_fds() { return crate::EBUSY; }
++            let actions = [SpawnAction::Dup { src: fds[0], dst: 30 },
++                SpawnAction::Dup { src: fds[1], dst: 31 },
++                SpawnAction::Dup { src: fds[2], dst: 32 },
++                SpawnAction::Dup { src: fds[3], dst: dwm::REPORT_FD },
++                SpawnAction::Dup { src: fds[4], dst: replacement::DWM_UI_SOURCE }];
++            spawn_actions_block(path, &[path, dwm::DWM_ARG, replacement::ARG], core::iter::empty::<&str>(), &actions)
++        }
++        #[cfg(feature = "private-wing-replacement-fixture")]
++        WingCohortLaunch::DwmUiWithReplacement => {
++            use crate::{private_wing_dwm_fixture as dwm, private_wing_replacement_fixture as replacement};
++            if path != dwm::UI { return crate::EINVAL; }
++            if crate::process_launch_state_v1() != crate::PROCESS_LAUNCH_ORDINARY as isize { return crate::EACCES; }
++            if !dwm::UI_SOURCES.iter().copied().all(private_packet_ready)
++                || !private_packet_ready(dwm::REPORT_FD)
++                || !private_packet_ready(replacement::DWM_UI_SOURCE) { return crate::EBADF; }
++            if !no_ambient_spawn_fds() { return crate::EBUSY; }
++            let Ok(dwm_pid) = u32::try_from(crate::syscall0(crate::SYSCALL_GET_PID)) else { return crate::EIO; };
++            if dwm_pid <= 1 || dwm_pid == u32::MAX { return crate::EACCES; }
++            let expected = format!("{dwm_pid}");
++            let actions = [SpawnAction::Dup { src: dwm::UI_SOURCES[0], dst: 20 },
++                SpawnAction::Dup { src: dwm::UI_SOURCES[1], dst: 21 },
++                SpawnAction::Dup { src: dwm::UI_SOURCES[2], dst: 22 },
++                SpawnAction::Dup { src: replacement::DWM_UI_SOURCE, dst: replacement::UI_DORMANT_FD }];
++            spawn_actions_block(path, &[path, dwm::UI_ARG, &expected, replacement::ARG], blank.into_iter(), &actions)
++        }
++        #[cfg(feature = "private-wing-replacement-fixture")]
++        WingCohortLaunch::NetworkWithReplacement { core_id, peer_core_id, fds } => {
++            use crate::{private_wing_dwm_fixture as dwm, private_wing_replacement_fixture as replacement};
++            if path != dwm::NETWORK || !valid_ids(core_id, peer_core_id) || !valid_fds(&fds) { return crate::EINVAL; }
++            if !private_dwm_boot_authority() { return crate::EACCES; }
++            if !fds.iter().copied().all(private_packet_ready) { return crate::EBADF; }
++            if !no_ambient_spawn_fds() { return crate::EBUSY; }
++            let Ok(pid) = u32::try_from(crate::syscall0(crate::SYSCALL_GET_PID)) else { return crate::EIO; };
++            if pid == 0 { return crate::EIO; }
++            let id = format!("{core_id}");
++            let peer = format!("{peer_core_id}");
++            let sender = format!("DUNIT_NET_SUPERVISOR={pid}");
++            let actions = [SpawnAction::Dup { src: fds[0], dst: 20 },
++                SpawnAction::Dup { src: fds[1], dst: 21 },
++                SpawnAction::Dup { src: fds[2], dst: replacement::NETWORK_DORMANT_FD }];
++            let exact = ["DUNIT_NET_ROOT=", &sender, "DUNIT_NET_COUNT=1",
++                "GIO_MODULE_DIR=/system/boot-services/wing-trust/no-dynamic-modules"];
++            spawn_actions_block(path, &[path, &id, "20", &peer, replacement::ARG], exact.into_iter(), &actions)
++        }
+         WingCohortLaunch::Ui(fds) if valid_fds(&fds) => {
+             let actions = [SpawnAction::Dup { src: fds[0], dst: 20 },
+                 SpawnAction::Dup { src: fds[1], dst: 21 },
+                 SpawnAction::Dup { src: fds[2], dst: 22 }];
+             spawn_actions_block(path, &[path, "--dunit-private-cohort"], blank.into_iter(), &actions)
+         }
++        #[cfg(feature = "private-wing-replacement-fixture")]
++        WingCohortLaunch::WebReplacement { core_id, peer_core_id, fds } => {
++            use crate::private_wing_dwm_fixture as dwm;
++            if path != dwm::WEB || !valid_ids(core_id, peer_core_id) || !valid_fds(&fds) { return crate::EINVAL; }
++            if !private_dwm_boot_authority() { return crate::EACCES; }
++            if !fds.iter().copied().all(private_packet_ready) { return crate::EBADF; }
++            if !no_ambient_spawn_fds() { return crate::EBUSY; }
++            let id = format!("{core_id}");
++            let peer = format!("{peer_core_id}");
++            let actions = [SpawnAction::Dup { src: fds[0], dst: 20 },
++                SpawnAction::Dup { src: fds[1], dst: 21 }];
++            // Exactly the same permissionless Web role shape. Neither a
++            // NetworkProcess root nor a runtime endpoint grant is supplied.
++            spawn_actions_block(path, &[path, &id, "20", &peer], blank.into_iter(), &actions)
++        }
+         WingCohortLaunch::Web { core_id, peer_core_id, fds }
+             if valid_ids(core_id, peer_core_id) && valid_fds(&fds) => {
+             let id = format!("{core_id}");
+diff --git a/userspace/system_apps/init/Cargo.toml b/userspace/system_apps/init/Cargo.toml
+index 3b6f6a0..8024c44 100644
+--- a/userspace/system_apps/init/Cargo.toml
++++ b/userspace/system_apps/init/Cargo.toml
+@@ -7,6 +7,7 @@ edition = "2021"
+ # Explicit developer-only profile; ordinary stock init never activates it.
+ private-wing-cohort-fixture = ["dunit/private-wing-cohort-fixture", "libdunit/private-wing-cohort-fixture"]
+ private-wing-dwm-cohort-fixture = ["private-wing-cohort-fixture", "dunit/private-wing-dwm-cohort-fixture", "libdunit/private-wing-dwm-cohort-fixture"]
++private-wing-replacement-fixture = ["private-wing-dwm-cohort-fixture", "dunit/private-wing-replacement-fixture", "libdunit/private-wing-replacement-fixture"]
+ 
+ [dependencies]
+ dunit = { path = "../../../runtime/dunit" }
+diff --git a/userspace/system_apps/init/src/cohort_supervisor.rs b/userspace/system_apps/init/src/cohort_supervisor.rs
+index 0071109..c01da19 100644
+--- a/userspace/system_apps/init/src/cohort_supervisor.rs
++++ b/userspace/system_apps/init/src/cohort_supervisor.rs
+@@ -7,6 +7,8 @@ use dunit::{fs,io::Read,process::Child,Error,Result};
+ use libdunit::process::WingCohortLaunch;
+ #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+ use {super::cohort_dwm_policy as dwm_policy, super::cohort_graceful_policy as graceful, libdunit::private_wing_dwm_fixture as dwm_wire};
++#[cfg(feature = "private-wing-replacement-fixture")]
++use {libdunit::private_wing_replacement_fixture as replacement_wire, super::cohort_replacement_policy as replacement_policy};
+ 
+ const CATALOG:&str="/system/boot-services/native-wing-cohort.conf";
+ const SELECT_TIMEOUT_MS:u64=30_000;
+@@ -97,6 +99,66 @@ fn spawn(role:&'static str,path:&str,launch:WingCohortLaunch)->Result<OwnedChild
+ }
+ fn cleanup_endpoint(endpoint:&mut Endpoint){if endpoint.close().is_err(){log("WING-COHORT: endpoint close failed; retaining owner for retry");}}
+ 
++#[cfg(feature = "private-wing-replacement-fixture")]
++struct ReplacementSlot {
++ // The actual owner allocates both fixed pairs during initial startup.
++ // Only the two role-facing peers are passed at their respective starts.
++ // Candidate endpoints stay dormant in PID1 pending explicit admission.
++ ui_peer:Endpoint, network_peer:Endpoint,
++ candidate_ui:Endpoint, candidate_network:Endpoint,
++ transaction:Option<ReplacementTransaction>, candidate:Option<OwnedChild>, retired_original:Option<OwnedChild>,
++}
++#[cfg(feature = "private-wing-replacement-fixture")]
++struct ReplacementTransaction {
++ ids:replacement_wire::Ids,
++ policy:replacement_policy::ReplacementPolicy,
++ // Internal owner sequence keys are never wire values or PIDs. The two
++ // deliberately distinct owning Child slots bind each observation.
++ original_key:replacement_policy::ChildKey,
++ candidate_key:replacement_policy::ChildKey,
++}
++#[cfg(feature = "private-wing-replacement-fixture")]
++impl ReplacementSlot {
++ fn prepare()->Result<Self>{
++  let [ui_peer,candidate_ui]=pair()?;
++  let [network_peer,candidate_network]=pair()?;
++  Ok(Self{ui_peer,network_peer,candidate_ui,candidate_network,transaction:None,candidate:None,retired_original:None})
++ }
++ fn in_flight(&self)->bool {
++  self.transaction.as_ref().is_some_and(|tx|tx.policy.phase()!=replacement_policy::Phase::ReplacementActive)
++ }
++ fn cancel(&mut self,now:u64){
++  if let Some(tx)=self.transaction.as_mut(){let _=tx.policy.observe(now,replacement_policy::Observation::Cancelled);}
++ }
++ fn start(&mut self,ids:replacement_wire::Ids,now:u64)->Result<u32>{
++  use replacement_policy::{ChildKey,Intent,Observation,Phase,ReplacementPolicy};
++  if self.transaction.is_some()||self.candidate.is_some()||self.retired_original.is_some()
++      ||self.ui_peer.0.is_some()||self.network_peer.0.is_some(){return Err(Error(libdunit::EACCES));}
++  let original_key=ChildKey::from_owner_sequence(1).ok_or(Error(libdunit::EIO))?;
++  let candidate_key=ChildKey::from_owner_sequence(2).ok_or(Error(libdunit::EIO))?;
++  let mut policy=ReplacementPolicy::new(now,original_key);
++  if policy.observe(now,Observation::BeginAuthorizedReplacement)!=Intent::PrepareCandidate
++      ||policy.phase()!=Phase::AwaitCandidateStart{return Err(Error(libdunit::EACCES));}
++  // Fixed private role only, original network identity, two already owned
++  // dormant endpoints. No new grant or caller-provided execution parameters.
++  self.transaction=Some(ReplacementTransaction{ids,policy,original_key,candidate_key});
++  let child=spawn("WebReplacement",dwm_wire::WEB,WingCohortLaunch::WebReplacement{
++   core_id:ids.candidate,peer_core_id:ids.network,fds:[self.candidate_ui.fd()?,self.candidate_network.fd()?]})?;
++  let pid=child.id();self.candidate=Some(child); // retain before fallible cleanup
++  self.candidate_ui.close()?;self.candidate_network.close()?;
++  let tx=self.transaction.as_mut().unwrap();
++  if tx.policy.observe(now,Observation::ActualCandidateStarted(candidate_key))!=Intent::Wait
++      ||tx.policy.phase()!=Phase::AwaitCandidateReady{return Err(Error(libdunit::EIO));}
++  Ok(pid)
++ }
++ fn retire(&mut self)->bool {
++  for endpoint in [&mut self.ui_peer,&mut self.network_peer,&mut self.candidate_ui,&mut self.candidate_network]{cleanup_endpoint(endpoint);}
++  let children_done=self.candidate.as_mut().is_none_or(|child|child.retire().unwrap_or(false))
++   &&self.retired_original.as_mut().is_none_or(|child|child.retire().unwrap_or(false));
++  children_done&&[&self.ui_peer,&self.network_peer,&self.candidate_ui,&self.candidate_network].iter().all(|endpoint|endpoint.0.is_none())
++ }
++}
++
+ #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+ struct DwmOwner {
+  child:OwnedChild, report:Endpoint, passed_report:Endpoint, tracker:dwm_policy::Tracker,
+@@ -141,7 +203,8 @@ fn path_present(path:&str)->bool{
+ pub fn dwm_catalog_present()->bool{path_present(dwm_wire::CATALOG)}
+ #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+ pub fn stock_gui_manifest_present()->bool{path_present("/system/services/gui-server.toml")}
+-
++#[cfg(feature = "private-wing-replacement-fixture")]
++fn replacement_catalog_present()->bool{path_present(replacement_wire::CATALOG)}
+ 
+ pub struct Supervisor {
+  catalog:policy::Catalog, policy:policy::Policy,
+@@ -152,10 +215,14 @@ pub struct Supervisor {
+  dwm:Option<DwmOwner>,
+  #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+  graceful:Option<graceful::GracefulRetirement>,
++ #[cfg(feature = "private-wing-replacement-fixture")]
++ replacement:Option<ReplacementSlot>,
+  deadline:u64,terminal_reply:Option<[u8;policy::FRAME_LEN]>,terminal_sent:bool,failed_sent:bool,retire_started:Option<u64>,retire_timeout_reported:bool,done:bool,
+ }
+ impl Supervisor {
+  pub fn load()->Option<Self>{
++  #[cfg(feature = "private-wing-replacement-fixture")]
++  if replacement_catalog_present(){log("WING-REPLACEMENT: exact DWM owner required; no private launch");return None;}
+   let mut file=match fs::File::open(CATALOG){Ok(v)=>v,Err(_)=>return None};
+   let mut bytes=[0u8;513];let mut len=0;
+   loop{if len==bytes.len(){log("WING-COHORT: oversized sealed catalog; no launch");return None;}
+@@ -170,12 +237,22 @@ impl Supervisor {
+   if root.is_none_or(|x|x==0){log("WING-COHORT: no supervisor NetRoot; no launch");return None;}
+   match Self::prepare(catalog){Ok(s)=>Some(s),Err(_)=>{log("WING-COHORT: preparation failed; no launch");None}}
+  }
+- fn prepare(catalog:policy::Catalog)->Result<Self>{
++ // Both exact startup profiles allocate the same original graph before
++ // spawning any child. Keep allocation/ownership in one owner initializer;
++ // role-specific startup code still selects only its existing sealed ends.
++ fn unlaunched(catalog:policy::Catalog)->Result<Self>{
+   let [control,ui_control]=pair()?;let [ui_web,web_ui]=pair()?;let [ui_net,net_ui]=pair()?;let [web_net,net_web]=pair()?;
+-  let deadline=now_ms()?.checked_add(SELECT_TIMEOUT_MS).ok_or(Error(libdunit::EIO))?;
++  Ok(Self{catalog,policy:policy::Policy::new(),control,ui_control,ui_web,ui_net,web_ui,net_ui,web_net,net_web,
++   ui:None,web:None,network:None,#[cfg(feature = "private-wing-dwm-cohort-fixture")] dwm:None,
++   #[cfg(feature = "private-wing-dwm-cohort-fixture")] graceful:None,
++   #[cfg(feature = "private-wing-replacement-fixture")] replacement:None,deadline:0,terminal_reply:None,
++   terminal_sent:false,failed_sent:false,retire_started:None,retire_timeout_reported:false,done:false})
++ }
++ fn prepare(catalog:policy::Catalog)->Result<Self>{
+   // Prepare all ownership state BEFORE real spawn, so a later close/send
+-  // failure cannot drop a live child. Only these three initial UIs ends.
+-  let mut result=Self{catalog,policy:policy::Policy::new(),control,ui_control,ui_web,ui_net,web_ui,net_ui,web_net,net_web,ui:None,web:None,network:None,#[cfg(feature = "private-wing-dwm-cohort-fixture")] dwm:None,#[cfg(feature = "private-wing-dwm-cohort-fixture")] graceful:None,deadline,terminal_reply:None,terminal_sent:false,failed_sent:false,retire_started:None,retire_timeout_reported:false,done:false};
++  // failure cannot drop a live child. Only these three initial UI ends.
++  let mut result=Self::unlaunched(catalog)?;
++  result.deadline=now_ms()?.checked_add(SELECT_TIMEOUT_MS).ok_or(Error(libdunit::EIO))?;
+   let child=spawn("UI",&result.catalog.ui,WingCohortLaunch::Ui([result.ui_control.fd()?,result.ui_web.fd()?,result.ui_net.fd()?]))?;
+   result.ui=Some(child);
+   if result.ui_control.close().is_err()||result.ui_web.close().is_err()||result.ui_net.close().is_err(){result.policy.retire(policy::PROTOCOL);}
+@@ -203,17 +280,32 @@ impl Supervisor {
+   }
+   let mut msg=String::from("WING-DWM-COHORT: actual boot supervisor pid=");push_u32(&mut msg,dunit::process::id());msg.push_str("; native NET_CONTROL handle verified");log(&msg);
+   let catalog=policy::Catalog{ui:String::from(dwm_wire::UI),web:String::from(dwm_wire::WEB),network:String::from(dwm_wire::NETWORK)};
+-  match Self::prepare_dwm(catalog){Ok(s)=>Some(s),Err(error)=>{
++  #[cfg(feature = "private-wing-replacement-fixture")]
++  let replacement_requested=if replacement_catalog_present(){
++   if !libdunit::read_binary_checked(replacement_wire::CATALOG,512).ok().is_some_and(|b|replacement_wire::exact_catalog(&b)){
++    log("WING-REPLACEMENT: invalid exact single-slot catalog; no private launch or grant");return None;
++   }
++   true
++  }else{false};
++  match Self::prepare_dwm(catalog,#[cfg(feature = "private-wing-replacement-fixture")] replacement_requested){Ok(s)=>Some(s),Err(error)=>{
+    let mut msg=String::from("WING-DWM-COHORT: preparation failed rc=");push_i32(&mut msg,i32::try_from(error.0).unwrap_or(libdunit::EIO as i32));msg.push_str("; no launch");log(&msg);None
+   }}
+  }
+  #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+- fn prepare_dwm(catalog:policy::Catalog)->Result<Self>{
+-  let [control,ui_control]=pair()?;let [ui_web,web_ui]=pair()?;let [ui_net,net_ui]=pair()?;let [web_net,net_web]=pair()?;
++ fn prepare_dwm(catalog:policy::Catalog,#[cfg(feature = "private-wing-replacement-fixture")] replacement_requested:bool)->Result<Self>{
++  let mut result=Self::unlaunched(catalog)?;
+   let [report,passed_report]=pair()?;
+-  let deadline=now_ms()?.checked_add(DWM_READY_TIMEOUT_MS).ok_or(Error(libdunit::EIO))?;
+-  let mut result=Self{catalog,policy:policy::Policy::new(),control,ui_control,ui_web,ui_net,web_ui,net_ui,web_net,net_web,ui:None,web:None,network:None,dwm:None,graceful:None,deadline,terminal_reply:None,terminal_sent:false,failed_sent:false,retire_started:None,retire_timeout_reported:false,done:false};
+-  let child=spawn("DWM",dwm_wire::DWM,WingCohortLaunch::Dwm([result.ui_control.fd()?,result.ui_web.fd()?,result.ui_net.fd()?,passed_report.fd()?]))?;
++  #[cfg(feature = "private-wing-replacement-fixture")]
++  if replacement_requested{result.replacement=Some(ReplacementSlot::prepare()?);}
++  // Preserve the DWM-ready deadline from completion of all original
++  // ownership allocation, including its dedicated report pair.
++  result.deadline=now_ms()?.checked_add(DWM_READY_TIMEOUT_MS).ok_or(Error(libdunit::EIO))?;
++  let role=WingCohortLaunch::Dwm([result.ui_control.fd()?,result.ui_web.fd()?,result.ui_net.fd()?,passed_report.fd()?]);
++  #[cfg(feature = "private-wing-replacement-fixture")]
++  let role=if let Some(slot)=result.replacement.as_ref(){
++   WingCohortLaunch::DwmWithReplacement([result.ui_control.fd()?,result.ui_web.fd()?,result.ui_net.fd()?,passed_report.fd()?,slot.ui_peer.fd()?])
++  }else{role};
++  let child=spawn("DWM",dwm_wire::DWM,role)?;
+   let pid=child.id();
+   // Retain the actual DWM child plus both report owners before any later
+   // fallible cleanup. The parent never gets a Child for the UI grandchild.
+@@ -222,6 +314,8 @@ impl Supervisor {
+   for ep in [&mut result.ui_control,&mut result.ui_web,&mut result.ui_net,&mut result.dwm.as_mut().unwrap().passed_report] {
+    if ep.close().is_err(){close_failed=true;}
+   }
++  #[cfg(feature = "private-wing-replacement-fixture")]
++  if let Some(slot)=result.replacement.as_mut(){if slot.ui_peer.close().is_err(){close_failed=true;}}
+   if close_failed{result.policy.retire(policy::PROTOCOL);}
+   let mut msg=String::from("WING-DWM-COHORT: actual sealed DWM child started pid=");push_u32(&mut msg,pid);msg.push_str("; no network grant; awaiting authenticated READY");log(&msg);
+   Ok(result)
+@@ -275,8 +369,15 @@ impl Supervisor {
+   let root=dunit::env::var("DUNIT_NET_ROOT")?.as_deref().and_then(parse_u32).filter(|x|*x!=0).ok_or(Error(libdunit::EACCES))?;
+   let web=spawn("Web",&self.catalog.web,WingCohortLaunch::Web{core_id:ids.web,peer_core_id:ids.network,fds:[self.web_ui.fd()?,self.web_net.fd()?]})?;
+   self.web=Some(web);self.web_ui.close()?;self.web_net.close()?;
+-  let network=spawn("Network",&self.catalog.network,WingCohortLaunch::Network{core_id:ids.network,peer_core_id:ids.web,fds:[self.net_ui.fd()?,self.net_web.fd()?]})?;
++  let network_role=WingCohortLaunch::Network{core_id:ids.network,peer_core_id:ids.web,fds:[self.net_ui.fd()?,self.net_web.fd()?]};
++  #[cfg(feature = "private-wing-replacement-fixture")]
++  let network_role=if let Some(slot)=self.replacement.as_ref(){
++   WingCohortLaunch::NetworkWithReplacement{core_id:ids.network,peer_core_id:ids.web,fds:[self.net_ui.fd()?,self.net_web.fd()?,slot.network_peer.fd()?]}
++  }else{network_role};
++  let network=spawn("Network",&self.catalog.network,network_role)?;
+   let network_pid=network.id();self.network=Some(network);self.net_ui.close()?;self.net_web.close()?;
++  #[cfg(feature = "private-wing-replacement-fixture")]
++  if let Some(slot)=self.replacement.as_mut(){slot.network_peer.close()?;}
+   #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+   if self.dwm.is_some(){
+    // Both real children now exist, but granting must still fail closed if
+@@ -342,6 +443,129 @@ impl Supervisor {
+    && !owner.child.reaped&&!owner.report_ended&&!owner.report_unreadable&&!owner.wait_failed
+    && owner.report.peer_open()==Ok(true)&&self.control.peer_open()==Ok(true))
+  }
++ #[cfg(feature = "private-wing-replacement-fixture")]
++ fn replacement_live(&mut self)->bool {
++  self.policy.phase==policy::Phase::Running&&self.graceful.is_none()&&self.graceful_owner_live()
++    &&self.network.as_mut().is_some_and(|child|child.observe()==Ok(false)&&child.id()==self.policy.network_pid)
++ }
++ #[cfg(feature = "private-wing-replacement-fixture")]
++ fn begin_replacement(&mut self,packet:&[u8],now:u64)->Result<()> {
++  use replacement_policy::{Intent,Phase};
++  let frame=replacement_wire::Frame::decode(packet).filter(|f|f.op==replacement_wire::BEGIN).ok_or(Error(libdunit::EACCES))?;
++  let old=self.policy.ids.ok_or(Error(libdunit::EACCES))?;
++  if !self.replacement_live()||frame.ids.original!=old.web||frame.ids.network!=old.network
++      ||!self.web.as_mut().is_some_and(|child|child.id()==self.policy.web_pid&&child.observe()==Ok(false)){
++   return Err(Error(libdunit::EACCES));
++  }
++  let slot=self.replacement.as_mut().ok_or(Error(libdunit::EACCES))?;
++  let pid=slot.start(frame.ids,now)?;
++  if pid<=1||pid>i32::MAX as u32||pid==self.policy.web_pid||pid==self.policy.network_pid{return Err(Error(libdunit::EIO));}
++  let checked=now_ms()?;self.dwm_reports(checked);self.ack();
++  if !self.replacement_live()||!self.web.as_mut().is_some_and(|child|child.observe()==Ok(false)){
++   return Err(Error(libdunit::EACCES));
++  }
++  let slot=self.replacement.as_mut().unwrap();let tx=slot.transaction.as_mut().unwrap();
++  if tx.policy.tick(checked)!=Intent::Wait||tx.policy.phase()!=Phase::AwaitCandidateReady
++      ||!slot.candidate.as_mut().is_some_and(|child|child.id()==pid&&child.observe()==Ok(false)){
++   return Err(Error(libdunit::EIO));
++  }
++  // An owner cancellation or extra request queued while the real ELF was
++  // loading must fail closed before any successful Started receipt.
++  let mut pending=[0u8;replacement_wire::FRAME_LEN];
++  if self.control.read(&mut pending)!=libdunit::EAGAIN||self.control.peer_open()!=Ok(true)
++      ||tx.policy.tick(now_ms()?)!=Intent::Wait{return Err(Error(libdunit::EACCES));}
++  // Started is only an actual child/endpoint receipt, never browser-ready.
++  let started=replacement_wire::Frame{op:replacement_wire::STARTED,ids:frame.ids,candidate_pid:pid}.encode();
++  if self.control.send(&started)!=started.len() as isize{return Err(Error(libdunit::EIO));}
++  let mut msg=String::from("WING-REPLACEMENT: actual fixed child started original_pid=");push_u32(&mut msg,self.policy.web_pid);
++  msg.push_str(" candidate_pid=");push_u32(&mut msg,pid);msg.push_str(" network_pid=");push_u32(&mut msg,self.policy.network_pid);
++  msg.push_str("; distinct children live");log(&msg);Ok(())
++ }
++ #[cfg(feature = "private-wing-replacement-fixture")]
++ fn step_replacement(&mut self,now:u64)->Result<()> {
++  use replacement_policy::{ChildResult,Intent,Observation,Phase};
++  self.ack();
++  if !self.replacement_live(){
++   if let Some(tx)=self.replacement.as_mut().and_then(|slot|slot.transaction.as_mut()){
++    let _=tx.policy.observe(now,Observation::OwnerOrNetworkLost);
++   }
++   return Err(Error(libdunit::EACCES));
++  }
++  let original=self.web.as_mut().ok_or(Error(libdunit::EIO))?;
++  if original.id()!=self.policy.web_pid{return Err(Error(libdunit::EIO));}
++  let original_observation=original.graceful_observation();
++  let slot=self.replacement.as_mut().ok_or(Error(libdunit::EIO))?;
++  let tx=slot.transaction.as_mut().ok_or(Error(libdunit::EIO))?;
++  let candidate=slot.candidate.as_mut().ok_or(Error(libdunit::EIO))?;
++  if tx.policy.tick(now)!=Intent::Wait{return Err(Error(libdunit::EIO));}
++  match candidate.graceful_observation(){
++   graceful::Observation::Live=>{},
++   graceful::Observation::Exited{kind,code}=>{
++    let result=if kind==0&&code==0{ChildResult::CleanExit}else{ChildResult::NotClean};
++    let _=tx.policy.observe(now,Observation::ActualReap(tx.candidate_key,result));
++    return Err(Error(libdunit::EIO));
++   },
++   graceful::Observation::WaitError=>return Err(Error(libdunit::EIO)),
++  }
++  let mut packet=[0u8;replacement_wire::FRAME_LEN];
++  let n=self.control.read(&mut packet);
++  if original_observation!=graceful::Observation::Live {
++   // A real normal old wait is admissible only after the actual UI's
++   // navigation commit was accepted and its subsequent old-role shutdown.
++   if n!=libdunit::EAGAIN {return Err(Error(libdunit::EACCES));}
++   if tx.policy.phase()!=Phase::AwaitOriginalReap||original_observation!=(graceful::Observation::Exited{kind:0,code:0}){
++    if let graceful::Observation::Exited{kind,code}=original_observation {
++     let result=if kind==0&&code==0{ChildResult::CleanExit}else{ChildResult::NotClean};
++     let _=tx.policy.observe(now,Observation::ActualReap(tx.original_key,result));
++    }
++    return Err(Error(libdunit::EIO));
++   }
++   let checked=now_ms()?;
++   if self.control.peer_open()!=Ok(true)||candidate.observe()!=Ok(false)
++       ||!self.network.as_mut().is_some_and(|child|child.id()==self.policy.network_pid&&child.observe()==Ok(false))
++       ||tx.policy.observe(checked,Observation::ActualReap(tx.original_key,ChildResult::CleanExit))!=Intent::ReplacementActive{
++    return Err(Error(libdunit::EIO));
++   }
++   let ids=tx.ids;let pid=candidate.id();
++   // Only the genuine old owner's observed clean wait and actual different
++   // candidate authorize promotion. Keep the same NetworkProcess undisturbed.
++   let receipt=replacement_wire::Frame{op:replacement_wire::ORIGINAL_REAPED,ids,candidate_pid:pid}.encode();
++   if self.control.send(&receipt)!=receipt.len() as isize{return Err(Error(libdunit::EIO));}
++   let original_pid=self.policy.web_pid;
++   slot.retired_original=self.web.take();self.web=slot.candidate.take();
++   self.policy.ids=Some(policy::Ids{web:ids.candidate,network:ids.network});self.policy.web_pid=pid;
++   let mut msg=String::from("WING-REPLACEMENT: actual original clean reap pid=");push_u32(&mut msg,original_pid);
++   msg.push_str(" active_candidate_pid=");push_u32(&mut msg,pid);msg.push_str(" same_network_pid=");push_u32(&mut msg,self.policy.network_pid);log(&msg);
++   return Ok(());
++  }
++  if n==libdunit::EAGAIN{return Ok(());}
++  if n!=packet.len() as isize{return Err(Error(libdunit::EACCES));}
++  let frame=replacement_wire::Frame::decode(&packet).filter(|f|f.ids==tx.ids).ok_or(Error(libdunit::EACCES))?;
++  match (tx.policy.phase(),frame.op){
++   (Phase::AwaitCandidateReady,replacement_wire::READY)=>{
++    // The existing authenticated UI owner alone reports actual selected
++    // candidate launch and genuine same-Network data registration callbacks.
++    if tx.policy.observe(now,Observation::ActualCandidateReady(tx.candidate_key))!=Intent::CandidateReadyForNavigation{
++     return Err(Error(libdunit::EACCES));
++    }
++    log("WING-REPLACEMENT: authenticated UI candidate readiness accepted");
++   },
++   (Phase::AwaitNavigationCommit,replacement_wire::COMMIT)=>{
++    // The UI must report real upstream navigation commit, then WAIT for this
++    // acknowledgment before sending genuine old-role graceful shutdown.
++    if original.observe()!=Ok(false)||candidate.observe()!=Ok(false)||self.control.peer_open()!=Ok(true)
++        ||!self.network.as_mut().is_some_and(|child|child.id()==self.policy.network_pid&&child.observe()==Ok(false))
++        ||tx.policy.observe(now_ms()?,Observation::ActualNavigationCommitted(tx.candidate_key))!=Intent::RetireOriginal{
++     return Err(Error(libdunit::EACCES));
++    }
++    let receipt=replacement_wire::Frame{op:replacement_wire::COMMIT_ACCEPTED,ids:tx.ids,candidate_pid:candidate.id()}.encode();
++    if self.control.send(&receipt)!=receipt.len() as isize{return Err(Error(libdunit::EIO));}
++    log("WING-REPLACEMENT: authenticated UI navigation commit accepted; awaits actual original reap");
++   },
++   _=>return Err(Error(libdunit::EACCES)),
++  }
++  Ok(())
++ }
+  #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+  fn begin_graceful(&mut self,packet:&[u8],now:u64){
+   // Latch the preexisting phase before draining anything: a queued grant
+@@ -440,6 +664,13 @@ impl Supervisor {
+    if (!owner.tracker.bootstrap_reported()||owner.report_unreadable||owner.wait_failed)&&!owner.tracker.finished(){owner.cancel();}
+   }
+   let mut workers_done=true;for child in [&mut self.web,&mut self.network].into_iter().flatten(){if !child.retire().unwrap_or(false){workers_done=false;}}
++  #[cfg(feature = "private-wing-replacement-fixture")]
++  if let Some(slot)=self.replacement.as_mut(){
++   // Ordinary final retirement after successful promotion is not another
++   // replacement attempt; every incomplete transaction is canceled.
++   if slot.in_flight(){slot.cancel(now);}
++   workers_done&=slot.retire();
++  }
+   if !workers_done{return;}
+   if self.terminal_reply.is_none(){self.terminal_reply=self.policy.reaped();self.deadline=now.saturating_add(UI_EXIT_GRACE_MS);}
+   if !self.terminal_sent {
+@@ -457,6 +688,8 @@ impl Supervisor {
+    if self.control.0.is_none()&&owner.report.0.is_none()&&owner.passed_report.0.is_none()
+      &&[&self.ui_control,&self.ui_web,&self.ui_net,&self.web_ui,&self.net_ui,&self.web_net,&self.net_web].iter().all(|e|e.0.is_none()){
+     let aux=u32::from(self.web.is_some())+u32::from(self.network.is_some());
++    #[cfg(feature = "private-wing-replacement-fixture")]
++    let aux=aux+u32::from(self.replacement.as_ref().is_some_and(|slot|slot.candidate.is_some()||slot.retired_original.is_some()));
+     if owner.tracker.ui_reaped(){
+      let mut msg=String::from("WING-COHORT: reaped actual roles=");push_u32(&mut msg,1+aux);msg.push_str("; private endpoints closed (UI actual DWM reap report)");log(&msg);
+     }else if owner.tracker.no_ui(){
+@@ -496,6 +729,10 @@ impl Supervisor {
+   if matches!(self.policy.phase,policy::Phase::Retiring|policy::Phase::Reaped){self.retire(now);return;}
+   #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+   if self.graceful.is_some(){self.step_graceful(now);return;}
++  #[cfg(feature = "private-wing-replacement-fixture")]
++  if self.replacement.as_ref().is_some_and(ReplacementSlot::in_flight){
++   if self.step_replacement(now).is_err(){self.policy.retire(policy::PROTOCOL);self.retire(now);}return;
++  }
+   if self.member_exit(){self.policy.retire(policy::MEMBER_EXIT);self.retire(now);return;}
+   if !matches!(self.policy.phase,policy::Phase::Running)&&now>=self.deadline{self.policy.retire(policy::TIMEOUT);self.retire(now);return;}
+   #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+@@ -513,6 +750,10 @@ impl Supervisor {
+   else if n!=libdunit::EAGAIN{if n!=b.len() as isize{self.policy.retire(policy::PROTOCOL);}else{
+    #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+    if self.dwm.is_some()&&graceful::is_graceful_request(&b){self.begin_graceful(&b,now);return;}
++   #[cfg(feature = "private-wing-replacement-fixture")]
++   if self.replacement.is_some()&&replacement_wire::is_frame(&b){
++    if self.begin_replacement(&b,now).is_err(){self.policy.retire(policy::PROTOCOL);self.retire(now);}return;
++   }
+    let action=self.policy.control(&b);self.action(action);
+   }}
+   if matches!(self.policy.phase,policy::Phase::AwaitGrant|policy::Phase::Running){self.ack();}
+diff --git a/userspace/system_apps/init/src/main.rs b/userspace/system_apps/init/src/main.rs
+index 372ebc6..2b4b8aa 100644
+--- a/userspace/system_apps/init/src/main.rs
++++ b/userspace/system_apps/init/src/main.rs
+@@ -46,6 +46,8 @@ mod cohort_supervisor;
+ mod cohort_dwm_policy;
+ #[cfg(feature = "private-wing-dwm-cohort-fixture")]
+ mod cohort_graceful_policy;
++#[cfg(feature = "private-wing-replacement-fixture")]
++mod cohort_replacement_policy;
+ 
+ const SERVICES_DIR: &str = "/system/services";
+ const BOOT_SERVICES_DIR: &str = "/system/boot-services";
+diff --git a/userspace/libdunit/src/private_wing_replacement_fixture.rs b/userspace/libdunit/src/private_wing_replacement_fixture.rs
+new file mode 100644
+index 0000000..4470a86
+--- /dev/null
++++ b/userspace/libdunit/src/private_wing_replacement_fixture.rs
+@@ -0,0 +1,97 @@
++//! Fixed private one-slot startup topology for the separately opted-in
++//! selected DWM Wing profile. No executable selection, descriptor transfer,
++//! direct network rights, or new public ABI. Values are role-local startup
++//! slots, not a way to acquire authority at runtime.
++pub const CATALOG: &str = "/system/boot-services/native-wing-replacement.conf";
++pub const ARG: &str = "--dunit-private-wing-replacement";
++pub const DWM_UI_SOURCE: u32 = 34;
++pub const UI_DORMANT_FD: u32 = 23;
++pub const NETWORK_DORMANT_FD: u32 = 22;
++
++pub fn exact_catalog(bytes: &[u8]) -> bool {
++    bytes == b"format=1\nreplacement-slots=1\n"
++}
++
++// Dedicated private transaction metadata on the already authenticated UI
++// owner channel. Distinct from legacy WNGC; contains no authority-bearing
++// process handles, launch paths, descriptors, grants, or arbitrary options.
++pub const FRAME_LEN: usize = 40;
++pub const BEGIN: u16 = 1;
++pub const STARTED: u16 = 2;
++pub const READY: u16 = 3;
++pub const COMMIT: u16 = 4;
++pub const COMMIT_ACCEPTED: u16 = 5;
++pub const ORIGINAL_REAPED: u16 = 6;
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub struct Ids {
++    pub original: u64,
++    pub network: u64,
++    pub candidate: u64,
++}
++impl Ids {
++    fn valid(self) -> bool {
++        let valid = |v| v > 0 && v < u64::MAX - 1;
++        valid(self.original) && valid(self.network) && valid(self.candidate)
++            && self.original != self.network && self.original != self.candidate
++            && self.network != self.candidate
++    }
++}
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub struct Frame { pub op: u16, pub ids: Ids, pub candidate_pid: u32 }
++impl Frame {
++    pub fn encode(self) -> [u8; FRAME_LEN] {
++        let mut b=[0;FRAME_LEN];
++        b[..4].copy_from_slice(b"WNR1");
++        b[4..6].copy_from_slice(&1u16.to_le_bytes());
++        b[6..8].copy_from_slice(&self.op.to_le_bytes());
++        b[8..16].copy_from_slice(&self.ids.original.to_le_bytes());
++        b[16..24].copy_from_slice(&self.ids.network.to_le_bytes());
++        b[24..32].copy_from_slice(&self.ids.candidate.to_le_bytes());
++        b[32..36].copy_from_slice(&self.candidate_pid.to_le_bytes());
++        b
++    }
++    pub fn decode(b: &[u8]) -> Option<Self> {
++        if b.len()!=FRAME_LEN || &b[..4]!=b"WNR1" || u16::from_le_bytes(b[4..6].try_into().ok()?)!=1
++            || b[36..].iter().any(|&v|v!=0) {return None;}
++        let frame=Self{op:u16::from_le_bytes(b[6..8].try_into().ok()?),ids:Ids{
++            original:u64::from_le_bytes(b[8..16].try_into().ok()?),
++            network:u64::from_le_bytes(b[16..24].try_into().ok()?),
++            candidate:u64::from_le_bytes(b[24..32].try_into().ok()?)},
++            candidate_pid:u32::from_le_bytes(b[32..36].try_into().ok()?)};
++        let valid_shape=match frame.op {
++            BEGIN|READY|COMMIT=>frame.candidate_pid==0,
++            STARTED|COMMIT_ACCEPTED|ORIGINAL_REAPED=>frame.candidate_pid>1&&frame.candidate_pid<=i32::MAX as u32,
++            _=>false,
++        };
++        (frame.ids.valid()&&valid_shape).then_some(frame)
++    }
++}
++pub fn is_frame(b: &[u8]) -> bool { b.len()==FRAME_LEN && &b[..4]==b"WNR1" }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn exact_transaction_metadata() {
++        let ids=Ids{original:11,network:22,candidate:33};
++        for (op,pid) in [(BEGIN,0),(READY,0),(COMMIT,0),(STARTED,41),(COMMIT_ACCEPTED,41),(ORIGINAL_REAPED,41)] {
++            let f=Frame{op,ids,candidate_pid:pid};
++            assert_eq!(Frame::decode(&f.encode()),Some(f));
++        }
++        assert!(Frame::decode(&Frame{op:BEGIN,ids,candidate_pid:41}.encode()).is_none());
++        assert!(Frame::decode(&Frame{op:STARTED,ids,candidate_pid:0}.encode()).is_none());
++        assert!(Frame::decode(&Frame{op:BEGIN,ids:Ids{candidate:11,..ids},candidate_pid:0}.encode()).is_none());
++    }
++    #[test]
++    fn one_fixed_slot_only() {
++        assert!(exact_catalog(b"format=1\nreplacement-slots=1\n"));
++        assert!(!exact_catalog(b""));
++        assert!(!exact_catalog(b"format=1\nreplacement-slots=0\n"));
++        assert!(!exact_catalog(b"format=1\nreplacement-slots=2\n"));
++        assert!(!exact_catalog(b"format=1\nreplacement-slots=1\nnetwork=true\n"));
++        assert_ne!(DWM_UI_SOURCE, 33);
++        assert_ne!(UI_DORMANT_FD, 22);
++        assert_ne!(NETWORK_DORMANT_FD, 21);
++    }
++}
+diff --git a/userspace/system_apps/init/src/cohort_replacement_policy.rs b/userspace/system_apps/init/src/cohort_replacement_policy.rs
+new file mode 100644
+index 0000000..c225d64
+--- /dev/null
++++ b/userspace/system_apps/init/src/cohort_replacement_policy.rs
+@@ -0,0 +1,269 @@
++//! Bounded single-slot policy used by the actual private PID1 owner.
++//! No process, IPC, descriptor, path, network or privilege APIs live here.
++//! Only an actual trusted owner may turn its own authenticated observations
++//! into these events. Actual child objects and endpoint ownership stay outside.
++
++const WINDOW_MS: u64 = 30_000;
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum Phase {
++    OriginalActive,
++    AwaitCandidateStart,
++    AwaitCandidateReady,
++    AwaitNavigationCommit,
++    AwaitOriginalReap,
++    ReplacementActive,
++    Failed,
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub struct ChildKey(u64);
++
++impl ChildKey {
++    /// A key allocated and retained by the local actual owner. It is not a
++    /// process ID, wire field, capability or authentication mechanism.
++    pub const fn from_owner_sequence(value: u64) -> Option<Self> {
++        if value == 0 { None } else { Some(Self(value)) }
++    }
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum ChildResult {
++    CleanExit,
++    NotClean,
++}
++
++/// These are owner-side observations, not messages accepted from a child or
++/// web page. The actual owner must bind them to its distinct actual children,
++/// admitted connections and the real upstream navigation transition.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum Observation {
++    BeginAuthorizedReplacement,
++    ActualCandidateStarted(ChildKey),
++
++    ActualCandidateReady(ChildKey),
++
++    ActualNavigationCommitted(ChildKey),
++
++    ActualReap(ChildKey, ChildResult),
++    OwnerOrNetworkLost,
++    Cancelled,
++}
++
++/// Lifecycle intents only. They neither grant authority nor perform execution.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum Intent {
++    Wait,
++    PrepareCandidate,
++    CandidateReadyForNavigation,
++    RetireOriginal,
++    ReplacementActive,
++    RetireOwnedCohort,
++}
++
++pub struct ReplacementPolicy {
++    phase: Phase,
++    last_sample_ms: u64,
++    deadline_ms: Option<u64>,
++    original: ChildKey,
++    candidate: Option<ChildKey>,
++}
++
++impl ReplacementPolicy {
++    /// Enter only after the actual initial cohort has been admitted.
++    pub const fn new(now_ms: u64, original: ChildKey) -> Self {
++        Self { phase: Phase::OriginalActive, last_sample_ms: now_ms, deadline_ms: None,
++               original, candidate: None }
++    }
++
++    pub const fn phase(&self) -> Phase { self.phase }
++
++    fn fail(&mut self) -> Intent {
++        self.phase = Phase::Failed;
++        self.deadline_ms = None;
++        Intent::RetireOwnedCohort
++    }
++
++    /// Use the owner's actual monotonic clock. No progress restarts the fixed
++    /// transaction window, including if a ready/commit/reap arrives at expiry.
++    pub fn tick(&mut self, now_ms: u64) -> Intent {
++        if self.phase == Phase::Failed
++            || now_ms < self.last_sample_ms
++            || self.deadline_ms.is_some_and(|deadline| now_ms >= deadline)
++        {
++            return self.fail();
++        }
++        self.last_sample_ms = now_ms;
++        Intent::Wait
++    }
++
++    /// One replacement transaction per developer session. Keep the original
++    /// active until the actual new navigation commits, then require a genuine
++    /// clean reap of the original before handing back an active replacement.
++    /// Any unexpected observation leaves no further replacement authorization.
++    pub fn observe(&mut self, now_ms: u64, observation: Observation) -> Intent {
++        if self.tick(now_ms) != Intent::Wait {
++            return Intent::RetireOwnedCohort;
++        }
++        use Observation::*;
++        use Phase::*;
++        match (self.phase, observation) {
++            (OriginalActive, BeginAuthorizedReplacement) => {
++                let Some(deadline) = now_ms.checked_add(WINDOW_MS) else {
++                    return self.fail();
++                };
++                self.deadline_ms = Some(deadline);
++                self.phase = AwaitCandidateStart;
++                Intent::PrepareCandidate
++            }
++            (AwaitCandidateStart, ActualCandidateStarted(key)) if key != self.original => {
++                self.candidate = Some(key);
++                self.phase = AwaitCandidateReady;
++                Intent::Wait
++            }
++            (AwaitCandidateReady, ActualCandidateReady(key)) if self.candidate == Some(key) => {
++                self.phase = AwaitNavigationCommit;
++                Intent::CandidateReadyForNavigation
++            }
++            (AwaitNavigationCommit, ActualNavigationCommitted(key)) if self.candidate == Some(key) => {
++                self.phase = AwaitOriginalReap;
++                Intent::RetireOriginal
++            }
++            (AwaitOriginalReap, ActualReap(key, ChildResult::CleanExit)) if key == self.original => {
++                self.phase = ReplacementActive;
++                self.deadline_ms = None;
++                Intent::ReplacementActive
++            }
++            // The one-shot replacement model is never a general launcher.
++            // Ordinary final close remains a separate owner-side operation.
++            // A second replacement, owner/network loss, unexpected or nonzero
++            // child reap or any ordering contradiction retires the owned cohort.
++            _ => self.fail(),
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use ChildResult::*;
++    const ORIGINAL: ChildKey = ChildKey(1);
++    const CANDIDATE: ChildKey = ChildKey(2);
++    const STALE: ChildKey = ChildKey(3);
++    use Observation::*;
++
++    fn reaching(phase: Phase) -> ReplacementPolicy {
++        let mut policy = ReplacementPolicy::new(0, ORIGINAL);
++        if phase == Phase::OriginalActive { return policy; }
++        assert_eq!(policy.observe(1, BeginAuthorizedReplacement), Intent::PrepareCandidate);
++        if phase == Phase::AwaitCandidateStart { return policy; }
++        assert_eq!(policy.observe(2, ActualCandidateStarted(CANDIDATE)), Intent::Wait);
++        if phase == Phase::AwaitCandidateReady { return policy; }
++        assert_eq!(policy.observe(3, ActualCandidateReady(CANDIDATE)), Intent::CandidateReadyForNavigation);
++        if phase == Phase::AwaitNavigationCommit { return policy; }
++        assert_eq!(policy.observe(4, ActualNavigationCommitted(CANDIDATE)), Intent::RetireOriginal);
++        if phase == Phase::AwaitOriginalReap { return policy; }
++        assert_eq!(policy.observe(5, ActualReap(ORIGINAL, CleanExit)), Intent::ReplacementActive);
++        assert_eq!(phase, Phase::ReplacementActive);
++        policy
++    }
++
++    #[test]
++    fn original_retirement_follows_actual_commit_and_reap() {
++        let mut policy = reaching(Phase::AwaitNavigationCommit);
++        assert_eq!(policy.phase(), Phase::AwaitNavigationCommit);
++        assert_eq!(policy.tick(4), Intent::Wait);
++        assert_eq!(policy.observe(5, ActualNavigationCommitted(CANDIDATE)), Intent::RetireOriginal);
++        assert_eq!(policy.phase(), Phase::AwaitOriginalReap);
++        assert_eq!(policy.observe(6, ActualReap(ORIGINAL, CleanExit)), Intent::ReplacementActive);
++        assert_eq!(policy.phase(), Phase::ReplacementActive);
++        assert_eq!(policy.tick(999_999), Intent::Wait);
++    }
++
++    #[test]
++    fn premature_commit_and_early_original_exit_are_fail_closed() {
++        for phase in [Phase::OriginalActive, Phase::AwaitCandidateStart, Phase::AwaitCandidateReady] {
++            let mut policy = reaching(phase);
++            assert_eq!(policy.observe(20, ActualNavigationCommitted(CANDIDATE)), Intent::RetireOwnedCohort);
++            assert_eq!(policy.phase(), Phase::Failed);
++        }
++        for phase in [Phase::OriginalActive, Phase::AwaitCandidateStart, Phase::AwaitCandidateReady, Phase::AwaitNavigationCommit] {
++            let mut policy = reaching(phase);
++            assert_eq!(policy.observe(20, ActualReap(ORIGINAL, CleanExit)), Intent::RetireOwnedCohort);
++            assert_eq!(policy.phase(), Phase::Failed);
++        }
++    }
++
++    #[test]
++    fn candidate_failure_cleanup_is_sticky() {
++        for phase in [Phase::AwaitCandidateStart, Phase::AwaitCandidateReady, Phase::AwaitNavigationCommit, Phase::AwaitOriginalReap] {
++            for result in [NotClean, CleanExit] {
++                let mut policy = reaching(phase);
++                assert_eq!(policy.observe(20, ActualReap(CANDIDATE, result)), Intent::RetireOwnedCohort);
++                assert_eq!(policy.observe(21, ActualReap(ORIGINAL, CleanExit)), Intent::RetireOwnedCohort);
++                assert_eq!(policy.observe(22, BeginAuthorizedReplacement), Intent::RetireOwnedCohort);
++            }
++        }
++    }
++
++    #[test]
++    fn original_nonzero_exit_never_activates_replacement() {
++        let mut policy = reaching(Phase::AwaitOriginalReap);
++        assert_eq!(policy.observe(20, ActualReap(ORIGINAL, NotClean)), Intent::RetireOwnedCohort);
++        assert_eq!(policy.phase(), Phase::Failed);
++    }
++
++    #[test]
++    fn no_second_or_duplicate_replacement() {
++        for phase in [Phase::AwaitCandidateStart, Phase::AwaitCandidateReady, Phase::AwaitNavigationCommit, Phase::AwaitOriginalReap, Phase::ReplacementActive] {
++            let mut policy = reaching(phase);
++            assert_eq!(policy.observe(20, BeginAuthorizedReplacement), Intent::RetireOwnedCohort);
++            assert_eq!(policy.phase(), Phase::Failed);
++        }
++        let mut policy = reaching(Phase::AwaitNavigationCommit);
++        assert_eq!(policy.observe(20, ActualCandidateReady(CANDIDATE)), Intent::RetireOwnedCohort);
++    }
++
++    #[test]
++    fn absolute_deadline_not_extended_by_progress() {
++        let mut policy = ReplacementPolicy::new(100, ORIGINAL);
++        assert_eq!(policy.observe(100, BeginAuthorizedReplacement), Intent::PrepareCandidate);
++        assert_eq!(policy.observe(29_995, ActualCandidateStarted(CANDIDATE)), Intent::Wait);
++        assert_eq!(policy.observe(29_996, ActualCandidateReady(CANDIDATE)), Intent::CandidateReadyForNavigation);
++        assert_eq!(policy.observe(29_997, ActualNavigationCommitted(CANDIDATE)), Intent::RetireOriginal);
++        assert_eq!(policy.tick(30_099), Intent::Wait);
++        assert_eq!(policy.observe(30_100, ActualReap(ORIGINAL, CleanExit)), Intent::RetireOwnedCohort);
++        assert_eq!(policy.phase(), Phase::Failed);
++    }
++
++    #[test]
++    fn invalid_clock_or_owner_loss_retires_owned_cohort() {
++        let mut policy = ReplacementPolicy::new(u64::MAX - 10, ORIGINAL);
++        assert_eq!(policy.observe(u64::MAX - 10, BeginAuthorizedReplacement), Intent::RetireOwnedCohort);
++        let mut policy = reaching(Phase::AwaitCandidateReady);
++        assert_eq!(policy.tick(1), Intent::RetireOwnedCohort);
++        for phase in [Phase::OriginalActive, Phase::AwaitCandidateStart, Phase::AwaitCandidateReady, Phase::AwaitNavigationCommit, Phase::AwaitOriginalReap, Phase::ReplacementActive] {
++            for observation in [OwnerOrNetworkLost, Cancelled] {
++                let mut policy = reaching(phase);
++                assert_eq!(policy.observe(30, observation), Intent::RetireOwnedCohort);
++                assert_eq!(policy.phase(), Phase::Failed);
++            }
++        }
++    }
++
++    #[test]
++    fn owner_identity_binding_is_exact_and_internal() {
++        assert_eq!(ChildKey::from_owner_sequence(0), None);
++        assert_eq!(ChildKey::from_owner_sequence(1), Some(ORIGINAL));
++        let mut policy = reaching(Phase::AwaitCandidateStart);
++        assert_eq!(policy.observe(20, ActualCandidateStarted(ORIGINAL)), Intent::RetireOwnedCohort);
++        let mut policy = reaching(Phase::AwaitCandidateReady);
++        assert_eq!(policy.observe(20, ActualCandidateReady(STALE)), Intent::RetireOwnedCohort);
++        let mut policy = reaching(Phase::AwaitNavigationCommit);
++        assert_eq!(policy.observe(20, ActualNavigationCommitted(ORIGINAL)), Intent::RetireOwnedCohort);
++        let mut policy = reaching(Phase::AwaitOriginalReap);
++        assert_eq!(policy.observe(20, ActualReap(STALE, CleanExit)), Intent::RetireOwnedCohort);
++        assert_eq!(policy.phase(), Phase::Failed);
++    }
++
++}
