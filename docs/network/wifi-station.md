@@ -109,9 +109,14 @@ ALIVE, NVM and teardown qualification remain open.
 ### Passive scan
 
 The Limine boot option `wifi_gen2_scan=1` runs firmware initialization and
-one passive 2.4 GHz scan. The driver checks the UMAC scan command versions
+one passive 2.4/5 GHz scan. The driver checks the UMAC scan command versions
 in the API 77 image. It uses the channels that appear as valid in both the
 factory NVM and the current firmware regulatory profile returned by MCC.
+The original 51-slot channel table is used for both responses, including
+sparse slots; future 6 GHz slots are not admitted. The v15 channel band
+field and separate OFDM probe-template segment describe 5 GHz without
+enabling directed probes. The bounded scan-completion wait is 5 seconds
+for 2.4 GHz only and 15 seconds for any 5 GHz channels.
 It disables beacon filtering and sends a one-iteration UMAC request with
 `FORCE_PASSIVE` and an empty directed SSID list.
 [Radio setup](../../kernel/src/drivers/wifi/gen2_radio.rs) ·

@@ -1005,9 +1005,10 @@ malformed-traffic containment all work; only permitted config/state survives reb
 - [x] Implement the Gen2 command exchange through `INIT_COMPLETE` and
   `NVM_GET_INFO`. Read the factory MAC from CSR and verify command/RX DMA
   ordering in the host model. [Initialization](kernel/src/drivers/wifi/gen2_init.rs)
-- [x] Implement a one-shot passive 2.4 GHz UMAC diagnostic for AX200 and
+- [x] Implement a one-shot passive 2.4/5 GHz UMAC diagnostic for AX200 and
   AX201 Qu/QuZ. Validate the firmware regulatory profile, RX MPDUs and
-  scan completion in the DMA model.
+  scan completion in the DMA model. Preserve the original NVM/MCC slots
+  for sparse 5 GHz channel filtering; no active scan or 6 GHz.
   [Passive scan](docs/network/wifi-station.md#passive-scan)
 - [x] Recycle Gen2 RFH buffers across ring wrap and share the TFH descriptor
   encoder with the command queue. Exercise sustained exchanges and deadlines

@@ -10,7 +10,8 @@ use super::{
 };
 use core::fmt;
 
-const SCAN_TIMEOUT_US: u32 = 5_000_000;
+const SCAN_TIMEOUT_2GHZ_US: u32 = 5_000_000;
+const SCAN_TIMEOUT_5GHZ_US: u32 = 15_000_000;
 const SCAN_UID: u32 = 0; // One scan on a freshly started device.
 const MAX_SIGHTINGS: usize = 32;
 
@@ -112,6 +113,9 @@ pub(super) fn run(
         .command(radio::BEACON_FILTER, &radio::BEACON_FILTER_OFF)
         .map_err(Error::Session)?;
 
+    // A full 51-channel passive survey exceeds the old 5s 2.4GHz
+    // budget even before switching and adaptive dwell overhead.
+    let timeout=if domain.has_5ghz(){SCAN_TIMEOUT_5GHZ_US}else{SCAN_TIMEOUT_2GHZ_US};
     let request = scan::request_body(SCAN_UID, &domain, mac);
     let mut progress = Progress {
         report: Report {
@@ -129,7 +133,7 @@ pub(super) fn run(
 
     if progress.completion.is_none()
         && !session
-            .await_notification(SCAN_TIMEOUT_US, |packet, payload| {
+            .await_notification(timeout, |packet, payload| {
                 progress.observe(packet, payload)
             })
             .map_err(Error::Session)?

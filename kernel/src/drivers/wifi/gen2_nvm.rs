@@ -32,7 +32,7 @@ pub(super) const GET_INFO: Command = Command {
     payload: [0; 4],
 };
 
-const CHANNELS_22000: [u8; 51] = [
+pub(super) const CHANNELS_22000: [u8; 51] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 36, 40, 44, 48, 52, 56, 60, 64, 68, 72, 76, 80,
     84, 88, 92, 96, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161,
     165, 169, 173, 177, 181,
@@ -75,18 +75,23 @@ impl Info {
     /// Factory channel profiles used to seed runtime regulatory processing.
     /// Runtime permission to use a channel comes from the applicable domain.
     pub(super) fn nvm_channels(&self) -> impl Iterator<Item = (u8, u32)> + '_ {
+        self.nvm_channel_slots().map(|(_,channel,flags)|(channel,flags))
+    }
+
+    /// Keep each wire slot even when preceding NVM channels are invalid.
+    /// The firmware MCC response uses the same fixed channel table.
+    pub(super) fn nvm_channel_slots(&self) -> impl Iterator<Item = (usize,u8,u32)> + '_ {
         CHANNELS_22000
             .into_iter()
             .zip(self.channel_flags.iter().copied())
-            .filter(|&(channel, flags)| {
-                let band = if channel <= 14 {
-                    SKU_BAND_24
-                } else {
-                    SKU_BAND_5
-                };
-                self.mac_flags & band != 0 && flags & CHANNEL_VALID != 0
+            .enumerate()
+            .filter_map(|(slot,(channel,flags))| {
+                let band = if channel <= 14 { SKU_BAND_24 } else { SKU_BAND_5 };
+                (self.mac_flags & band != 0 && flags & CHANNEL_VALID != 0)
+                    .then_some((slot,channel,flags))
             })
     }
+
 }
 
 pub(super) fn parse_info(data: &[u8], nvm_v4: bool, lar_supported: bool) -> Result<Info, Error> {

@@ -436,6 +436,11 @@ const SCAN_COMPLETE: [u8; 4] = [0x0f, 0, 0, 0x80];
 const RX_MPDU: [u8; 4] = [0xc1, 0, 0, 0x80];
 
 fn run_scan(mcc: &[u8], frames: &[Frame<'_>]) -> (Result<Report, ScanError>, Vec<Vec<u8>>) {
+    run_scan_slots(mcc,frames,1,&[0,5,10])
+}
+
+fn run_scan_slots(mcc:&[u8],frames:&[Frame<'_>],sku:u32,slots:&[usize])->(Result<Report,ScanError>,Vec<Vec<u8>>){
+
     const INIT_COMPLETE: Frame<'static> = Frame::empty([4, 0, 0, 0x80]);
     const SCAN_CFG_ACK: Frame<'static> = Frame::empty([0x0c, 1, 9, 0]);
     const BEACON_FILTER_ACK: Frame<'static> = Frame::empty([0xd2, 1, 10, 0]);
@@ -449,12 +454,12 @@ fn run_scan(mcc: &[u8], frames: &[Frame<'_>]) -> (Result<Report, ScanError>, Vec
 
     let mut nvm = [0; nvm::MAX_INFO_BYTES];
     nvm[4..8].copy_from_slice(&[0x34, 0x12, 7, 2]);
-    for (offset, value) in [(8, 1u32), (12, 3), (16, 1), (20, 1), (24, 14)] {
+    for (offset, value) in [(8, sku), (12, 3), (16, 1), (20, 1), (24, slots.len() as u32)] {
         nvm[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     }
-    // Factory channels 1, 6 and 11, regardless of the current profile.
-    for channel in [1usize, 6, 11] {
-        let offset = 28 + 4 * (channel - 1);
+    // Original NVM slot numbering, independent of MCC order.
+    for &slot in slots {
+        let offset = 28 + 4 * slot;
         nvm[offset..offset + 4].copy_from_slice(&1u32.to_le_bytes());
     }
     let nvm_reply = [Frame {
@@ -754,4 +759,30 @@ fn idle_thermal_notification_poison_prevents_further_dma_commands() {
         assert!(matches!(session.submit_command(id,&[]),Err(Error::Poisoned)));
     });
     assert_eq!(commands,[INIT_CONFIG]);
+}
+
+#[test]
+fn passive_mixed_band_scan_uses_mcc_original_slots_and_filters_5ghz_rx() {
+    let a=[2,1,2,3,4,5];let b=[2,6,7,8,9,10];
+    let valid=beacon(36,a,47,3);let valid2=beacon(149,b,51,3);
+    let absent=beacon(153,[2,9,9,9,9,9],42,3);
+    let mcc_only=beacon(132,[2,8,8,8,8,8],42,3);
+    let mut mcc=[0u8;20+51*4];mcc[4..6].copy_from_slice(b"SU");mcc[16]=51;
+    for slot in [0,14,38,42]{mcc[20+slot*4]=1;}
+    let complete=scan_complete(0,1);
+    let frames=[
+        Frame{header:RX_MPDU,body:&valid},SCAN_ACK,
+        Frame{header:RX_MPDU,body:&absent},Frame{header:RX_MPDU,body:&mcc_only},
+        Frame{header:RX_MPDU,body:&valid2},Frame{header:SCAN_COMPLETE,body:&complete},
+    ];
+    let (result,commands)=run_scan_slots(&mcc,&frames,3,&[0,14,42,43]);
+    let report=result.unwrap();
+    assert_eq!(report.channels(),[1,36,149]);
+    assert_eq!(report.sightings().map(|ap|(ap.bssid,ap.channel)).collect::<Vec<_>>(),[(a,36),(b,149)]);
+    let wire=&commands[11][8..];
+    assert_eq!(&wire[48..72],&[0,0,0,0,1,1,1,0,0,0,0,0,36,0,1,0,0,0,0,0,149,0,1,0]);
+    assert_ne!(u16::from_le_bytes([wire[8],wire[9]])&0x0800,0);
+    assert!(wire[72..584].iter().all(|&b|b==0));
+    assert_eq!(&wire[648..658],&[1,8,12,18,24,36,48,72,96,108]);
+    assert!(wire[658..].iter().all(|&b|b==0));
 }
