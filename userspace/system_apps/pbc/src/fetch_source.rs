@@ -1,6 +1,6 @@
 //! Read-only package admission + a one-shot request to the existing scoped
 //! HTTPS worker. The worker's result is advisory; check the source pin ourselves.
-use super::{d, digest, format, search, source_request, verify_file, File, Handle, Result};
+use super::{digest, format, search, source_request, verify_file, File, Handle, Result,ui::{self,Tone}};
 
 use super::fetch_source_policy::{FIXTURE, PUBLIC, SOURCE_SIZE, recipe_pin};
 const SOURCE_POLICY: &str = "/system/boot-services/pbc-fetch.v1";
@@ -23,12 +23,15 @@ pub(super) fn acquire(catalog: &search::Snapshot<'_>, name: &str) -> Result<()> 
     f.finish_read(size as u64)?;
     if raw != PUBLIC && raw != FIXTURE { return Err("HTTPS source policy not pinned for bzip2"); }
     drop(f);
-
+    ui::title();
+    ui::phase(1,3,"Recipe and HTTPS route verified");
+    ui::phase(2,3,&format!("Acquire bzip2 source ({SOURCE_SIZE} bytes)"));
     source_request::fetch()?;
+    ui::phase(3,3,"Verify downloaded bytes");
     verify_file(&Handle::open_read(SOURCE_PATH)?, &File { size: SOURCE_SIZE, sha })?;
     // This is a volatile inbox, not authenticated package metadata, an
     // immutable installation, or an instruction to execute the source.
-    d::println(&format!("pbc: verified source bzip2, {SOURCE_SIZE} bytes at {SOURCE_PATH}; not installed"));
+    ui::line(Tone::Success,&format!("pbc: verified source bzip2, {SOURCE_SIZE} bytes at {SOURCE_PATH}; not installed"));
     Ok(())
 }
 

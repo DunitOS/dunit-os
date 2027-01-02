@@ -5,6 +5,7 @@ extern crate alloc;
 mod manifest;
 mod search;
 mod search_cli;
+mod ui;
 mod fetch_source;
 mod fetch_source_policy;
 mod copy_stage;
@@ -181,11 +182,11 @@ pub extern "C" fn _start(argc: usize, argv: d::RawArgv, envp: d::RawEnvp) -> ! {
     if search_cli::handles(d::arg(1)) {
         match search_cli::run() {
             Ok(()) => d::exit(0),
-            Err(reason) => {d::println(&format!("pbc: {}",reason)); d::exit(1)}
+            Err(reason) => {ui::line(ui::Tone::Error,&format!("pbc: {}",reason)); d::exit(1)}
         }
     }
     if cfg!(feature="release-discovery") {
-        d::println("pbc: package changes unavailable in this image; no changes made");
+        ui::line(ui::Tone::Error,"pbc: package changes unavailable in this image; no changes made");
         d::exit(1)
     }
     if d::arg(1)==Some("--managed-run"){
