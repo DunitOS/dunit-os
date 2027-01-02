@@ -379,6 +379,13 @@ jobs:
         run: |
           python3 tools/check_image_profile.py build/dunit_dwm.iso dwm
           python3 tools/check_image_profile.py build/dunit_minimal.iso minimal
+          sha256sum build/dunit_dwm.iso build/dunit_minimal.iso > build/release-image-pins.txt
+
+      - name: Verify native offline package discovery in both release images
+        run: |
+          python3 tools/test_pbc_search_snapshot.py
+          python3 tools/test_pbc_release.py --iso build/dunit_minimal.iso --profile minimal --workdir build/pbc-release-minimal
+          python3 tools/test_pbc_release.py --iso build/dunit_dwm.iso --profile dwm --workdir build/pbc-release-dwm
 
       - name: Boot Minimal release image
         run: |
@@ -408,7 +415,7 @@ jobs:
 
       - name: Verify native protected System/Data installer
         run: |
-          make iso-minimal INSTALLED_SYSTEM_V1=1 INSTALLED_PBC_V1=1
+          make iso IMAGE_PROFILE=minimal LIMINE_CONFIG=limine_minimal.conf ISO_PATH=build/protected-input-minimal.iso INSTALLED_SYSTEM_V1=1 INSTALLED_PBC_V1=1
           python3 tools/pack_protected_installer.py --live-archive build/initrd.img --out-dir build/protected-installer --iso
           python3 tools/test_protected_installer_package.py --bundle build/protected-installer --live-archive build/initrd.img
           python3 tools/test_protected_installer.py --bundle build/protected-installer --iso build/protected-installer/protected-live.iso --accel tcg
@@ -520,6 +527,9 @@ jobs:
           python3 tools/qemu_test.py --markers-file tools/sdk_event_loop_markers.json \
             --accel tcg --boot-timeout 180 --cmd-timeout 100 --timeout 300 \
             --post-boot-delay 3 --settle 1.5
+
+      - name: Verify publish artifacts still match the qualified images
+        run: sha256sum --check build/release-image-pins.txt
 
       - name: Create Release
         if: github.ref == 'refs/heads/main'

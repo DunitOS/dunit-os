@@ -40,6 +40,7 @@ class StockPreflight(unittest.TestCase):
         self.assertFalse(any(path.startswith(("/system/boot-services/", "/system/services/")) for path in paths))
         self.assertIn("/apps/gui_reader/bin/gui_reader", paths)
         self.assertIn("/system/bin/gui_server", paths)
+        self.assertIn("/system/bin/pbc", paths)
         self.assertNotIn("/system/libexec/netd", paths)
 
     def test_stock_exceeds_both_layouts_before_optional_program_fingerprints(self):

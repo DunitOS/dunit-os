@@ -5,7 +5,8 @@
     "dsh",
     "dufetch",
     "calc",
-    "fsck_dunit"
+    "fsck_dunit",
+    "pbc"
   ],
   "assets": [
     "exec-path"

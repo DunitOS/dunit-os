@@ -20,6 +20,7 @@ def main():
     p.add_argument("--network-capable-pbc",action="store_true",help="explicitly replay the legacy profile with the newer exact native PBC witness")
     a=p.parse_args()
     stock=read_archive(read_regular(a.stock,32*1024*1024));verify_entries(stock,"minimal")
+    del stock["/app/pbc"]  # Keep the separately pinned worker / negative control isolated.
     extras={}
     rows=json.loads(check(HERE/"upstream-inventory.json",INVENTORY_PIN,128*1024))
     if len(rows)!=31:raise ValueError("source inventory")

@@ -92,6 +92,24 @@ class ImageProfiles(unittest.TestCase):
         self.assertNotIn("/assets/fonts/font.ttf", entries)
         self.assertNotIn("/system/share/network/defaults.toml", entries)
 
+    def test_pbc_release_entry_is_required_and_no_private_worker_is_packed(self):
+        # Even with a separately staged protected executable, a missing public
+        # client must fail, not fall back to the mutation-capable artifact.
+        self.write("pbc-private/pbc", self.program)
+        for profile in ("minimal", "dwm"):
+            self.args.profile = profile
+            with self.subTest(profile=profile):
+                entries = dict(collect(self.args))
+                self.assertIn("/app/pbc", entries)
+                self.assertNotIn("/system/bin/pbc", entries)
+                self.assertNotIn("/system/libexec/pbc_fetcher", entries)
+                self.assertFalse(any("pbc-private" in path for path in entries))
+        (self.args.userspace_dir / "pbc").unlink()
+        for profile in ("minimal", "dwm"):
+            self.args.profile = profile
+            with self.subTest(profile=profile), self.assertRaisesRegex(RuntimeError, "missing required"):
+                collect(self.args)
+
     def test_missing_required_app_fails_instead_of_shipping_partial_image(self):
         (self.args.userspace_dir / "dsh").unlink()
         with self.assertRaisesRegex(RuntimeError, "missing required minimal application"):

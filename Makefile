@@ -79,7 +79,6 @@ ifeq ($(IMAGE_PROFILE):$(INSTALLED_SYSTEM_V1),minimal:1)
 # Build disk-backed init without adding it to the Minimal Live archive.
 USERSPACE_APPS += init
 ifeq ($(INSTALLED_PBC_V1),1)
-USERSPACE_APPS += pbc
 ifeq ($(INSTALLED_NETWORK_V1),1)
 USERSPACE_APPS += netd pbc_fetcher
 endif
@@ -187,9 +186,20 @@ userspace:
 	rm -f $(USERSPACE_BUILD_DIR)/*
 	@set -e; for app in $(USERSPACE_APPS); do \
 		echo "[USERSPACE] building $$app"; \
-		(cd $(USERSPACE_DIR)/system_apps/$$app && $(CARGO) build $(USERSPACE_CARGO_FLAGS)); \
+		app_flags=; if [ "$$app" = "pbc" ] && [ "$(IMAGE_PROFILE)" != "full" ]; then app_flags="--features release-discovery"; fi; \
+		(cd $(USERSPACE_DIR)/system_apps/$$app && $(CARGO) build $(USERSPACE_CARGO_FLAGS) $$app_flags); \
 		cp $(USERSPACE_DIR)/system_apps/$$app/target/x86_64-unknown-none/release/$$app $(USERSPACE_BUILD_DIR)/$$app; \
 	done
+# Never put the mutation-capable worker in a release Live archive, even with
+# the protected installer selected. Its host artifact is outside userspace/.
+ifeq ($(IMAGE_PROFILE),full)
+ifneq ($(filter pbc,$(USERSPACE_APPS)),)
+	mkdir -p $(BUILD_DIR)/pbc-private
+	cp $(USERSPACE_BUILD_DIR)/pbc $(BUILD_DIR)/pbc-private/pbc
+endif
+else ifeq ($(IMAGE_PROFILE):$(INSTALLED_SYSTEM_V1):$(INSTALLED_PBC_V1),minimal:1:1)
+	$(MAKE) pbc-managed
+endif
 ifneq ($(WITH_TOOLCHAIN),false)
 	@echo "[USERSPACE] building c_hello (freestanding C, Dunit ABI v0 conformance)"
 	$(DUNIT_NATIVE_CC_ENV) "$(DUNIT_NATIVE_CC)" -ffreestanding -nostdlib -nostartfiles -static -no-pie -fno-pic -m64 \
@@ -343,6 +353,12 @@ iso-test-terminal:
 
 iso-test-gui:
 	$(MAKE) iso LIMINE_CONFIG=limine_test_gui.conf
+
+.PHONY: pbc-managed
+pbc-managed:
+	mkdir -p $(BUILD_DIR)/pbc-private
+	cd $(USERSPACE_DIR)/system_apps/pbc && $(CARGO) build $(USERSPACE_CARGO_FLAGS)
+	cp $(USERSPACE_DIR)/system_apps/pbc/target/x86_64-unknown-none/release/pbc $(BUILD_DIR)/pbc-private/pbc
 
 iso-dwm:
 	$(MAKE) iso IMAGE_PROFILE=dwm LIMINE_CONFIG=$(shell python3 tools/image_profile.py dwm --field boot_config) ISO_PATH=$(BUILD_DIR)/dunit_dwm.iso

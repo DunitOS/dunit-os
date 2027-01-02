@@ -3,6 +3,8 @@
 //! Native read-only verification of a previously reviewed, local PBC stage.
 extern crate alloc;
 mod manifest;
+mod search;
+mod search_cli;
 mod copy_stage;
 mod generation;
 mod managed_store;
@@ -174,6 +176,16 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
 #[no_mangle]
 pub extern "C" fn _start(argc: usize, argv: d::RawArgv, envp: d::RawEnvp) -> ! {
     d::init_runtime(argc, argv, envp);
+    if search_cli::handles(d::arg(1)) {
+        match search_cli::run() {
+            Ok(()) => d::exit(0),
+            Err(reason) => {d::println(&format!("pbc: {}",reason)); d::exit(1)}
+        }
+    }
+    if cfg!(feature="release-discovery") {
+        d::println("pbc: package changes unavailable in this image; no changes made");
+        d::exit(1)
+    }
     if d::arg(1)==Some("--managed-run"){
         match managed_store::run_selected(){Ok(code)=>d::exit(code),Err(e)=>{d::println(&format!("[PBC-MANAGED] refused: {}",e));d::exit(1)}}
     }

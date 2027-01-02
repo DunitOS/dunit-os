@@ -3,6 +3,9 @@ name = "pbc"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+release-discovery = []
+
 [dependencies]
 libdunit = { path = "../../libdunit" }
 dunit_tls_core = { path = "../../tls-core" }

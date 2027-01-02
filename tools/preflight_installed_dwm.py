@@ -24,7 +24,7 @@ RIGHTS = "abi/rights.abi"
 FILE_LIMIT = 64 * MIB
 TEXT_LIMIT = 64 * 1024
 SYSTEM_DIRS = ("/dev", "/devices", "/persist", "/run", "/system/lib", "/tmp", "/users", "/var")
-SYSTEM_TOOLS = frozenset(("init", "dsh", "fsck_dunit", "gui_server", "nmcli", "dwm_lua", "play"))
+SYSTEM_TOOLS = frozenset(("init", "dsh", "fsck_dunit", "gui_server", "nmcli", "pbc", "dwm_lua", "play"))
 CLI_APPS = frozenset(("calc", "dufetch", "rock"))
 DEFERRED_PROGRAMS = {
     "setup": "installer authority is not part of the installed DWM projection",
@@ -216,7 +216,14 @@ def plan(root: Path, profile, binaries: Path | None = None):
                               if str(parent).startswith("/assets/"))
 
     roles = tuple(declared_names(profile, ("apps", "c_apps", "libexec")))
-    if not ids.issubset({name for role, name in roles if role != "libexec"}):
+    # The stock Live Welcome is a private executable, not an installed
+    # desktop app. Match its exact declaration and keep it deferred below.
+    public_ids = {name for role, name in roles if role != "libexec"}
+    welcome = config["application"].get("gui_welcome", {})
+    if (("libexec", "gui_welcome") in roles and
+            welcome.get("exec") == "/system/libexec/gui_welcome"):
+        public_ids.add("gui_welcome")
+    if not ids.issubset(public_ids):
         raise ValueError("stock desktop references an application absent from the image profile")
     for role, name in roles:
         fingerprint = {"bytes": None, "sha256": None}

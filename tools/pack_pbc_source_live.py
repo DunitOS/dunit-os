@@ -5,7 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 from check_image_profile import read_archive,verify_entries
-from installed_system import _read_program
+from installed_system import _read_managed_pbc
 from pack_protected_installer import read_regular
 from pack_pbc_live_test import ROOT, PIN, make_iso
 
@@ -31,6 +31,7 @@ def check(path,sha,limit,exact=False):
 
 def source_entries(stock,capsule,review,restore,builder,network=False):
     entries=read_archive(read_regular(stock,32*1024*1024));verify_entries(entries,'minimal')
+    del entries["/app/pbc"]  # Replace the verified stock discovery client only in this test image.
     src=check(capsule/'source-review.json',SOURCE_PIN,128*1024)
     body=json.loads(src);rows=body['files'];assert len(rows)==11
     extras={PREFIX+'profile.v1':b'DUNIT-PBC-LIVE-V1\n',PREFIX+'source-profile.v1':b'DUNIT-PBC-SOURCE-LIVE-V1\n',
@@ -66,7 +67,7 @@ def source_entries(stock,capsule,review,restore,builder,network=False):
     for dest,(name,size,sha) in TOOLS.items():
         path=builder if dest=='/app/bzip2-build-guest' else restore/'clang-native-fixture'/name
         extras[dest]=check(path,sha,size,True)
-    extras['/app/pbc']=_read_program(ROOT,'build/userspace/pbc',8*1024*1024)
+    extras['/app/pbc']=_read_managed_pbc(ROOT,8*1024*1024)
     if any(p=='/app/bzip2' or p.endswith('/libbz2.a') or 'reviewed-stage' in p for p in entries|extras):raise RuntimeError('source image must not embed built package')
     if network and any(p.startswith("/bzip2-src/") for p in entries|extras):raise RuntimeError("network source must be fetched, not embedded")
     return entries,extras

@@ -81,6 +81,15 @@ def _read_bounded(root: Path, source: str, limit: int) -> bytes:
 def _read_program(root: Path, source: str, limit: int) -> bytes:
     if PurePosixPath(source).parent != PurePosixPath("build/userspace"):
         raise RuntimeError(f"invalid installed System executable source: {source}")
+    return _checked_static_program(root, source, limit)
+
+
+def _read_managed_pbc(root: Path, limit: int) -> bytes:
+    # Separate fixed path; never use the Live discovery client as a private worker.
+    return _checked_static_program(root, "build/pbc-private/pbc", limit)
+
+
+def _checked_static_program(root: Path, source: str, limit: int) -> bytes:
     data = _read_bounded(root, source, limit)
     try:
         check(data)
@@ -258,7 +267,7 @@ def load_installed_system(root: Path, system_limit: int, *, native_c_v1: bool = 
         executables |= addon_execs
     if pbc_v1:
         extra = {
-            "/system/bin/pbc": _read_program(root, "build/userspace/pbc", remaining),
+            "/system/bin/pbc": _read_managed_pbc(root, remaining),
         }
         remaining -= len(extra["/system/bin/pbc"])
         base = "images/minimal/installed-pbc-v1/"

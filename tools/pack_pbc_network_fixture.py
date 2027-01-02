@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import tempfile
 from check_image_profile import read_archive, verify_entries
-from installed_system import _read_program
+from installed_system import _read_managed_pbc, _read_program
 from pack_initrd import pack
 from pack_protected_installer import read_regular
 from pbc_network_fixture import POLICY
@@ -23,6 +23,7 @@ def build(stock,fixture,out,negative=False,volatile=False,desktop_archive=None,k
     if out.exists() or out.is_symlink() or out.resolve().is_relative_to('/dev'):
         raise RuntimeError('fresh regular fixture ISO required')
     entries=read_archive(read_regular(stock,32*1024*1024));verify_entries(entries,'minimal')
+    del entries["/app/pbc"]  # Replace the verified stock discovery client only in this test image.
     if desktop_archive is not None:
         if not volatile:raise RuntimeError('desktop network fixture requires volatile mode')
         raw=read_regular(desktop_archive,64*1024*1024)
@@ -36,7 +37,7 @@ def build(stock,fixture,out,negative=False,volatile=False,desktop_archive=None,k
     if policy!=POLICY:raise RuntimeError('not the isolated reviewed package fixture')
     extras={
       '/app/init':_read_program(ROOT,'build/userspace/init',4*1024*1024),
-      '/app/pbc':_read_program(ROOT,'build/userspace/pbc',4*1024*1024),
+      '/app/pbc':_read_managed_pbc(ROOT,4*1024*1024),
       '/app/pbc_live_network_witness':_read_program(ROOT,'build/userspace/pbc_live_network_witness',4*1024*1024),
       '/system/libexec/netd':_read_program(ROOT,'build/userspace/netd',4*1024*1024),
       '/system/libexec/pbc_fetcher':_read_program(ROOT,'build/userspace/pbc_fetcher',4*1024*1024),

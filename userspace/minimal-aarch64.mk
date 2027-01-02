@@ -1,4 +1,4 @@
-# The first AArch64 native userspace build is intentionally the four Minimal
+# The AArch64 native userspace build selects the Minimal
 # Rust utilities. Do not select the x86 ELF output, C/musl/TCC, desktop
 # applications or installed-system init as though they already ran at EL0.
 AARCH64_USERSPACE_TARGET := aarch64-unknown-none-softfloat
@@ -14,7 +14,8 @@ userspace-aarch64-minimal:
 		trap 'rm -rf "$$staging"' EXIT HUP INT TERM; \
 		for app in $(AARCH64_USERSPACE_PROGRAMS); do \
 			echo "[AARCH64 USERSPACE] building $$app"; \
-			CARGO_TARGET_DIR="$$out/target" $(CARGO) rustc --locked --release \
+			app_flags=; if [ "$$app" = pbc ]; then app_flags="--features release-discovery"; fi; \
+			CARGO_TARGET_DIR="$$out/target" $(CARGO) rustc --locked --release $$app_flags \
 				--manifest-path "$(USERSPACE_DIR)/system_apps/$$app/Cargo.toml" \
 				--target $(AARCH64_USERSPACE_TARGET) \
 				-Z build-std=core,alloc -Z build-std-features=compiler-builtins-mem \

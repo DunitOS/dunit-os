@@ -13,7 +13,7 @@ import tempfile
 from check_image_profile import read_archive, verify_entries
 from pack_initrd import pack
 from pack_protected_installer import read_regular
-from installed_system import _read_program
+from installed_system import _read_managed_pbc
 
 ROOT=Path(__file__).resolve().parents[1]
 PIN="efbed50f87a571fcf3f87874c0819d7c0c328f51d861765ddebb02879b699aac"
@@ -42,8 +42,9 @@ def build(stock:Path,stage:Path,review:Path,out:Path):
     if out.exists() or out.is_symlink() or out.resolve().is_relative_to("/dev"):
         raise RuntimeError("fresh regular ISO output required")
     data=read_regular(stock,32*1024*1024);entries=read_archive(data);verify_entries(entries,"minimal")
+    del entries["/app/pbc"]  # Replace the verified stock discovery client only in this test image.
     extras=reviewed(stage,review)
-    extras["/app/pbc"]=_read_program(ROOT,"build/userspace/pbc",8*1024*1024)
+    extras["/app/pbc"]=_read_managed_pbc(ROOT,8*1024*1024)
     make_iso(entries,extras,out)
 
 def make_iso(entries,extras,out,kernel=None):

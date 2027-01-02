@@ -36,6 +36,7 @@ def verify(lane):
 def run(stock,init,kernel,lane,accel):
     lane.mkdir(parents=True,exist_ok=False)
     entries=read_archive(read_regular(stock,32*1024*1024));verify_entries(entries,"minimal")
+    del entries["/app/pbc"]  # Keep the separately pinned worker / negative control isolated.
     extras={"/app/init":check(init,"e0fb0a87f4e3654f54ab1273d820b6d838950b61eaab73280452ad2dd4f510c3",122656,True)}
     iso=lane/"baseline.iso";make_fixture_iso(entries,extras,iso,volatile=True,kernel=kernel)
     scratch=lane/"scratch.img"

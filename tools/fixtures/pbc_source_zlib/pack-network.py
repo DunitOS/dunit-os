@@ -20,6 +20,7 @@ BINARIES={
 def build(stock,restore,sdk_inventory,builder,binaries,fixture,kernel,out,mode,desktop_archive=None):
     if mode not in ("good","corrupt","no-link","sdk-tamper"):raise ValueError("fixture mode")
     entries=read_archive(read_regular(stock,32*1024*1024));verify_entries(entries,"minimal")
+    del entries["/app/pbc"]  # Keep the separately pinned worker / negative control isolated.
     if desktop_archive is not None:
         if mode!="good":raise ValueError("compact desktop proof is a good lane only")
         entries=read_archive(check(desktop_archive,"f4a470bd818239c63962a879a0e3bcceef9b3062337e0bd489a5570094e949cc",64*1024*1024))

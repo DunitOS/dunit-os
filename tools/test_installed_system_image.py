@@ -160,7 +160,8 @@ class InstalledSystemImageTest(unittest.TestCase):
             self.write(source, (ROOT / source).read_bytes())
 
     def stage_pbc_sources(self):
-        self.write("build/userspace/pbc", static_elf("pbc"))
+        self.write("build/userspace/pbc", static_elf("discovery"))
+        self.write("build/pbc-private/pbc", static_elf("pbc"))
         for name in ("dunit-managed-root.v1", "pbc.toml"):
             path = Path("images/minimal/installed-pbc-v1") / name
             self.write(path, (ROOT / path).read_bytes())
@@ -248,7 +249,7 @@ class InstalledSystemImageTest(unittest.TestCase):
             install_disk.main()
         self.assertFalse(self.output.exists())
         self.stage_pbc_sources()
-        (self.root/"build/userspace/pbc").unlink()
+        (self.root/"build/pbc-private/pbc").unlink()
         with self.cli(["--installed-pbc-v1","--data-fs-version","3"]),self.assertRaisesRegex(RuntimeError,"missing or invalid installed System artifact"):
             install_disk.main()
         self.assertFalse(self.output.exists())
