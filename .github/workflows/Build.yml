@@ -217,6 +217,9 @@ jobs:
           python3 tools/test_boot_image_validation.py
           python3 tools/test_release_dynamic_elf_host.py
           python3 tools/test_c_sdk_headers.py
+          cc -Drealpath=dunit_realpath -O2 -Wall -Wextra -Werror -c toolchains/dunit-musl/src/misc/realpath.c -o /tmp/dunit-realpath-host.o
+          cc -O2 -Wall -Wextra -Werror tools/test_musl_realpath_host.c /tmp/dunit-realpath-host.o -o /tmp/dunit-realpath-host
+          /tmp/dunit-realpath-host
           python3 tools/test_native_c_sdk_failure_host.py
           python3 tools/test_native_crash_buildid_host.py
           python3 tools/test_text_shaping_kit_host.py
@@ -521,6 +524,13 @@ jobs:
         run: |
           python3 tools/qemu_test.py --iso build/microkernel.iso \
             --markers-file tools/m6_ldso_markers.json \
+            --accel tcg --cpus 4 --boot-timeout 180 --cmd-timeout 90 \
+            --timeout 300 --post-boot-delay 3 --settle 4
+
+      - name: Native musl canonical paths (QEMU, TCG)
+        run: |
+          python3 tools/qemu_test.py --iso build/microkernel.iso \
+            --markers-file tools/m6_musl_realpath_markers.json \
             --accel tcg --cpus 4 --boot-timeout 180 --cmd-timeout 90 \
             --timeout 300 --post-boot-delay 3 --settle 4
 
