@@ -227,14 +227,16 @@ fn report_firmware(
 }
 
 fn report_mt7921_firmware(archive: Option<&initrd::Initrd>) {
-    use mt7921_firmware::{inspect_patch, inspect_wm, PATCH_PATH, WM_PATH};
+    use mt7921_firmware::{inspect_patch, inspect_wm, transfer::Plan, PATCH_PATH, WM_PATH};
     let read = |path| archive.ok_or(ArchiveError::Missing)
         .and_then(|archive| firmware_bytes(archive, path));
     serial::write_record(|log| {
         let _ = write!(log, "[WIFI] MT7921 ROM patch {PATCH_PATH} ");
         match read(PATCH_PATH) {
-            Ok(bytes) => match inspect_patch(bytes) {
-                Ok(info) => { let _ = write!(log, "container=bounded regions={} download-bytes={} hw-sw-ver={:08x}\r\n",
+            Ok(bytes) => match inspect_patch(bytes).and_then(|info|Plan::patch(bytes).map(|p|(info,p))) {
+                Ok((info,plan)) => {
+                    let (chunks,patch_init,encrypted)=plan.summary();
+                    let _ = write!(log, "container=bounded regions={} download-bytes={} hw-sw-ver={:08x} scatter-plan-chunks={chunks} patch-init={patch_init} encrypted-regions={encrypted} submitted=false\r\n",
                     info.regions,info.download_bytes,info.hw_sw_version); }
                 Err(error) => { let _ = write!(log, "container=invalid reason={error:?}\r\n"); }
             },
@@ -243,9 +245,11 @@ fn report_mt7921_firmware(archive: Option<&initrd::Initrd>) {
         }
         let _ = write!(log, "[WIFI] MT7921 WM {WM_PATH} ");
         match read(WM_PATH) {
-            Ok(bytes) => match inspect_wm(bytes) {
-                Ok(info) => { let _ = write!(log, "container=bounded regions={} downloadable={} download-bytes={} unparsed-tail-bytes={} chip={:02x} format={}\r\n",
-                        info.regions,info.downloadable,info.download_bytes,info.unparsed_tail_bytes,info.chip_id,info.format_version); }
+            Ok(bytes) => match inspect_wm(bytes).and_then(|info|Plan::wm(bytes).map(|p|(info,p))) {
+                Ok((info,plan)) => {
+                    let (chunks,patch_init,encrypted)=plan.summary();
+                    let _ = write!(log, "container=bounded regions={} downloadable={} download-bytes={} unparsed-tail-bytes={} chip={:02x} format={} scatter-plan-chunks={chunks} patch-init={patch_init} encrypted-regions={encrypted} wm-override={:?} submitted=false\r\n",
+                        info.regions,info.downloadable,info.download_bytes,info.unparsed_tail_bytes,info.chip_id,info.format_version,plan.wm_override); }
                 Err(error) => { let _ = write!(log, "container=invalid reason={error:?}\r\n"); }
             },
             Err(ArchiveError::Missing) => { let _ = write!(log, "container=missing\r\n"); }

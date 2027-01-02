@@ -3,6 +3,9 @@
 //! A structurally bounded image is not authenticated, compatible with the
 //! observed silicon, or ready to download. No register or DMA operation here.
 
+#[path = "mt7921_transfer.rs"]
+pub(crate) mod transfer;
+
 const MAX_BYTES:usize=8*1024*1024;
 const MAX_REGIONS:usize=32;
 const PATCH_HEADER:usize=96;
@@ -58,6 +61,12 @@ fn checked_end(off:usize,len:usize,limit:usize)->Result<usize,Error>{
 }
 
 pub(crate) fn inspect_patch(bytes:&[u8])->Result<PatchInfo,Error>{
+    visit_patch(bytes, |_, _, _| {})
+}
+
+// Private visitors may observe a prefix of a bad image. Public plan builders
+// publish nothing until this full-file validation succeeds.
+fn visit_patch<'a>(bytes: &'a [u8], mut visit: impl FnMut(u32, u32, &'a [u8])) -> Result<PatchInfo, Error> {
     bounded(bytes,PATCH_HEADER)?;
     let regions=count(be32(bytes,44) as usize)?;
     let table_end=PATCH_HEADER+regions*PATCH_REGION;
@@ -80,12 +89,19 @@ pub(crate) fn inspect_patch(bytes:&[u8])->Result<PatchInfo,Error>{
             return Err(Error::Overlap)
         }
         seen[i]=(offset,end);
+        // len <= extent was checked; bounds and declared-extent overlap are
+        // validated independently. Alignment/padding is not a scatter payload.
+        visit(address, key, &bytes[offset..offset+len]);
         total=total.checked_add(len).ok_or(Error::Section)?;
     }
     Ok(PatchInfo{regions,download_bytes:total,hw_sw_version:be32(bytes,20)})
 }
 
 pub(crate) fn inspect_wm(bytes:&[u8])->Result<WmInfo,Error>{
+    visit_wm(bytes, |_, _, _| {})
+}
+
+fn visit_wm<'a>(bytes: &'a [u8], mut visit: impl FnMut(u32, u8, &'a [u8])) -> Result<WmInfo, Error> {
     bounded(bytes,WM_TRAILER)?;
     let trailer_at=bytes.len()-WM_TRAILER;
     let trailer=&bytes[trailer_at..];
@@ -96,12 +112,14 @@ pub(crate) fn inspect_wm(bytes:&[u8])->Result<WmInfo,Error>{
     let mut downloadable=0usize;
     for region in bytes[table_at..trailer_at].chunks_exact(WM_REGION){
         let len=le32(region,20) as usize;
-        payload_at=checked_end(payload_at,len,table_at)?;
+        let start=payload_at;
+        payload_at=checked_end(start,len,table_at)?;
         if region[24]&NON_DOWNLOAD==0 {
             let address=le32(region,16);
             if address.checked_add(len as u32).is_none(){return Err(Error::Section)}
             total=total.checked_add(len).ok_or(Error::Section)?;
             downloadable+=1;
+            visit(address, region[24], &bytes[start..payload_at]);
         }
     }
     // The pinned MT7961 WM has 152 additional bytes before the region table.
@@ -191,5 +209,88 @@ mod tests {
         assert_eq!(inspect_wm(&good[..35]),Err(Error::Truncated));
         assert_eq!(inspect_wm(&vec![0;MAX_BYTES+1]),Err(Error::TooLarge));
     }
-}
 
+    #[test]
+    fn mt7921_download_plan_is_atomic_and_ignores_padding() {
+        use transfer::Plan;
+        let mut bytes=patch();
+        be(&mut bytes,PATCH_HEADER+16,2);
+        let table=PATCH_HEADER+2*PATCH_REGION;
+        bytes[table..].copy_from_slice(&[1,2,0xa5,0xa5,5,6,7,8,9,10,11,12]);
+        let plan=Plan::patch(&bytes).unwrap();
+        assert_eq!(plan.regions().len(),2);
+        for (reg, expected) in plan.regions().iter().zip([&[1,2][..], &bytes[table+4..]]) {
+            let init=reg.begin(15).unwrap().try_queue(|_| Ok::<_,()>(())).ok().unwrap();
+            let init=init.on_init_response(14).err().unwrap();
+            let mut cursor=init.on_init_response(15).ok().unwrap();
+            assert_eq!(cursor.try_queue(|data| {assert_eq!(data,expected); Ok::<_,()>(())}),Ok(true));
+            assert_eq!(cursor.try_queue(|_| panic!("repeat")), Ok::<_,()>(false));
+        }
+        let second=PATCH_HEADER+PATCH_REGION;
+        be(&mut bytes,second+4,(table+1) as u32);
+        assert!(matches!(Plan::patch(&bytes),Err(Error::Overlap)));
+        let mut bytes=wm();
+        le(&mut bytes,12+WM_REGION+20,0xffff);
+        assert!(matches!(Plan::wm(&bytes),Err(Error::Truncated)));
+    }
+
+    #[test]
+    fn mt7921_pcie_modes_address_routing_and_sequence() {
+        use transfer::Plan;
+        let mut bytes=patch();
+        for (key,mode) in [(0u32,0u32),(u32::MAX,0),(0x010000fe,13),(0x020000ff,73)] {
+            be(&mut bytes,PATCH_HEADER+20,key);
+            for (addr,cmd) in [(0x20_0000,5),(0x90_0000,5),(0x900001,1),(0x1000,1)] {
+                be(&mut bytes,PATCH_HEADER+12,addr);
+                let r=Plan::patch(&bytes).unwrap().regions()[0];
+                assert!(r.begin(0).is_none());
+                assert!(r.begin(16).is_none());
+                let init=r.begin(9).unwrap();
+                let (init,err)=init.try_queue(|_|Err(7)).err().unwrap();
+                assert_eq!(err,7);
+                let _pending=init.try_queue(|req| {
+                assert_eq!((req.command,req.sequence),(cmd,9));
+                assert_eq!(&req.body[..4],addr.to_le_bytes());
+                assert_eq!(&req.body[4..8],4u32.to_le_bytes());
+                assert_eq!(&req.body[8..],(0x80000000|mode).to_le_bytes());
+                Ok::<_,()>(())
+                }).ok().unwrap();
+            }
+        }
+        let mut bytes=wm();
+        bytes[12+24]=0x37;
+        bytes[12+WM_REGION+24]=NON_DOWNLOAD|0x20;
+        le(&mut bytes,12+WM_REGION+16,0xdeadbeef);
+        let plan=Plan::wm(&bytes).unwrap();
+        assert_eq!(plan.regions().len(),1);
+        assert_eq!(plan.wm_override.unwrap().get(),0x1000);
+        let _pending=plan.regions()[0].begin(1).unwrap().try_queue(|req| {
+            assert_eq!(&req.body[8..],0x8000004fu32.to_le_bytes());Ok::<_,()>(())
+        }).ok().unwrap();
+        bytes[12+WM_REGION+24]=0x20;
+        le(&mut bytes,12+WM_REGION+16,0);
+        assert_eq!(Plan::wm(&bytes).unwrap().wm_override,None);
+    }
+
+    #[test]
+    fn mt7921_non_download_in_middle_and_opaque_tail_are_never_transferred() {
+        use transfer::Plan;
+        let mut b=vec![0;20+3*WM_REGION+WM_TRAILER];
+        for (i,v) in b[..20].iter_mut().enumerate() {*v=i as u8;}
+        for (i,(len,f)) in [(4,0x20),(8,NON_DOWNLOAD),(5,0)].into_iter().enumerate() {
+            let rr=20+i*WM_REGION;
+            le(&mut b,rr+16,0x7000+0x100*i as u32);
+            le(&mut b,rr+20,len);
+            b[rr+24]=f;
+        }
+        let t=b.len()-WM_TRAILER;b[t+2]=3;
+        let plan=Plan::wm(&b).unwrap();
+        let mut got=Vec::new();
+        for region in plan.regions() {
+            let mut s=region.begin(1).unwrap().try_queue(|_| Ok::<_,()>(())).ok().unwrap().on_init_response(1).ok().unwrap();
+            while s.try_queue(|d| {got.extend_from_slice(d);Ok::<_,()>(())}).unwrap() {}
+        }
+        assert_eq!(got,[0,1,2,3,12,13,14,15,16]);
+        assert_eq!(inspect_wm(&b).unwrap().unparsed_tail_bytes,3);
+    }
+}

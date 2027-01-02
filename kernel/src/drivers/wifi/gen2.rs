@@ -229,7 +229,8 @@ fn probe_device(
         for (name, witness) in sections.station_versions() {
             let _ = write!(log, " {name}={witness:?}");
         }
-        let _ = write!(log, " phy-layout-only={:?}\r\n", sections.phy_layout_witness());
+        let _ = write!(log, " phy-layout-only={:?} tx-layout-only={:?} mld-api={}\r\n",
+            sections.phy_layout_witness(), sections.tx_layout_witness(), sections.mld_api_advertised());
     });
     if scan_requested && !sections.supports_passive_scan() {
         return Err(Error::ScanFirmware);

@@ -44,6 +44,8 @@ def main():
         "test_wifi_gen2_pci_host",
         "test_wifi_rtw89_firmware_host",
         "test_wifi_gen2_phy_host",
+        "test_wifi_gen2_tx_complete_host",
+        "test_wifi_gen2_mld_mac_host",
     )
     with tempfile.TemporaryDirectory() as directory:
         directory = Path(directory)
@@ -88,6 +90,17 @@ def main():
             subprocess.run(
                 [str(directory / "test_wifi_gen2_phy_host"), "--ignored", "--exact",
                  "pinned_firmware_images_match_and_serialize", "--nocapture"],
+                check=True, env=env, timeout=30,
+            )
+            env = {**os.environ, "DUNIT_TEST_TX_FIRMWARE_DIR": str(args.gen2_phy_firmware_dir.resolve())}
+            subprocess.run(
+                [str(directory / "test_wifi_gen2_tx_complete_host"), "--ignored", "--exact",
+                 "exact_firmware_metadata_selects_tx_layout_but_not_station_abi", "--nocapture"],
+                check=True, env=env, timeout=30,
+            )
+            env = {**os.environ, "DUNIT_TEST_MLD_FIRMWARE_DIR": str(args.gen2_phy_firmware_dir.resolve())}
+            subprocess.run(
+                [str(directory / "test_wifi_gen2_mld_mac_host"), "--ignored", "--nocapture"],
                 check=True, env=env, timeout=30,
             )
 

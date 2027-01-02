@@ -34,6 +34,8 @@ const CAPA_DQA_SUPPORT: u32 = 1 << 12;
 // Capability word 1: Linux v6.15 fw/file.h, bits 40 and 48.
 const CAPA_CDB_SUPPORT_WORD1: u32 = 1 << (40 - 32);
 const CAPA_ULTRA_HB_CHANNELS_WORD1: u32 = 1 << (48 - 32);
+// Linux v6.15 fw/file.h: capability 110 selects the MLD API in iwlmvm.
+const CAPA_MLD_API_WORD3: u32 = 1 << (110 - 96);
 const SCAN_REQUIRED_CAPABILITIES: [u32; 3] = [
     CAPA_LAR_SUPPORT | CAPA_UMAC_SCAN,
     (1 << (37 - 32)) | (1 << (50 - 32)), // SOC latency and Gen2 LTR.
@@ -56,6 +58,13 @@ const SCAN_VERSIONS: [[u8; 4]; 10] = [
     [0xd2, 0x01, 4, 0],  // REPLY_BEACON_FILTERING_CMD
     [0x0d, 0x01, 15, 0], // SCAN_REQ_UMAC
     [0xc1, 0x00, 99, 4], // REPLY_RX_MPDU_CMD
+];
+// TX reply metadata is deliberately group 1 (LONG_GROUP), not the legacy
+// group used to dispatch the RX packet. Linux v6.15 mvm/tx.c looks up the
+// TX_CMD notification version in LONG_GROUP. SCD allocation is group 5.
+const TX_LAYOUT_VERSIONS: [[u8; 4]; 2] = [
+    [0x1c, 1, 9, 7], // TX_CMD / TX_RSP_API_S_VER_7
+    [0x17, 5, 3, 2], // SCD_QUEUE_CONFIG_CMD / TX_QUEUE_CFG_RSP_API_S_VER_2
 ];
 // Read-only evidence for later station command layouts. Linux v6.15
 // fw/img.c maps a legacy command group to LONG_GROUP (1), but notification
@@ -98,6 +107,13 @@ pub(crate) enum VersionWitness {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PhyLayoutWitness {
     V4WideSingleLmacRlc2,
+}
+
+/// Exact response layout evidence only; not permission to enable a queue.
+/// API 77, single-frame TX response v7 and scheduler allocation response v2.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TxLayoutWitness {
+    V7SingleFrameQueueV2,
 }
 
 const CPU_SEPARATOR: u32 = 0xffff_cccc;
@@ -333,10 +349,12 @@ struct Gen2Metadata {
     phy_config: Option<u32>,
     alive_version: Option<u8>,
     api: u64,
-    capabilities: [u32; 3],
+    capabilities: [u32; 4],
     scan_channels: Option<u32>,
     scan_versions: u16,
     incompatible_scan_version: bool,
+    tx_layout_versions: u8,
+    incompatible_tx_layout_version: bool,
     station_versions: [VersionWitness; STATION_VERSIONS.len()],
 }
 
@@ -380,6 +398,12 @@ impl Gen2Metadata {
                             };
                         }
                     }
+                    if let Some(index) = TX_LAYOUT_VERSIONS.iter().position(|v| v[..2] == entry[..2]) {
+                        let bit = 1 << index;
+                        self.incompatible_tx_layout_version |=
+                            TX_LAYOUT_VERSIONS[index] != entry || self.tx_layout_versions & bit != 0;
+                        self.tx_layout_versions |= bit;
+                    }
                     if let Some(index) = SCAN_VERSIONS
                         .iter()
                         .position(|item| item[..2] == entry[..2])
@@ -409,6 +433,12 @@ impl Gen2Metadata {
             && self.capabilities[1] & CAPA_ULTRA_HB_CHANNELS_WORD1 != 0
             && self.capabilities[1] & CAPA_CDB_SUPPORT_WORD1 == 0)
             .then_some(PhyLayoutWitness::V4WideSingleLmacRlc2)
+    }
+
+    fn tx_layout_witness(&self) -> Option<TxLayoutWitness> {
+        (self.tx_layout_versions == (1 << TX_LAYOUT_VERSIONS.len()) - 1
+            && !self.incompatible_tx_layout_version)
+            .then_some(TxLayoutWitness::V7SingleFrameQueueV2)
     }
 
     fn supports_passive_scan(&self) -> bool {
@@ -446,6 +476,8 @@ pub(crate) struct Gen2Sections<'a> {
     lar_supported: bool,
     passive_scan: bool,
     phy_layout: Option<PhyLayoutWitness>,
+    tx_layout: Option<TxLayoutWitness>,
+    mld_api_advertised: bool,
     station_versions: [VersionWitness; STATION_VERSIONS.len()],
 }
 
@@ -469,6 +501,18 @@ impl Gen2Sections<'_> {
     /// Read-only metadata; does not encode or send PHY/RLC commands.
     pub(crate) fn phy_layout_witness(&self) -> Option<PhyLayoutWitness> {
         self.phy_layout
+    }
+
+    /// Immutable TX and scheduler response layout evidence; not authorization
+    /// to allocate a hardware queue or to associate.
+    pub(crate) fn tx_layout_witness(&self) -> Option<TxLayoutWitness> {
+        self.tx_layout
+    }
+
+    /// The reference drivers select a different station API via this bit.
+    /// No assumption is made that any MLD command body is implemented here.
+    pub(crate) fn mld_api_advertised(&self) -> bool {
+        self.mld_api_advertised
     }
 
     /// Immutable metadata witnesses; none of these imply a supported TX or
@@ -530,6 +574,8 @@ pub(crate) fn gen2_sections(bytes: &[u8], api: u32) -> Result<Gen2Sections<'_>, 
         lar_supported: metadata.capabilities[0] & CAPA_LAR_SUPPORT != 0,
         passive_scan: metadata.supports_passive_scan(),
         phy_layout: metadata.phy_layout_witness(),
+        tx_layout: metadata.tx_layout_witness(),
+        mld_api_advertised: metadata.capabilities[3] & CAPA_MLD_API_WORD3 != 0,
         station_versions: metadata.station_versions,
     })
 }

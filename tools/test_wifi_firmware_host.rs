@@ -833,4 +833,41 @@ fn validates_mt7921_firmware_20250613() {
     assert_eq!(inspect_patch(&patch),Ok(PatchInfo{regions:1,download_bytes:92032,hw_sw_version:0x8a108a10}));
     assert_eq!(inspect_wm(&wm),Ok(WmInfo{regions:5,downloadable:4,
         download_bytes:702848,unparsed_tail_bytes:152,chip_id:13,format_version:2}));
+
+    // Compare every queued byte to the independently pinned source ranges.
+    use wifi::mt7921_firmware::transfer::Plan;
+    fn check(plan:&Plan<'_>, image:&[u8], want:&[(u8,u32,usize,usize,usize)]) {
+        assert_eq!(plan.regions().len(), want.len());
+        for (r, &(cmd,addr,start,len,chunks)) in plan.regions().iter().zip(want) {
+            let pending=r.begin(3).unwrap().try_queue(|req| {
+            assert_eq!((req.command,req.sequence),(cmd,3));
+            assert_eq!(&req.body[..4],&addr.to_le_bytes());
+            assert_eq!(&req.body[4..8],&(len as u32).to_le_bytes());
+            assert_eq!(&req.body[8..],&0x80000000u32.to_le_bytes());
+                Ok::<_,()>(())
+            }).ok().unwrap();
+            let pending=pending.on_init_response(4).err().unwrap();
+            let mut cursor=pending.on_init_response(3).ok().unwrap();
+            let mut offset=0;
+            let mut admitted=0;
+            while offset<len {
+                let n=(len-offset).min(4096);
+                let expected=&image[start+offset..start+offset+n];
+                assert_eq!(cursor.try_queue(|buf| {assert_eq!(buf,expected);Err(7)}),Err(7));
+                assert_eq!(cursor.try_queue(|buf| {assert_eq!(buf,expected);Ok::<_,()>(())}),Ok(true));
+                offset+=n;admitted+=1;
+            }
+            assert_eq!((offset,admitted),(len,chunks));
+            assert_eq!(cursor.try_queue(|_| panic!("spurious empty chunk")),Ok::<_,()>(false));
+        }
+    }
+    let p=Plan::patch(&patch).unwrap();
+    assert_eq!(p.wm_override,None);
+    assert_eq!(p.summary(),(23,1,0));
+    check(&p,&patch,&[(5,0x900000,160,92032,23)]);
+    let w=Plan::wm(&wm).unwrap();
+    assert_eq!(w.wm_override.unwrap().get(),0x915000);
+    assert_eq!(w.summary(),(173,0,0));
+    check(&w,&wm,&[(1,0x915000,0,363536,89),(1,0x02015c00,363536,272400,67),
+                   (1,0x404400,635936,15376,4),(1,0xe0270000,651312,51536,13)]);
 }

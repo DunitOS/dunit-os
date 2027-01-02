@@ -151,6 +151,35 @@ match this tuple; --gen2-phy-firmware-dir verifies their pinned hashes before
 testing serialization against synthetic NVM/MCC. Actual physical station
 operation remains unqualified.
 
+### TX completion layout and station API admission
+
+All four exact 77.864baa2e.0 firmware containers advertise TX command v9
+with LONG_GROUP (1) reply version 7, and DATA_PATH SCD allocation command
+v3/reply v2. The receive packet dispatch group is still legacy group 0;
+the version table lookup is group 1 as in
+[Linux v6.15 mvm/tx.c](https://github.com/torvalds/linux/blob/v6.15/drivers/net/wireless/intel/iwlwifi/mvm/tx.c).
+Each image also sets capability 110 (MLD API) despite legacy MAC/BINDING
+version rows. Native diagnostics report these immutable witnesses; they do
+not infer that a legacy association ABI is valid or enable a TX queue.
+The later [Intel maintainer fix](https://github.com/torvalds/linux/commit/93598167dcb6351ba40449d994244696168f1094)
+documents the missing MAC_CONFIG v1 fallback in this firmware generation.
+
+The host-only `gen2_mld_mac` builder admits only the four exact
+length/SHA-256-pinned official images with the validated MLD and PHY evidence.
+It serializes the 52-byte MAC_CONFIG v1 BSS add (unassociated), modify
+(associated but controlled port pending), disassociate and ID-only remove
+bodies. The AID, local MAC and explicit NIC acknowledgement capability are
+bounded. The builder does not issue the command, authorize a controlled port,
+configure a link/station or claim association. Exact official input tests
+check golden bytes and reject even a same-length byte mutation.
+
+The `gen2_tx_complete` module is currently compiled only by its host
+fixture: one outstanding logical descriptor, exact terminal nonaggregated
+48-byte response and matching scheduler sequence, no reuse in one bounded
+256-slot qualification epoch. Wrong, stale, malformed or timed-out replies
+never release uncertain ownership. It is not a native descriptor publisher,
+DMA retirement proof, radio submission or working station path.
+
 ### Passive scan
 
 The Limine boot option `wifi_gen2_scan=1` runs firmware initialization and
@@ -327,7 +356,25 @@ them as download data. The optional host runner argument
 from Intel ucode.
 It does not authenticate a firmware image,
 match silicon/stepping, issue MCU commands, enable DMA, or claim Wi-Fi
-connectivity. The host fixtures exercise malformed/truncated layouts and a
+connectivity.
+
+The shared validated region visitor and read-only PCIe transfer plan now
+enumerate exactly the downloadable bytes, excluding declared padding,
+non-download records and opaque tail. The official pair yields 23 patch
+and 173 WM chunks (up to 4096 bytes each); the diagnostic reports the
+plan count and does not submit anything. The host-only admission/response
+fixture checks a serialized init command, solicited-response correlation and
+all 196 exact source slices with retry after backpressure. Queue admission
+is not hardware completion; device ownership, DMA rings, response demux,
+patch semaphore, READY and radio operation still require implementation.
+
+The follow-up on 2 January 2027 passed 143 default host tests and 7
+separately enabled exact-firmware tests (MT7921, RTL8852BE, Intel PHY,
+TX and MLD). The native x86_64 kernel compiled and a private Minimal
+firmware-overlay image booted under SeaBIOS and OVMF (two TCG vCPUs),
+reported no matching Gen2 adapter, ran dufetch and retired its VFS
+handles. These results qualify bounded host logic and the no-radio
+regression only; no physical Wi-Fi link was tested or asserted. The host fixtures exercise malformed/truncated layouts and a
 PCI inventory path without non-Intel register access.
 
 On 2 January 2027 the full firmware host runner passed 104 default tests
