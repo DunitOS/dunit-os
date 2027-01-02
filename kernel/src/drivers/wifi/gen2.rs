@@ -22,6 +22,8 @@ mod mpdu;
 mod nvm;
 #[path = "gen2_pci.rs"]
 mod pci_io;
+#[path = "gen2_phy.rs"]
+mod phy;
 #[path = "gen2_radio.rs"]
 mod radio;
 #[path = "gen2_registers.rs"]
@@ -239,7 +241,7 @@ fn probe_device(
         hw_revision: revision,
         phy_config: sections.phy_config(),
     };
-    let scan_device = scan_requested.then_some((device.device_id, config.phy_config));
+    let scan_device = scan_requested.then(|| (device.device_id, sections.clone()));
 
     io.begin_phase(PHASE_US);
     registers::prepare(&mut io, config).map_err(Error::Prepare)?;
@@ -295,7 +297,7 @@ fn initialize(
     memory: &mut BootMemory,
     nvm_v4: bool,
     lar_supported: bool,
-    scan_device: Option<(u16, u32)>,
+    scan_device: Option<(u16, firmware::Gen2Sections<'_>)>,
 ) -> Result<Option<scan_run::Report>, Error> {
     let alive = await_alive(io, &mut memory.receive)?;
     serial::write_record(|log| {
@@ -322,10 +324,39 @@ fn initialize(
         );
     });
     scan_device
-        .map(|(device_id, phy_config)| {
-            scan_run::run(&mut session, &info, phy_config, device_id, mac).map_err(Error::Scan)
+        .map(|(device_id, sections)| {
+            let report = scan_run::run(&mut session, &info, sections.phy_config(), device_id, mac)
+                .map_err(Error::Scan)?;
+            report_phy_serialization(&sections, &info, &report);
+            Ok(report)
         })
         .transpose()
+}
+
+// Layout-only witness after a completed passive survey; never submit these
+// bodies or infer RF/association permission from passive channel admission.
+fn report_phy_serialization(
+    sections: &firmware::Gen2Sections<'_>,
+    info: &nvm::Info,
+    report: &scan_run::Report,
+) {
+    let Some(&channel) = report.channels().first() else { return; };
+    let plan = phy::SurveyPlan::new(
+        sections, info, report.domain(), phy::ContextKey { id: 0, color: 0 },
+        channel, phy::RxChains { idle: 1, active: 1 },
+    );
+    serial::write_record(|log| {
+        match plan {
+            Ok(plan) => {
+                let (add,rlc) = plan.setup();
+                let remove = plan.removal();
+                let _ = write!(log, "[WIFI] Gen2 PHY/RLC serialization-only channel={channel} add={}:{}:v{} bytes={} remove-bytes={} rlc={}:{}:v{} bytes={} submitted=false\r\n",
+                    phy::PHY_CONTEXT.group, phy::PHY_CONTEXT.opcode, phy::PHY_CONTEXT.version, add.len(),
+                    remove.len(), phy::RLC_CONFIG.group, phy::RLC_CONFIG.opcode, phy::RLC_CONFIG.version, rlc.len());
+            }
+            Err(error) => { let _ = write!(log, "[WIFI] Gen2 PHY/RLC serialization-only unavailable reason={error:?} submitted=false\r\n"); }
+        }
+    });
 }
 
 fn report_scan(report: &scan_run::Report) {

@@ -638,6 +638,18 @@ fn boot_reads_the_matched_archive_entry_and_reports_an_inactive_transport() {
     files.push(initrd::File{name:wifi::mt7921_firmware::PATCH_PATH.into(),data:patch});
     files.push(initrd::File{name:wifi::mt7921_firmware::WM_PATH.into(),data:wm});
     files.push(initrd::File{name:wifi::mt7921_firmware::WM_PATH.into(),data:wm});
+    let mut mfw=vec![0u8;16+2*16+8];
+    mfw[0]=0xff; mfw[1]=2; mfw[4..8].copy_from_slice(&[0,29,29,8]);
+    for (i,cut) in [1u8,2].into_iter().enumerate() {
+        let start=16+i*16;
+        mfw[start]=cut; mfw[start+1]=5;
+        mfw[start+4..start+8].copy_from_slice(&(48u32+i as u32*4).to_le_bytes());
+        mfw[start+8..start+12].copy_from_slice(&4u32.to_le_bytes());
+    }
+    files.push(initrd::File {
+        name:"/system/firmware/realtek/rtw89/rtw8852b_fw-1.bin".into(),
+        data:Box::leak(mfw.into_boxed_slice()),
+    });
     assert!(initrd::ARCHIVE.set(initrd::Initrd(files)).is_ok());
     wifi::init();
     memory::vmm::assert_unmapped();
@@ -663,6 +675,7 @@ fn boot_reads_the_matched_archive_entry_and_reports_an_inactive_transport() {
     ] {
         assert!(log.contains(&format!("{id} subsystem=1462:0001 revision=01 profile={name} transport=unavailable")));
     }
+    assert!(log.contains("rtw8852b_fw-1.bin catalogue=bounded version=0.29.29.8 suits=2 CE=2 normal=0 possible-cuts=15 selection=unresolved"));
     assert!(log.contains("14c3:0608"));
     assert!(log.contains("WIFI_MT7961_patch_mcu_1_2_hdr.bin container=bounded regions=1 download-bytes=4"));
     assert!(log.contains("WIFI_RAM_CODE_MT7961_1.bin container=duplicate"));

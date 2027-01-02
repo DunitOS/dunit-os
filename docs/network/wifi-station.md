@@ -124,8 +124,9 @@ valid, duplicate entries are ambiguous and absence is explicit. Legacy
 command lookup uses group 1; notifications retain their exact group, as in
 [Linux fw/img.c](https://github.com/torvalds/linux/blob/v6.15/drivers/net/wireless/intel/iwlwifi/fw/img.c)
 and [fw/file.h](https://github.com/torvalds/linux/blob/v6.15/drivers/net/wireless/intel/iwlwifi/fw/file.h).
-No station command body, association, data TX/RX or new hardware operation
-is enabled by these witnesses. Existing ALIVE and passive scan admission
+No association, data TX/RX or new hardware operation is enabled by
+these witnesses; the PHY/RLC layout-only serializer described below also
+does not submit any command. Existing ALIVE and passive scan admission
 criteria remain unchanged. The host fixture exercises missing, zero, 99,
 exact command/notification groups and duplicate records across TLVs.
 
@@ -137,11 +138,18 @@ and its [data-path definitions](https://github.com/torvalds/linux/blob/v6.15/dri
 identify the wide 32-byte PHY context with separate RLC v2; the independent
 [OpenBSD iwx driver](https://github.com/openbsd/src/blob/master/sys/dev/pci/if_iwx.c)
 also distinguishes the wide and legacy layouts. Do not select the legacy
-shape or other versions by inference. This is a read-only metadata witness:
-neither command is constructed or issued, and passive scanning does not
-authorize association or TX. Fixtures exercise capability, version, missing
-and duplicate negatives. Actual firmware and physical station operation remain
-unqualified.
+shape or other versions by inference. The read-only serializer now constructs
+a bounded 20 MHz PHY add/remove and separate RLC v2 body after a completed
+passive survey, using a channel that is present in both NVM and MCC and
+explicit bounded RX-chain counts. The diagnostic reports the body lengths and
+wire command identities but never submits either command. Passive channel
+admission does not authorize association or TX. Host fixtures compare exact
+2.4/5 GHz golden bytes and reject unsupported profiles, versions and context
+or antenna choices. All four exact API 77 firmware containers at
+linux-firmware commit 397a1b97fc3659ced2f46c7db9ad36c7dbc5ce37
+match this tuple; --gen2-phy-firmware-dir verifies their pinned hashes before
+testing serialization against synthetic NVM/MCC. Actual physical station
+operation remains unqualified.
 
 ### Passive scan
 
@@ -266,11 +274,40 @@ Qualcomm ath11k/ath12k (QCA6390, WCN6855, QCN9074, WCN7850,
 QCN9274) and mt76 MT7920/21/22/25. The 168c:0042 identifier is
 ambiguous in ath10k hardware-version definitions; the label is not a
 verified chip revision. All these entries remain transport=unavailable, with no CSR access,
-selected runtime or radio operation. MT7921 additionally reports bounded
-candidate firmware containers as described below. The host
+selected runtime or radio operation. MT7921 and RTL8852BE additionally
+report bounded candidate firmware containers as described below. The host
 fixture tests their precise vendor/device aliases, unknown IDs, and
 non-Intel refusal by the Gen2 transport; it also asserts unchanged Intel
 firmware matches and no register reads for the new families.
+
+### RTL8852BE candidate MFW catalogue
+
+The Realtek PCI aliases 10ec:b852 and 10ec:b85b use an independent
+read-only catalogue inspector for /system/firmware/realtek/rtw89/rtw8852b_fw-1.bin.
+The layout and CE preference follow Linux v6.15
+[rtw89/fw.h](https://github.com/torvalds/linux/blob/v6.15/drivers/net/wireless/realtek/rtw89/fw.h)
+and [rtw89/fw.c](https://github.com/torvalds/linux/blob/v6.15/drivers/net/wireless/realtek/rtw89/fw.c).
+All extents, table ranges, overlaps and ambiguous selectable entries are
+checked. The catalogue reports non-manufacturing CE/normal counts and
+possible cut values only; actual silicon cut remains unknown and the
+runtime selection is explicitly unresolved. No PCI revision substitution,
+register access, inner-image download or connectivity is enabled.
+
+The official linux-firmware 20250613 blob (1,244,784 bytes) contains
+CE images for cuts 1 and 2, two WoW images and a log-format record; it
+contains no normal-type-1 image. The exact standalone host test checks
+the pinned SHA-256 before inspecting this complete catalogue:
+python3 tools/test_wifi_rtw89_firmware.py --firmware-file /path/to/rtw8852b_fw-1.bin.
+Synthetic fixtures cover malformed/overlapping/duplicate entries, unknown
+cuts, CE preference, normal fallback and manufacturing exclusion.
+
+The combined firmware host runner on 2 January 2027 passed 130 default
+tests, plus the exact MT7921 pair and four Intel PHY/RLC image witnesses.
+The independent pinned MFW test also passed. A private Minimal build with
+all seven exact firmware blobs reached the terminal under both SeaBIOS and
+OVMF (two TCG vCPUs), reported no matching Gen2 adapter, ran dufetch and
+retired its VFS handles. None of these tests asserts a physical association,
+RF transmission, packet delivery or DHCP.
 
 ### MT7921 candidate firmware containers
 

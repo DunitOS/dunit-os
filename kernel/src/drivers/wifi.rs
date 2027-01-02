@@ -10,6 +10,8 @@ mod intel_csr;
 mod profiles;
 #[path = "wifi/mt7921_firmware.rs"]
 pub(super) mod mt7921_firmware;
+#[path = "wifi/rtw89_firmware.rs"]
+mod rtw89_firmware;
 
 const INTEL: u16 = 0x8086;
 const AX200: u16 = 0x2723;
@@ -135,6 +137,11 @@ pub(super) fn init() {
             );
         });
 
+        if device.vendor_id == 0x10ec && matches!(device.device_id, 0xb852 | 0xb85b) {
+            report_rtl8852be_firmware(archive);
+            return;
+        }
+
         if mt7921_firmware::matches_pci(device.vendor_id, device.device_id) {
             report_mt7921_firmware(archive);
             return;
@@ -243,6 +250,43 @@ fn report_mt7921_firmware(archive: Option<&initrd::Initrd>) {
             },
             Err(ArchiveError::Missing) => { let _ = write!(log, "container=missing\r\n"); }
             Err(ArchiveError::Duplicate) => { let _ = write!(log, "container=duplicate\r\n"); }
+        }
+    });
+}
+
+
+fn report_rtl8852be_firmware(archive: Option<&initrd::Initrd>) {
+    use rtw89_firmware::{Catalogue, NORMAL, NORMAL_CE};
+    const PATH: &str = "/system/firmware/realtek/rtw89/rtw8852b_fw-1.bin";
+    serial::write_record(|log| {
+        let _ = write!(log, "[WIFI] RTL8852BE MFW {PATH} ");
+        match archive.ok_or(ArchiveError::Missing).and_then(|a| firmware_bytes(a, PATH)) {
+            Ok(bytes) => match Catalogue::parse(bytes) {
+                Ok(catalogue) => {
+                    let [a,b,c,d] = catalogue.version();
+                    let mut normal = 0;
+                    let mut normal_ce = 0;
+                    for i in 0..catalogue.count() {
+                        if let Some(entry) = catalogue.entry(i) {
+                            if entry.mp == 0 {
+                                match entry.kind {
+                                    NORMAL => normal += 1,
+                                    NORMAL_CE => normal_ce += 1,
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    // Consider all possible four-bit cut observations solely
+                    // as a catalogue statistic. PCI revision is NOT silicon cut.
+                    let choices = (0..=0x0f).filter(|&cut| catalogue.select_normal(Some(cut)).is_some()).count();
+                    let _ = write!(log, "catalogue=bounded version={a}.{b}.{c}.{d} suits={} CE={normal_ce} normal={normal} possible-cuts={choices} selection=unresolved\r\n",
+                        catalogue.count());
+                }
+                Err(error) => { let _ = write!(log, "catalogue=invalid reason={error:?}\r\n"); }
+            },
+            Err(ArchiveError::Missing) => { let _ = write!(log, "catalogue=missing\r\n"); }
+            Err(ArchiveError::Duplicate) => { let _ = write!(log, "catalogue=duplicate\r\n"); }
         }
     });
 }

@@ -47,6 +47,10 @@ impl Report {
         self.domain.alpha2
     }
 
+    pub(super) fn domain(&self) -> &scan::Domain {
+        &self.domain
+    }
+
     pub(super) fn channels(&self) -> &[u8] {
         self.domain.channels()
     }
