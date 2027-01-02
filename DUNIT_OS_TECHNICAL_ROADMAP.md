@@ -533,6 +533,10 @@ The separate [stage-9 process witness](tools/fixtures/rust_std_command/README.md
 adds explicit absolute-path native posix_spawn, inherited stdio, child cwd/env
 and actual cached wait/try_wait; pipes, active kill, and PATH resolution
 remain unqualified.
+The separate [stage-10 pipe/capture witness](tools/fixtures/rust_std_capture/README.md)
+adds native pipe ownership, explicit piped stdio and bounded concurrent stream
+draining with actual EOF/reaping; full SMP KVM and redirection beyond pipes
+remain unqualified.
 On-device Rust compilation still requires its own rustc/toolchain work. Low-level ABI/kernel/C
 fixtures stay on libdunit. Services (`gui_server`, `init`) consume lower shared
 runtime/protocol APIs. Applications migrate fully to SDK, retaining functionality

@@ -763,33 +763,36 @@ fn sys_pipe(fds: *mut u32, flags: u32) -> i64 {
     // create() sets both end refcounts to 1 for the two fds we are about to
     // install, so the fds are added without an extra retain.
     let id = crate::pipe::create();
-    let read_fd = match crate::process::allocate_fd(crate::process::FdEntry::pipe(id, false)) {
-        Ok(fd) => fd,
-        Err(error) => {
+    // Configure the per-slot CLOEXEC and per-end status *before* publication.
+    // The owner lock covers selection and installation of both descriptors;
+    // a child snapshot cannot observe a partially initialized pair.
+    let mut read = crate::process::FdEntry::pipe(id, false);
+    let mut write = crate::process::FdEntry::pipe(id, true);
+    for entry in [&mut read, &mut write] {
+        entry.set_status(entry.status() | (flags & 64));
+        entry.cloexec = flags & 128 != 0;
+    }
+    let installed = crate::process::with_current_process_mut(|process| process.install_pipe_pair(read, write));
+    let out = match installed {
+        Some(Ok(pair)) => pair,
+        error => {
+            // Neither slot has been published: release the two initial
+            // registry references exactly once, outside the owner lock.
             let _ = crate::pipe::release(id, false);
             let _ = crate::pipe::release(id, true);
-            return process_error_to_errno(error);
+            return process_error_to_errno(match error {
+                Some(Err(error)) => error,
+                _ => crate::process::ProcessError::NoCurrentProcess,
+            });
         }
     };
-    let write_fd = match crate::process::allocate_fd(crate::process::FdEntry::pipe(id, true)) {
-        Ok(fd) => fd,
-        Err(error) => {
-            let _ = crate::process::drop_fd(read_fd); // releases the read end
-            let _ = crate::pipe::release(id, true); // write end never installed
-            return process_error_to_errno(error);
-        }
-    };
-    for fd in [read_fd, write_fd] {
-        if let Some(entry) = crate::process::get_fd(fd) { entry.set_status(entry.status() | (flags & 64)); }
-        if flags & 128 != 0 { let _ = crate::process::with_current_process_mut(|process| process.set_cloexec(fd, true)); }
-    }
-    let out = [read_fd, write_fd];
     let bytes = unsafe {
         core::slice::from_raw_parts(out.as_ptr() as *const u8, core::mem::size_of::<[u32; 2]>())
     };
     if let Err(error) = copy_buffer_to_user(fds as *mut u8, bytes) {
-        let _ = crate::process::drop_fd(read_fd);
-        let _ = crate::process::drop_fd(write_fd);
+        for fd in out {
+            if let Ok(cleanup) = crate::process::drop_fd(fd) { apply_fd_cleanup(cleanup); }
+        }
         return error;
     }
     0

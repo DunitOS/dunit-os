@@ -19,6 +19,24 @@ impl Process {
         self.allocate_fd(FdEntry::pipe(id, write))
     }
 
+    /// Publish both already-initialized pipe ends in one owner scope.
+    /// The caller still owns both registry references if planning fails.
+    pub(crate) fn install_pipe_pair(&mut self, read: FdEntry, write: FdEntry) -> Result<[ProcessFd; 2], ProcessError> {
+        let slots = match self.fd_table.first_free_pair() {
+            Ok(slots) => slots,
+            Err(_) => {
+                self.retire_fd(read);
+                self.retire_fd(write);
+                return Err(ProcessError::FdTableFull);
+            }
+        };
+        // Exclusive Process access proves both slots remain vacant. The
+        // existing initial registry references are consumed without retains.
+        assert!(self.fd_table.install(slots[0], read).is_none());
+        assert!(self.fd_table.install(slots[1], write).is_none());
+        Ok([slots[0].number(), slots[1].number()])
+    }
+
     /// Drop a process fd, returning any follow-up the syscall layer must do
     /// (close a VFS file whose last reference went away, or wake a pipe end).
     pub fn drop_fd(&mut self, fd: ProcessFd) -> Result<FdCleanup, ProcessError> {

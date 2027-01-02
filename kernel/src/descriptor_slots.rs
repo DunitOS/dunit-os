@@ -69,6 +69,14 @@ impl<E> DescriptorSlots<E> {
         self.first_free_in(minimum..MAX_DESCRIPTOR_SLOTS)
     }
 
+    /// Plan two vacant slots under one exclusive owner scope. A single
+    /// vacancy is a full pair request, and the table is unchanged on failure.
+    pub(crate) fn first_free_pair(&self) -> Result<[DescriptorSlot; 2], SlotError> {
+        let first = self.first_free(0)?;
+        let second = self.first_free(first.number() + 1).map_err(|_| SlotError::Full)?;
+        Ok([first, second])
+    }
+
     fn first_free_in(&self, mut allowed: core::ops::Range<u32>) -> Result<DescriptorSlot, SlotError> {
         if allowed.start >= allowed.end || allowed.end > MAX_DESCRIPTOR_SLOTS {
             return Err(SlotError::Invalid);

@@ -1,0 +1,348 @@
+{
+  "scope": "host-crossed experimental Dunit restricted_std native pipes and bounded capture on actual volatile x86_64 TCG guest; internal atomic pipe pair publication, not full SMP KVM or native rustc/Cargo",
+  "kernel": {
+    "base_commit": "b5b6468db8e5fa7d05210e210cdd8a876c81a3ff",
+    "bytes": 5074584,
+    "sha256": "857adc8bafb82b98ead55b669fdd96d800a6496a496fa6046796fd1043c7b05c",
+    "modified_sources": {
+      "descriptor_slots.rs": {
+        "bytes": 6779,
+        "sha256": "f7eaa21988258ad59f073aeeffe701068c51de5300508df4d0b96a9e14d064e7"
+      },
+      "process/fd.rs": {
+        "bytes": 11470,
+        "sha256": "799235659c9ba8bdb776ed8628bbb42d0c43a3b97eed5bb1b63af14acbd09cf0"
+      },
+      "syscall/mod.rs": {
+        "bytes": 100280,
+        "sha256": "3d6fc662bc41fc0b259ef2cb2841f691fe4f33954f1684219bfd55864ced4ea8"
+      }
+    }
+  },
+  "rustc_commit": "6f5af70d544a37fcfaffeca6e18b7dd13ba9deaf",
+  "overlay10": {
+    "library/std/src/process.rs": {
+      "bytes": 98893,
+      "sha256": "b137bb84f482915ffbc24834d3f4564925cdea05ad878d73318f42c7bded25b1"
+    },
+    "library/std/src/sys/pipe/dunit.rs": {
+      "bytes": 3294,
+      "sha256": "56b0430976afd33e075ea6f58399e29c62ddbd61a7c0aa962526dc01853f9a90"
+    },
+    "library/std/src/sys/pipe/mod.rs": {
+      "bytes": 539,
+      "sha256": "82920fea6d2a3a8a03b56e877a6c1dc3b8597e4920851024eec20cf66b5d5be1"
+    },
+    "library/std/src/sys/process/dunit.rs": {
+      "bytes": 18968,
+      "sha256": "f0dcf252fa5a13d1dca7a3ed61fe0ac7245511bec682016303f177be84be1e56"
+    },
+    "library/std/src/sys/process/mod.rs": {
+      "bytes": 2877,
+      "sha256": "547d52405724f6d657337bf55794284544fb96cdbf780c88555b0ca51db580af"
+    }
+  },
+  "overlay10_replay": "exact byte-identical selectors and source",
+  "c_abi": {
+    "pollfd_size": 8,
+    "align": 4,
+    "revents_offset": 6,
+    "nfds_t_size": 8,
+    "fd_table_limit": 1024,
+    "one_vacancy_refused_native_errno": "ENFILE"
+  },
+  "capture_limit_per_stream_bytes": 8388608,
+  "capture_limit_combined_bytes": 16777216,
+  "host_tests": {
+    "pair_planner": 2,
+    "file_caps_regression": 90
+  },
+  "host_kvm_available": false,
+  "stage9_derived_regression": {
+    "bytes": 5087,
+    "sha256": "124369419941aaab8f4579a44e304dab9c485c408bfb94b18b447caa501ae0d5"
+  },
+  "programs": {
+    "native-capture-witness": {
+      "original": {
+        "bytes": 60032,
+        "sha256": "2b0e03a1502a6b15243d1a9e1cca75159137efc9db7ace6fc2e3eff32de3360f",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 60032,
+        "sha256": "2b0e03a1502a6b15243d1a9e1cca75159137efc9db7ace6fc2e3eff32de3360f",
+        "static_non_wx": true
+      }
+    },
+    "native-command-witness": {
+      "original": {
+        "bytes": 61360,
+        "sha256": "d7cbd383405cadda8c2ec2a62b1a12211211e9bc5c18bfcc83790aa736fb1997",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 61360,
+        "sha256": "d7cbd383405cadda8c2ec2a62b1a12211211e9bc5c18bfcc83790aa736fb1997",
+        "static_non_wx": true
+      }
+    },
+    "native-env-witness": {
+      "original": {
+        "bytes": 56344,
+        "sha256": "8a6d357e711996cbd6928bd399efedef60548bcf64860470be134808d1fe6948",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 56344,
+        "sha256": "8a6d357e711996cbd6928bd399efedef60548bcf64860470be134808d1fe6948",
+        "static_non_wx": true
+      }
+    },
+    "native-fs-witness": {
+      "original": {
+        "bytes": 51368,
+        "sha256": "a82df91cbddc4b0c7a4ed87bd69d7173013268963f518b06a8e66be66eda211e",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 51368,
+        "sha256": "a82df91cbddc4b0c7a4ed87bd69d7173013268963f518b06a8e66be66eda211e",
+        "static_non_wx": true
+      }
+    },
+    "rust_std_capture": {
+      "original": {
+        "bytes": 239304,
+        "sha256": "08725df7e4f19b3c9446fbbaa73f613ccbd0e5cb0be36aaf5449a5ca4eaa0bd6",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 239344,
+        "sha256": "46cd6e2be8d6d25bbddc9df8bc2cd8215bf292120f1137ec170c2237416e8682",
+        "static_non_wx": true
+      }
+    },
+    "rust_std_command": {
+      "original": {
+        "bytes": 262392,
+        "sha256": "05aa0737d8d3795f3f22037f552946d0fd87943fd275c4db7cb81b418d77aada",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 262432,
+        "sha256": "6ec3e5c45420a09376e2b066889319345eb741948f73680b89bdcf5ae478c739",
+        "static_non_wx": true
+      }
+    },
+    "rust_std_env": {
+      "original": {
+        "bytes": 202400,
+        "sha256": "2d6b3ded1b1eb66ec78ef1b149f2b733c7f023a87fd5eda72e0a6c9746df6b55",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 202432,
+        "sha256": "a3433f32cf1825e65dbb7bf600c2ecad743dbc68a2a37dc131ec096cdb75647f",
+        "static_non_wx": true
+      }
+    },
+    "rust_std_fs": {
+      "original": {
+        "bytes": 177536,
+        "sha256": "b86967e505b2ae5e9d12eeac691d104dcccb3641b5c4439fe471c9897d5a4997",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 181672,
+        "sha256": "6c46a9f7f4c83ee9079a78afc4c3ce93aa5dd35088a6493a3ac51c6e2b84184a",
+        "static_non_wx": true
+      }
+    },
+    "rust_std_public": {
+      "original": {
+        "bytes": 166432,
+        "sha256": "beb6c8ff3b0c15fa3671ecce7ab02a340f0425bf10c3bbebed4bf79d5bf9c128",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 166464,
+        "sha256": "13112222c1b50e06b2753670092079d239851faed54a951ea0925e5e79f0a073",
+        "static_non_wx": true
+      }
+    },
+    "sync_public": {
+      "original": {
+        "bytes": 132144,
+        "sha256": "5d2ba9d3e780a99938f905f9af9d908aa9652afa3508950d6ff637c6c57e72d2",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 132176,
+        "sha256": "538fb71c22bf85e222d6bbc9528aec32e7ad5c8e73b7f079421b77020eed4541",
+        "static_non_wx": true
+      }
+    },
+    "threads_public": {
+      "original": {
+        "bytes": 205144,
+        "sha256": "1834b5ad8c86fa6dabba9424391ac4d3dbe12e7e31b361eec7948eb24426ea33",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 205200,
+        "sha256": "b7b81ae41188054eb5a79a4cdd95a91ac61141c8ce3c879943b6566585ef6d8e",
+        "static_non_wx": true
+      }
+    }
+  },
+  "boots": {
+    "original-bios": {
+      "passed": true,
+      "program_count": 11,
+      "c_child_exits": [
+        53
+      ],
+      "rust_child_exits": [
+        53,
+        53,
+        54,
+        55,
+        55,
+        56
+      ],
+      "result": {
+        "bytes": 13664,
+        "sha256": "4a06075210920153aa83b90a7cf5032a462624434f87335f12af5a3256450a30"
+      },
+      "serial": {
+        "bytes": 11346,
+        "sha256": "dc02a34bdd7ef89ddf6aef2f8996faaae04d831574d9a13da82565f0379b60c0"
+      },
+      "vfs_clean_markers": 11
+    },
+    "original-uefi": {
+      "passed": true,
+      "program_count": 11,
+      "c_child_exits": [
+        53
+      ],
+      "rust_child_exits": [
+        53,
+        53,
+        54,
+        55,
+        55,
+        56
+      ],
+      "result": {
+        "bytes": 14116,
+        "sha256": "a44d9bbaa5fcc2904c3f7de45faf54450c98f6b0ed7fa12a59a82eaa95b33a82"
+      },
+      "serial": {
+        "bytes": 11688,
+        "sha256": "ef5645e95694be0f4d5485da0cacd91d6ab68f461512da419ce25ba66dbdff2e"
+      },
+      "vfs_clean_markers": 11
+    },
+    "replay-bios": {
+      "passed": true,
+      "program_count": 11,
+      "c_child_exits": [
+        53
+      ],
+      "rust_child_exits": [
+        53,
+        53,
+        54,
+        55,
+        55,
+        56
+      ],
+      "result": {
+        "bytes": 13680,
+        "sha256": "7b8f63f4261dde5e64554b17e6a684bdc5acb70e1322ca8d0ccfde5b35a5b24c"
+      },
+      "serial": {
+        "bytes": 11346,
+        "sha256": "dc02a34bdd7ef89ddf6aef2f8996faaae04d831574d9a13da82565f0379b60c0"
+      },
+      "vfs_clean_markers": 11
+    },
+    "replay-uefi": {
+      "passed": true,
+      "program_count": 11,
+      "c_child_exits": [
+        53
+      ],
+      "rust_child_exits": [
+        53,
+        53,
+        54,
+        55,
+        55,
+        56
+      ],
+      "result": {
+        "bytes": 14135,
+        "sha256": "4953676a0171a7de6a39911b4e533a4e6e4d69cd7124a22e4cbcce1f56871997"
+      },
+      "serial": {
+        "bytes": 11689,
+        "sha256": "4ba59bd6c9e9b148dcb839a250c6272ffacb48da16482b88001832491aa7bd41"
+      },
+      "vfs_clean_markers": 11
+    }
+  },
+  "installed_zlib_source_regression": {
+    "good": {
+      "passed": true,
+      "result": {
+        "bytes": 62419,
+        "sha256": "3fee11e2230a721dcd38ce607e527d61d0eb1bf22fa369045e4b42d00495c8f0"
+      },
+      "serial": {
+        "bytes": 51610,
+        "sha256": "0fe84c24c3cee6ea6c602d5dec66f37bcc1b864d8806397a5fab45ce30fe477d"
+      },
+      "receipt": {
+        "data_sha256": "e08decfadedfdc4afd0af8214d592cb9434f85905ae9a352f2b197a4fd59ee0e",
+        "files": {
+          "var/pbc/pbc-generations-main/commit-000001": "de38c7da5f94e8730a6ac0d07583ea32cbeff9b8cbc5db3736146fb63d1bbdbc",
+          "var/pbc/pbc-stage-zlib/packages/zlib/system/include/zconf.h": "7e5944546a1bdd0b1a447e7fea51c9b808b6db8de9aaa22787de8c09f40e8f2d",
+          "var/pbc/pbc-stage-zlib/packages/zlib/system/include/zlib.h": "2c404dcaa08709c2a129aea18f3dad4fb5acc5cb52ef12b6223bf8e78c195801",
+          "var/pbc/pbc-stage-zlib/packages/zlib/system/lib/libz.a": "de82c1d64ad69c61b1dfb038cef15c1bc7a0476c28bd3383a68e78f012dad072",
+          "var/pbc/pbc-stage-zlib/packages/zlib/system/lib/pkgconfig/zlib.pc": "19efb0a412bc821426b6e50e94f5a2001011aa7c0ddce9b9fb3aa2ff717f4794",
+          "var/pbc/pbc-stage-zlib/packages/zlib/system/share/licenses/zlib/LICENSE": "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2",
+          "var/pbc/pbc-stage-zlib/review.json": "a7cd265be4021cd8eaed90f96cc57889b10fd71fff5624efe8fdf86e1c675026"
+        },
+        "generation": 51
+      }
+    },
+    "cold": {
+      "passed": true,
+      "result": {
+        "bytes": 31184,
+        "sha256": "a9974544eb74dc247fd81f9641a6de3e9f257c7c1c6374dbcb578144cfa18a82"
+      },
+      "serial": {
+        "bytes": 23934,
+        "sha256": "2a220c74431da56563f0e49c4f3ed02288aee3bd3c3d78a6309ecfbc26f29039"
+      },
+      "receipt": {
+        "data_sha256": "e08decfadedfdc4afd0af8214d592cb9434f85905ae9a352f2b197a4fd59ee0e",
+        "files": {
+          "var/pbc/pbc-generations-main/commit-000001": "de38c7da5f94e8730a6ac0d07583ea32cbeff9b8cbc5db3736146fb63d1bbdbc",
+          "var/pbc/pbc-stage-zlib/packages/zlib/system/include/zconf.h": "7e5944546a1bdd0b1a447e7fea51c9b808b6db8de9aaa22787de8c09f40e8f2d",
+          "var/pbc/pbc-stage-zlib/packages/zlib/system/include/zlib.h": "2c404dcaa08709c2a129aea18f3dad4fb5acc5cb52ef12b6223bf8e78c195801",
+          "var/pbc/pbc-stage-zlib/packages/zlib/system/lib/libz.a": "de82c1d64ad69c61b1dfb038cef15c1bc7a0476c28bd3383a68e78f012dad072",
+          "var/pbc/pbc-stage-zlib/packages/zlib/system/lib/pkgconfig/zlib.pc": "19efb0a412bc821426b6e50e94f5a2001011aa7c0ddce9b9fb3aa2ff717f4794",
+          "var/pbc/pbc-stage-zlib/packages/zlib/system/share/licenses/zlib/LICENSE": "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2",
+          "var/pbc/pbc-stage-zlib/review.json": "a7cd265be4021cd8eaed90f96cc57889b10fd71fff5624efe8fdf86e1c675026"
+        },
+        "generation": 51
+      }
+    }
+  },
+  "host_setup_retry": "First broad host test compile omitted the existing file-cap rlib and used the wrong edition; corrected to the established exact 2021/extern command before running all 90 tests."
+}
