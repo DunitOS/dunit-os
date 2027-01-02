@@ -8,6 +8,8 @@ pub(super) mod firmware;
 mod intel_csr;
 #[path = "wifi/profiles.rs"]
 mod profiles;
+#[path = "wifi/mt7921_firmware.rs"]
+pub(super) mod mt7921_firmware;
 
 const INTEL: u16 = 0x8086;
 const AX200: u16 = 0x2723;
@@ -133,6 +135,11 @@ pub(super) fn init() {
             );
         });
 
+        if mt7921_firmware::matches_pci(device.vendor_id, device.device_id) {
+            report_mt7921_firmware(archive);
+            return;
+        }
+
         if let Some(profile) = profile {
             if let Some(spec) = observe_intel(device, &profile) {
                 report_firmware(archive, spec, "matched");
@@ -208,6 +215,34 @@ fn report_firmware(
             Err(ArchiveError::Duplicate) => {
                 let _ = write!(log, "layout=duplicate\r\n");
             }
+        }
+    });
+}
+
+fn report_mt7921_firmware(archive: Option<&initrd::Initrd>) {
+    use mt7921_firmware::{inspect_patch, inspect_wm, PATCH_PATH, WM_PATH};
+    let read = |path| archive.ok_or(ArchiveError::Missing)
+        .and_then(|archive| firmware_bytes(archive, path));
+    serial::write_record(|log| {
+        let _ = write!(log, "[WIFI] MT7921 ROM patch {PATCH_PATH} ");
+        match read(PATCH_PATH) {
+            Ok(bytes) => match inspect_patch(bytes) {
+                Ok(info) => { let _ = write!(log, "container=bounded regions={} download-bytes={} hw-sw-ver={:08x}\r\n",
+                    info.regions,info.download_bytes,info.hw_sw_version); }
+                Err(error) => { let _ = write!(log, "container=invalid reason={error:?}\r\n"); }
+            },
+            Err(ArchiveError::Missing) => { let _ = write!(log, "container=missing\r\n"); }
+            Err(ArchiveError::Duplicate) => { let _ = write!(log, "container=duplicate\r\n"); }
+        }
+        let _ = write!(log, "[WIFI] MT7921 WM {WM_PATH} ");
+        match read(WM_PATH) {
+            Ok(bytes) => match inspect_wm(bytes) {
+                Ok(info) => { let _ = write!(log, "container=bounded regions={} downloadable={} download-bytes={} unparsed-tail-bytes={} chip={:02x} format={}\r\n",
+                        info.regions,info.downloadable,info.download_bytes,info.unparsed_tail_bytes,info.chip_id,info.format_version); }
+                Err(error) => { let _ = write!(log, "container=invalid reason={error:?}\r\n"); }
+            },
+            Err(ArchiveError::Missing) => { let _ = write!(log, "container=missing\r\n"); }
+            Err(ArchiveError::Duplicate) => { let _ = write!(log, "container=duplicate\r\n"); }
         }
     });
 }

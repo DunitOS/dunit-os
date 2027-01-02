@@ -265,11 +265,39 @@ ath10k (QCA988X, QCA6164, QCA6174 and the QCA9377 candidate),
 Qualcomm ath11k/ath12k (QCA6390, WCN6855, QCN9074, WCN7850,
 QCN9274) and mt76 MT7920/21/22/25. The 168c:0042 identifier is
 ambiguous in ath10k hardware-version definitions; the label is not a
-verified chip revision. All these entries remain transport=unavailable,
-with no CSR access, firmware selection or radio operation. The host
+verified chip revision. All these entries remain transport=unavailable, with no CSR access,
+selected runtime or radio operation. MT7921 additionally reports bounded
+candidate firmware containers as described below. The host
 fixture tests their precise vendor/device aliases, unknown IDs, and
 non-Intel refusal by the Gen2 transport; it also asserts unchanged Intel
 firmware matches and no register reads for the new families.
+
+### MT7921 candidate firmware containers
+
+The MT7921 PCI IDs 14c3:0608 and 14c3:7961 have a separate, read-only
+container inspector; no Intel CSR/TLV logic is reused. It checks the ROM
+patch and WM image named by [Linux v6.15 mt792x.h](https://github.com/torvalds/linux/blob/v6.15/drivers/net/wireless/mediatek/mt76/mt792x.h)
+under /system/firmware/mediatek/. Bounds follow the independent
+[patch and WM container layouts](https://github.com/torvalds/linux/blob/v6.15/drivers/net/wireless/mediatek/mt76/mt76_connac_mcu.h)
+and the [download-region interpretation](https://github.com/torvalds/linux/blob/v6.15/drivers/net/wireless/mediatek/mt76/mt76_connac_mcu.c).
+It reports missing, duplicate, malformed or bounded candidate files, with
+bounded region counts and lengths. In the exact linux-firmware tag 20250613
+(commit 12fe085fa4096dedd82a9af0901fb8721379011f), the WM has four
+downloadable regions, one non-download region and 152 unparsed bytes before
+its region table. The inspector reports those bytes and never interprets
+them as download data. The optional host runner argument
+`--mt7921-firmware-dir` checks both exact SHA-256 fingerprints before testing the pair, separately
+from Intel ucode.
+It does not authenticate a firmware image,
+match silicon/stepping, issue MCU commands, enable DMA, or claim Wi-Fi
+connectivity. The host fixtures exercise malformed/truncated layouts and a
+PCI inventory path without non-Intel register access.
+
+On 2 January 2027 the full firmware host runner passed 104 default tests
+and the exact MT7921 pair test. A source-built private Minimal kernel and
+firmware overlay booted in SeaBIOS and OVMF (TCG, two virtual CPUs) and
+ran dufetch with clean VFS handles. Neither VM contained a Wi-Fi adapter;
+these runs verify absence-path boot regression, not MCU initialization or RF.
 
 ## Common backend direction
 

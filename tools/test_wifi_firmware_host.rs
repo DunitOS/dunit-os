@@ -620,6 +620,24 @@ fn boot_reads_the_matched_archive_entry_and_reports_an_inactive_transport() {
             data: Box::leak(image(spec.api, spec.layout).into_boxed_slice()),
         });
     }
+    // MediaTek is an independent container inspection; the PCI fixture
+    // refuses any register access to non-Intel devices.
+    let mut patch=vec![0u8;96+64+4];
+    patch[44..48].copy_from_slice(&1u32.to_be_bytes());
+    patch[96..100].copy_from_slice(&2u32.to_be_bytes());
+    patch[100..104].copy_from_slice(&160u32.to_be_bytes());
+    patch[104..108].copy_from_slice(&4u32.to_be_bytes());
+    patch[108..112].copy_from_slice(&0x1000u32.to_be_bytes());
+    patch[112..116].copy_from_slice(&4u32.to_be_bytes());
+    let mut wm=vec![0u8;4+40+36];
+    wm[20..24].copy_from_slice(&0x1000u32.to_le_bytes());
+    wm[24..28].copy_from_slice(&4u32.to_le_bytes());
+    wm[46]=1;
+    let patch: &'static [u8]=Box::leak(patch.into_boxed_slice());
+    let wm: &'static [u8]=Box::leak(wm.into_boxed_slice());
+    files.push(initrd::File{name:wifi::mt7921_firmware::PATCH_PATH.into(),data:patch});
+    files.push(initrd::File{name:wifi::mt7921_firmware::WM_PATH.into(),data:wm});
+    files.push(initrd::File{name:wifi::mt7921_firmware::WM_PATH.into(),data:wm});
     assert!(initrd::ARCHIVE.set(initrd::Initrd(files)).is_ok());
     wifi::init();
     memory::vmm::assert_unmapped();
@@ -646,6 +664,9 @@ fn boot_reads_the_matched_archive_entry_and_reports_an_inactive_transport() {
         assert!(log.contains(&format!("{id} subsystem=1462:0001 revision=01 profile={name} transport=unavailable")));
     }
     assert!(log.contains("14c3:0608"));
+    assert!(log.contains("WIFI_MT7961_patch_mcu_1_2_hdr.bin container=bounded regions=1 download-bytes=4"));
+    assert!(log.contains("WIFI_RAM_CODE_MT7961_1.bin container=duplicate"));
+    assert!(!log.contains("MT7921 WM /system/firmware/mediatek/WIFI_RAM_CODE_MT7961_1.bin container=bounded"));
     assert!(!log.contains("8086:100e"));
     assert_eq!(log.matches("firmware matched=").count(), 2);
     assert_eq!(log.matches("firmware candidate=").count(), 3);
@@ -785,4 +806,18 @@ fn gen2_station_versions_are_read_only_exact_group_witnesses() {
         if matches!(name,"PHY_CONTEXT"|"TX_NOTIF"|"MAC_CONTEXT"){assert_eq!(value,Duplicate);}
     }
     assert!(!sections.supports_passive_scan());
+}
+
+#[test]
+#[ignore = "requires exact linux-firmware 20250613 MT7921 pair"]
+fn validates_mt7921_firmware_20250613() {
+    use wifi::mt7921_firmware::{inspect_patch,inspect_wm,PatchInfo,WmInfo};
+    let directory=PathBuf::from(std::env::var_os("DUNIT_TEST_MT7921_FIRMWARE_DIR").unwrap());
+    let patch=fs::read(directory.join("WIFI_MT7961_patch_mcu_1_2_hdr.bin")).unwrap();
+    let wm=fs::read(directory.join("WIFI_RAM_CODE_MT7961_1.bin")).unwrap();
+    assert_eq!(patch.len(),92192);
+    assert_eq!(wm.len(),791652);
+    assert_eq!(inspect_patch(&patch),Ok(PatchInfo{regions:1,download_bytes:92032,hw_sw_version:0x8a108a10}));
+    assert_eq!(inspect_wm(&wm),Ok(WmInfo{regions:5,downloadable:4,
+        download_bytes:702848,unparsed_tail_bytes:152,chip_id:13,format_version:2}));
 }
