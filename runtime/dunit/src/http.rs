@@ -186,6 +186,12 @@ impl<'a> Client<'a> {
         self.session.send(req)
     }
 
+    /// Do not follow redirects or normalize Location. The caller must enforce
+    /// its own policy before creating any next request.
+    pub fn request_once(&mut self, req: &Request) -> core::result::Result<Response,HttpError> {
+        self.session.send_once(req)
+    }
+
     pub fn stats(&self) -> SessionStats {
         self.session.stats()
     }

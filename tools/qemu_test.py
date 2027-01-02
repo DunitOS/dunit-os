@@ -953,7 +953,7 @@ def run(args: argparse.Namespace) -> RunResult:
     pbc_https_fixture = run_defaults.get("net_pbc_https")
     net_pbc_https = pbc_https_fixture is not None
     if net_pbc_https and (not isinstance(pbc_https_fixture,dict) or set(pbc_https_fixture) not in ({"fixture","mode"},{"fixture","mode","scratch"})
-            or not isinstance(pbc_https_fixture["fixture"],str) or pbc_https_fixture["mode"] not in ("good","corrupt","redirect","source","source-corrupt","source-redirect","source-host-redirect","source-oversize","source-public","zlib-source","zlib-source-corrupt")):
+            or not isinstance(pbc_https_fixture["fixture"],str) or pbc_https_fixture["mode"] not in ("good","corrupt","redirect","source","source-corrupt","source-redirect","source-host-redirect","source-oversize","source-public","zlib-source","zlib-source-corrupt","github-source","github-bundle","github-http","github-host","github-repo","github-duplicate","github-loop","github-corrupt","github-oversize")):
         raise ValueError("unsupported package HTTPS fixture")
     pbc_https_scratch=None
     if net_pbc_https and "scratch" in pbc_https_fixture:
@@ -1202,6 +1202,9 @@ def run(args: argparse.Namespace) -> RunResult:
                 if pbc_https_fixture["mode"]=="source-public":
                     from net_pbc_proxy_transport import SourcewareProxyPeer
                     peer=SourcewareProxyPeer(workdir)
+                elif pbc_https_fixture["mode"].startswith("github-"):
+                    from net_pbc_github_transport import PbcGithubPeer
+                    peer=PbcGithubPeer(workdir,Path(pbc_https_fixture["fixture"]),pbc_https_fixture["mode"])
                 else:
                     from net_pbc_https_transport import PbcHttpsPeer
                     peer = PbcHttpsPeer(workdir, Path(pbc_https_fixture["fixture"]), pbc_https_fixture["mode"])
@@ -1469,6 +1472,10 @@ def run(args: argparse.Namespace) -> RunResult:
             if net_dhcp_dns and (proc.poll() != 0 or not peer.wait_drained(2.0)):
                 result.ok = False
                 result.reason += "; DHCP/DNS handoff lacks clean emulator exit and remote EOF"
+            if net_pbc_https and pbc_https_fixture["mode"].startswith("github-") and (
+                    proc.poll()!=0 or not peer.wait_drained(2.0)):
+                result.ok=False
+                result.reason+="; release redirect peer did not drain before shutdown"
             result.network_test = peer.stop()
             if not result.network_test.get("ok", False):
                 result.ok = False

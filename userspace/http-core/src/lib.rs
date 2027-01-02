@@ -611,6 +611,15 @@ impl<C: Connector> Session<C> {
         self.send_with_redirect_check(request, |_, _| Ok(()))
     }
 
+    /// One bounded exchange, without resolving or following Location. A caller
+    /// with a stricter immutable origin policy may validate the raw header
+    /// and create a completely fresh request.
+    pub fn send_once(&mut self, request: &Request) -> Result<Response,HttpError> {
+        let (raw, reuse)=self.exchange_once(request.method,&request.url,&request.headers,&request.body,request.keep_alive)?;
+        if let Some(conn)=reuse { self.return_to_pool(conn); }
+        self.decode_response(raw)
+    }
+
     pub fn send_with_redirect_check<F>(
         &mut self,
         request: &Request,
@@ -656,21 +665,15 @@ impl<C: Connector> Session<C> {
                 }
             }
 
-            let encoding = raw_resp.header("Content-Encoding").map(str::to_string);
-            let decoded = decode_body(
-                encoding.as_deref(),
-                raw_resp.body,
-                self.limits.max_decompressed_bytes,
-            )?;
-            return Ok(Response {
-                status: raw_resp.status,
-                reason: raw_resp.reason,
-                url: raw_resp.url,
-                headers: raw_resp.headers,
-                body: decoded,
-            });
+            return self.decode_response(raw_resp);
         }
         Err(HttpError::TooManyRedirects)
+    }
+
+    fn decode_response(&self, raw_resp: Response) -> Result<Response,HttpError> {
+        let encoding = raw_resp.header("Content-Encoding").map(str::to_string);
+        let decoded=decode_body(encoding.as_deref(),raw_resp.body,self.limits.max_decompressed_bytes)?;
+        Ok(Response{status:raw_resp.status,reason:raw_resp.reason,url:raw_resp.url,headers:raw_resp.headers,body:decoded})
     }
 
     fn take_from_pool(&mut self, scheme: Scheme, host: &str, port: u16) -> Option<(C::Conn, Vec<u8>)> {

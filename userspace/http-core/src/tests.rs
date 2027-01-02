@@ -321,3 +321,21 @@ fn real_compressed_huffman_streams_and_corruption_reject() {
     let dyn_expected: Vec<u8> = (0..600).map(|i| ((i * 37 + (i >> 3)) & 0x7f) as u8).collect();
     assert_eq!(inflate::inflate_zlib(dyn_zl, 2048).unwrap(), dyn_expected);
 }
+
+#[test]
+fn one_exchange_preserves_location_for_caller_without_following() {
+    let reply=b"HTTP/1.1 302 Found\r\nLocation: https://one.example/path?sig=abc%3D\r\nLocation: https://other.example/path\r\nSet-Cookie: forbidden-copy=1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let conn=FakeConn::from_slices(&[reply],7);
+    let mut limits=Limits::default();limits.max_redirects=0;
+    let mut sess=Session::new(FakeConnector::new(vec![conn]),limits);
+    let req=Request::new(Method::Get,"https://original.example/pbc").unwrap().keep_alive(false);
+    let result=sess.send_once(&req).unwrap();
+    assert_eq!(result.status,302);
+    assert_eq!(result.url,req.url);
+    assert_eq!(result.headers.iter().filter(|h|h.name.eq_ignore_ascii_case("Location"))
+        .map(|h|h.value.as_str()).collect::<Vec<_>>(),
+        vec!["https://one.example/path?sig=abc%3D","https://other.example/path"]);
+    assert_eq!(sess.stats(),SessionStats{opened:1,reused:0});
+    assert_eq!(sess.connector.dialed.len(),1);
+    assert_eq!(sess.idle_connections(),0);
+}

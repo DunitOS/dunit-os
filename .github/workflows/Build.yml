@@ -390,6 +390,11 @@ jobs:
           rustc --edition 2021 --test tools/test_pbc_ui_host.rs -o build/pbc-ui-host
           build/pbc-ui-host
           python3 tools/test_tls_core.py --p384
+          python3 tools/test_http_core.py
+          rustc --edition 2021 --test -Dwarnings userspace/system_apps/pbc_github_release.rs -o build/pbc-github-policy-host
+          build/pbc-github-policy-host
+          rustc --edition 2021 --test -Dwarnings userspace/system_apps/pbc_fetcher/src/github_redirect.rs -o build/pbc-github-redirect-host
+          build/pbc-github-redirect-host
           python3 tools/test_pbc_release.py --iso build/dunit_minimal.iso --profile minimal --workdir build/pbc-release-minimal
           python3 tools/test_pbc_release.py --iso build/dunit_dwm.iso --profile dwm --workdir build/pbc-release-dwm
 

@@ -34,7 +34,7 @@ DENIED="pbc: no reviewed HTTPS source route for this package"
 MISSING="pbc: ENOENT"
 REPEAT="pbc: Live source inbox not fresh"
 
-def iso(stock, fetcher, fixture, out):
+def iso(stock, fetcher, fixture, out, *, bundle_worker=None):
     if out.exists() or out.resolve().is_relative_to("/dev"):
         raise ValueError("fresh regular private output required")
     check_iso(stock,"dwm")
@@ -49,12 +49,20 @@ def iso(stock, fetcher, fixture, out):
             subprocess.run(["xorriso","-osirrox","on","-indev",str(stock),"-extract","/"+name,str(tree/name)],
                            check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
         archive=tree/"boot/root-archive.bin";entries=read_archive(archive.read_bytes())
+        trigger="pbc-fetch-on-request.policy" if bundle_worker is None else "pbc-fetcher.toml"
         additions={"/system/libexec/pbc_fetcher":worker,
-            "/system/boot-services/pbc-fetch-on-request.policy":(ROOT/"images/minimal/installed-network-v1/pbc-fetcher.toml").read_bytes(),
+            "/system/boot-services/"+trigger:(ROOT/"images/minimal/installed-network-v1/pbc-fetcher.toml").read_bytes(),
             "/system/boot-services/pbc-fetch.v1":(fixture/"pbc-fetch.v1").read_bytes(),
             "/system/boot-services/pbc-roots.dcrt":(fixture/"roots.dcrt").read_bytes()}
         if entries.keys()&additions.keys() or "/app/pbc" not in entries or any(k.startswith("/tmp/pbc") for k in entries):
             raise ValueError("expected original release without network-package context")
+        if bundle_worker is not None:
+            # Explicit, diskless private bundle witness. The normal stock
+            # discovery executable and full worker remain separate.
+            if bundle_worker.is_symlink() or not bundle_worker.is_file() or not 1<=bundle_worker.stat().st_size<=4*1024*1024:
+                raise ValueError("invalid private bundle verifier")
+            verifier=bundle_worker.read_bytes();check(verifier)
+            entries["/app/pbc"]=verifier
         # No physical-media installer in a TLS fixture. Remove the stock
         # installer-only Welcome policy (its ordinary binary remains).
         del entries["/system/boot-services/live-welcome.policy"]
@@ -94,19 +102,29 @@ def boot(media, work, fixture,mode):
     actions += key("ret")+[{"wait_marker":PRESENT,"timeout":90},{"wait_marker":PROMPT,"timeout":90}]
     def typed(cmd, marker, timeout=60):
         actions.extend([{"type_text":cmd,"key_interval_ms":90},{"wait_marker":marker,"timeout":timeout},{"delay_ms":600}])
-    typed("pbc --fetch-source zlib",DENIED)
-    typed("pbc --fetch-source bzip2",DONE if mode=="source" else REFUSE,130)
-    if mode=="source":
+    good=mode in ("source","github-source")
+    bundle=mode=="github-bundle"
+    bundle_fetch="[PBC-FETCH] HTTPS verified 275186 bytes"
+    bundle_verify="[PBC-NET] independently pinned bundle verified: 4 files, 274258 bytes; no activation"
+    if bundle:
+        actions.insert(0,{"wait_marker":bundle_fetch,"timeout":130})
+        typed("pbc --verify-network-bundle",bundle_verify)
+    else:
+        typed("pbc --fetch-source zlib",DENIED)
+        typed("pbc --fetch-source bzip2",DONE if good else REFUSE,130)
+    if good:
         typed("pbc --verify-source bzip2 "+SOURCE,VERIFY)
         typed("pbc --fetch-source bzip2",REPEAT)
-    else:
+    elif not bundle:
         typed("pbc --verify-source bzip2 "+SOURCE,MISSING)
-    good=mode=="source"
     required=["[BOOT] firmware=UEFI","[DUNIT-ROOT] live-volatile persist=volatile; no disk mount",
               "[GUI] launching /app/init",DESKTOP_READY,DENIED,START,ADMIT,GRANT,REAP]
     forbidden=["[PANIC]","[USER-FAULT]","[DUNITFS] auto-mounted","[BOOT-GPT] candidate",
                "[PBC-LIVE]","[PBC-MANAGED]","[PBC-NATIVE-BUILD]","dsh: command not found"]
-    if good:
+    if bundle:
+        required=["[BOOT] firmware=UEFI","[DUNIT-ROOT] live-volatile persist=volatile; no disk mount",
+              "[GUI] launching /app/init",DESKTOP_READY,GRANT,bundle_fetch,bundle_verify]
+    elif good:
         required += [DONE,FETCH,VERIFY,REPEAT]
         forbidden += [REFUSE]
     else:
@@ -115,7 +133,19 @@ def boot(media, work, fixture,mode):
         required += [{"source-corrupt":"[PBC-FETCH] response identity, size or digest refused",
                      "source-redirect":"[PBC-FETCH] refused: too many HTTP redirects",
                      "source-host-redirect":"[PBC-FETCH] refused: too many HTTP redirects",
-                     "source-oversize":"[PBC-FETCH] refused: HTTP message exceeds limit"}[mode]]
+                     "source-oversize":"[PBC-FETCH] refused: HTTP message exceeds limit",
+                     "github-http":"[PBC-FETCH] GitHub Release redirect policy refused",
+                     "github-host":"[PBC-FETCH] GitHub Release redirect policy refused",
+                     "github-repo":"[PBC-FETCH] GitHub Release redirect policy refused",
+                     "github-duplicate":"[PBC-FETCH] GitHub Release redirect policy refused",
+                     "github-loop":"[PBC-FETCH] refused: too many HTTP redirects",
+                     "github-corrupt":"[PBC-FETCH] response identity, size or digest refused",
+                     "github-oversize":"[PBC-FETCH] refused: HTTP message exceeds limit"}[mode]]
+    if mode.startswith("github-"):
+        from pbc_github_fixture import TWO_HOPS
+        admitted="[PBC-FETCH] reviewed GitHub Release redirect admitted (one hop)"
+        (required if mode in TWO_HOPS else forbidden).append(admitted)
+        forbidden += ["local-fixture-never-publish","sig=fixture","jwt=local-only"]
     markers={"required":required,"forbidden":forbidden,"run":{"actions":actions,
              "net_pbc_https":{"fixture":str(fixture),"mode":mode}}}
     mark=work/"markers.json";mark.write_text(json.dumps(markers,indent=2)+"\n")
@@ -128,17 +158,33 @@ def boot(media, work, fixture,mode):
     r=json.loads((work/"result.json").read_text())
     assert r["ok"] and r["booted"] and r["exit_code"]==0 and not r["missing_markers"] and not r["forbidden_hits"]
     peer=json.loads((work/"net-peer.json").read_text())
-    assert peer["ok"] and peer["mode"]==mode and set(peer["stages"])=={"dhcp","dns","tls","request","response_acked"}
-    if good or mode=="source-corrupt":assert peer["http_response_bytes"]>SOURCE_SIZE
-    else:assert peer["http_response_bytes"]<1024
+    if mode.startswith("github-"):
+        from pbc_github_fixture import ORIGIN,ASSETS,TWO_HOPS
+        origins=[ORIGIN,ASSETS] if mode in TWO_HOPS else [ORIGIN]
+        assert peer["ok"] and peer["mode"]==mode and peer["origins"]==peer["dns"]==peer["sni"]==origins
+        assert peer["connections"]==len(origins) and peer["acked"] and peer["drained"]
+        if mode in ("github-source","github-corrupt","github-bundle"):
+            size=275186 if bundle else SOURCE_SIZE
+            assert peer["http_response_bytes"][-1]>size
+        else:
+            assert all(n<2048 for n in peer["http_response_bytes"])
+    else:
+        assert peer["ok"] and peer["mode"]==mode and set(peer["stages"])=={"dhcp","dns","tls","request","response_acked"}
+        if good or mode=="source-corrupt":assert peer["http_response_bytes"]>SOURCE_SIZE
+        else:assert peer["http_response_bytes"]<1024
     serial=(work/"qemu-serial.full.log").read_text(errors="replace")
-    assert serial.count(ADMIT)==serial.count(GRANT)==serial.count(REAP)==1
-    assert serial.index(DENIED)<serial.index(START)<serial.index(ADMIT)<serial.index(GRANT)<serial.index(REAP)
+    if not bundle:
+        assert serial.count(ADMIT)==serial.count(GRANT)==serial.count(REAP)==1
+        assert serial.index(DENIED)<serial.index(START)<serial.index(ADMIT)<serial.index(GRANT)<serial.index(REAP)
     def exited(marker, code):
         suffix=serial[serial.index(marker):]
         exit_marker=re.search(r"\[PROCESS-RUN\] exited pid=(\d+) code=(\d+)",suffix)
         assert exit_marker and int(exit_marker.group(2))==code
         assert f"[WAIT] pid={exit_marker.group(1)} kind=0 code={code}" in suffix
+    if bundle:
+        exited(bundle_verify,0)
+        print("Actual private reviewed bundle redirect witness PASS",flush=True)
+        return
     exited(DENIED,1)
     if good:
         assert serial.index(FETCH)<serial.index(REAP)<serial.index(DONE)

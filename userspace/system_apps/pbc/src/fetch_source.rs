@@ -3,6 +3,9 @@
 use super::{digest, format, search, source_request, verify_file, File, Handle, Result,ui::{self,Tone}};
 
 use super::fetch_source_policy::{FIXTURE, PUBLIC, SOURCE_SIZE, recipe_pin};
+#[cfg(feature="github-release-fetch")]
+#[path="../../pbc_github_release.rs"]
+mod github_release;
 const SOURCE_POLICY: &str = "/system/boot-services/pbc-fetch.v1";
 const SOURCE_PATH: &str = "/tmp/pbc-net-inbox/bzip2-source.tar.gz";
 
@@ -15,13 +18,17 @@ pub(super) fn acquire(catalog: &search::Snapshot<'_>, name: &str) -> Result<()> 
     // specify a URL, output name, digest, TLS roots, or network grant.
     let f = Handle::open_read(SOURCE_POLICY)?;
     let size = usize::try_from(f.regular_size()?).map_err(|_| "invalid HTTPS source policy extent")?;
-    if size != PUBLIC.len() && size != FIXTURE.len() {
+    if size>1024 || size==0 || (!cfg!(feature="github-release-fetch") && size!=PUBLIC.len() && size!=FIXTURE.len()) {
         return Err("invalid HTTPS source policy extent");
     }
     let mut raw = alloc::vec![0;size];
     if f.read_at(0, &mut raw)? != size { return Err("short HTTPS source policy"); }
     f.finish_read(size as u64)?;
-    if raw != PUBLIC && raw != FIXTURE { return Err("HTTPS source policy not pinned for bzip2"); }
+    #[cfg(feature="github-release-fetch")]
+    let approved_github=github_release::policy(&raw,true);
+    #[cfg(not(feature="github-release-fetch"))]
+    let approved_github=false;
+    if raw != PUBLIC && raw != FIXTURE && !approved_github { return Err("HTTPS source policy not pinned for bzip2"); }
     drop(f);
     ui::title();
     ui::phase(1,3,"Recipe and HTTPS route verified");

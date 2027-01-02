@@ -4,6 +4,10 @@ use alloc::vec::Vec;
 use libdunit::{self as d,file_cap as cap};
 use super::{Service,package_fetch::{self,Fetcher,Outcome}};
 
+#[cfg(feature="github-release-fetch")]
+#[path="../../pbc_github_release.rs"]
+mod github_release;
+
 const POLICY_PATH:&str="/system/boot-services/pbc-fetch-on-request.policy";
 const REQUEST:&str="/tmp/pbc-source-request";
 const SOURCE:&str="/system/boot-services/pbc-fetch.v1";
@@ -47,10 +51,14 @@ impl LiveFetch{
 
     fn from_policy(policy:&[u8])->Result<Self,&'static str>{
         let source=dunit::fs::read_bounded(SOURCE,1024).map_err(|_|"Live source policy unavailable")?;
+        #[cfg(feature="github-release-fetch")]
+        let approved_github=github_release::policy(&source,true);
+        #[cfg(not(feature="github-release-fetch"))]
+        let approved_github=false;
         if policy!=package_fetch::POLICY||
             !(source.as_slice()==include_bytes!("../../pbc_bzip2_fetch.public.policy") ||
               source.as_slice()==include_bytes!("../../pbc_bzip2_fetch.policy") ||
-              source.as_slice()==include_bytes!("../../pbc_zlib_fetch.policy")){
+              source.as_slice()==include_bytes!("../../pbc_zlib_fetch.policy") || approved_github){
             return Err("unsupported Live request policy")
         }
         let manifest=core::str::from_utf8(package_fetch::POLICY).map_err(|_|"invalid package fetch manifest")?;
