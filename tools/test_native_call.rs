@@ -15,8 +15,12 @@ fn every_manifest_id_decodes_exactly_including_reserved_holes() {
         let name=words.next().unwrap();
         assert!(defined.insert(id,name).is_none());
     }
-    assert_eq!(defined.len(),119);
+    assert_eq!(defined.len(),123);
     assert_eq!(defined.get(&119),Some(&"DisplayGpuOp"));
+    assert_eq!(defined.get(&120),Some(&"ProcessMemoryStats"));
+    assert_eq!(defined.get(&121),Some(&"LocalSocketPair"));
+    assert_eq!(defined.get(&122),Some(&"LocalPacketOp"));
+    assert_eq!(defined.get(&123),Some(&"SealedBufferOp"));
     for id in 0..=1024 {
         let expected=defined.get(&id).copied().filter(|&name|
             name!="SmokeDone" || cfg!(feature="boot-smoke-tests"));
