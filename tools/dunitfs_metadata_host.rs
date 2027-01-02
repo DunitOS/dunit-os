@@ -252,3 +252,28 @@ fn legacy_mount_never_reuses_live_clear_bitmap_sector_or_self_overlap() {
     // The existing installed Data admission remains stricter.
     assert!(matches!(DunitFs::load_installed_data(writable,0,PARTITION_BLOCKS as u64),Err(DunitFsError::InvalidAllocationBitmap)));
 }
+
+#[test]
+fn legacy_bounded_readdir_preserves_64_bytes_and_refuses_a_truncated_alias() {
+    use crate::vfs::{DirEntry, FileSystem, VfsError as E};
+    let _up = crate::KERNEL.lock().unwrap();
+    let writable = BlockDeviceInfo { readonly: false, ..DEVICE };
+    block::register_device(writable, read_block, |_, _| unreachable!("readonly dir test"));
+    let exact = "é".repeat(32);
+    let overlong = format!("{exact}x");
+    let seed = |image: &[u8; SLOT_BYTES]| {
+        let mut disk = IMAGE.lock().unwrap();
+        write_generation(&mut disk[..], 0, 2, image);
+        write_generation(&mut disk[..], 1, 1, image);
+    };
+    seed(&slot(&[(&exact, DATA_START, 1)], &[DATA_START]));
+    let mut fs = DunitFs::load_legacy_for_test(writable, 0, PARTITION_BLOCKS as u64).unwrap();
+    let mut out = [DirEntry::empty(); 2];
+    assert_eq!(fs.readdir_into("", &mut out), Ok(1));
+    assert_eq!(out[0].name(), exact);
+    drop(fs);
+    seed(&slot(&[(&overlong, DATA_START, 1)], &[DATA_START]));
+    let mut fs = DunitFs::load_legacy_for_test(writable, 0, PARTITION_BLOCKS as u64).unwrap();
+    assert!(fs.stat(&overlong).is_ok());
+    assert_eq!(fs.readdir_into("", &mut out), Err(E::FileTooBig));
+}

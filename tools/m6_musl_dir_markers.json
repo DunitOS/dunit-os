@@ -1,16 +1,87 @@
 {
-  "description": "Dunit musl port (M6) fs: getdents — directory iteration over the native Readdir. userspace/ctests/musl_dir.c opendir(/app), reads all entries with readdir, finds its own /app/musl_dir, closedir. The adapter snapshots the path-based Readdir in opendir and serializes it into struct dirent records for readdir. Run: tools/qemu_test.py --build --markers-file tools/m6_musl_dir_markers.json --post-boot-delay 3 --settle 4 --cmd-timeout 45 --timeout 160 --boot-timeout 110",
+  "description": "Dunit musl port (M6) fs: getdents \u2014 directory iteration over the native Readdir. userspace/ctests/musl_dir.c opendir(/app), reads all entries with readdir, finds its own /app/musl_dir, closedir. The adapter snapshots the path-based Readdir in opendir and serializes it into struct dirent records for readdir. Run: tools/qemu_test.py --build --markers-file tools/m6_musl_dir_markers.json --post-boot-delay 3 --settle 4 --cmd-timeout 45 --timeout 160 --boot-timeout 110",
   "run": {
     "config": "limine.conf",
-    "cmd": ["exec /app/musl_dir"]
+    "cmd": [
+      "exec /app/musl_dir"
+    ],
+    "command_actions": {
+      "exec /app/musl_dir": [
+        {
+          "wait_marker": "[MUSL-DIR] ABI dirent=280 readdir_r=exact fdopendir=ENOTSUP",
+          "timeout": 45
+        },
+        {
+          "wait_marker": "[MUSL-DIR] EXACT names=63+64+utf8-64 overlong=EFBIG capacity=1023/1024 seek=ok",
+          "timeout": 90
+        },
+        {
+          "wait_marker": "[MUSL-DIR] OK",
+          "timeout": 10
+        },
+        {
+          "wait_marker": "[EXEC] /app/musl_dir returned code=0",
+          "timeout": 10
+        },
+        {
+          "wait_marker": "[PROCESS-RUN] VFS handles clean",
+          "timeout": 10
+        }
+      ]
+    }
   },
   "required": [
-    { "marker": "[TERM-007] Starting main loop", "claim": "the system booted to the terminal", "source": "kernel/src/lib.rs" },
-    { "marker": "[MUSL-DIR] /app entries=", "claim": "opendir+readdir enumerated /app via the native Readdir snapshot", "source": "userspace/ctests/musl_dir.c" },
-    { "marker": "[MUSL-DIR] OK", "claim": "the listing has many entries and includes the program's own name — the getdents adapter works", "source": "userspace/ctests/musl_dir.c" }
+    {
+      "marker": "[TERM-007] Starting main loop",
+      "claim": "the system booted to the terminal",
+      "source": "kernel/src/lib.rs"
+    },
+    {
+      "marker": "[MUSL-DIR] /app entries=",
+      "claim": "opendir+readdir enumerated /app via the native Readdir snapshot",
+      "source": "userspace/ctests/musl_dir.c"
+    },
+    {
+      "marker": "[MUSL-DIR] OK",
+      "claim": "the listing has many entries and includes the program's own name \u2014 the getdents adapter works",
+      "source": "userspace/ctests/musl_dir.c"
+    },
+    {
+      "marker": "[MUSL-DIR] EXACT names=63+64+utf8-64 overlong=EFBIG capacity=1023/1024 seek=ok",
+      "claim": "exact wire names and explicit overflow, actual metadata and seek cookies",
+      "source": "userspace/ctests/musl_dir.c"
+    },
+    {
+      "marker": "[EXEC] /app/musl_dir returned code=0",
+      "claim": "native test finishes cleanly",
+      "source": "userspace/ctests/musl_dir.c"
+    },
+    {
+      "marker": "[MUSL-DIR] ABI dirent=280 readdir_r=exact fdopendir=ENOTSUP",
+      "claim": "independent C ABI layout, copied records and unsupported fd stream without fd consumption",
+      "source": "userspace/ctests/musl_dir.c"
+    }
   ],
   "forbidden": [
-    { "marker": "[PANIC]", "why": "kernel panic", "source": "kernel/src/lib.rs" },
-    { "marker": "[MUSL-DIR] FAIL", "why": "opendir failed or the listing was wrong", "source": "userspace/ctests/musl_dir.c" }
+    {
+      "marker": "[PANIC]",
+      "why": "kernel panic",
+      "source": "kernel/src/lib.rs"
+    },
+    {
+      "marker": "[MUSL-DIR] FAIL",
+      "why": "opendir failed or the listing was wrong",
+      "source": "userspace/ctests/musl_dir.c"
+    },
+    {
+      "marker": "[USER-FAULT]",
+      "why": "native userspace memory fault",
+      "source": "userspace/ctests/musl_dir.c"
+    },
+    {
+      "marker": "[PROCESS-RUN] VFS handles leaked",
+      "why": "native handles leaked",
+      "source": "userspace/ctests/musl_dir.c"
+    }
   ]
 }

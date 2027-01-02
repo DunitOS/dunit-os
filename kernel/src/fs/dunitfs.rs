@@ -949,10 +949,9 @@ impl FileSystem for DunitFs {
     }
 
     fn readdir_into(&mut self, path: &str, entries: &mut [DirEntry]) -> Result<usize> {
-        let strict_names = self.geom.version == Version::V3;
         let mut count = 0;
         for (entry, node) in entries.iter_mut().zip(self.listing(Self::clean(path))?) {
-            *entry = directory_entry(node, strict_names)?;
+            *entry = directory_entry(node, true)?;
             count += 1;
         }
         Ok(count)
@@ -1109,10 +1108,11 @@ fn child_path(parent: &str, leaf: &str) -> Result<String> {
 
 fn directory_entry(node: &Node, strict: bool) -> Result<DirEntry> {
     let name = basename(&node.path);
-    if strict && name.len() > DirEntry::NAME_CAPACITY {
-        return Err(VfsError::FileTooBig);
+    if strict {
+        DirEntry::new_checked(name, node.file_type)
+    } else {
+        Ok(DirEntry::new(name, node.file_type))
     }
-    Ok(DirEntry::new(name, node.file_type))
 }
 
 fn descendant<'a>(parent: &str, path: &'a str) -> Option<&'a str> {

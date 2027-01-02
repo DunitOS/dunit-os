@@ -264,9 +264,17 @@ fn directory_enumeration_is_complete_and_does_not_truncate_long_names() {
             .unwrap();
     }
     assert_eq!(dir.readdir().unwrap().len(), 100);
+    let boundary = "é".repeat(32);
+    dir.create_child(&boundary, FileType::File, F::READ_WRITE).unwrap();
+    let mut entries = [vfs::DirEntry::empty(); 128];
+    let count = v.readdir_into_at("/", "/tmp/dest", &mut entries).unwrap();
+    assert_eq!(count, 101);
+    assert!(entries[..count].iter().any(|entry| entry.name() == boundary));
+
     dir.create_child(&"x".repeat(65), FileType::File, F::READ_WRITE)
         .unwrap();
     assert_eq!(dir.readdir(), Err(E::FileTooBig));
+    assert_eq!(v.readdir_into_at("/", "/tmp/dest", &mut entries), Err(E::FileTooBig));
 }
 
 #[test]

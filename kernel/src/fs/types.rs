@@ -120,6 +120,15 @@ impl DirEntry {
         entry
     }
 
+    /// For an externally visible directory record, never turn an
+    /// unrepresentable source leaf into a different name.
+    pub(crate) fn new_checked(name: &str, file_type: FileType) -> Result<Self> {
+        if name.len() > Self::NAME_CAPACITY {
+            return Err(VfsError::FileTooBig);
+        }
+        Ok(Self::new(name, file_type))
+    }
+
     pub fn name(&self) -> &str {
         core::str::from_utf8(&self.name[..self.name_len]).unwrap_or("<invalid>")
     }

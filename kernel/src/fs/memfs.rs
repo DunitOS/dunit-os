@@ -660,7 +660,7 @@ impl FileSystem for MemFs {
             for (name, node) in self.linked_nodes() {
                 if Self::is_direct_child("", name) && !self.is_base_dir(name) {
                     if count < entries.len() {
-                        entries[count] = DirEntry::new(Self::basename(name), node.file_type);
+                        entries[count] = DirEntry::new_checked(Self::basename(name), node.file_type)?;
                         count += 1;
                     }
                 }
@@ -676,7 +676,7 @@ impl FileSystem for MemFs {
         for (name, node) in self.linked_nodes() {
             if Self::is_direct_child(clean, name) {
                 if count < entries.len() {
-                    entries[count] = DirEntry::new(Self::basename(name), node.file_type);
+                    entries[count] = DirEntry::new_checked(Self::basename(name), node.file_type)?;
                     count += 1;
                 }
             }
