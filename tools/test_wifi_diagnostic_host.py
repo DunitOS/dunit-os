@@ -86,6 +86,22 @@ class DiagnosticTests(unittest.TestCase):
                            s.replace('[STDOUT] '+live.FOOTER,'echo '+live.FOOTER),s+'[WELCOME] unexpected\n',s+'[DUNITFS] auto-mounted\n',s+'[WIFI] Gen2 probe: no matching PCI adapter\n',s+'[WIFI] Gen2 passive scan: no matching PCI adapter\n'):
                 with self.assertRaises(ValueError):live.verify_serial(broken,firmware)
 
+    def test_pristine_bios_loader_and_post_pack_table(self):
+        limine=Path(os.environ['DUNIT_DIAGNOSTIC_TEST_LIMINE']); loaders=p.checked_bootloaders(limine)
+        bios=loaders['limine-bios-cd.bin']
+        # The upstream Git blob is pristine; an ISO-extracted copy has an
+        # xorriso boot-info-table, and must never be accepted as source input.
+        self.assertEqual(p.sha(bios),'6eee0485702a0dc8a2df6f5e00bc6494a2a4a9d97f1dff2bdeed96e6e9f937d2')
+        changed=bytearray(bios);changed[9]^=1;changed[21]^=1
+        self.assertEqual(p.normalized_bios_cd(bios),p.normalized_bios_cd(bytes(changed)))
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            for name,data in loaders.items():(root/name).write_bytes(data)
+            (root/'limine-bios-cd.bin').write_bytes(changed)
+            with self.assertRaises(ValueError):p.checked_bootloaders(root)
+        changed[64]^=1
+        self.assertNotEqual(p.normalized_bios_cd(bios),p.normalized_bios_cd(bytes(changed)))
+
     def test_actual_deterministic_synthetic_boot_media(self):
         # Host-only proof that exact pinned loaders and packaging are stable.
         limine=Path(os.environ['DUNIT_DIAGNOSTIC_TEST_LIMINE']); loaders=p.checked_bootloaders(limine)

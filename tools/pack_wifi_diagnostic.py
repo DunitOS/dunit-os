@@ -36,7 +36,8 @@ LIMINE_COMMIT = 'aad3edd370955449717a334f0289dee10e2c5f01'
 LIMINE_HASHES = {
     'BOOTX64.EFI':'51ca2b20ed14bbc678a396cdfb0c1d941acbc155cabebc9bfafabe4cdae1be73',
     'limine-bios.sys':'b94bd7ae8a7faf58c7c9ba727b7becfe2f5161b2c5b60096e98853aa263f5150',
-    'limine-bios-cd.bin':'44bbd117a1d0256e5f1c7cee12a9bd6bc0d13a7ec6642cfe5d23285d8baba8a0',
+    # Pristine pinned Git blob, not an ISO-extracted copy with boot-info-table data.
+    'limine-bios-cd.bin':'6eee0485702a0dc8a2df6f5e00bc6494a2a4a9d97f1dff2bdeed96e6e9f937d2',
     'limine-uefi-cd.bin':'0ea0aa408c464014a306840acc843dc564e54f602b2077852ceb34178488bd03',
     'limine.c':'bf95953c35a342d9c5b83a88a8c18933a662b6af5c00a3edc131daefe748dc47',
     'limine-bios-hdd.h':'2b58563f9f274b5abc49637f3e70d798fbe4dd03ec5974fa2733a33e320ca2b0',
