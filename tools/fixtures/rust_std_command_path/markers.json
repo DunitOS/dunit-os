@@ -1,0 +1,15 @@
+{
+  "run": {
+    "trusted_entropy": true,
+    "cmd": ["exec /app/rust_std_command_path"],
+    "command_actions": {
+      "exec /app/rust_std_command_path": [
+        {"wait_marker": "DUNIT_PUBLIC_RUST_PATH_PASS inherited=ordered override=child-env missing=fallback implicit-cwd=refused literal=child-cwd native-errors=preserved", "timeout": 90},
+        {"wait_marker": "[EXEC] /app/rust_std_command_path returned code=53", "timeout": 20},
+        {"wait_marker": "[PROCESS-RUN] VFS handles clean", "timeout": 20}
+      ]
+    }
+  },
+  "required": ["[TERM-007] Starting main loop", "trusted=ready source=virtio", "DUNIT_PUBLIC_RUST_PATH_PASS inherited=ordered override=child-env missing=fallback implicit-cwd=refused literal=child-cwd native-errors=preserved", "[EXEC] /app/rust_std_command_path returned code=53", "[PROCESS-RUN] VFS handles clean"],
+  "forbidden": ["[PANIC]", "[USER-FAULT]", "[PROCESS-RUN] VFS handles leaked", "panicked at"]
+}
