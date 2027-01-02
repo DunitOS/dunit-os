@@ -19,7 +19,14 @@ and SNonce. The bounded `ManagedStation` coordinator applies the radio
 channel and association context before delivering traffic. It records at
 most eight outstanding submissions, reserves a control slot, opens WPA2
 only on the exact acknowledged M4 ticket, and fences a radio whose
-teardown could not be verified. Fresh WPA2 scan selection never falls back
+teardown could not be verified. Every pending transport completion has a
+five-second deadline on the caller's monotonic clock. The event loop
+must call expire while idle; receive, submit and completion also enforce
+the deadline. A lost completion retires the station keys and pending
+tickets and requires verified radio clear, rather than recycling an
+uncertain descriptor or reporting a live link. Host fixtures verify
+late-ACK rejection, fresh tickets after verified clear, and fencing when
+clear fails. Fresh WPA2 scan selection never falls back
 to a stronger Open AP of the same SSID. This is a shared userspace
 transport boundary; no physical radio is wired to it yet. [Station](../../userspace/wifi-core/src/station.rs) ·
 [WPA2](../../userspace/wifi-core/src/wpa2.rs) ·

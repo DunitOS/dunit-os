@@ -24,7 +24,10 @@ pub enum ManagedEvent {
 }
 
 #[derive(Clone,Copy)]
-struct Pending{ticket:u64,join:Option<JoinAck>}
+struct Pending{ticket:u64,join:Option<JoinAck>,deadline_ms:u64}
+// One bounded legacy-station transport lifetime, measured by the same
+// monotonic clock as join/receive. Expiry is a context fence, not ACK.
+const TX_COMPLETION_TIMEOUT_MS:u64=5_000;
 const OUTSTANDING:usize=8;
 
 pub struct ManagedStation<R:FrameTransport> {
@@ -64,7 +67,7 @@ impl<R:FrameTransport> ManagedStation<R>{
         let _=self.clear();
         ManagedError::Radio(error)
     }
-    fn submit(&mut self,frame:&[u8],join:Option<JoinAck>)->Result<u64,ManagedError<R::Error>>{
+    fn submit(&mut self,frame:&[u8],join:Option<JoinAck>,now_ms:u64)->Result<u64,ManagedError<R::Error>>{
         let slot=self.pending.iter().position(Option::is_none).ok_or(ManagedError::Busy)?;
         let ticket=self.next_ticket;
         let Some(next)=ticket.checked_add(1)else{
@@ -73,7 +76,7 @@ impl<R:FrameTransport> ManagedStation<R>{
         };
         self.next_ticket=next;
         if let Err(e)=self.radio.submit(ticket,frame){return Err(self.radio_error(e))}
-        self.pending[slot]=Some(Pending{ticket,join});
+        self.pending[slot]=Some(Pending{ticket,join,deadline_ms:now_ms.saturating_add(TX_COMPLETION_TIMEOUT_MS)});
         Ok(ticket)
     }
     pub fn begin(&mut self,ap:&AccessPoint,credentials:Credentials<'_>,now_ms:u64,
@@ -83,12 +86,19 @@ impl<R:FrameTransport> ManagedStation<R>{
         let count=self.station.begin(ap,credentials,now_ms,out).map_err(ManagedError::Protocol)?;
         self.active=true;
         if let Err(e)=self.radio.tune(ap.channel,ap.bssid){return Err(self.radio_error(e))}
-        self.submit(&out[..count],None)
+        self.submit(&out[..count],None,now_ms)
     }
     pub fn expire(&mut self,now_ms:u64)->Result<(),ManagedError<R::Error>>{
         if let Err(e)=self.station.expire(now_ms){
             self.clear()?;
             return Err(ManagedError::Protocol(e))
+        }
+        // An unknown transport completion must never be treated as a reusable
+        // descriptor or successful frame. Ask the backend to verify retirement
+        // of the entire context, including all pending tickets and keys.
+        if self.pending.iter().flatten().any(|p|now_ms>=p.deadline_ms){
+            self.clear()?;
+            return Err(ManagedError::Protocol(Error::Timeout))
         }
         Ok(())
     }
@@ -129,7 +139,7 @@ impl<R:FrameTransport> ManagedStation<R>{
                 if join.is_some() && self.pending.iter().flatten().any(|p|p.join.is_some()){
                     return Ok(ManagedEvent::Ignored)
                 }
-                match self.submit(&out[..bytes],join){
+                match self.submit(&out[..bytes],join,now_ms){
                     Ok(ticket)=>Ok(ManagedEvent::Submitted(ticket)),
                     Err(ManagedError::Busy)=>{self.clear()?;Err(ManagedError::Busy)}
                     Err(e)=>Err(e),
@@ -159,15 +169,18 @@ impl<R:FrameTransport> ManagedStation<R>{
         }
         Ok(ManagedEvent::TxDelivered(ticket))
     }
-    pub fn transmit_ethernet(&mut self,ethernet:&[u8],out:&mut[u8])
+    /// now_ms must use the same monotonic timebase as begin/receive/completion.
+    /// The caller also calls expire when the transport is otherwise idle.
+    pub fn transmit_ethernet(&mut self,ethernet:&[u8],now_ms:u64,out:&mut[u8])
         ->Result<u64,ManagedError<R::Error>>
     {
+        self.expire(now_ms)?;
         if self.link().is_none(){return Err(ManagedError::Protocol(Error::State))}
         // Keep one completion slot for control traffic such as group rekey.
         if self.pending.iter().filter(|p|p.is_some()).count()>=OUTSTANDING-1{
             return Err(ManagedError::Busy)
         }
         let bytes=self.station.transmit_ethernet(ethernet,out).map_err(ManagedError::Protocol)?;
-        self.submit(&out[..bytes],None)
+        self.submit(&out[..bytes],None,now_ms)
     }
 }

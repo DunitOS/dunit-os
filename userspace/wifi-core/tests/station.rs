@@ -628,7 +628,7 @@ impl FrameTransport for FixtureRadio{
 fn managed_wpa2_requires_exact_ack_and_configures_radio_before_data(){
     let mut managed=ManagedStation::new(STA,FixtureRadio::default()).unwrap();
     let mut out=[0;MAX_MPDU_BYTES];
-    assert_eq!(managed.transmit_ethernet(&ethernet(WIRED,STA),&mut out),Err(ManagedError::Protocol(Error::State)));
+    assert_eq!(managed.transmit_ethernet(&ethernet(WIRED,STA),0,&mut out),Err(ManagedError::Protocol(Error::State)));
     let auth=managed.begin(&selected_ap(true),wpa2_credentials(),0,&mut out).unwrap();
     assert!(matches!(managed.radio().steps.as_slice(),[RadioStep::Tune(CHANNEL,AP),RadioStep::Submit(t,_) ] if *t==auth));
     let ManagedEvent::Submitted(assoc)=managed.receive(CHANNEL,&auth_reply(AP,0),1,&mut out).unwrap() else {panic!("association request")};
@@ -654,11 +654,11 @@ fn managed_wpa2_requires_exact_ack_and_configures_radio_before_data(){
     assert_eq!(managed.complete_tx(retry,true,9),Ok(ManagedEvent::Connected(link)));
     assert_eq!(managed.link(),Some(link));
     assert_eq!(managed.complete_tx(retry,true,10),Ok(ManagedEvent::Ignored));
-    let first=managed.transmit_ethernet(&ethernet(WIRED,STA),&mut out).unwrap();
-    for _ in 1..7{managed.transmit_ethernet(&ethernet(WIRED,STA),&mut out).unwrap();}
-    assert_eq!(managed.transmit_ethernet(&ethernet(WIRED,STA),&mut out),Err(ManagedError::Busy));
+    let first=managed.transmit_ethernet(&ethernet(WIRED,STA),10,&mut out).unwrap();
+    for _ in 1..7{managed.transmit_ethernet(&ethernet(WIRED,STA),10,&mut out).unwrap();}
+    assert_eq!(managed.transmit_ethernet(&ethernet(WIRED,STA),10,&mut out),Err(ManagedError::Busy));
     assert_eq!(managed.complete_tx(first,true,10),Ok(ManagedEvent::TxDelivered(first)));
-    assert!(managed.transmit_ethernet(&ethernet(WIRED,STA),&mut out).is_ok());
+    assert!(managed.transmit_ethernet(&ethernet(WIRED,STA),10,&mut out).is_ok());
     let data=managed.receive(CHANNEL,&ap_pairwise(AP_DATA_1),11,&mut out).unwrap();
     assert_eq!(data,ManagedEvent::Ethernet{bytes:60});
     assert_forwarded(&out,STA);
@@ -682,5 +682,48 @@ fn managed_radio_failure_never_opens_port_and_failed_clear_fences_retry(){
     assert_eq!(managed.association(),None);assert_eq!(managed.link(),None);
     assert_eq!(managed.begin(&selected_ap(true),wpa2_credentials(),3,&mut out),Err(ManagedError::Protocol(Error::State)));
     assert_eq!(managed.clear(),Err(ManagedError::Radio("clear")));
+    assert!(matches!(managed.radio().steps.last(),Some(RadioStep::Clear)));
+}
+
+fn managed_open_join(managed:&mut ManagedStation<FixtureRadio>,now:u64,out:&mut[u8])->u64{
+    let auth=managed.begin(&selected_ap(false),Credentials::Open,now,out).unwrap();
+    assert_eq!(managed.complete_tx(auth,true,now),Ok(ManagedEvent::TxDelivered(auth)));
+    let ManagedEvent::Submitted(assoc)=managed.receive(CHANNEL,&auth_reply(AP,0),now+1,out).unwrap()
+        else{panic!("association request")};
+    assert_eq!(managed.complete_tx(assoc,true,now+1),Ok(ManagedEvent::TxDelivered(assoc)));
+    let ManagedEvent::Connected(link)=managed.receive(CHANNEL,&assoc_reply(1,0xc007),now+2,out).unwrap()
+        else{panic!("open association")};
+    assert_eq!(managed.link(),Some(link));assoc
+}
+
+#[test]
+fn managed_lost_data_completion_expires_and_verified_clear_allows_fresh_join(){
+    let mut managed=ManagedStation::new(STA,FixtureRadio::default()).unwrap();
+    let mut out=[0;MAX_MPDU_BYTES];
+    managed_open_join(&mut managed,0,&mut out);
+    let stale=managed.transmit_ethernet(&ethernet(WIRED,STA),3,&mut out).unwrap();
+    assert_eq!(managed.expire(5002),Ok(()));assert!(managed.link().is_some());
+    // At the deadline even a late acknowledgement cannot revive the link.
+    assert_eq!(managed.complete_tx(stale,true,5003),Err(ManagedError::Protocol(Error::Timeout)));
+    assert_eq!(managed.link(),None);assert_eq!(managed.association(),None);
+    assert!(matches!(managed.radio().steps.last(),Some(RadioStep::Clear)));
+    let next=managed_open_join(&mut managed,5004,&mut out);assert!(next>stale);
+    assert_eq!(managed.complete_tx(stale,true,5007),Ok(ManagedEvent::Ignored));
+    let live=managed.transmit_ethernet(&ethernet(WIRED,STA),5007,&mut out).unwrap();
+    assert!(live>next);
+    assert_eq!(managed.complete_tx(live,true,10006),Ok(ManagedEvent::TxDelivered(live)));
+    assert_eq!(managed.expire(10007),Ok(()));assert!(managed.link().is_some());
+}
+
+#[test]
+fn managed_lost_completion_and_failed_clear_fence_retry(){
+    let mut managed=ManagedStation::new(STA,FixtureRadio{fail_clear:true,..Default::default()}).unwrap();
+    let mut out=[0;MAX_MPDU_BYTES];
+    managed_open_join(&mut managed,0,&mut out);
+    let stale=managed.transmit_ethernet(&ethernet(WIRED,STA),3,&mut out).unwrap();
+    assert_eq!(managed.transmit_ethernet(&ethernet(WIRED,STA),5003,&mut out),Err(ManagedError::Radio("clear")));
+    assert_eq!(managed.link(),None);assert_eq!(managed.association(),None);
+    assert_eq!(managed.complete_tx(stale,true,5004),Ok(ManagedEvent::Ignored));
+    assert_eq!(managed.begin(&selected_ap(false),Credentials::Open,5004,&mut out),Err(ManagedError::Protocol(Error::State)));
     assert!(matches!(managed.radio().steps.last(),Some(RadioStep::Clear)));
 }
