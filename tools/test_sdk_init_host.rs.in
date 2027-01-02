@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 extern crate self as libdunit;
 extern crate self as dunit;
-use std::{cell::RefCell, collections::{BTreeMap, BTreeSet, VecDeque}};
+use std::{cell::RefCell, collections::{BTreeMap, BTreeSet, VecDeque}, time::Duration};
 const DEFAULT_MAX_RESTARTS: u32 = 5;
 const BOOT_EXEC_PREFIX: &str = "/system/libexec/";
 const RIGHT_READ: u32 = 1;
@@ -31,6 +31,13 @@ INIT_TYPES
 INIT_PARSER
 INIT_POLICY
 
+#[derive(Debug, PartialEq, Eq)]
+enum CleanupEvent {
+    Kill(u32),
+    Wait(u32, Duration),
+    Reap(u32),
+}
+
 #[derive(Default)]
 struct Native {
     next: u32,
@@ -38,6 +45,10 @@ struct Native {
     failures: VecDeque<bool>,
     live: BTreeSet<u32>,
     completions: BTreeMap<u32, Result<Option<ExitStatus>, ()>>,
+    kill_results: VecDeque<Result<()>>,
+    wait_results: VecDeque<Result<Option<ExitStatus>>>,
+    killed: BTreeSet<u32>,
+    cleanup: Vec<CleanupEvent>,
     logs: Vec<String>,
     net_root: Option<u32>,
     grant: Option<isize>,
@@ -66,15 +77,41 @@ impl Child {
         assert_eq!(env, ["DUNIT_NET_SUPERVISOR=21", "DUNIT_NET_COUNT=1", "DUNIT_NET_ROOT="]);
         Self::spawn(path)
     }
-    fn terminate_and_wait(&mut self) -> Result<ExitStatus> {
-        NATIVE.with(|n| assert!(n.borrow_mut().live.remove(&self.pid)));
-        Ok(exit(0, -1))
+    fn kill(&mut self) -> Result<()> {
+        NATIVE.with(|n| {
+            let mut n = n.borrow_mut();
+            assert!(n.live.contains(&self.pid));
+            n.cleanup.push(CleanupEvent::Kill(self.pid));
+            let result = n.kill_results.pop_front().unwrap_or(Ok(()));
+            if result.is_ok() { n.killed.insert(self.pid); }
+            result
+        })
+    }
+    fn wait_timeout(&mut self, timeout: Duration) -> Result<Option<ExitStatus>> {
+        NATIVE.with(|n| {
+            let mut n = n.borrow_mut();
+            assert!(n.live.contains(&self.pid));
+            n.cleanup.push(CleanupEvent::Wait(self.pid, timeout));
+            let result = n.wait_results.pop_front().unwrap_or_else(|| {
+                Ok(n.killed.contains(&self.pid).then(|| exit(0, -1)))
+            });
+            if matches!(result, Ok(Some(_))) {
+                assert!(n.live.remove(&self.pid));
+                n.killed.remove(&self.pid);
+                n.cleanup.push(CleanupEvent::Reap(self.pid));
+            }
+            result
+        })
     }
     fn try_wait(&mut self) -> Result<Option<ExitStatus>, ()> {
         NATIVE.with(|n| {
             let mut n = n.borrow_mut();
             let result = n.completions.remove(&self.pid).unwrap_or(Ok(None));
-            if !matches!(result, Ok(None)) { assert!(n.live.remove(&self.pid)); }
+            if !matches!(result, Ok(None)) {
+                assert!(n.live.remove(&self.pid));
+                n.killed.remove(&self.pid);
+                if matches!(result, Ok(Some(_))) { n.cleanup.push(CleanupEvent::Reap(self.pid)); }
+            }
             result
         })
     }
@@ -235,6 +272,9 @@ fn grant_and_delivery_failures_retire_child_before_retrying() {
         assert_eq!(n.grant_attempts, [(16, 0, 1, rights), (16, 0, 2, rights), (16, 0, 3, rights)]);
         assert_eq!(n.deliveries, [(2, 32u32.to_le_bytes()), (3, 32u32.to_le_bytes())]);
         assert_eq!(n.live.iter().copied().collect::<Vec<_>>(), [3]);
+        use CleanupEvent::*;
+        let bound = Duration::from_secs(5);
+        assert_eq!(n.cleanup, [Kill(1), Wait(1, bound), Reap(1), Kill(2), Wait(2, bound), Reap(2)]);
     });
 }
 
@@ -266,5 +306,84 @@ fn only_sealed_catalog_can_grant_connect_or_register_netd() {
         let n = n.borrow();
         assert_eq!(n.grant_attempts, [(16, 0, 1, RIGHT_READ | RIGHT_WRITE | RIGHT_NET_RAW | RIGHT_NET_SERVICE)]);
         assert_eq!(n.connect_grants, [(16, 2, 3)]);
+    });
+}
+
+#[test]
+fn failed_handoff_retains_child_when_cleanup_times_out_or_errors() {
+    // Separate invocations share this test thread; reset only its scripted boundary.
+    for (kill_result, wait_result) in [
+        (Ok(()), Ok(None)),
+        (Err(Error(errno::EIO)), Err(Error(errno::EIO))),
+    ] {
+        NATIVE.with(|n| {
+            let mut n = n.borrow_mut();
+            *n = Native::default();
+            n.net_root = Some(16);
+            n.delivery = Some(-105);
+            n.kill_results.push_back(kill_result);
+            n.wait_results.push_back(wait_result);
+        });
+        let mut svc = parse_service(
+            "name=client\nexec=/system/libexec/client\nnet_connect=3\nmax_restarts=4",
+            true,
+        ).unwrap();
+        step(&mut svc);
+        assert!(matches!(&svc.state, RunState::Running(child) if child.id() == 1));
+        assert_eq!(svc.restarts, 0);
+        assert_eq!(logged("network grant failed; tracking child until exit"), 1);
+        assert_eq!(logged("network grant delivered"), 0);
+        for _ in 0..3 {
+            step(&mut svc);
+            assert!(matches!(&svc.state, RunState::Running(child) if child.id() == 1));
+        }
+        NATIVE.with(|n| {
+            let mut n = n.borrow_mut();
+            assert_eq!(n.spawns.len(), 1);
+            assert_eq!(n.live.iter().copied().collect::<Vec<_>>(), [1]);
+            assert_eq!(n.cleanup, [CleanupEvent::Kill(1),
+                CleanupEvent::Wait(1, Duration::from_secs(5))]);
+            n.completions.insert(1, Ok(Some(exit(0, 7))));
+            n.delivery = None;
+        });
+        step(&mut svc);
+        assert_no_children();
+        assert_eq!(svc.restarts, 1);
+        assert!(matches!(&svc.state, RunState::Idle));
+        step(&mut svc);
+        assert!(matches!(&svc.state, RunState::Running(child) if child.id() == 2));
+        NATIVE.with(|n| {
+            let mut n = n.borrow_mut();
+            assert_eq!(n.cleanup.last(), Some(&CleanupEvent::Reap(1)));
+            assert_eq!(n.spawns.len(), 2);
+            n.completions.insert(2, Ok(Some(exit(0, 0))));
+        });
+        step(&mut svc);
+        assert!(matches!(&svc.state, RunState::Stopped));
+        assert_no_children();
+    }
+}
+
+#[test]
+fn failed_kill_can_still_reap_natural_completion_without_duplicate_child() {
+    NATIVE.with(|n| {
+        let mut n = n.borrow_mut();
+        n.net_root = Some(16);
+        n.grant = Some(-13);
+        n.kill_results.push_back(Err(Error(errno::EIO)));
+        n.wait_results.push_back(Ok(Some(exit(0, 7))));
+    });
+    let mut svc = parse_service(
+        "name=netd\nexec=/system/libexec/netd\nnet_device=0\nmax_restarts=4",
+        true,
+    ).unwrap();
+    step(&mut svc);
+    assert_no_children();
+    assert!(matches!(&svc.state, RunState::Idle));
+    assert_eq!(svc.restarts, 1);
+    NATIVE.with(|n| {
+        let n = n.borrow();
+        assert_eq!(n.cleanup, [CleanupEvent::Kill(1),
+            CleanupEvent::Wait(1, Duration::from_secs(5)), CleanupEvent::Reap(1)]);
     });
 }
