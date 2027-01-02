@@ -24,11 +24,11 @@ from pbc_network_fixture import BUNDLE_SHA as EXPECTED, BUNDLE_SIZE as SIZE, ROU
 class PbcHttpsPeer(NetDhcpPeer):
     def __init__(self,workdir:Path,fixture:Path,mode:str):
         super().__init__(workdir)
-        if fixture.is_symlink() or not fixture.is_dir() or mode not in ("good","corrupt","redirect","source","source-corrupt","zlib-source","zlib-source-corrupt"):
+        if fixture.is_symlink() or not fixture.is_dir() or mode not in ("good","corrupt","redirect","source","source-corrupt","source-redirect","source-host-redirect","source-oversize","zlib-source","zlib-source-corrupt"):
             raise ValueError("isolated HTTPS fixture arguments")
         if mode in ("zlib-source","zlib-source-corrupt"):
             filename,size,expected,self.route="zlib-source.tar.gz",ZLIB_SOURCE_SIZE,ZLIB_SOURCE_SHA,ZLIB_SOURCE_ROUTE
-        elif mode in ("source","source-corrupt"):
+        elif mode.startswith("source"):
             filename,size,expected,self.route="bzip2-source.tar.gz",SOURCE_SIZE,SOURCE_SHA,SOURCE_ROUTE
         else:
             filename,size,expected,self.route="bzip2.bundle",SIZE,EXPECTED,ROUTE
@@ -102,6 +102,13 @@ class PbcHttpsPeer(NetDhcpPeer):
         buf.clear();self._wire_stages.add("request")
         if self.mode=="redirect":
             return b"HTTP/1.1 302 Found\r\nLocation: http://https.du.net.test/pbc/bzip2.bundle\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        if self.mode in ("source-redirect","source-host-redirect"):
+            location=("http://https.du.net.test"+SOURCE_ROUTE if self.mode=="source-redirect"
+                      else "https://other.invalid"+SOURCE_ROUTE)
+            return f"HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode()
+        # Oversized Content-Length is rejected before the body is admitted.
+        if self.mode=="source-oversize":
+            return f"HTTP/1.1 200 OK\r\nContent-Length: {len(self.body)+1}\r\nConnection: close\r\n\r\n".encode()
         body=self.body if self.mode in ("good","source","zlib-source") else self.body[:-1]+bytes([self.body[-1]^1])
         return f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()+body
 

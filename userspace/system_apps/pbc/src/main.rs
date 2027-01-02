@@ -5,6 +5,8 @@ extern crate alloc;
 mod manifest;
 mod search;
 mod search_cli;
+mod fetch_source;
+mod fetch_source_policy;
 mod copy_stage;
 mod generation;
 mod managed_store;

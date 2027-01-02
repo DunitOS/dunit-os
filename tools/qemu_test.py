@@ -953,7 +953,7 @@ def run(args: argparse.Namespace) -> RunResult:
     pbc_https_fixture = run_defaults.get("net_pbc_https")
     net_pbc_https = pbc_https_fixture is not None
     if net_pbc_https and (not isinstance(pbc_https_fixture,dict) or set(pbc_https_fixture) not in ({"fixture","mode"},{"fixture","mode","scratch"})
-            or not isinstance(pbc_https_fixture["fixture"],str) or pbc_https_fixture["mode"] not in ("good","corrupt","redirect","source","source-corrupt","source-public","zlib-source","zlib-source-corrupt")):
+            or not isinstance(pbc_https_fixture["fixture"],str) or pbc_https_fixture["mode"] not in ("good","corrupt","redirect","source","source-corrupt","source-redirect","source-host-redirect","source-oversize","source-public","zlib-source","zlib-source-corrupt")):
         raise ValueError("unsupported package HTTPS fixture")
     pbc_https_scratch=None
     if net_pbc_https and "scratch" in pbc_https_fixture:
@@ -1392,8 +1392,9 @@ def run(args: argparse.Namespace) -> RunResult:
                                 0, hard_deadline)
             if not peer.wait_complete(remaining()):
                 raise RuntimeError("private browser peer did not verify its expected wire exchange")
-        elif net_ipv6 or net_link_recovery or net_dhcp_link_recovery:
-            # Carrier recovery peers finish after actual QMP link actions.
+        elif net_ipv6 or net_link_recovery or net_dhcp_link_recovery or (net_pbc_https and run_defaults.get("actions")):
+            # Carrier recovery and package-on-request peers finish only after
+            # actual QMP input actions. Keep the same strict wire oracle.
             run_command_actions(qmp, serial, run_defaults.get("actions", []),
                                 0, hard_deadline)
             if not peer.wait_complete(remaining()):

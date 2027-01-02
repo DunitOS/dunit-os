@@ -384,6 +384,8 @@ jobs:
       - name: Verify native offline package discovery in both release images
         run: |
           python3 tools/test_pbc_search_snapshot.py
+          rustc --edition 2021 --test tools/test_pbc_fetch_policy_host.rs -o build/pbc-fetch-policy-host
+          build/pbc-fetch-policy-host
           python3 tools/test_pbc_release.py --iso build/dunit_minimal.iso --profile minimal --workdir build/pbc-release-minimal
           python3 tools/test_pbc_release.py --iso build/dunit_dwm.iso --profile dwm --workdir build/pbc-release-dwm
 

@@ -16,13 +16,15 @@ CASES=(
     ("pbc -s zzz-no-such-recipe","0 recipe match(es)"),
     ("pbc -i dwm",DENIAL),
     ("pbc --verify-source bzip2 /assets/exec-path","pbc: payload digest mismatch"),
+    ("pbc --fetch-source zlib","pbc: no reviewed HTTPS source route for this package"),
+    ("pbc --fetch-source bzip2","pbc: reviewed HTTPS source acquisition unavailable in this image"),
 )
 
 
 def manifest(profile,work):
     m=json.loads((ROOT/"tools"/("dwm_release_markers.json" if profile=="dwm" else "minimal_markers.json")).read_text())
     m["required"] += [marker for _,marker in CASES]
-    m["forbidden"] += ["[PBC-FETCH]", "[PBC-LIVE] binary installed", "[PBC] PANIC", "dsh: command not found: pbc"]
+    m["forbidden"] += ["[PBC-FETCH]", "[PBC-SOURCE] requesting sealed HTTPS fetcher", "[PBC-LIVE] binary installed", "[PBC] PANIC", "dsh: command not found: pbc"]
     if profile=="dwm":
         # Reuse the stock DWM network gate's ordinary dock click and prompt,
         # stopping before its first typed command. Never inject into the shell.

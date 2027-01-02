@@ -43,9 +43,9 @@ fn policy(raw: &[u8]) -> Result<Policy<'_>> {
         *out=n(pair[0])?*16+n(pair[1])?;
     }
     if digest == [0;32] { return Err(invalid()); }
-    if leaf==SOURCE_FILE&&(size!=810029||hex!="ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269"||
-        !matches!(url,"https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz"|"https://https.du.net.test/pbc/bzip2-1.0.8.tar.gz")){
-        return Err(invalid())
+    if leaf==SOURCE_FILE && raw!=include_bytes!("../../pbc_bzip2_fetch.public.policy")
+        && raw!=include_bytes!("../../pbc_bzip2_fetch.policy") {
+        return Err(invalid());
     }
     Ok(Policy {url,size,digest,leaf})
 }

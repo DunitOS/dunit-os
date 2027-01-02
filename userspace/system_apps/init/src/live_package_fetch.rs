@@ -31,7 +31,8 @@ impl LiveFetch{
         let result=(||{
             let source=dunit::fs::read_bounded(SOURCE,1024).ok()?;
             if conflict||policy.ok()?.as_slice()!=package_fetch::POLICY||
-                !(source.starts_with(b"DUNIT-PBC-SOURCE-FETCH-V1\n") ||
+                !(source.as_slice()==include_bytes!("../../pbc_bzip2_fetch.public.policy") ||
+                  source.as_slice()==include_bytes!("../../pbc_bzip2_fetch.policy") ||
                   source.as_slice()==include_bytes!("../../pbc_zlib_fetch.policy")){
                 return None
             }
