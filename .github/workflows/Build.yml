@@ -212,6 +212,7 @@ jobs:
           cargo test --manifest-path userspace/dwm_settings/Cargo.toml --locked --test diagnostics
           python3 tools/test_image_profiles.py
           python3 tools/test_disk_root_format.py
+          python3 tools/test_rolling_system_payload.py
           python3 tools/test_ensure_dunitwm_source.py
           python3 tools/test_boot_image_validation.py
           python3 tools/test_release_dynamic_elf_host.py
