@@ -43,4 +43,13 @@ fn excluding_a_ready_thread_does_not_lose_it_when_its_parent_blocks() {
     assert!(!scheduler::has_ready_tasks());
     assert_eq!(scheduler::pick_next_candidate(),None);
     assert_eq!(scheduler::ready_len(),0);
+    scheduler::init();
+    READY.store(1<<2,Ordering::Relaxed);
+    assert!(matches!(scheduler::enqueue_installed_pair(ProcessId(2),ProcessId(3)),Err(ProcessError::NotRunnable)));
+    assert_eq!(scheduler::ready_len(),0); // parent must not be half-published
+    READY.store((1<<2)|(1<<3),Ordering::Relaxed);
+    scheduler::enqueue_installed_pair(ProcessId(2),ProcessId(3)).unwrap();
+    assert_eq!(scheduler::ready_len(),2);
+    assert_eq!(scheduler::pick_next_candidate_excluding(ProcessId(2)),Some(ProcessId(3)));
+    assert_eq!(scheduler::pick_next_candidate_excluding(ProcessId(3)),Some(ProcessId(2)));
 }

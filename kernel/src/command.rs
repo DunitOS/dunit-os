@@ -219,11 +219,26 @@ pub(crate) fn run_prepared_foreground(
     sink: ProcessOutputSink,
     input: &mut impl ExecInput,
 ) -> Result<ProcessExit, ExecRunError> {
+    run_prepared_foreground_inner(pid, None, sink, input)
+}
+
+/// Private installed pair; no userspace spawn/parent override or seat grant.
+pub(crate) fn run_prepared_installed_pair(parent: ProcessId, child: ProcessId) -> Result<ProcessExit, ExecRunError> {
+    run_prepared_foreground_inner(parent, Some(child), ProcessOutputSink::SerialOnly, &mut NoExecInput)
+}
+
+fn run_prepared_foreground_inner(
+    pid: ProcessId, child: Option<ProcessId>, sink: ProcessOutputSink, input: &mut impl ExecInput,
+) -> Result<ProcessExit, ExecRunError> {
     crate::serial_write("[ELF-TEST] userspace app started\r\n");
     process::set_foreground_process(Some(pid), sink);
-    if process::mark_process_prepared_as_ready(pid).is_err() {
+    let ready = match child {
+        Some(child) => process::publish_installed_boot_pair(pid, child),
+        None => process::mark_process_prepared_as_ready(pid),
+    };
+    if ready.is_err() {
         process::set_foreground_process(None, ProcessOutputSink::SerialOnly);
-        let _ = process::autoreap_process(pid, "exec-publish-failed");
+        if child.is_none() { let _ = process::autoreap_process(pid, "exec-publish-failed"); }
         return Err(ExecRunError::ElfLaunch);
     }
     let run_result = loop {

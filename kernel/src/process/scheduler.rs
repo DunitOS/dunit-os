@@ -51,6 +51,23 @@ pub fn enqueue_ready(pid: ProcessId) -> Result<(), ProcessError> {
     Ok(())
 }
 
+/// Both tasks have passed the installed boot pair's private context checks.
+/// Reserve before changing the queue and publish together; no AP can observe
+/// a half-published pair. Queue lock never nests process registry access.
+pub(super) fn enqueue_installed_pair(parent: ProcessId, child: ProcessId) -> Result<(), ProcessError> {
+    let p=super::runnable_preference(parent).ok_or(ProcessError::NotRunnable)?;
+    let c=super::runnable_preference(child).ok_or(ProcessError::NotRunnable)?;
+    with_scheduler_mut(|scheduler| {
+        let limit=scheduler.len().checked_add(2).ok_or(ProcessError::NotRunnable)?;
+        scheduler.try_reserve_limit(limit).ok_or(ProcessError::NotRunnable)?;
+        scheduler.enqueue(parent,p);
+        scheduler.enqueue(child,c);
+        Ok(())
+    }).ok_or(ProcessError::SchedulerUnavailable)??;
+    idle::notify_ready();
+    Ok(())
+}
+
 pub fn remove(pid: ProcessId) {
     let _ = with_scheduler_mut(|scheduler| scheduler.remove(pid));
 }

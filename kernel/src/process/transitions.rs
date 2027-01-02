@@ -20,6 +20,40 @@ fn make_ready(pid: ProcessId, reason: &str) -> Result<(), ProcessError> {
     }
     Ok(())
 }
+/// Both pre-publication ELF contexts were prepared by installed boot. Check
+/// relationship/state before making either candidate schedulable. No queue
+/// entry is visible until the scheduler's single locked pair publication.
+/// On any error the boot-session guard retires both never-admitted records.
+pub(crate) fn publish_installed_boot_pair(parent: ProcessId, child: ProcessId) -> Result<(), ProcessError> {
+    if parent == child || crate::hal::installed_root_mode() != crate::hal::InstalledRootMode::DwmV1 {
+        return Err(ProcessError::InvalidUserContext);
+    }
+    let kernel=with_current_process(|p| p.is_kernel.then_some(p.pid)).flatten()
+        .ok_or(ProcessError::InvalidUserContext)?;
+    for (pid, expected_parent) in [(parent, kernel), (child, parent)] {
+        with_task_record(pid, |p, record| {
+            if p.is_kernel || p.privileged || record.owner.is_some() || !record.waitable
+                || record.parent != Some(expected_parent) || record.has_run
+                || record.state != ProcessState::Prepared || record.execution.busy()
+                || p.address_space.is_none() || p.kernel_stack_top().is_none()
+                || !p.context.location().has_entry_and_stack()
+            { return Err(ProcessError::ProcessNotPrepared); }
+            Ok(())
+        })?;
+    }
+    for pid in [parent, child] {
+        with_task_record(pid, |p, record| {
+            if record.state != ProcessState::Prepared || record.execution.busy() {
+                return Err(ProcessError::ProcessNotPrepared);
+            }
+            p.state=ProcessState::Ready; record.state=ProcessState::Ready;
+            Ok(())
+        })?;
+        log_process_transition(pid, ProcessState::Prepared, ProcessState::Ready, "installed-pair-prepared");
+    }
+    scheduler::enqueue_installed_pair(parent, child)
+}
+
 pub fn mark_process_prepared_as_ready(pid: ProcessId) -> Result<(), ProcessError> {
     make_ready(pid, "prepare-ready")
 }

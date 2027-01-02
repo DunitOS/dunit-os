@@ -151,6 +151,8 @@ jobs:
           python3 tools/test_clock.py
           python3 tools/test_parking.py
           python3 tools/test_scheduler_queue.py
+          rustc --edition 2021 --test tools/test_scheduler_host.rs -o /tmp/dunit-scheduler-pair-host
+          /tmp/dunit-scheduler-pair-host
           python3 tools/test_arm_lazy_fault.py
           cargo fetch --manifest-path kernel/Cargo.toml --locked --target aarch64-unknown-none
           python3 tools/test_arm_smp_dt.py

@@ -41,6 +41,18 @@ pub(super) fn verified_init_bytes(fs: &mut impl FileSystem) -> Result<Vec<u8>, &
         })
 }
 
+pub(super) fn has_dwm_layout(fs: &mut impl FileSystem) -> Result<bool, &'static str> {
+    match fs.stat(DWM_MARKER_PATH) {
+        Err(VfsError::NotFound) => Ok(false),
+        Err(_) => Err("session-dwm-layout"),
+        Ok(_) => {
+            let marker = read_regular_bounded(fs, DWM_MARKER_PATH, DWM_MARKER.len())
+                .map_err(|_| "session-dwm-layout")?;
+            if marker == DWM_MARKER { Ok(true) } else { Err("session-dwm-layout") }
+        }
+    }
+}
+
 pub(super) fn verified_dwm_bytes(fs: &mut impl FileSystem) -> Result<Vec<u8>, &'static str> {
     verify_layout(fs)?;
     let marker = read_regular_bounded(fs, DWM_MARKER_PATH, DWM_MARKER.len())

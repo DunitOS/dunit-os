@@ -299,3 +299,21 @@ fn network_root_marker_is_exact_bounded_and_optional() {
     dir.mkdir(PATH).unwrap();
     assert!(verified_network_root(&mut dir).is_err());
 }
+
+
+#[test]
+fn optional_protected_dwm_layout_is_an_exact_existing_marker() {
+    use crate::installed_session_contract::has_dwm_layout;
+    const PATH:&str="/system/share/dunit-dwm.v1";
+    let mut system=MemFs::without_base_dirs();
+    for path in DIRS{system.mkdir(path).unwrap();}
+    assert_eq!(has_dwm_layout(&mut system),Ok(false));
+    system.add_file(PATH,b"DUNIT-DWM-V1\n".to_vec());
+    assert_eq!(has_dwm_layout(&mut system),Ok(true));
+    assert_eq!(system.stats().open_handles,0);
+    let mut bad=MemFs::without_base_dirs();
+    for path in DIRS{bad.mkdir(path).unwrap();}
+    bad.add_file(PATH,b"DUNIT-DWM-V1\nextra".to_vec());
+    assert_eq!(has_dwm_layout(&mut bad),Err("session-dwm-layout"));
+    assert_eq!(bad.stats().open_handles,0);
+}

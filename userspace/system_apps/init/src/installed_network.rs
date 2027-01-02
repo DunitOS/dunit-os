@@ -10,7 +10,7 @@ const FETCH_REQUEST_BYTES:&[u8]=b"DUNIT-PBC-FETCH-ON-REQUEST-V1\n";
 use super::package_fetch::{self,Fetcher,Outcome};
 pub(super) struct Network{root:u32,netd:Service,fetcher:Option<Fetcher>,fetch_on_request:bool}
 impl Network{
-    pub(super) fn from_boot()->Result<Option<Self>,&'static str>{
+    pub(super) fn from_boot(argc:usize)->Result<Option<Self>,&'static str>{
         let marked=match dunit::fs::read_bounded(MARKER,64){
             Ok(bytes) if bytes.as_slice()==MARKER_BYTES=>true,
             Ok(_)=>return Err("invalid installed network policy"),
@@ -18,10 +18,10 @@ impl Network{
             Err(_)=>return Err("installed network policy unavailable"),
         };
         if !marked{
-            if d::argc()!=4{return Err("network root without installed policy")}
+            if argc!=4{return Err("network root without installed policy")}
             return Ok(None)
         }
-        if d::argc()!=5{return Err("installed network root missing")}
+        if argc!=5{return Err("installed network root missing")}
         let root=d::arg(4).and_then(|s|s.strip_prefix("--net-root-handle="))
             .and_then(|v|v.parse::<u32>().ok()).filter(|h|*h!=0)
             .ok_or("invalid installed network root")?;

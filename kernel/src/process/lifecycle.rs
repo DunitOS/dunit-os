@@ -242,6 +242,29 @@ pub fn create_user_process_record(
     create_user_process_record_impl(path, waitable, privileged, None)
 }
 
+/// Private installed boot constructor. No syscall can nominate a parent;
+/// both identities are fresh prepared records of the current kernel boot.
+/// No inherited descriptors, cwd, privilege, or handles.
+pub(crate) fn create_installed_boot_child(parent: ProcessId, path: String) -> Result<ProcessId, ProcessError> {
+    if crate::hal::installed_root_mode() != crate::hal::InstalledRootMode::DwmV1 {
+        return Err(ProcessError::InvalidUserContext);
+    }
+    let kernel = with_current_process(|p| p.is_kernel.then_some(p.pid)).flatten()
+        .ok_or(ProcessError::InvalidUserContext)?;
+    with_task_record(parent, |p, record| {
+        if p.is_kernel || p.privileged || record.parent != Some(kernel)
+            || record.owner.is_some() || !record.waitable || record.has_run
+            || record.state != ProcessState::Prepared || record.execution.busy()
+        { return Err(ProcessError::InvalidUserContext); }
+        Ok(())
+    })?;
+    let pid = allocate_pid();
+    let mut child = Process::new_user(pid)?;
+    child.state = ProcessState::Prepared;
+    insert_process_record(pid, Some(parent), path, ProcessState::Prepared, true, false, Some(child));
+    Ok(pid)
+}
+
 /// Scoped opt-in constructor: same ordinary waitable child as SpawnArgs.
 /// Only its own fresh signal state is initialized before registry insertion.
 pub(crate) fn create_user_process_record_posix_signals(

@@ -206,3 +206,17 @@ fn occupied_temporary_names_are_bounded_and_left_intact() {
     assert!(disk.file(CONFIG_PATH).is_none());
     assert!(disk.file(MARKER_PATH).is_none());
 }
+
+
+#[test]
+fn protected_dwm_child_suffix_is_canonical_and_does_not_consume_grant_fields() {
+    use policy::parse_dwm_child as parse;
+    assert_eq!(parse(5,Some("init"),Some("--dwm-child-pid=123"),2),Some((4,123)));
+    assert_eq!(parse(6,Some("init"),Some("--dwm-child-pid=123"),2),Some((5,123)));
+    for arg in ["--dwm-child-pid=0","--dwm-child-pid=02","--dwm-child-pid=2","--dwm-child-pid=4294967296","--dwm-child-pid=+3","--dwm-child-pid=3x","--net-root-handle=3", ""] {
+        assert_eq!(parse(5,Some("init"),Some(arg),2),None,"{arg}");
+    }
+    assert_eq!(parse(4,Some("init"),Some("--dwm-child-pid=123"),2),None);
+    assert_eq!(parse(7,Some("init"),Some("--dwm-child-pid=123"),2),None);
+    assert_eq!(parse(5,Some("dsh"),Some("--dwm-child-pid=123"),2),None);
+}

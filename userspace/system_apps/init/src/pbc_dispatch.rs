@@ -21,11 +21,14 @@ pub(crate) struct Broker{root:Handle,network:Option<crate::installed_network::Ne
 fn handle(raw:isize)->Result<Handle,&'static str>{u32::try_from(raw).ok().filter(|h|*h!=0).map(Handle).ok_or("file capability unavailable")}
 fn pid(raw:isize)->Result<u32,&'static str>{u32::try_from(raw).ok().filter(|h|*h!=0).ok_or("spawn failed")}
 fn ensure(ok:bool,reason:&'static str)->Result<(),&'static str>{if ok{Ok(())}else{Err(reason)}}
-pub(crate) fn from_boot()->Result<Option<Broker>,&'static str>{
-    if d::argc()==2 {
+pub(crate) fn from_boot()->Result<Option<Broker>,&'static str>{from_boot_prefix(d::argc())}
+// The only alternate caller has first checked the exact DWM child suffix.
+// All existing managed/network handle indices and validations stay unchanged.
+pub(super) fn from_boot_prefix(argc:usize)->Result<Option<Broker>,&'static str>{
+    if argc==2 {
         return match dunit::fs::metadata(CONFIG){Err(e) if e.raw_os_error()==d::ENOENT=>Ok(None),_=>Err("PBC policy without managed grant")};
     }
-    ensure(matches!(d::argc(),4|5)&&d::arg(2)==Some("--managed-root=var/pbc"),"unexpected managed root")?;
+    ensure(matches!(argc,4|5)&&d::arg(2)==Some("--managed-root=var/pbc"),"unexpected managed root")?;
     let num=d::arg(3).and_then(|s|s.strip_prefix("--managed-root-handle=")).and_then(|v|v.parse::<u32>().ok()).filter(|h|*h!=0).ok_or("missing scoped boot grant")?;
     let root=Handle(num);
     ensure(d::handle_rights(root.0)==(RW|d::RIGHT_TRANSFER) as isize,"unexpected boot grant rights")?;
@@ -36,7 +39,7 @@ pub(crate) fn from_boot()->Result<Option<Broker>,&'static str>{
     ensure(c::relation(root.0,named.0)==c::Relation::Same as isize,"boot root identity mismatch")?;
     let raw=c::open(ROOT,RW);if raw>=0{drop(handle(raw)?);return Err("PBC root is ambient writable")};
     ensure(raw==d::EACCES,"PBC protection unavailable")?;
-    let network=crate::installed_network::Network::from_boot()?;
+    let network=crate::installed_network::Network::from_boot(argc)?;
     fn marked(path:&str,expected:&[u8])->Result<bool,&'static str>{
         match dunit::fs::read_bounded(path,64){
             Ok(raw) if raw.as_slice()==expected=>Ok(true),
@@ -68,7 +71,7 @@ pub(crate) fn from_boot()->Result<Option<Broker>,&'static str>{
 }
 fn send_grant(child:u32,h:&Handle,rights:u32,tag:&[u8;8])->Result<(),&'static str>{let mut b=[0u8;12];b[..8].copy_from_slice(tag);ensure(d::ipc_send_handle(child,h.0,rights,&b,8)==12,"worker grant refused")}
 impl Broker {
- fn tick_network(&mut self){
+ pub(super) fn tick_network(&mut self){
     if let Some(ref mut network)=self.network{network.tick();}
     if let Some(child)=self.ordinary_stuck{
         let mut status=d::WaitStatus::empty();
@@ -79,7 +82,7 @@ impl Broker {
         if d::wait(child,&mut status)==child as isize{self.managed_stuck=None;super::emit("PBC: late managed writer retirement verified");}
     }
  }
- fn shutdown_network(&mut self){
+ pub(super) fn shutdown_network(&mut self){
     if let Some(child)=self.ordinary_stuck.take(){self.retire_ordinary(child);}
     if self.ordinary_stuck.is_some(){super::emit("PBC ordinary worker retirement uncertain");d::exit(3)}
     if self.managed_stuck.is_some(){super::emit("PBC managed writer retirement uncertain");d::exit(3)}

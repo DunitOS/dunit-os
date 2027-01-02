@@ -37,6 +37,7 @@ use dunit::{
 };
 
 mod installed;
+mod installed_dwm;
 mod installed_policy;
 mod installed_network;
 mod package_fetch;
@@ -588,6 +589,9 @@ fn step_with_root(svc: &mut Service, installed_root:Option<u32>) {
 #[no_mangle]
 pub extern "C" fn _start(argc: usize, argv: libdunit::RawArgv, envp: libdunit::RawEnvp) -> ! {
     libdunit::init_runtime(argc, argv, envp);
+    if libdunit::arg(1) == Some(installed_dwm::ARG) {
+        installed_dwm::run();
+    }
     if libdunit::arg(1) == Some(installed_policy::ARG) {
         installed::run();
     }

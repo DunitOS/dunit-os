@@ -55,7 +55,7 @@ impl<I: Copy + Eq> RunnableQueue<I> {
             .expect("scheduler generation exhausted");
     }
 
-    #[cfg(any(target_arch = "aarch64", test))]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64", test))]
     pub(crate) fn try_reserve_limit(&mut self, limit: usize) -> Option<()> {
         self.ready_queue
             .try_reserve_exact(limit.checked_sub(self.ready_queue.len())?)

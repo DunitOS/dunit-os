@@ -13,7 +13,7 @@ pub use runner::{exit_current_process, request_current_user_exit, request_curren
 mod lifecycle;
 mod finalization;
 pub(crate) use lifecycle::create_user_process_record_posix_signals;
-pub(crate) use lifecycle::{wake_wait_set_waiters, child_exit_snapshot, foreground_has_exited, is_pid_waiting_for_dispatch};
+pub(crate) use lifecycle::{wake_wait_set_waiters, child_exit_snapshot, foreground_has_exited, is_pid_waiting_for_dispatch, create_installed_boot_child};
 pub use lifecycle::{allocate_pid, current_tid, current_thread_pointer, set_current_thread_pointer, set_terminal_foreground_process, set_foreground_process, current_process_output_sink, current_process_is_terminal_foreground, request_terminal_stdin_for_current, terminal_stdin_waiting_pid, provide_terminal_stdin, take_terminal_stdin_for_current, get_process_snapshots, process_stats, insert_process_record, create_user_process_record, current_is_privileged, current_ordinary_launch, current_may_kill, create_user_thread, request_thread_auto_reap, wait_thread, wake_ipc_waiters, wake_poll_waiters, terminal_input_ready, wake_pipe_waiters, wake_pipe_read_waiters, wake_pipe_write_waiters, wake_expired_waiters, is_pid_blocked, reap_process, process_exists, thread_count_for_pid, kill_process, is_pid_runnable, wait_for_child, cleanup_prepared_children, autoreap_process, snapshot_processes, init_current_kernel_process};
 use lifecycle::{process_address_space, process_record_index, log_process_transition, current_entity_id, owner_of, current_pid, release_finished_thread, cleanup_owned_threads, remove_waiter};
 pub(crate) fn thread_owner_of(entity: ProcessId) -> Option<ProcessId> {
@@ -40,6 +40,7 @@ mod execution_smoke;
 mod finalization_smoke;
 #[cfg(feature = "boot-smoke-tests")]
 pub use execution_smoke::run_execution_ownership_smoke;
+pub(crate) use transitions::publish_installed_boot_pair;
 pub use transitions::{mark_process_prepared_as_ready, mark_process_ready,
     save_current_user_context_for_yield,
     timer_preempt_save_and_schedule};

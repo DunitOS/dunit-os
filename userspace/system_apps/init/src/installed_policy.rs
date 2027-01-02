@@ -3,6 +3,16 @@
 use alloc::format;
 
 pub(crate) const ARG: &str = "--installed-system-v1";
+/// The protected full desktop's kernel-prepared child's PID suffix is not
+/// an authorization by itself; the existing wait() owns child verification.
+pub(crate) fn parse_dwm_child(argc:usize, arg0:Option<&str>, last:Option<&str>, own:u32)->Option<(usize,u32)> {
+    if arg0!=Some("init") || !matches!(argc,5|6) {return None;}
+    let value=last?.strip_prefix("--dwm-child-pid=")?;
+    if value.is_empty() || value.starts_with('0') || !value.bytes().all(|b|b.is_ascii_digit()) {return None;}
+    let child=value.parse::<u32>().ok()?;
+    (child!=0 && child!=own).then_some((argc-1,child))
+}
+
 pub(crate) const TERMINAL_MANIFEST: &str = "/system/services/terminal.toml";
 pub(crate) const MANIFEST_LIMIT: usize = 1024;
 pub(crate) const SHELL: &str = "/system/bin/dsh";
