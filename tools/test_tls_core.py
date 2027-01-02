@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Compile/test userspace TLS 1.3 + X.509 crypto crate and verify interop against OpenSSL."""
+import argparse
 import os
 from pathlib import Path
 import socket
@@ -58,22 +59,25 @@ fn main() {
 """
 
 
-def run_openssl_interop(work: Path, compiler: str, tls_lib: Path) -> None:
-    probe_src = work / 'probe.rs'
-    probe_bin = work / 'probe'
-    probe_src.write_text(PROBE_RS)
-    subprocess.run([
-        compiler, '--edition=2021', '-O', '-Dwarnings',
-        '--extern', f'dunit_tls_core={tls_lib}',
-        str(probe_src), '-o', str(probe_bin),
-    ], check=True)
+def run_openssl_interop(work: Path, compiler: str, tls_lib: Path, *, p384=False, probe_bin=None) -> None:
+    if probe_bin is None:
+        probe_src = work / 'probe.rs'
+        probe_bin = work / 'probe'
+        probe_src.write_text(PROBE_RS)
+        subprocess.run([
+            compiler, '--edition=2021', '-O', '-Dwarnings',
+            '--extern', f'dunit_tls_core={tls_lib}',
+            str(probe_src), '-o', str(probe_bin),
+        ], check=True)
 
+    ca_curve='secp384r1' if p384 else 'prime256v1'
+    digest='-sha384' if p384 else '-sha256'
     ca_key = work / 'ca.key'
     ca_pem = work / 'ca.pem'
     ca_der = work / 'ca.der'
-    subprocess.run(['openssl', 'ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', str(ca_key)], check=True)
+    subprocess.run(['openssl', 'ecparam', '-name', ca_curve, '-genkey', '-noout', '-out', str(ca_key)], check=True)
     subprocess.run([
-        'openssl', 'req', '-x509', '-new', '-key', str(ca_key), '-sha256', '-days', '3650',
+        'openssl', 'req', '-x509', '-new', '-key', str(ca_key), digest, '-days', '3650',
         '-subj', '/CN=Dunit Root CA',
         '-addext', 'basicConstraints=critical,CA:TRUE',
         '-addext', 'keyUsage=critical,keyCertSign,cRLSign',
@@ -81,7 +85,8 @@ def run_openssl_interop(work: Path, compiler: str, tls_lib: Path) -> None:
     ], check=True)
     subprocess.run(['openssl', 'x509', '-in', str(ca_pem), '-outform', 'DER', '-out', str(ca_der)], check=True)
 
-    for kind in ('rsa2048', 'ecdsa_p256'):
+    kinds=('rsa2048','ecdsa_p256','ecdsa_p384') if p384 else ('rsa2048','ecdsa_p256')
+    for kind in kinds:
         srv_key = work / f'{kind}.key'
         srv_csr = work / f'{kind}.csr'
         srv_pem = work / f'{kind}.pem'
@@ -90,11 +95,12 @@ def run_openssl_interop(work: Path, compiler: str, tls_lib: Path) -> None:
         if kind == 'rsa2048':
             subprocess.run(['openssl', 'genrsa', '-out', str(srv_key), '2048'], check=True, stderr=subprocess.DEVNULL)
         else:
-            subprocess.run(['openssl', 'ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', str(srv_key)], check=True)
+            leaf_curve='secp384r1' if kind=='ecdsa_p384' else 'prime256v1'
+            subprocess.run(['openssl', 'ecparam', '-name', leaf_curve, '-genkey', '-noout', '-out', str(srv_key)], check=True)
         subprocess.run(['openssl', 'req', '-new', '-key', str(srv_key), '-subj', '/CN=https.du.net.test', '-out', str(srv_csr)], check=True)
         subprocess.run([
             'openssl', 'x509', '-req', '-in', str(srv_csr), '-CA', str(ca_pem), '-CAkey', str(ca_key),
-            '-CAcreateserial', '-out', str(srv_pem), '-days', '365', '-sha256', '-extfile', str(ext),
+            '-CAcreateserial', '-out', str(srv_pem), '-days', '365', digest, '-extfile', str(ext),
         ], check=True, stderr=subprocess.DEVNULL)
 
         for _ in range(1):
@@ -131,11 +137,21 @@ def run_openssl_interop(work: Path, compiler: str, tls_lib: Path) -> None:
     # Check hostname mismatch & expired rejections cleanly.
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
-    ctx.load_cert_chain(str(work / 'ecdsa_p256.pem'), str(work / 'ecdsa_p256.key'))
-    for bad_host, bad_now, want_err in (
-        ('wrong.example.test', str(int(time.time())), 'invalid X.509 certificate'),
-        ('https.du.net.test', '2500000000', 'certificate expired'),
-    ):
+    reject_kind='ecdsa_p384' if p384 else 'ecdsa_p256'
+    ctx.load_cert_chain(str(work / f'{reject_kind}.pem'), str(work / f'{reject_kind}.key'))
+    cases=[
+        ('wrong.example.test', str(int(time.time())), 'invalid X.509 certificate',ca_der),
+        ('https.du.net.test', '2500000000', 'certificate expired',ca_der),
+    ]
+    if p384:
+        # Distinct CA, no new trust to the server's certificate issuer.
+        foreign_key=work/'foreign-ca.key';foreign_der=work/'foreign-ca.der'
+        subprocess.run(['openssl','ecparam','-name','secp384r1','-genkey','-noout','-out',str(foreign_key)],check=True)
+        subprocess.run(['openssl','req','-new','-x509','-key',str(foreign_key),'-sha384','-days','3',
+            '-subj','/CN=Unrelated P384 CA','-addext','basicConstraints=critical,CA:TRUE',
+            '-addext','keyUsage=critical,keyCertSign,cRLSign','-outform','DER','-out',str(foreign_der)],check=True)
+        cases.append(('https.du.net.test',str(int(time.time())),'untrusted certificate authority',foreign_der))
+    for bad_host, bad_now, want_err, root in cases:
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.bind(('127.0.0.1', 0))
         srv.listen(1)
@@ -151,29 +167,61 @@ def run_openssl_interop(work: Path, compiler: str, tls_lib: Path) -> None:
 
         t = threading.Thread(target=serve_reject, daemon=True)
         t.start()
-        res = subprocess.run([str(probe_bin), f'127.0.0.1:{port}', bad_host, str(ca_der), bad_now],
+        res = subprocess.run([str(probe_bin), f'127.0.0.1:{port}', bad_host, str(root), bad_now],
                              capture_output=True, text=True, timeout=15)
         assert res.returncode == 2 and want_err in res.stderr, (res.returncode, res.stderr)
         t.join(timeout=5)
         srv.close()
-    print('OpenSSL TLS 1.3 interop (ECDSA P-256 + RSA-2048-PSS + ChaCha20 + AES-128-GCM + rejections): OK')
+    if p384:
+        print('OpenSSL TLS 1.3 interop (P384 CA SHA384, RSA/P256/P384 leaf, hostname/expiry/untrusted-root rejections): OK')
+    else:
+        print('OpenSSL TLS 1.3 interop (ECDSA P-256 + RSA-2048-PSS + ChaCha20 + AES-128-GCM + rejections): OK')
 
 
 if __name__ == '__main__':
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--p384',action='store_true',help='Use locked optional backend and isolated P384 CA')
+    args=parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='dunit-tls-core-') as folder:
         work = Path(folder)
         compiler = os.environ.get('RUSTC', 'rustc')
         source = str(ROOT / 'userspace/tls-core/src/lib.rs')
         tls_lib = work / 'libdunit_tls_core.rlib'
         binary = work / 'tls-core-tests'
-        subprocess.run([
-            compiler, '--edition=2021', '--crate-type=rlib', '--crate-name=dunit_tls_core',
-            '-Dwarnings', source, '-o', str(tls_lib),
-        ], check=True)
-        subprocess.run([
-            compiler, '--edition=2021', '--test', '-O',
-            '-Dwarnings', '-Coverflow-checks=yes', '-Cdebug-assertions=yes',
-            source, '-o', str(binary),
-        ], check=True)
-        subprocess.run([str(binary), '--test-threads=1'], check=True, timeout=60)
-        run_openssl_interop(work, compiler, tls_lib)
+        if args.p384:
+            target=work/'cargo-target'
+            cargo=os.environ.get('CARGO','cargo')
+            opts=['--manifest-path',str(ROOT/'userspace/tls-core/Cargo.toml'),
+                  '--target-dir',str(target),'--release','--locked','--features','p384-certs']
+            subprocess.run([cargo,'test',*opts],check=True)
+            # Cargo owns the native dependency links (including RustCrypto
+            # rlibs). Seed the temporary probe root from the exact TLS lock
+            # and accept no registry version changes.
+            project=work/'probe-project';(project/'src').mkdir(parents=True)
+            import json
+            dep=json.dumps(str(ROOT/'userspace/tls-core'))
+            (project/'Cargo.toml').write_text(
+                '[package]\nname = "dunit_p384_interop_probe"\nversion = "0.1.0"\nedition = "2021"\n'
+                f'[dependencies]\ndunit_tls_core = {{ path = {dep}, features = ["p384-certs"] }}\n')
+            (project/'src/main.rs').write_text(PROBE_RS)
+            original=(ROOT/'userspace/tls-core/Cargo.lock').read_text()
+            marker='[[package]]\nname = "dunit_tls_core"'
+            assert original.count(marker)==1
+            added='[[package]]\nname = "dunit_p384_interop_probe"\nversion = "0.1.0"\ndependencies = [\n "dunit_tls_core",\n]\n\n'
+            (project/'Cargo.lock').write_text(original.replace(marker,added+marker))
+            subprocess.run([cargo,'build','--manifest-path',str(project/'Cargo.toml'),
+                            '--target-dir',str(target),'--release','--locked'],check=True)
+            run_openssl_interop(work,compiler,tls_lib,p384=True,
+                                probe_bin=target/'release/dunit_p384_interop_probe')
+        else:
+            subprocess.run([
+                compiler, '--edition=2021', '--crate-type=rlib', '--crate-name=dunit_tls_core',
+                '-Dwarnings', source, '-o', str(tls_lib),
+            ], check=True)
+            subprocess.run([
+                compiler, '--edition=2021', '--test', '-O',
+                '-Dwarnings', '-Coverflow-checks=yes', '-Cdebug-assertions=yes',
+                source, '-o', str(binary),
+            ], check=True)
+            subprocess.run([str(binary), '--test-threads=1'], check=True, timeout=60)
+            run_openssl_interop(work, compiler, tls_lib)

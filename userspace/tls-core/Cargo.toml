@@ -3,3 +3,10 @@ name = "dunit_tls_core"
 version = "0.1.0"
 edition = "2021"
 
+# Optional until the full system TLS matrix has qualified the new algorithm.
+# Verification uses RustCrypto, never custom curve arithmetic.
+[features]
+p384-certs = ["dep:p384"]
+
+[dependencies]
+p384 = { version = "=0.13.1", default-features = false, features = ["ecdsa"], optional = true }

@@ -7,6 +7,8 @@ use core::fmt;
 
 pub mod crypto;
 pub mod ecdsa_p256;
+#[cfg(feature = "p384-certs")]
+mod ecdsa_p384;
 pub mod rsa;
 pub mod x25519;
 pub mod x509;
@@ -21,6 +23,8 @@ const CIPHER_AES_128_GCM_SHA256: u16 = 0x1301;
 const CIPHER_CHACHA20_POLY1305_SHA256: u16 = 0x1303;
 const GROUP_X25519: u16 = 0x001d;
 const SIG_ECDSA_P256_SHA256: u16 = 0x0403;
+#[cfg(feature = "p384-certs")]
+const SIG_ECDSA_P384_SHA384: u16 = 0x0503;
 const SIG_RSA_PSS_RSAE_SHA256: u16 = 0x0804;
 const MAX_PLAINTEXT: usize = 16384;
 const MAX_RECORD: usize = MAX_PLAINTEXT + 256;
@@ -476,9 +480,15 @@ fn build_client_hello(hostname: &str, random: &[u8; 32], x25519_pub: &[u8; 32]) 
     exts.extend_from_slice(&[0x00, 0x2b, 0x00, 0x03, 0x02, 0x03, 0x04]);
     // supported_groups (0x000a): [x25519 (0x001d)]
     exts.extend_from_slice(&[0x00, 0x0a, 0x00, 0x04, 0x00, 0x02, 0x00, 0x1d]);
-    // signature_algorithms (0x000d): [ecdsa_secp256r1_sha256, rsa_pss_rsae_sha256, rsa_pkcs1_sha256]
+    // The certificate signature scheme is independent of the cipher-suite
+    // transcript hash and X25519 key agreement. Advertise only implemented schemes.
+    #[cfg(not(feature = "p384-certs"))]
     exts.extend_from_slice(&[
         0x00, 0x0d, 0x00, 0x08, 0x00, 0x06, 0x04, 0x03, 0x08, 0x04, 0x04, 0x01,
+    ]);
+    #[cfg(feature = "p384-certs")]
+    exts.extend_from_slice(&[
+        0x00, 0x0d, 0x00, 0x0a, 0x00, 0x08, 0x04, 0x03, 0x05, 0x03, 0x08, 0x04, 0x04, 0x01,
     ]);
     // key_share (0x0033): client X25519 public key
     exts.extend_from_slice(&[0x00, 0x33, 0x00, 0x26, 0x00, 0x24, 0x00, 0x1d, 0x00, 0x20]);
@@ -652,6 +662,9 @@ fn verify_cert_verify(
             let (r, s) = x509::parse_ecdsa_sig_der(sig)?;
             ecdsa_p256::verify_p256_sha256(sec1, &sha256(&content), r, s)
         }
+        #[cfg(feature = "p384-certs")]
+        (x509::PublicKey::EcdsaP384(sec1), SIG_ECDSA_P384_SHA384) =>
+            ecdsa_p384::verify_sha384(sec1, &content, sig),
         _ => return Err(TlsError::UnsupportedAlgorithm),
     };
     if ok {

@@ -3,6 +3,10 @@ use crate::{crypto::sha256, ecdsa_p256, rsa, TlsError};
 use alloc::{string::String, vec::Vec};
 
 const OID_RSA_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+#[cfg(feature = "p384-certs")]
+const OID_ECDSA_SHA384: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03];
+#[cfg(feature = "p384-certs")]
+const OID_P384: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x22];
 const OID_ECDSA_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
 const OID_RSA_ENC: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
 const OID_EC_PUBKEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
@@ -19,12 +23,16 @@ const OID_EKU_ANY: &[u8] = &[0x55, 0x1d, 0x25, 0x00];
 pub enum SigAlg {
     RsaSha256,
     EcdsaP256Sha256,
+    #[cfg(feature = "p384-certs")]
+    EcdsaP384Sha384,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PublicKey {
     Rsa { n: Vec<u8>, e: Vec<u8> },
     EcdsaP256(Vec<u8>),
+    #[cfg(feature = "p384-certs")]
+    EcdsaP384(Vec<u8>),
 }
 
 #[derive(Clone, Debug)]
@@ -127,6 +135,12 @@ impl<'a> DerReader<'a> {
 fn parse_sig_alg(der: &[u8]) -> Result<SigAlg, TlsError> {
     let mut r = DerReader::new(der);
     let oid = r.read_tag(0x06)?;
+    #[cfg(feature = "p384-certs")]
+    if oid == OID_ECDSA_SHA384 {
+        // RFC 5758: the ECDSA AlgorithmIdentifier parameters MUST be absent.
+        if !r.is_empty() { return Err(TlsError::InvalidCertificate); }
+        return Ok(SigAlg::EcdsaP384Sha384);
+    }
     if oid == OID_RSA_SHA256 {
         Ok(SigAlg::RsaSha256)
     } else if oid == OID_ECDSA_SHA256 {
@@ -165,6 +179,13 @@ fn parse_spki(der: &[u8]) -> Result<PublicKey, TlsError> {
         })
     } else if alg_oid == OID_EC_PUBKEY {
         let curve_oid = ar.read_tag(0x06)?;
+        #[cfg(feature = "p384-certs")]
+        if curve_oid == OID_P384 {
+            if !ar.is_empty() || !crate::ecdsa_p384::valid_public_key(pk_bytes) {
+                return Err(TlsError::InvalidCertificate);
+            }
+            return Ok(PublicKey::EcdsaP384(pk_bytes.to_vec()));
+        }
         if curve_oid != OID_P256 || pk_bytes.len() != 65 || pk_bytes[0] != 0x04 {
             return Err(TlsError::UnsupportedAlgorithm);
         }
@@ -472,6 +493,9 @@ pub fn verify_signature(
             let (r, s) = parse_ecdsa_sig_der(sig)?;
             ecdsa_p256::verify_p256_sha256(pub_sec1, &hash, r, s)
         }
+        #[cfg(feature = "p384-certs")]
+        (PublicKey::EcdsaP384(sec1), SigAlg::EcdsaP384Sha384) =>
+            crate::ecdsa_p384::verify_sha384(sec1, msg, sig),
         _ => false,
     };
     if ok {
@@ -653,5 +677,25 @@ mod purpose_tests {
             0x55, 0x1d, 0x25, 0, 5, 0]] {
             assert_eq!(parse_extended_key_usage(der), Err(TlsError::InvalidCertificate));
         }
+    }
+}
+
+#[cfg(all(test, feature = "p384-certs"))]
+mod p384_der_tests {
+    use super::*;
+    #[test]
+    fn p384_algorithm_parameters_and_points_fail_closed() {
+        let mut alg=alloc::vec![0x06, OID_ECDSA_SHA384.len() as u8];
+        alg.extend_from_slice(OID_ECDSA_SHA384);
+        assert_eq!(parse_sig_alg(&alg),Ok(SigAlg::EcdsaP384Sha384));
+        alg.extend_from_slice(&[0x05,0]);
+        assert_eq!(parse_sig_alg(&alg),Err(TlsError::InvalidCertificate));
+
+        let mut spki=alloc::vec![0x30, (2+OID_EC_PUBKEY.len()+2+OID_P384.len()) as u8,
+            0x06, OID_EC_PUBKEY.len() as u8];
+        spki.extend_from_slice(OID_EC_PUBKEY);
+        spki.extend_from_slice(&[0x06,OID_P384.len() as u8]);spki.extend_from_slice(OID_P384);
+        spki.extend_from_slice(&[3,98,0,4]);spki.extend_from_slice(&[0u8;96]);
+        assert_eq!(parse_spki(&spki),Err(TlsError::InvalidCertificate));
     }
 }

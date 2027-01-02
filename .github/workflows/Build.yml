@@ -388,6 +388,7 @@ jobs:
           build/pbc-fetch-policy-host
           rustc --edition 2021 --test tools/test_pbc_ui_host.rs -o build/pbc-ui-host
           build/pbc-ui-host
+          python3 tools/test_tls_core.py --p384
           python3 tools/test_pbc_release.py --iso build/dunit_minimal.iso --profile minimal --workdir build/pbc-release-minimal
           python3 tools/test_pbc_release.py --iso build/dunit_dwm.iso --profile dwm --workdir build/pbc-release-dwm
 

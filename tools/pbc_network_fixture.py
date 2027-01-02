@@ -60,27 +60,31 @@ def generate(stage,manifest,out):
     make_pki(out)
     print(f"Private local test fixture: {BUNDLE_SIZE} bytes, SHA-256 {BUNDLE_SHA}")
 
-def make_pki(out):
+def make_pki(out, *, p384=False):
+    # Private TLS fixtures only. A P-384 leaf requires TLS scheme 0x0503;
+    # the P-384 CA signs certificate TBS with SHA-384 as independently tested.
+    curve="secp384r1" if p384 else "prime256v1"
+    digest="-sha384" if p384 else "-sha256"
     def ssl(*args):subprocess.run(['openssl',*args],cwd=out,check=True)
-    ssl('ecparam','-name','prime256v1','-genkey','-noout','-out','ca.key')
-    ssl('req','-new','-x509','-key','ca.key','-sha256','-days','3','-subj','/CN=Dunit PBC Local Fixture CA',
+    ssl('ecparam','-name',curve,'-genkey','-noout','-out','ca.key')
+    ssl('req','-new','-x509','-key','ca.key',digest,'-days','3','-subj','/CN=Dunit PBC Local Fixture CA',
         '-addext','basicConstraints=critical,CA:TRUE','-addext','keyUsage=critical,keyCertSign,cRLSign','-out','ca.pem')
-    ssl('ecparam','-name','prime256v1','-genkey','-noout','-out','server.key')
+    ssl('ecparam','-name',curve,'-genkey','-noout','-out','server.key')
     ssl('req','-new','-key','server.key','-subj','/CN=https.du.net.test','-out','server.csr')
     (out/'server.ext').write_text('basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:https.du.net.test\n')
-    ssl('x509','-req','-in','server.csr','-CA','ca.pem','-CAkey','ca.key','-CAcreateserial','-days','2','-sha256','-extfile','server.ext','-out','server.pem')
+    ssl('x509','-req','-in','server.csr','-CA','ca.pem','-CAkey','ca.key','-CAcreateserial','-days','2',digest,'-extfile','server.ext','-out','server.pem')
     ssl('verify','-CAfile','ca.pem','server.pem');ssl('x509','-in','ca.pem','-outform','DER','-out','ca.der')
     raw=(out/'ca.der').read_bytes();blob=b'DCRT'+struct.pack('<IIQI',1,1,1,1)+struct.pack('<I',len(raw))+raw
     (out/'roots.dcrt').write_bytes(blob+hashlib.sha256(blob).digest())
 
 
-def generate_source(archive,out):
+def generate_source(archive,out,*,p384=False):
     body=read_file(archive,SOURCE_SIZE)
     if len(body)!=SOURCE_SIZE or hashlib.sha256(body).hexdigest()!=SOURCE_SHA:raise ValueError("unreviewed upstream source archive")
     if out.exists() or out.is_symlink() or out.resolve().is_relative_to('/dev'):raise ValueError("fresh private source fixture directory required")
     out.mkdir(mode=0o700,parents=True)
     (out/'bzip2-source.tar.gz').write_bytes(body);(out/'pbc-fetch.v1').write_bytes(SOURCE_POLICY)
-    make_pki(out)
+    make_pki(out,p384=p384)
     print(f"Private local source test fixture: {SOURCE_SIZE} bytes, SHA-256 {SOURCE_SHA}")
 
 

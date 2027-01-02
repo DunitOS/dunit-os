@@ -152,8 +152,9 @@ if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     for name in ("stock","fetcher","source","workdir"):
         p.add_argument("--"+name,type=Path,required=True)
+    p.add_argument("--p384",action="store_true",help="test-only P-384 CA and server certificate; requires a feature-on worker")
     p.add_argument("--modes",nargs="+",choices=MODES,default=MODES)
     a=p.parse_args();work=a.workdir.resolve();work.mkdir(parents=True,exist_ok=False)
-    fixture=work/"fixture";generate_source(a.source,fixture);media=work/"test-only-dwm.iso"
+    fixture=work/"fixture";generate_source(a.source,fixture,p384=a.p384);media=work/"test-only-dwm.iso"
     iso(a.stock.resolve(),a.fetcher.resolve(),fixture,media)
     for mode in a.modes:boot(media,work/mode,fixture,mode)

@@ -1,0 +1,8 @@
+[package]
+name = "pbc_p384_public_chain_witness"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+dunit_tls_core = { path = "../../../userspace/tls-core", features = ["p384-certs"] }
+dunit_cert_store = { path = "../../../userspace/cert-store" }
