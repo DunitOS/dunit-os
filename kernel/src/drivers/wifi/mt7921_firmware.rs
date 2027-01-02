@@ -6,6 +6,10 @@
 #[path = "mt7921_transfer.rs"]
 pub(crate) mod transfer;
 
+#[cfg(test)]
+#[path = "mt7921_tx.rs"]
+pub(crate) mod tx;
+
 const MAX_BYTES:usize=8*1024*1024;
 const MAX_REGIONS:usize=32;
 const PATCH_HEADER:usize=96;

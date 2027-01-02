@@ -26,7 +26,7 @@ def main():
     parser.add_argument("--mt7921-firmware-dir", type=Path,
                         help="validate the exact linux-firmware 20250613 MT7921 pair")
     parser.add_argument("--gen2-phy-firmware-dir", type=Path,
-                        help="validate the four exact Intel API 77 PHY/RLC source witnesses")
+                        help="validate the four exact Intel API 77 PHY/RLC, TX and MLD layout witnesses")
     args = parser.parse_args()
     if args.firmware_dir is not None and not args.firmware_dir.is_dir():
         parser.error("--firmware-dir must name a directory")
@@ -46,6 +46,7 @@ def main():
         "test_wifi_gen2_phy_host",
         "test_wifi_gen2_tx_complete_host",
         "test_wifi_gen2_mld_mac_host",
+        "test_wifi_gen2_mld_link_sta_host",
     )
     with tempfile.TemporaryDirectory() as directory:
         directory = Path(directory)
@@ -101,6 +102,11 @@ def main():
             env = {**os.environ, "DUNIT_TEST_MLD_FIRMWARE_DIR": str(args.gen2_phy_firmware_dir.resolve())}
             subprocess.run(
                 [str(directory / "test_wifi_gen2_mld_mac_host"), "--ignored", "--nocapture"],
+                check=True, env=env, timeout=30,
+            )
+            env = {**os.environ, "DUNIT_TEST_MLD_LINK_STA_FIRMWARE_DIR": str(args.gen2_phy_firmware_dir.resolve())}
+            subprocess.run(
+                [str(directory / "test_wifi_gen2_mld_link_sta_host"), "--ignored", "--nocapture"],
                 check=True, env=env, timeout=30,
             )
 

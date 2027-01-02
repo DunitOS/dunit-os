@@ -122,6 +122,13 @@ impl SurveyPlan {
         })
     }
 
+    /// Immutable, validated survey context identity. This is not permission
+    /// to transmit or proof that a firmware ADD has been acknowledged.
+    #[cfg(test)]
+    pub(super) fn identity(self) -> (ContextKey, u8) {
+        (self.context, self.channel)
+    }
+
     /// ADD and its separate RLC_CONFIG body. A future transport must wait for
     /// a successful ADD reply before sending RLC_CONFIG. No submission here.
     pub(super) fn setup(self) -> ([u8; PHY_BYTES], [u8; RLC_BYTES]) {

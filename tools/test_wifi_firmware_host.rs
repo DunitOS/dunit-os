@@ -870,4 +870,5 @@ fn validates_mt7921_firmware_20250613() {
     assert_eq!(w.summary(),(173,0,0));
     check(&w,&wm,&[(1,0x915000,0,363536,89),(1,0x02015c00,363536,272400,67),
                    (1,0x404400,635936,15376,4),(1,0xe0270000,651312,51536,13)]);
+    wifi::mt7921_firmware::tx::tests::exact_pair(&patch,&wm);
 }

@@ -140,6 +140,10 @@ impl AssociationId {
             Err(Error::InvalidAssociationId)
         }
     }
+
+    pub(super) fn value(self) -> u16 {
+        self.0
+    }
 }
 
 /// Pure wire bodies for a single BSS station. The later runtime must prove
@@ -175,6 +179,13 @@ impl<'a> ManagedMacPlan<'a> {
             local_mac,
             nic_ack,
         })
+    }
+
+    /// Identity already validated by the pinned managed-MAC plan. A sibling
+    /// link serializer must reuse this ID and address rather than accept
+    /// a conflicting, independently supplied MAC identity.
+    pub(super) fn identity(&self) -> (u8, [u8; 6]) {
+        (self.mac_id, self.local_mac)
     }
 
     /// ADD always starts unassociated. It cannot carry an AID or announce an
