@@ -19,6 +19,11 @@ const SCAN_CHANNELS: u32 = 31;
 const PAGING: u32 = 32;
 const FW_VERSION: u32 = 36;
 const CMD_VERSIONS: u32 = 48;
+const IML: u32 = 52;
+const PNVM_HW_TYPE: u32 = 58;
+const PNVM_VERSION: u32 = 62;
+const PNVM_SKU: u32 = 64;
+const MAX_PNVM_BLOCKS: usize = 32;
 const ALIVE_COMMAND: u8 = 1;
 const LEGACY_GROUP: u8 = 0;
 const GEN2_ALIVE_VERSION: u8 = 6;
@@ -135,6 +140,7 @@ pub(super) struct FirmwareInfo {
     pub(super) runtime_sections: usize,
     pub(super) init_sections: usize,
     pub(super) paging_bytes: usize,
+    pub(super) iml_bytes: Option<usize>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -232,6 +238,7 @@ fn inspect_records(
     let mut cpu_count = None;
     let mut paging = None;
     let mut version = None;
+    let mut iml_bytes = None;
 
     while let Some((kind, record)) = tlvs.next_record()? {
         match kind {
@@ -247,6 +254,13 @@ fn inspect_records(
                     return Err(Error::Layout);
                 }
                 init_sections += 1;
+            }
+            IML if api == 89 => {
+                // Linux fw/file.h names tag 52 IML; the Gen3 transport
+                // stages exactly this nonempty payload in coherent DMA.
+                if record.is_empty() || iml_bytes.replace(record.len()).is_some() {
+                    return Err(Error::Metadata);
+                }
             }
             NUM_OF_CPU => metadata(&mut cpu_count, record)?,
             PAGING => metadata(&mut paging, record)?,
@@ -292,7 +306,76 @@ fn inspect_records(
         runtime_sections: runtime.cpu_sections.iter().sum(),
         init_sections,
         paging_bytes: runtime.paging_bytes,
+        iml_bytes,
     })
+}
+
+/// Read-only structural catalogue for the exact unfragmented SO/TY GF PNVM
+/// format. Linux v6.15 fw/pnvm.c selects a block using device/ALIVE SKU,
+/// CSR MAC and RF identities; this inspector never selects or loads a block.
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct PnvmInfo {
+    pub(super) blocks: usize,
+    pub(super) sections: usize,
+    pub(super) payload_bytes: usize,
+}
+
+pub(super) fn inspect_gf_pnvm(bytes: &[u8], ty: bool) -> Result<PnvmInfo, Error> {
+    if bytes.len() > MAX_IMAGE_BYTES { return Err(Error::TooLarge); }
+    let mut records = Tlvs { remaining: bytes, count: 0 };
+    let mut ids = [[0u32;3];MAX_PNVM_BLOCKS];
+    let mut result = PnvmInfo { blocks: 0, sections: 0, payload_bytes: 0 };
+    let mut types = 0u8;
+    let mut version = false;
+    let mut sections = 0usize;
+    let complete = |types: u8, version: bool, sections: usize| {
+        types != 0 && version && sections == 2
+    };
+    while let Some((kind, record)) = records.next_record()? {
+        match kind {
+            PNVM_SKU => {
+                if result.blocks != 0 && !complete(types, version, sections) { return Err(Error::Layout); }
+                if record.len() != 12 || result.blocks == MAX_PNVM_BLOCKS { return Err(Error::Metadata); }
+                let id = [le32(record),le32(&record[4..]),le32(&record[8..])];
+                if id == [0;3] || ids[..result.blocks].contains(&id) { return Err(Error::Metadata); }
+                ids[result.blocks] = id;
+                result.blocks += 1;
+                types = 0; version = false; sections = 0;
+            }
+            _ if result.blocks == 0 => return Err(Error::Layout),
+            PNVM_HW_TYPE => {
+                if record.len() != 12 || version || sections != 0 { return Err(Error::Metadata); }
+                let mac = u16::from_le_bytes([record[0],record[1]]);
+                let rf = u16::from_le_bytes([record[2],record[3]]);
+                if rf != 0x10d { return Err(Error::Metadata); }
+                let bit = match (ty,mac) {
+                    (true,0x42) | (false,0x37) => 1,
+                    (false,0x43) => 2,
+                    _ => return Err(Error::Metadata),
+                };
+                if types & bit != 0 { return Err(Error::Metadata); }
+                types |= bit;
+            }
+            PNVM_VERSION => {
+                if record.len() != 4 || le32(record) == 0 || version || types == 0 || sections != 0 {
+                    return Err(Error::Metadata);
+                }
+                version = true;
+            }
+            SEC_RT => {
+                // Only the two documented unfragmented chunks in this GF
+                // format. Data remains opaque; there is no address selection.
+                if !version || sections >= 2 { return Err(Error::Layout); }
+                let (_offset, data) = section(record)?;
+                sections += 1;
+                result.sections += 1;
+                result.payload_bytes += data.len();
+            }
+            _ => return Err(Error::Layout),
+        }
+    }
+    if result.blocks == 0 || !complete(types,version,sections) { return Err(Error::Layout); }
+    Ok(result)
 }
 
 #[derive(Clone)]

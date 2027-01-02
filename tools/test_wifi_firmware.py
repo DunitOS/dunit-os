@@ -25,6 +25,8 @@ def main():
     )
     parser.add_argument("--mt7921-firmware-dir", type=Path,
                         help="validate the exact linux-firmware 20250613 MT7921 pair")
+    parser.add_argument("--mt7922-firmware-dir",type=Path,
+                        help="validate the exact linux-firmware 20250613 MT7922 pair")
     parser.add_argument("--gen2-phy-firmware-dir", type=Path,
                         help="validate the four exact Intel API 77 PHY/RLC, TX and MLD layout witnesses")
     parser.add_argument("--rtw89-firmware-dir", type=Path,
@@ -34,6 +36,8 @@ def main():
         parser.error("--firmware-dir must name a directory")
     if args.mt7921_firmware_dir is not None and not args.mt7921_firmware_dir.is_dir():
         parser.error("--mt7921-firmware-dir must name a directory")
+    if args.mt7922_firmware_dir is not None and not args.mt7922_firmware_dir.is_dir():
+        parser.error("--mt7922-firmware-dir must name a directory")
     if args.gen2_phy_firmware_dir is not None and not args.gen2_phy_firmware_dir.is_dir():
         parser.error("--gen2-phy-firmware-dir must name a directory")
     if args.rtw89_firmware_dir is not None and not args.rtw89_firmware_dir.is_dir():
@@ -48,6 +52,9 @@ def main():
         "test_wifi_gen2_pci_host",
         "test_wifi_rtw89_firmware_host",
         "test_wifi_rtw89_fwdl_host",
+        "test_wifi_rtw89_fwcmd_host",
+        "test_wifi_rtw89_rx_host",
+        "test_wifi_qualcomm_firmware_host",
         "test_wifi_gen2_phy_host",
         "test_wifi_gen2_tx_complete_host",
         "test_wifi_gen2_mld_mac_host",
@@ -84,6 +91,15 @@ def main():
                 check=True, env=env, timeout=30,
             )
 
+        if args.mt7922_firmware_dir is not None:
+            fingerprints={
+                "WIFI_RAM_CODE_MT7922_1.bin":(1018820,"a34ac1c76b7108b86735adf0056d994ee25a6162368a7df968a03e8b6f9d4ea6"),
+                "WIFI_MT7922_patch_mcu_1_1_hdr.bin":(137632,"be18da572147c075a1951eb24d82f9c2d44de7cf3762b4b543fdba5565cb91e0"),
+            }
+            verify_pinned(args.mt7922_firmware_dir,fingerprints,"linux-firmware 20250613 MT7922")
+            env={**os.environ,"DUNIT_TEST_MT7922_FIRMWARE_DIR":str(args.mt7922_firmware_dir.resolve())}
+            subprocess.run([str(directory/"test_wifi_firmware_host"),"--ignored","--exact","validates_mt7922_firmware_20250613","--nocapture"],check=True,env=env,timeout=30)
+
         if args.rtw89_firmware_dir is not None:
             fingerprints = {
                 "rtw8852b_fw-1.bin": (1244784, "81c146406dce47cfdf719f88d0fdb13b75cfb651226650722280ab81f7e331f2"),
@@ -94,6 +110,7 @@ def main():
             for fixture, test in (
                 ("test_wifi_rtw89_firmware_host", "pinned_rtl8852be_mfw_catalogue"),
                 ("test_wifi_rtw89_fwdl_host", "pinned_ce_images_have_exact_geometry_and_ordered_packet_bytes"),
+                ("test_wifi_rtw89_fwcmd_host", "exact_ce_images_build_all_ax_fwcmd_descriptors_without_reclaiming_last8"),
             ):
                 subprocess.run(
                     [str(directory / fixture), "--ignored", "--exact", test, "--nocapture"],

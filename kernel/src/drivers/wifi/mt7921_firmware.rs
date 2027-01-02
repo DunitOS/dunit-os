@@ -6,15 +6,29 @@
 #[path = "mt7921_transfer.rs"]
 pub(crate) mod transfer;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "private-mt7921-native-adapter"))]
 #[path = "mt7921_tx.rs"]
 pub(crate) mod tx;
-#[cfg(test)]
+#[cfg(any(test, feature = "private-mt7921-native-adapter"))]
 #[path = "mt7921_rx.rs"]
 pub(crate) mod rx;
-#[cfg(test)]
+#[cfg(any(test, feature = "private-mt7921-native-adapter"))]
 #[path = "mt7921_boot.rs"]
 pub(crate) mod boot;
+#[cfg(any(test,feature="private-mt7921-native-adapter"))]
+#[path="mt7921_capability.rs"]
+pub(crate) mod capability;
+#[cfg(any(test,feature="private-mt7921-native-adapter"))]
+#[path="mt7921_runtime_rx.rs"]
+mod runtime_rx;
+
+#[cfg(all(target_arch = "x86_64", feature = "private-mt7921-native-adapter"))]
+#[path = "mt7921_native.rs"]
+pub(super) mod native;
+#[cfg(any(test, feature = "private-mt7921-native-adapter"))]
+#[path = "mt7921_native_layout.rs"]
+mod native_layout;
+
 
 
 const MAX_BYTES:usize=8*1024*1024;
@@ -27,6 +41,39 @@ const NON_DOWNLOAD:u8=1<<6;
 
 pub(crate) const PATCH_PATH:&str="/system/firmware/mediatek/WIFI_MT7961_patch_mcu_1_2_hdr.bin";
 pub(crate) const WM_PATH:&str="/system/firmware/mediatek/WIFI_RAM_CODE_MT7961_1.bin";
+const PATCH_7922:&str="/system/firmware/mediatek/WIFI_MT7922_patch_mcu_1_1_hdr.bin";
+const WM_7922:&str="/system/firmware/mediatek/WIFI_RAM_CODE_MT7922_1.bin";
+// Exact vendor PCI table, Linux v6.15 mt7921/pci.c. MT7920 has a separate
+// silicon bound and is deliberately not admitted by this adapter.
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub(crate) enum Chip { Mt7961, Mt7922 }
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub(crate) struct ImagePin {pub(crate) path:&'static str,pub(crate) bytes:usize,pub(crate) sha256:[u8;32]}
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub(crate) struct FirmwarePair {pub(crate) patch:ImagePin,pub(crate) wm:ImagePin}
+impl Chip{
+    pub(crate) fn from_pci(vendor:u16,device:u16)->Option<Self>{match (vendor,device){
+        (0x14c3,0x0608|0x7961)=>Some(Self::Mt7961),
+        (0x14c3,0x0616|0x7922)|(0x0b48,0x7922)=>Some(Self::Mt7922),
+        _=>None,
+    }}
+    pub(crate) fn name(self)->&'static str{match self{Self::Mt7961=>"MT7921",Self::Mt7922=>"MT7922"}}
+    #[cfg(any(test,feature="private-mt7921-native-adapter"))]
+    pub(crate) fn hw_chip(self)->u32{match self{Self::Mt7961=>0x7961,Self::Mt7922=>0x7922}}
+    // Container chip field is not a PCI/silicon identity; use exact pinned
+    // observed firmware format and actual post-owner ASIC ID independently.
+    pub(crate) fn pair(self)->FirmwarePair{match self{
+        Self::Mt7961=>FirmwarePair{
+            patch:ImagePin{path:PATCH_PATH,bytes:92_192,sha256:[0xa9,0xe0,0x40,0xe2,0x47,0x97,0x31,0x0c,0x53,0x8f,0x2d,0xdf,0x13,0x9f,0x4c,0x0e,0x7a,0xb0,0x66,0xd3,0x79,0x61,0xff,0xc1,0xd7,0x0b,0xe3,0xcc,0x28,0xbb,0x1c,0xe1]},
+            wm:ImagePin{path:WM_PATH,bytes:791_652,sha256:[0x09,0x71,0x3a,0x36,0xb1,0x64,0x59,0x72,0xcd,0x77,0x30,0xbe,0xeb,0xf3,0xf7,0x53,0xc7,0xee,0x64,0x9c,0x9d,0xac,0x18,0x10,0x53,0xcc,0x6c,0x42,0xcf,0xd0,0xc6,0xd4]},
+        },
+        Self::Mt7922=>FirmwarePair{
+            patch:ImagePin{path:PATCH_7922,bytes:137_632,sha256:[0xbe,0x18,0xda,0x57,0x21,0x47,0xc0,0x75,0xa1,0x95,0x1e,0xb2,0x4d,0x82,0xf9,0xc2,0xd4,0x4d,0xe7,0xcf,0x37,0x62,0xb4,0xb5,0x43,0xfd,0xba,0x55,0x65,0xcb,0x91,0xe0]},
+            wm:ImagePin{path:WM_7922,bytes:1_018_820,sha256:[0xa3,0x4a,0xc1,0xc7,0x6b,0x71,0x08,0xb8,0x67,0x35,0xad,0xf0,0x05,0x6d,0x99,0x4e,0xe2,0x5a,0x61,0x62,0x36,0x8a,0x7d,0xf9,0x68,0xa0,0x3e,0x8b,0x6f,0x9d,0x4e,0xa6]},
+        },
+    }}
+}
+
 
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub(crate) enum Error { TooLarge, Truncated, Regions, Section, Unsupported, Overlap }
@@ -47,6 +94,7 @@ pub(crate) struct WmInfo {
     pub(crate) format_version:u8,
 }
 
+#[cfg(test)]
 pub(crate) fn matches_pci(vendor:u16, device:u16)->bool {
     vendor==0x14c3 && matches!(device,0x0608|0x7961)
 }
@@ -179,6 +227,21 @@ mod tests {
         }
         assert_eq!(inspect_patch(&patch()),Ok(PatchInfo{regions:2,download_bytes:12,hw_sw_version:0x1234}));
         assert_eq!(inspect_wm(&wm()),Ok(WmInfo{regions:2,downloadable:1,download_bytes:4,unparsed_tail_bytes:0,chip_id:0x61,format_version:1}));
+    }
+    #[test]
+    fn mt792x_exact_family_pins_and_aliases(){
+        for (v,d) in [(0x14c3,0x7961),(0x14c3,0x0608)] {assert_eq!(Chip::from_pci(v,d),Some(Chip::Mt7961));}
+        for (v,d) in [(0x14c3,0x7922),(0x14c3,0x0616),(0x0b48,0x7922)] {assert_eq!(Chip::from_pci(v,d),Some(Chip::Mt7922));}
+        for (v,d) in [(0x14c3,0x7920),(0x14c3,0x7925),(0x0b48,0x7961),(0x8086,0x7922)] {assert_eq!(Chip::from_pci(v,d),None);}
+        let a=Chip::Mt7961.pair();let b=Chip::Mt7922.pair();
+        assert_eq!((a.patch.bytes,a.wm.bytes,a.wm.path),(92_192,791_652,WM_PATH));
+        assert_eq!((b.patch.bytes,b.wm.bytes,b.wm.path),(137_632,1_018_820,WM_7922));
+        let hex=|bytes:[u8;32]|bytes.iter().map(|b|std::format!("{b:02x}")).collect::<std::string::String>();
+        assert_eq!(hex(a.patch.sha256),"a9e040e24797310c538f2ddf139f4c0e7ab066d37961ffc1d70be3cc28bb1ce1");
+        assert_eq!(hex(a.wm.sha256),"09713a36b1645972cd7730beebf3f753c7ee649c9dac181053cc6c42cfd0c6d4");
+        assert_eq!(hex(b.patch.sha256),"be18da572147c075a1951eb24d82f9c2d44de7cf3762b4b543fdba5565cb91e0");
+        assert_eq!(hex(b.wm.sha256),"a34ac1c76b7108b86735adf0056d994ee25a6162368a7df968a03e8b6f9d4ea6");
+        assert_eq!((Chip::Mt7961.hw_chip(),Chip::Mt7922.hw_chip()),(0x7961,0x7922));
     }
     #[test]
     fn mt7921_patch_rejects_bad_tables_ranges_and_overlap(){

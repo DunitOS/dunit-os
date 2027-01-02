@@ -10,6 +10,8 @@ mod gen2_context;
 mod intel_csr;
 #[path = "../kernel/src/drivers/wifi/profiles.rs"]
 mod profiles;
+#[path = "../kernel/src/drivers/wifi/qualcomm_firmware.rs"]
+mod qualcomm_firmware;
 #[path = "../kernel/src/drivers/wifi.rs"]
 mod wifi;
 
@@ -17,6 +19,7 @@ use firmware::{inspect, Error, Layout};
 
 mod drivers {
     pub mod pci {
+        pub const TY_BAR: usize = 0xf10a_0000;
         pub const SO_BAR: usize = 0x1_f100_0000;
         pub const QU_BAR: usize = 0xf102_0000;
         pub const QUZ_BAR: usize = 0xf104_0000;
@@ -72,6 +75,7 @@ mod drivers {
 
         pub fn for_each_device(mut callback: impl FnMut(PciDevice)) {
             for (device, vendor_id, device_id, subclass) in [
+                (0x0f, 0x8086, 0x2725, 0x80),
                 (0x14, 0x8086, 0x51f0, 0x80),
                 (0x15, 0x8086, 0x51f1, 0x80),
                 (0x16, 0x14c3, 0x0608, 0x80),
@@ -82,6 +86,7 @@ mod drivers {
                 (0x11, 0x168c, 0x0042, 0x80),
                 (0x12, 0x17cb, 0x1103, 0x80),
                 (0x13, 0x14c3, 0x7925, 0x80),
+                (0x20, 0x14c3, 0x0616, 0x80),
             ] {
                 callback(fixture_device(device, vendor_id, device_id, subclass));
             }
@@ -100,6 +105,7 @@ mod drivers {
         pub fn read_bar_decoded(device: PciDevice, index: u8) -> PciBar {
             assert_eq!(index, 0);
             match device.device {
+                0x0f => PciBar::Memory32(TY_BAR as u32),
                 0x14 => PciBar::Memory64(SO_BAR as u64),
                 0x18 => PciBar::Memory32(QU_BAR as u32),
                 0x19 => PciBar::Memory32(QUZ_BAR as u32),
@@ -109,29 +115,51 @@ mod drivers {
             }
         }
 
+        pub fn read_assigned_memory_bar(device: PciDevice, index: u8) -> Option<PciBar> {
+            assert_eq!(device.vendor_id, 0x10ec);
+            assert_eq!(index, 2);
+            Some(PciBar::Memory32(0xf10a_0000))
+        }
+
         pub fn read_config(_bus: u8, device: u8, _function: u8, offset: u8) -> u32 {
             assert_ne!(device, 0x17, "wired devices must not be probed");
+            if device == 0x10 {
+                return match offset {
+                    0x00 => 0xb852_10ec,
+                    0x04 => 0x0010_0002,
+                    0x08 => 0x0280_0001,
+                    0x0c => 0x0080_0000,
+                    0x2c => 0x0001_1462,
+                    0x34 => 0x40,
+                    0x40 => 0x01,
+                    0x44 => 0,
+                    _ => panic!("unexpected Realtek config read at {offset:02x}"),
+                };
+            }
             match offset {
                 0x08 => 0x0280_0001,
                 0x2c => match device {
+                    0x0f => 0x0020_8086,
                     0x14 | 0x18 | 0x19 => 0x0074_8086,
                     0x15 => 0x0094_8086,
                     0x16 => 0xe0c7_105b,
+                    0x20 => 0x0001_1462,
                     0x10..=0x13 => 0x0001_1462,
                     0x1a => 0x0084_8086,
                     _ => unreachable!(),
                 },
                 0x40 => match device {
-                    0x14 | 0x15 | 0x18 | 0x19 | 0x1d | 0x1e | 0x1f => 0x01,
+                    0x0f | 0x14 | 0x15 | 0x18 | 0x19 | 0x1d | 0x1e | 0x1f => 0x01,
                     0x1c => 0x4005,
                     _ => panic!("unexpected capability read for PCI device {device:02x}"),
                 },
                 0x44 => match device {
                     0x15 => 3,
-                    0x14 | 0x18 | 0x19 | 0x1d | 0x1e | 0x1f => 0,
+                    0x0f | 0x14 | 0x18 | 0x19 | 0x1d | 0x1e | 0x1f => 0,
                     _ => panic!("unexpected power state read for PCI device {device:02x}"),
                 },
                 0x10 => match device {
+                    0x0f => TY_BAR as u32,
                     0x14 => SO_BAR as u32 | 4,
                     0x18 => QU_BAR as u32,
                     0x19 => QUZ_BAR as u32,
@@ -148,7 +176,7 @@ mod drivers {
 
 mod memory {
     pub mod vmm {
-        use crate::drivers::pci::{FAILED_MAPPING_BAR, INVALID_CSR_BAR, QUZ_BAR, QU_BAR, SO_BAR};
+        use crate::drivers::pci::{FAILED_MAPPING_BAR, INVALID_CSR_BAR, QUZ_BAR, QU_BAR, SO_BAR, TY_BAR};
         use std::cell::Cell;
 
         const fn register_page(hw_rev: u32, hw_rf_id: u32) -> [u32; 1024] {
@@ -158,6 +186,7 @@ mod memory {
             page
         }
 
+        static TY_CSR: [u32; 1024] = register_page(0x420, 0x10_d000);
         static SO_CSR: [u32; 1024] = register_page(0x370, 0x10_a100);
         static QU_CSR: [u32; 1024] = register_page(0x332, 0x10_a100);
         static QUZ_CSR: [u32; 1024] = register_page(0x351, 0);
@@ -170,6 +199,7 @@ mod memory {
         pub fn map_mmio_region(physical: usize, length: usize) -> Option<usize> {
             assert_eq!(length, 4096);
             let page = match physical {
+                TY_BAR => &TY_CSR,
                 SO_BAR => &SO_CSR,
                 QU_BAR => &QU_CSR,
                 QUZ_BAR => &QUZ_CSR,
@@ -394,18 +424,16 @@ fn confines_cnvi_candidates_to_known_subsystem_ids() {
         .iter()
         .any(|name| name.ends_with("iwlwifi-QuZ-a0-hr-b0-77.ucode")));
     assert_eq!(names.len(), 3);
-    assert!(profiles::lookup(0x8086, 0x51f0, 0x8086, 0x0094)
-        .unwrap()
-        .firmware
-        .is_empty());
+    let gf = profiles::lookup(0x8086, 0x51f0, 0x8086, 0x0094).unwrap();
+    assert_eq!(gf.firmware.len(), 1);
+    assert!(matches!(gf.csr.unwrap().match_firmware(0x430, None), Err(profiles::MatchError::MissingRfId)));
     assert!(profiles::lookup(0x8086, 0x51f0, 0x1462, 0x0074)
         .unwrap()
         .firmware
         .is_empty());
-    assert!(profiles::lookup(0x8086, 0x51f1, 0x8086, 0x0094)
-        .unwrap()
-        .firmware
-        .is_empty());
+    let gf = profiles::lookup(0x8086, 0x51f1, 0x8086, 0x0094).unwrap();
+    assert_eq!(gf.firmware.len(), 1);
+    assert!(matches!(gf.csr.unwrap().match_firmware(0x430, None), Err(profiles::MatchError::MissingRfId)));
     assert_eq!(
         profiles::lookup(0x14c3, 0x0608, 0x105b, 0xe0c7)
             .unwrap()
@@ -431,6 +459,11 @@ fn exact_non_intel_pci_inventory_never_selects_firmware_or_gen2() {
         (0x168c, &[0x0033][..], "Qualcomm Atheros AR9580"),
         (0x168c, &[0x0034][..], "Qualcomm Atheros AR9462"),
         (0x168c, &[0x003c][..], "Qualcomm Atheros QCA988X"),
+        (0x0777, &[0x11ac][..], "Qualcomm Atheros QCA988X"),
+        (0x168c, &[0x0040][..], "Qualcomm Atheros QCA99X0"),
+        (0x168c, &[0x0046][..], "Qualcomm Atheros QCA9984"),
+        (0x168c, &[0x0050][..], "Qualcomm Atheros QCA9887"),
+        (0x168c, &[0x0056][..], "Qualcomm Atheros QCA9888"),
         (0x168c, &[0x003e][..], "Qualcomm Atheros QCA6174"),
         (0x168c, &[0x0041][..], "Qualcomm Atheros QCA6164"),
         (0x168c, &[0x0042][..], "Qualcomm Atheros QCA9377 candidate"),
@@ -560,6 +593,7 @@ fn matches_gen2_boot_target_and_reads_one_archive_candidate() {
     assert!(cc_path.ends_with("iwlwifi-cc-a0-77.ucode"));
     assert!(ax200.resolve(|_| 0x370).is_none());
     for (device, vendor, id, subclass) in [
+        (0x0f, 0x8086, 0x2725, 0x80),
         (0x14, 0x8086, 0x51f0, 0x80),
         (0x15, 0x8086, 0x51f1, 0x80),
         (0x16, 0x14c3, 0x0608, 0x80),
@@ -620,6 +654,15 @@ fn boot_reads_the_matched_archive_entry_and_reports_an_inactive_transport() {
             data: Box::leak(image(spec.api, spec.layout).into_boxed_slice()),
         });
     }
+    // Actual Gen3 inventory exercises the existing read-only probe and
+    // immutable boot-archive parser. No write operation exists in this fixture.
+    let profile = profiles::lookup(0x8086,0x2725,0x8086,0x0020).unwrap();
+    let spec = &profile.firmware[0];
+    let mut ty = image(89, Layout::Unified);
+    append_tlv(&mut ty,52,&[1;32]);
+    files.push(initrd::File { name:spec.path.into(), data:Box::leak(ty.into_boxed_slice()) });
+    let (pnvm,_) = spec.pnvm_companion().unwrap();
+    files.push(initrd::File { name:pnvm.into(), data:Box::leak(pnvm_block(1,0x42).into_boxed_slice()) });
     // MediaTek is an independent container inspection; the PCI fixture
     // refuses any register access to non-Intel devices.
     let mut patch=vec![0u8;96+64+4];
@@ -650,6 +693,18 @@ fn boot_reads_the_matched_archive_entry_and_reports_an_inactive_transport() {
         name:"/system/firmware/realtek/rtw89/rtw8852b_fw-1.bin".into(),
         data:Box::leak(mfw.into_boxed_slice()),
     });
+    // Actual runtime adapter classification: a proper board envelope, a
+    // malformed candidate, and duplicate archive entries never select a board.
+    let mut group = Vec::new();
+    append_tlv(&mut group, 0, b"bus=pci");
+    append_tlv(&mut group, 1, &[1, 2, 3]);
+    let mut board = b"QCA-ATH11K-BOARD\0mmm".to_vec();
+    append_tlv(&mut board, 0, &group);
+    files.push(initrd::File { name: "/system/firmware/qualcomm/ath11k/WCN6855/hw2.0/board-2.bin".into(), data: Box::leak(board.into_boxed_slice()) });
+    files.push(initrd::File { name: "/system/firmware/qualcomm/ath11k/QCA6698AQ/hw2.1/board-2.bin".into(), data: b"invalid" });
+    for data in [b"a".as_slice(), b"b".as_slice()] {
+        files.push(initrd::File { name: "/system/firmware/qualcomm/ath11k/WCN6855/hw2.0/m3.bin".into(), data });
+    }
     assert!(initrd::ARCHIVE.set(initrd::Initrd(files)).is_ok());
     wifi::init();
     memory::vmm::assert_unmapped();
@@ -659,7 +714,7 @@ fn boot_reads_the_matched_archive_entry_and_reports_an_inactive_transport() {
     ));
     assert!(log.contains("iwlwifi-so-a0-hr-b0-89.ucode layout=valid api=89"));
     assert!(log.contains(
-        "8086:51f1 subsystem=8086:0094 revision=01 profile=Intel CNVi transport=unavailable"
+        "8086:51f1 subsystem=8086:0094 revision=01 profile=Intel AX211 So GF candidate transport=unavailable"
     ));
     assert!(log.contains("Intel CSR unavailable reason=PowerStateNotD0(3)"));
     assert!(log.contains("Intel CSR hw-rev=00000370 hw-rf-id=0010a100"));
@@ -675,14 +730,30 @@ fn boot_reads_the_matched_archive_entry_and_reports_an_inactive_transport() {
     ] {
         assert!(log.contains(&format!("{id} subsystem=1462:0001 revision=01 profile={name} transport=unavailable")));
     }
+    assert!(log.contains("Qualcomm WCN6855 family=ath11k BAR=0 stream-dma-bits=36 coherent-dma-bits=32 stepping=unresolved board=unresolved selection=unresolved transport=unavailable mmio=false dma=false"));
+    assert!(log.contains("Qualcomm candidate /system/firmware/qualcomm/ath11k/WCN6855/hw2.0/amss.bin container=missing"));
+    assert!(log.contains("Qualcomm candidate /system/firmware/qualcomm/ath11k/QCA2066/hw2.1/board-2.bin container=missing"));
+    assert!(log.contains("Qualcomm candidate /system/firmware/qualcomm/ath11k/WCN6855/hw2.0/board-2.bin container=bounded"));
+    assert!(log.contains("Qualcomm candidate /system/firmware/qualcomm/ath11k/WCN6855/hw2.0/m3.bin container=duplicate"));
+    assert!(log.contains("Qualcomm candidate /system/firmware/qualcomm/ath11k/QCA6698AQ/hw2.1/board-2.bin container=invalid"));
+
+    assert!(log.contains("Qualcomm candidate /system/firmware/qualcomm/ath10k/QCA9377/hw1.0/firmware-6.bin container=missing"));
     assert!(log.contains("rtw8852b_fw-1.bin catalogue=bounded version=0.29.29.8 suits=2 CE=2 normal=0 possible-cuts=15 selection=unresolved"));
+    assert!(log.contains("RTL8852BE PCI 10ec:b852 class=0280 header=80 D0 BAR2=f10a0000 wide=false extent=unknown owner=unresolved mapped=false transport=unavailable"));
     assert!(log.contains("14c3:0608"));
+    assert!(log.contains("14c3:0616 subsystem=1462:0001 revision=01 profile=MediaTek MT7922 transport=unavailable"));
+    assert!(log.contains("WIFI_MT7922_patch_mcu_1_1_hdr.bin container=missing"));
+    assert!(log.contains("WIFI_RAM_CODE_MT7922_1.bin container=missing"));
     assert!(log.contains("WIFI_MT7961_patch_mcu_1_2_hdr.bin container=bounded regions=1 download-bytes=4"));
     assert!(log.contains("WIFI_RAM_CODE_MT7961_1.bin container=duplicate"));
     assert!(!log.contains("MT7921 WM /system/firmware/mediatek/WIFI_RAM_CODE_MT7961_1.bin container=bounded"));
     assert!(!log.contains("8086:100e"));
-    assert_eq!(log.matches("firmware matched=").count(), 2);
-    assert_eq!(log.matches("firmware candidate=").count(), 3);
+    assert!(log.contains("8086:2725 subsystem=8086:0020 revision=01 profile=Intel AX210 Ty GF candidate transport=unavailable"));
+    assert!(log.contains("Intel Gen3 IML candidate bytes=32 transport=unavailable"));
+    assert!(log.contains("Intel Gen3 IML missing transport=unavailable"));
+    assert!(log.contains("iwlwifi-ty-a0-gf-a0.pnvm catalogue=bounded blocks=1 sections=2 bytes=8 selection=unresolved transport=unavailable"));
+    assert_eq!(log.matches("firmware matched=").count(), 3);
+    assert_eq!(log.matches("firmware candidate=").count(), 4);
 }
 
 #[test]
@@ -872,4 +943,103 @@ fn validates_mt7921_firmware_20250613() {
                    (1,0x404400,635936,15376,4),(1,0xe0270000,651312,51536,13)]);
     wifi::mt7921_firmware::tx::tests::exact_pair(&patch,&wm);
     wifi::mt7921_firmware::boot::tests::exact_pair(&patch,&wm);
+}
+
+fn pnvm_block(id:u32, mac:u16)->Vec<u8> {
+    let mut bytes=Vec::new();
+    append_tlv(&mut bytes,64,&[id.to_le_bytes(),[0;4],[0;4]].concat());
+    let mut hw=[0u8;12];hw[..2].copy_from_slice(&mac.to_le_bytes());hw[2..4].copy_from_slice(&0x10du16.to_le_bytes());
+    append_tlv(&mut bytes,58,&hw);
+    append_tlv(&mut bytes,62,&1u32.to_le_bytes());
+    append_section(&mut bytes,19,0xcafedead,&[0;4]);
+    append_section(&mut bytes,19,0xdeadcafe,&[0;4]);
+    bytes
+}
+
+#[test]
+fn exact_gen3_candidate_match_requires_mac_radio_and_no_cdb() {
+    use profiles::MatchError;
+    for (device,subdevice,revisions,name) in [
+        (0x2725,0x0020,&[0x420][..],"iwlwifi-ty-a0-gf-a0-89.ucode"),
+        (0x2725,0x0090,&[0x370,0x431][..],"iwlwifi-so-a0-gf-a0-89.ucode"),
+        (0x51f1,0x0094,&[0x370,0x431][..],"iwlwifi-so-a0-gf-a0-89.ucode"),
+        (0x7a70,0x0090,&[0x370,0x431][..],"iwlwifi-so-a0-gf-a0-89.ucode"),
+    ] {
+        let p=profiles::lookup(0x8086,device,0x8086,subdevice).unwrap();
+        let csr=p.csr.unwrap();
+        for &rev in revisions {
+            let spec=csr.match_firmware(rev,Some(0x10d000)).unwrap().unwrap();
+            assert!(spec.path.ends_with(name));assert_eq!(spec.api,89);
+            for rf in [0x10a000,0x10e000,0x1010d000] {
+                assert!(matches!(csr.match_firmware(rev,Some(rf)),Err(MatchError::UnexpectedRfId)));
+            }
+            assert!(matches!(csr.match_firmware(rev,None),Err(MatchError::MissingRfId)));
+        }
+        assert!(matches!(csr.match_firmware(0x440,Some(0x10d000)),Err(MatchError::UnsupportedRevision)));
+    }
+    for (device,subdevice) in [(0x2725,0xffff),(0x51f1,0x00b0),(0x54f0,0x0274)] {
+        assert!(profiles::lookup(0x8086,device,0x8086,subdevice).unwrap().firmware.is_empty());
+    }
+}
+
+#[test]
+fn gen3_iml_and_pnvm_catalogue_is_bounded_and_fail_closed() {
+    let mut fw=image(89,Layout::Unified);
+    assert_eq!(inspect(&fw,89,Layout::Unified).unwrap().iml_bytes,None);
+    append_tlv(&mut fw,52,&[5;32]);
+    assert_eq!(inspect(&fw,89,Layout::Unified).unwrap().iml_bytes,Some(32));
+    append_tlv(&mut fw,52,&[1;4]);
+    assert_eq!(inspect(&fw,89,Layout::Unified),Err(Error::Metadata));
+    let mut fw=image(89,Layout::Unified);append_tlv(&mut fw,52,&[]);
+    assert_eq!(inspect(&fw,89,Layout::Unified),Err(Error::Metadata));
+    let mut pnvm=pnvm_block(1,0x42);
+    assert_eq!(firmware::inspect_gf_pnvm(&pnvm,true).unwrap(),firmware::PnvmInfo{blocks:1,sections:2,payload_bytes:8});
+    assert!(firmware::inspect_gf_pnvm(&pnvm,false).is_err());
+    for cut in 0..pnvm.len(){assert!(firmware::inspect_gf_pnvm(&pnvm[..cut],true).is_err());}
+    let mut dup=pnvm.clone();dup.extend_from_slice(&pnvm);assert!(firmware::inspect_gf_pnvm(&dup,true).is_err());
+    pnvm.extend_from_slice(&pnvm_block(2,0x42));
+    assert_eq!(firmware::inspect_gf_pnvm(&pnvm,true).unwrap().blocks,2);
+    append_tlv(&mut pnvm,100,&[0;4]);assert!(firmware::inspect_gf_pnvm(&pnvm,true).is_err());
+}
+
+#[test]
+#[ignore="requires exact official API89 UCODE and PNVM files"]
+fn official_gen3_iml_and_pnvm_catalogues() {
+    let dir=PathBuf::from(std::env::var_os("DUNIT_TEST_GEN3_FIRMWARE_DIR").unwrap());
+    for (name,size) in [("iwlwifi-so-a0-hr-b0-89.ucode",1_526_824),("iwlwifi-so-a0-gf-a0-89.ucode",1_736_028),("iwlwifi-ty-a0-gf-a0-89.ucode",1_677_896)] {
+        let bytes=fs::read(dir.join(name)).unwrap();assert_eq!(bytes.len(),size);
+        let info=inspect(&bytes,89,Layout::Unified).unwrap();assert_eq!(info.iml_bytes,Some(13_944));
+        println!("{name} {info:?}");
+    }
+    for (name,size,ty,payload) in [("iwlwifi-so-a0-gf-a0.pnvm",55_208,false,54_824usize),("iwlwifi-ty-a0-gf-a0.pnvm",55_052,true,54_748usize)] {
+        let bytes=fs::read(dir.join(name)).unwrap();assert_eq!(bytes.len(),size);
+        let info=firmware::inspect_gf_pnvm(&bytes,ty).unwrap();assert_eq!((info.blocks,info.sections,info.payload_bytes),(4,8,payload));
+        assert!(firmware::inspect_gf_pnvm(&bytes,!ty).is_err());
+        println!("{name} {info:?}");
+    }
+}
+
+#[test]
+#[ignore="requires exact linux-firmware 20250613 MT7922 pair"]
+fn validates_mt7922_firmware_20250613(){
+    use wifi::mt7921_firmware::{Chip,inspect_patch,inspect_wm,PatchInfo,WmInfo,transfer::Plan};
+    let dir=PathBuf::from(std::env::var_os("DUNIT_TEST_MT7922_FIRMWARE_DIR").unwrap());let pins=Chip::Mt7922.pair();
+    let patch=fs::read(dir.join(pins.patch.path.rsplit('/').next().unwrap())).unwrap();let wm=fs::read(dir.join(pins.wm.path.rsplit('/').next().unwrap())).unwrap();
+    assert_eq!((patch.len(),wm.len()),(pins.patch.bytes,pins.wm.bytes));
+    assert_eq!(inspect_patch(&patch),Ok(PatchInfo{regions:1,download_bytes:137472,hw_sw_version:0x8a108a10}));
+    assert_eq!(inspect_wm(&wm),Ok(WmInfo{regions:6,downloadable:5,download_bytes:771024,unparsed_tail_bytes:144,chip_id:16,format_version:2}));
+    let p=Plan::patch(&patch).unwrap();let w=Plan::wm(&wm).unwrap();assert_eq!(p.summary(),(34,1,1));assert_eq!(w.summary(),(190,0,5));assert_eq!(w.wm_override.unwrap().get(),0x91b000);
+    for (plan,image,want) in [(&p,&patch[..],&[(0x900000u32,160usize,137472usize)][..]),(&w,&wm[..],&[(0x91b000,0,341904),(0x02015c00,341904,288720),(0x404400,630624,15312),(0x0210a000,645936,8144),(0xe0200000,654080,116944)][..])]{
+        assert_eq!(plan.regions().len(),want.len());for(r,&(addr,start,len))in plan.regions().iter().zip(want){let pending=r.begin(4).unwrap().try_queue(|q|{assert_eq!(q.sequence,4);assert_eq!(&q.body[..4],&addr.to_le_bytes());assert_eq!(&q.body[4..8],&(len as u32).to_le_bytes());assert_eq!(&q.body[8..],&0x80000009u32.to_le_bytes());Ok::<_,()>(())}).ok().unwrap();let mut cursor=pending.on_init_response(4).ok().unwrap();let mut off=0;while off<len{let n=(len-off).min(4096);assert_eq!(cursor.try_queue(|b|{assert_eq!(b,&image[start+off..start+off+n]);Ok::<_,()>(())}),Ok(true));off+=n;}assert_eq!(cursor.try_queue(|_|panic!("empty packet")),Ok::<_,()>(false));}
+    }
+    wifi::mt7921_firmware::boot::tests::exact_7922_pair(&patch,&wm);
+}
+
+#[test]
+fn wifi_report_family_uses_exact_existing_inventory_without_transport_inference() {
+    assert_eq!(wifi::report_family(0x10ec,0xb852,0x1462,0x0001),"Realtek RTL8852BE");
+    assert_eq!(wifi::report_family(0x8086,0x2723,0x8086,0x0064),"Intel AX200");
+    assert_eq!(wifi::report_family(0x14c3,0x0796,0x1462,0x0001),"unknown");
+    assert_eq!(wifi::report_family(0x14c3,0x7961,0x1462,0x0001),"MediaTek MT7921");
+    assert_eq!(wifi::report_family(0x1234,0xabcd,0x1462,0x0001),"unknown");
 }

@@ -6,6 +6,8 @@ use crate::fs::page_cache::{self, ReclaimMode};
 #[path = "boot_frames.rs"]
 mod boot_frames;
 pub use boot_frames::MemRegion;
+#[path = "acpi_region.rs"]
+mod acpi_region;
 use boot_frames::{first_fit, pool_bounds, MEMMAP_USABLE, PAGE_SIZE};
 const MAX_REGIONS: usize = 32;
 const BITMAP_BYTES: usize = 65536;
@@ -94,6 +96,15 @@ fn copy_regions_from_boot(cache: &mut [MemRegion; MAX_REGIONS]) -> usize {
         }
         n
     }
+}
+
+/// Only used for bounded firmware table reads by the wireless report. The
+/// boot map is write-once and may be truncated: positive explicit coverage
+/// can admit a read; lack of coverage never means an absent ACPI table.
+pub(crate) fn wifi_acpi_range_known(physical:u64,length:usize)->bool{
+    let mut regions=[MemRegion{base:0,length:0,region_type:0,_pad:0};MAX_REGIONS];
+    let count=copy_regions_from_boot(&mut regions);
+    acpi_region::covers(&regions[..count],physical,length)
 }
 
 pub fn init() -> bool {

@@ -2,6 +2,7 @@ extern crate alloc;
 mod sync { pub use std::sync::OnceLock as OnceCell; }
 mod entropy { pub fn mix_irq_jitter(_: u64) {} }
 mod memory {
+    pub mod pmm {pub fn wifi_acpi_range_known(_:u64,_:usize)->bool {false}}
     pub fn serial_write(_: &str) {}
     pub mod vmm {
         pub fn map_firmware_region(_:usize,_:usize)->Option<usize> {None}
@@ -309,3 +310,29 @@ fn periodic_phase_is_absolute_and_coalesces_late_interrupts(){
         assert!(advanced.next_deadline>expected);
     }
 }
+
+#[derive(Clone,Copy)] struct MemRegion {base:u64,length:u64,region_type:u32}
+#[path = "../kernel/src/memory/acpi_region.rs"] mod acpi_region;
+
+fn acpi_sum(b:&mut[u8],offset:usize){b[offset]=0;b[offset]=0u8.wrapping_sub(b.iter().fold(0u8,|s,&x|s.wrapping_add(x)));}
+fn acpi_table(sig:&[u8;4],body:usize)->Vec<u8>{let mut b=vec![0;36+body];b[..4].copy_from_slice(sig);let len=b.len()as u32;b[4..8].copy_from_slice(&len.to_le_bytes());b[8]=1;acpi_sum(&mut b,9);b}
+fn acpi_root(x:bool,children:&[u64])->Vec<u8>{let stride=if x{8}else{4};let mut b=acpi_table(if x{b"XSDT"}else{b"RSDT"},children.len()*stride);for (dst,a) in b[36..].chunks_exact_mut(stride).zip(children){dst.copy_from_slice(&a.to_le_bytes()[..stride]);}acpi_sum(&mut b,9);b}
+fn rsdp(x:bool,root:u64)->Vec<u8>{let mut b=vec![0;if x{36}else{20}];b[..8].copy_from_slice(b"RSD PTR ");if x{b[15]=2;b[20..24].copy_from_slice(&36u32.to_le_bytes());b[24..32].copy_from_slice(&root.to_le_bytes());}else{b[16..20].copy_from_slice(&(root as u32).to_le_bytes());}acpi_sum(&mut b[..20],8);if x{acpi_sum(&mut b,32);}b}
+fn dmar()->Vec<u8>{let mut b=acpi_table(b"DMAR",28);b[50..52].copy_from_slice(&16u16.to_le_bytes());b[56..64].copy_from_slice(&0xfed90000u64.to_le_bytes());acpi_sum(&mut b,9);b}
+fn ivrs()->Vec<u8>{let mut b=acpi_table(b"IVRS",36);b[48]=0x10;b[50..52].copy_from_slice(&24u16.to_le_bytes());b[56..64].copy_from_slice(&0xfed80000u64.to_le_bytes());acpi_sum(&mut b,9);b}
+#[test]
+fn actual_acpi_advertisement_requires_complete_validated_positive_ranges(){
+    const RSDP:u64=0x100000;const ROOT:u64=0x101000;const DMAR:u64=0x102000;const IVRS:u64=0x103000;
+    for x in [false,true] {
+        let coverage=[MemRegion{base:RSDP,length:0x4000,region_type:2}];
+        let p=[(RSDP,rsdp(x,ROOT)),(ROOT,acpi_root(x,&[DMAR,IVRS])),(DMAR,dmar()),(IVRS,ivrs())];
+        let mut reads=Vec::new();let out=acpi_tables::wifi_dma_advertised(RSDP,|a,n|{assert!(acpi_region::covers(&coverage,a,n));reads.push((a,n));p.iter().find(|(k,_)|*k==a).and_then(|(_,b)|b.get(..n)).map(|b|b.to_vec())});assert_eq!(out,Some((true,true)));assert!(reads.iter().all(|(a,_)|[RSDP,ROOT,DMAR,IVRS].contains(a)));
+        let p=[(RSDP,rsdp(x,ROOT)),(ROOT,acpi_root(x,&[]))];let out=acpi_tables::wifi_dma_advertised(RSDP,|a,n|p.iter().find(|(k,_)|*k==a).and_then(|(_,b)|b.get(..n)).map(|b|b.to_vec()));assert_eq!(out,Some((false,false)));
+        // Missing/unsupported child coverage or corrupted checksums are UNKNOWN,
+        // never absence. The physical reader is not called for missing coverage.
+        let p=[(RSDP,rsdp(x,ROOT)),(ROOT,acpi_root(x,&[DMAR,0x200000])),(DMAR,dmar())];let mut actual_reads=Vec::new();let out=acpi_tables::wifi_dma_advertised(RSDP,|a,n|{if !acpi_region::covers(&coverage,a,n){return None;}actual_reads.push(a);p.iter().find(|(k,_)|*k==a).and_then(|(_,b)|b.get(..n)).map(|b|b.to_vec())});assert_eq!(out,None);assert!(!actual_reads.contains(&0x200000));
+        let mut corrupt=dmar();corrupt[9]^=1;let p=[(RSDP,rsdp(x,ROOT)),(ROOT,acpi_root(x,&[DMAR])),(DMAR,corrupt)];let out=acpi_tables::wifi_dma_advertised(RSDP,|a,n|p.iter().find(|(k,_)|*k==a).and_then(|(_,b)|b.get(..n)).map(|b|b.to_vec()));assert_eq!(out,None);
+    }
+}
+
+#[test] fn native_acpi_wrapper_without_rsdp_refuses(){assert_eq!(acpi::wifi_dma_advertisement(),None);}

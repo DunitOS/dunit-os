@@ -2,7 +2,7 @@
 //! No physical backend or device call site. Firmware plans, DMA ownership,
 //! MCU acknowledgements and observed READY all remain distinct.
 
-use super::{transfer::{PendingInit, Plan, Scatter}, tx, rx};
+use super::{transfer::{PendingInit, Plan, Scatter}, tx, rx, capability};
 
 const TXD_BYTES: usize = 64;
 const PHASE_MS: u64 = 3000; // MT7921 PCI MCU response window
@@ -56,7 +56,7 @@ fn response(packet:&[u8],kind:Command,seq:u8)->Result<Option<u8>,()> {
 }
 
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
-enum Phase { Fresh, Acquire, Patch, Finish, Release, Wm, Start, AwaitReady, Ready, Failed, Retired }
+enum Phase { Fresh, Acquire, Patch, Finish, Release, Wm, Start, AwaitReady, Ready, CapPending, CapComplete, Failed, Retired }
 
 struct Pending<'a> {
     kind: Command,
@@ -82,6 +82,7 @@ pub(crate) enum Error<E> {
     Timeout,
     StaleReady,
     Register,
+    Capability(capability::Error),
 }
 
 /// Own both validated image plans and the single exclusive DMA adapter.
@@ -101,6 +102,7 @@ pub(crate) struct Boot<'a,B:rx::BootIo> {
     progress_at: u64,
     last_time: u64,
     waits: u32,
+    cap_seq: Option<u8>,
 }
 
 impl<'a,B:rx::BootIo> Boot<'a,B> {
@@ -117,13 +119,13 @@ impl<'a,B:rx::BootIo> Boot<'a,B> {
         }
         Ok(Self {transport:tx::Transport::new(tx_layout,io),rx:rx::Ring::new(rx_layout),
             patch,wm,phase:Phase::Fresh,next_seq:1,region:0,pending:None,scatter:None,
-            began:0,progress_at:0,last_time:0,waits:0})
+            began:0,progress_at:0,last_time:0,waits:0,cap_seq:None})
     }
 
     fn fail(&mut self) {
         self.phase=Phase::Failed;
         self.pending=None;
-        self.scatter=None;
+        self.scatter=None;self.cap_seq=None;
         self.transport.quarantine();
     }
 
@@ -167,7 +169,14 @@ impl<'a,B:rx::BootIo> Boot<'a,B> {
     fn handle_response(&mut self)->Result<Progress,Error<B::Error>> {
         let mut bytes=[0;rx::RX_BYTES];
         let len=match self.rx.poll(self.transport.backend(),&mut bytes).map_err(Error::Rx)? {
-            None=>return Ok(Progress::Waiting),Some(len)=>len,
+            Some(len)=>len,
+            None if self.pending.as_ref().is_some_and(|p|p.kind==Command::Start)=>{
+                // Firmware can move WM events to RX4 as FW_START completes.
+                match self.transport.backend().poll_alternate_mcu(&mut bytes).map_err(Error::Io)?{
+                    Some(n) if n<=bytes.len()=>n,Some(_)=>return Err(Error::Envelope),None=>return Ok(Progress::Waiting),
+                }
+            }
+            None=>return Ok(Progress::Waiting),
         };
         let pending=self.pending.as_ref().ok_or(Error::State)?;
         let status=match response(&bytes[..len],pending.kind,pending.sequence).map_err(|_|Error::Envelope)? {
@@ -272,7 +281,7 @@ impl<'a,B:rx::BootIo> Boot<'a,B> {
     }
 
     pub(crate) fn step(&mut self)->Result<Progress,Error<B::Error>> {
-        if matches!(self.phase,Phase::Fresh|Phase::Ready|Phase::Failed|Phase::Retired) {
+        if matches!(self.phase,Phase::Fresh|Phase::Ready|Phase::CapPending|Phase::CapComplete|Phase::Failed|Phase::Retired) {
             return Err(Error::State);
         }
         let now=self.transport.backend().now_ms();
@@ -292,11 +301,55 @@ impl<'a,B:rx::BootIo> Boot<'a,B> {
         }
     }
 
+    /// Single exact vendor read-only NIC query. It requires the already
+    /// observed fresh hardware READY and a never-reused sequence. No radio
+    /// or country/channel command is available here.
+    pub(crate) fn request_capabilities(&mut self)->Result<(),Error<B::Error>>{
+        if self.phase!=Phase::Ready{return Err(Error::State);}
+        let result=(||{
+            if !self.ready_word()?{return Err(Error::StaleReady);}
+            let seq=self.next_seq;let frame=capability::command(seq).ok_or(Error::Sequence)?;
+            self.transport.reclaim(tx::Queue::Wm).map_err(Error::Tx)?;
+            self.transport.submit(tx::Queue::Wm,&frame).map_err(Error::Tx)?;
+            let now=self.transport.backend().now_ms();if now<self.last_time{return Err(Error::Timeout);}
+            self.next_seq+=1;self.cap_seq=Some(seq);self.last_time=now;self.progress_at=now;self.waits=0;self.phase=Phase::CapPending;Ok(())
+        })();if result.is_err(){self.fail();}result
+    }
+    pub(crate) fn poll_capabilities(&mut self)->Result<Option<capability::Capabilities>,Error<B::Error>>{
+        if self.phase!=Phase::CapPending{return Err(Error::State);}
+        let now=self.transport.backend().now_ms();if now<self.last_time||now.saturating_sub(self.progress_at)>=PHASE_MS||self.waits>=WAIT_POLLS{self.fail();return Err(Error::Timeout);}
+        self.last_time=now;self.waits+=1;
+        let result=(||{
+            if !self.ready_word()?{return Err(Error::StaleReady);}
+            let seq=self.cap_seq.ok_or(Error::State)?;
+            self.transport.reclaim(tx::Queue::Wm).map_err(Error::Tx)?;
+            let mut packet=[0;rx::RX_BYTES];
+            // Post-firmware queue first (actual RX4); allow solicited reply
+            // on old RX0 as well. Both queues belong to this same owner.
+            if let Some(len)=self.transport.backend().poll_alternate_mcu(&mut packet).map_err(Error::Io)?{
+                if len>packet.len(){return Err(Error::Envelope);}
+                if let Some(c)=capability::response(&packet[..len],seq).map_err(Error::Capability)?{return Ok(Some(c));}
+            }
+            if let Some(len)=self.rx.poll(self.transport.backend(),&mut packet).map_err(Error::Rx)?{
+                if let Some(c)=capability::response(&packet[..len],seq).map_err(Error::Capability)?{return Ok(Some(c));}
+            }
+            Ok(None)
+        })();
+        match result{
+            Ok(Some(c))=>match self.ready_word(){
+                Ok(true)=>{self.cap_seq=None;self.phase=Phase::CapComplete;Ok(Some(c))},
+                Ok(false)=>{self.fail();Err(Error::StaleReady)},
+                Err(e)=>{self.fail();Err(e)},
+            },
+            Ok(None)=>Ok(None),Err(e)=>{self.fail();Err(e)},
+        }
+    }
+
     /// Stop proof is the existing device-wide TX/RX allocation guard. Failure
     /// keeps the adapter quarantined; it cannot reenter boot.
     pub(crate) fn retire(&mut self)->Result<(),Error<B::Error>> {
         if self.phase==Phase::Retired {return Err(Error::State);}
-        self.phase=Phase::Failed;self.pending=None;self.scatter=None;
+        self.phase=Phase::Failed;self.pending=None;self.scatter=None;self.cap_seq=None;
         self.transport.retire().map_err(Error::Tx)?;
         self.phase=Phase::Retired;
         Ok(())

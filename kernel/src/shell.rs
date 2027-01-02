@@ -10,6 +10,7 @@ use crate::memory;
 use crate::process;
 
 mod audio;
+mod wifi_report;
 
 /// Canonical command-name registry used by terminal discovery/autocomplete.
 pub const COMMAND_NAMES: &[&str] = &[
@@ -35,6 +36,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "mount.dunit",
     "install.dunit",
     "lspci",
+    "wifi-report",
     "usb",
     "audio",
     "touchpad",
@@ -234,6 +236,10 @@ fn write_pci_addr(out: &mut dyn ShellSink, dev: drivers::pci::PciDevice) {
     write_hex_digits(out, dev.device as u64, 2);
     out.write_str(".");
     write_hex_digits(out, dev.function as u64, 1);
+}
+
+fn cmd_wifi_report(out: &mut dyn ShellSink) {
+    wifi_report::run(out);
 }
 
 fn cmd_lspci(out: &mut dyn ShellSink) {
@@ -1430,6 +1436,7 @@ fn cmd_help(out: &mut dyn ShellSink) {
     out.write_str("  mount.dunit- Mount DunitFS at /persist\n");
     out.write_str("  install.dunit - Whole disk or preview UEFI preserving partition/free-space install\n");
     out.write_str("  lspci      - Show PCI devices\n");
+    out.write_str("  wifi-report - Read-only wireless PCI inventory (no scan or connection)\n");
     out.write_str("  usb        - Show USB/xHCI driver status\n");
     out.write_str("  touchpad   - Show I2C-HID status (poll to sample reports)\n");
     out.write_str("  audio      - Show HDA status, play a test tone or play a PCM file\n");
@@ -1463,6 +1470,7 @@ pub fn run_terminal_diag(out: &mut dyn ShellSink, line: &str) -> bool {
     }
     match cmd {
         "lspci" => cmd_lspci(out),
+        "wifi-report" if rest.is_empty() => cmd_wifi_report(out),
         "usb" => cmd_usb(out),
         "usb poll" | "usb test" => cmd_usb_poll(out),
         "touchpad" | "i2c" if rest.is_empty() => cmd_touchpad(out),
@@ -1560,6 +1568,8 @@ pub fn run_command(out: &mut dyn ShellSink, cwd: &mut String, line: &str) -> She
         "ps" => cmd_ps(out, false),
         "ps aux" => cmd_ps(out, true),
         "lspci" => cmd_lspci(out),
+        "wifi-report" => cmd_wifi_report(out),
+        _ if trimmed.split_whitespace().next() == Some("wifi-report") => out.write_str("Usage: wifi-report\n"),
         "devs" => cmd_devs(out),
         "blk" => cmd_blk(out),
         "lsblk" => cmd_lsblk(out),

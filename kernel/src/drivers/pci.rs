@@ -3,6 +3,15 @@ use crate::{hal, serial_write};
 use crate::sync::SpinLock;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+#[path = "pci/wifi_report.rs"]
+mod wifi_report;
+pub(crate) use wifi_report::{is_wireless_function, WirelessIdentity};
+#[path = "pci/pci_ea.rs"]
+mod pci_ea;
+#[path = "pci/wifi_resource.rs"]
+mod wifi_resource;
+pub(crate) use wifi_resource::WirelessResources;
+
 const PCI_CONFIG_ADDRESS: u16 = 0xCF8;
 const PCI_CONFIG_DATA: u16 = 0xCFC;
 const INVALID_VENDOR: u16 = 0xFFFF;
@@ -121,11 +130,13 @@ pub fn init() {
 }
 
 pub fn snapshot() -> PciSnapshot {
-    let mut snapshot = empty_snapshot();
+    cached_snapshot().unwrap_or_else(scan_raw_into_snapshot)
+}
 
-    if !PCI_SCAN_READY.load(Ordering::Acquire) {
-        return scan_raw_into_snapshot();
-    }
+/// A diagnostic must not turn an unavailable cache into a PCI scan.
+pub(crate) fn cached_snapshot() -> Option<PciSnapshot> {
+    if !PCI_SCAN_READY.load(Ordering::Acquire) { return None; }
+    let mut snapshot = empty_snapshot();
 
     {
         let cache = PCI_CACHE.lock();
@@ -143,8 +154,34 @@ pub fn snapshot() -> PciSnapshot {
         }
     }
 
-    snapshot
+    Some(snapshot)
 }
+
+/// Recheck one cached wireless identity under the existing config-selection
+/// lock. Reads only the fixed type-0 identity/class/header/subsystem dwords.
+pub(crate) fn read_wifi_report_identity(dev: PciDevice) -> Option<WirelessIdentity> {
+    let mut config = CONFIG.lock();
+    wifi_report::read_identity(dev, |offset| config.read(dev.bus, dev.device, dev.function, offset))
+}
+
+/// Read-only resource evidence for a separately verified cached function.
+/// Recheck identity before reading BARs and again under the same selector
+/// lock. No config data mutation or MMIO mapping.
+pub(crate) fn read_wifi_report_resources(dev:PciDevice,id:WirelessIdentity)->Option<WirelessResources>{
+    let mut config=CONFIG.lock();
+    if wifi_report::read_identity(dev,|o|config.read(dev.bus,dev.device,dev.function,o))!=Some(id){return None;}
+    let slot=wifi_resource::diagnostic_bar(id);
+    let assignment=|config:&mut ConfigPorts|assigned_memory_bar(config,dev,slot).and_then(|(bar,_,_)|match bar{
+        PciBar::Memory32(base)=>Some(pci_ea::AssignedMemory{base:u64::from(base),wide:false}),
+        PciBar::Memory64(base)=>Some(pci_ea::AssignedMemory{base,wide:true}), _=>None,
+    });
+    let before=assignment(&mut config);
+    let observed=wifi_resource::observe(dev,id,before,|o|config.read(dev.bus,dev.device,dev.function,o))?;
+    if assignment(&mut config)!=before || wifi_report::read_identity(dev,|o|config.read(dev.bus,dev.device,dev.function,o))!=Some(id){return None;}
+    Some(observed)
+}
+
+pub(crate) fn wifi_report_family(id:WirelessIdentity)->&'static str{super::wifi::report_family(id.vendor,id.device,id.subvendor,id.subdevice)}
 
 pub fn refresh_cache() {
     let snapshot = scan_raw_into_snapshot();

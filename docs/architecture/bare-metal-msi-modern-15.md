@@ -58,6 +58,9 @@ python3 tools/bare_metal_preflight.py > modern15-preflight.json
   SOF DSP, SoundWire, AMD ACP and digital microphone capture remain open.
   [Playback procedure](bare-metal-io.md#intel-hda-playback)
 - **Wireless.** Record `pci.wifi_candidates` with subsystem IDs for Wi‑Fi.
+  In the diagnostic Live image, `wifi-report` (when available) reports cached
+  PCI identity and registered drivers without a scan or association. On older
+  images use `lspci` and `devs`; see [Terminal network diagnostics](../network/terminal-diagnostics.md).
   Dunit can identify the Intel CNVi profile and validate its candidate TLV
   container from the boot archive. Radio bring-up and connection tests are
   pending for Intel and MediaTek. [Wi-Fi matrix](../network/wifi-station.md#physical-targets)

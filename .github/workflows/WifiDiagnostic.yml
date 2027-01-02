@@ -1,0 +1,256 @@
+name: Wi-Fi diagnostic Live prerelease
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/WifiDiagnostic.yml'
+      - 'tools/pack_wifi_diagnostic.py'
+      - 'tools/test_wifi_diagnostic_host.py'
+      - 'tools/test_wifi_diagnostic_live.py'
+      - 'tools/wifi_diagnostic_firmware/**'
+      - 'kernel/src/drivers/pci/wifi_report.rs'
+      - 'kernel/src/shell/wifi_report.rs'
+      - 'docs/network/wifi-diagnostic-release.md'
+  workflow_dispatch:
+
+# Separate from the normal two-ISO Build release. No installer, no Wi-Fi
+# association assertion, no elevated permissions in the compilation/test job.
+permissions: {}
+concurrency:
+  group: wifi-diagnostic-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  qualify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-12-26
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - name: Checkout the exact current source and submodules
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Check source identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          git submodule status --recursive > /tmp/wifi-diagnostic-submodule-status
+          if grep -Eq '^[-+U]' /tmp/wifi-diagnostic-submodule-status; then exit 1; fi
+      - name: Install host tools and pinned Rust nightly
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y gcc g++ cmake ninja-build nasm lld xorriso mtools git openssl qemu-system-x86 parted dosfstools ovmf
+          rustup toolchain install nightly-2026-12-26 --profile minimal --component rust-src --component llvm-tools-preview --target x86_64-unknown-none
+          rustc --version
+      - name: Retrieve and verify exact Limine boot media inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test ! -e limine
+          git init limine
+          git -C limine fetch --depth=1 https://github.com/limine-bootloader/limine.git aad3edd370955449717a334f0289dee10e2c5f01
+          git -C limine checkout --detach FETCH_HEAD
+          test "$(git -C limine rev-parse HEAD)" = aad3edd370955449717a334f0289dee10e2c5f01
+          (cd limine && sha256sum --strict -c <<'HASHES'
+          51ca2b20ed14bbc678a396cdfb0c1d941acbc155cabebc9bfafabe4cdae1be73  BOOTX64.EFI
+          b94bd7ae8a7faf58c7c9ba727b7becfe2f5161b2c5b60096e98853aa263f5150  limine-bios.sys
+          44bbd117a1d0256e5f1c7cee12a9bd6bc0d13a7ec6642cfe5d23285d8baba8a0  limine-bios-cd.bin
+          0ea0aa408c464014a306840acc843dc564e54f602b2077852ceb34178488bd03  limine-uefi-cd.bin
+          bf95953c35a342d9c5b83a88a8c18933a662b6af5c00a3edc131daefe748dc47  limine.c
+          2b58563f9f274b5abc49637f3e70d798fbe4dd03ec5974fa2733a33e320ca2b0  limine-bios-hdd.h
+          HASHES
+          )
+          gcc -O2 -o limine/limine limine/limine.c
+      - name: Diagnostic source and repack host gates
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/gen_abi.py --check
+          python3 tools/test_kernel_terminal_commands.py
+          rustc --edition=2021 --test tools/test_wifi_report_host.rs -o /tmp/wifi-report-host
+          /tmp/wifi-report-host
+          rustc --edition=2021 --test tools/test_clock_host.rs -o /tmp/wifi-clock-host
+          /tmp/wifi-clock-host
+          DUNIT_DIAGNOSTIC_TEST_LIMINE="$PWD/limine" python3 tools/test_wifi_diagnostic_host.py
+          (cd tools/wifi_diagnostic_firmware && python3 test_verify_diagnostic_stage.py && python3 test_fetch_diagnostic_firmware.py)
+      - name: Acquire the fixed reviewed firmware and licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/wifi_diagnostic_firmware/fetch_diagnostic_firmware.py "$RUNNER_TEMP/wifi-diagnostic-firmware"
+          python3 tools/wifi_diagnostic_firmware/verify_diagnostic_stage.py "$RUNNER_TEMP/wifi-diagnostic-firmware"
+      - name: Qualify all exact pinned firmware parser fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          fw="$RUNNER_TEMP/wifi-diagnostic-firmware"
+          api77="$fw/397a1b97fc3659ced2f46c7db9ad36c7dbc5ce37"
+          modern="$fw/12fe085fa4096dedd82a9af0901fb8721379011f"
+          python3 tools/test_wifi_firmware.py --gen2-phy-firmware-dir "$api77" \
+            --mt7921-firmware-dir "$modern/mediatek" --mt7922-firmware-dir "$modern/mediatek" \
+            --rtw89-firmware-dir "$modern/rtw89"
+          rustc --edition=2021 --test tools/test_wifi_firmware_host.rs -o /tmp/wifi-gen3-host
+          DUNIT_TEST_GEN3_FIRMWARE_DIR="$modern" /tmp/wifi-gen3-host --ignored --exact official_gen3_iml_and_pnvm_catalogues
+          python3 tools/test_wifi_qualcomm_firmware.py --firmware-dir "$modern"
+
+      - name: Fresh current-commit DWM build (not a prior release)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test ! -e build/dunit_dwm.iso
+          make iso-dwm PBC_GITHUB_SOURCE_FETCH_V1=1 LD_LLD=ld.lld
+          python3 tools/check_image_profile.py build/dunit_dwm.iso dwm --pbc-github-source-fetch-v1
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          git submodule status --recursive > /tmp/wifi-diagnostic-submodule-after
+          cmp /tmp/wifi-diagnostic-submodule-status /tmp/wifi-diagnostic-submodule-after
+      - name: Construct the read-only, non-installable, volatile Live media
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir ci-wifi-diagnostic
+          stock_sha=$(sha256sum build/dunit_dwm.iso | cut -d' ' -f1)
+          epoch=$(git show -s --format=%ct "$GITHUB_SHA")
+          python3 tools/pack_wifi_diagnostic.py --stock build/dunit_dwm.iso --stock-sha256 "$stock_sha" \
+            --source-commit "$GITHUB_SHA" --source-run "$GITHUB_RUN_ID" --epoch "$epoch" \
+            --limine limine --firmware-stage "$RUNNER_TEMP/wifi-diagnostic-firmware" \
+            --output-dir ci-wifi-diagnostic/media
+      - name: Actual BIOS and UEFI diskless GUI Terminal qualification
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/test_wifi_diagnostic_live.py --iso ci-wifi-diagnostic/media/dunit_dwm_wifi_diagnostic.iso \
+            --receipt ci-wifi-diagnostic/media/wifi-diagnostic-image-receipt.json \
+            --source-commit "$GITHUB_SHA" --source-run "$GITHUB_RUN_ID" --workdir ci-wifi-diagnostic/native
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Retain the one exact qualified image with its evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: wifi-diagnostic-${{ github.sha }}
+          path: |
+            ci-wifi-diagnostic/media/dunit_dwm_wifi_diagnostic.iso
+            ci-wifi-diagnostic/media/wifi-diagnostic-image-receipt.json
+            ci-wifi-diagnostic/native/wifi-diagnostic-live-receipt.json
+            ci-wifi-diagnostic/native/bios/qemu-result.json
+            ci-wifi-diagnostic/native/bios/qemu-serial.full.log
+            ci-wifi-diagnostic/native/uefi/qemu-result.json
+            ci-wifi-diagnostic/native/uefi/qemu-serial.full.log
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: qualify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Retrieve the qualified artifact of this exact run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: wifi-diagnostic-${{ github.sha }}
+          path: qualified
+      - name: Recheck qualified bytes and native reports
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, hashlib, json, pathlib
+          def require(value, message):
+              if not value: raise ValueError(message)
+          root=pathlib.Path('qualified')
+          image=root/'media/dunit_dwm_wifi_diagnostic.iso'
+          a=json.loads((root/'media/wifi-diagnostic-image-receipt.json').read_text())
+          b=json.loads((root/'native/wifi-diagnostic-live-receipt.json').read_text())
+          expected_paths={'media/dunit_dwm_wifi_diagnostic.iso','media/wifi-diagnostic-image-receipt.json','native/wifi-diagnostic-live-receipt.json'}
+          require(a['schema']=='dunit-wifi-diagnostic-image-v1' and b['schema']=='dunit-wifi-diagnostic-live-v1','wrong evidence schema')
+          with image.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
+          for r in (a,b):
+              require(r['iso']==image.name and r['sha256']==digest and r['bytes']==image.stat().st_size and 0<r['bytes']<=768*1024**2,'qualified image mismatch')
+              require(r['source_commit']==os.environ['GITHUB_SHA'] and r['source_run']==os.environ['GITHUB_RUN_ID'],'wrong source run')
+              require(r['installer'] is False and r['managed_wifi'] is False,'unsupported scope')
+          require(a['root']=='live-volatile' and a['firmware_manifest_sha256']=='a1f7e03d24fed91ee2978b7f6c0300e970bfa32999f221648a99323d9bdde663' and a['firmware_files']==75 and a['firmware_bytes']==83301238,'wrong firmware overlay')
+          require([c['firmware'] for c in b['cases']]==['bios','uefi'],'missing native BIOS/UEFI rows')
+          for c in b['cases']:
+              require(c['status']=='PASS' and c['diskless'] is True and c['nic']=='none' and c['accel']=='tcg' and c['installer_denied'] is True and c['raw_disk_denied'] is True and c['arguments_refused'] is True and c['wireless_cached']==0 and c['registered_network_drivers']==0,'native row failed')
+              folder=root/'native'/c['firmware']
+              serial=folder/'qemu-serial.full.log'; evidence=folder/'qemu-result.json'
+              expected_paths.update(str(p.relative_to(root)) for p in (serial,evidence))
+              with serial.open('rb') as f: require(hashlib.file_digest(f,'sha256').hexdigest()==c['serial_sha256'],'native serial digest mismatch')
+              r=json.loads(evidence.read_text());require(r['ok'] is True and r['booted'] is True and r['exit_code']==0 and not r['missing_markers'] and not r['forbidden_hits'] and r['commands']==[],'native QEMU result failed')
+          require({str(p.relative_to(root)) for p in root.rglob('*') if p.is_file()}==expected_paths and not any(p.is_symlink() for p in root.rglob('*')),'unexpected qualified artifact inventory')
+          pathlib.Path('qualified-pins.json').write_text(json.dumps({'sha256':digest,'bytes':image.stat().st_size}))
+          PY
+      - name: Create an isolated prerelease draft, verify the sole asset, then publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="wifi-diagnostic-v1-$GITHUB_SHA"
+          api="repos/$GITHUB_REPOSITORY"
+          # Fail closed if main moved during qualification; never replace a tag or draft.
+          test "$(gh api "$api/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          # API failures other than a confirmed 404 must not be interpreted as absence.
+          for endpoint in "$api/git/ref/tags/$tag" "$api/releases/tags/$tag"; do
+            if gh api --include "$endpoint" > presence.txt 2> presence.err; then
+              echo 'Diagnostic tag or release already exists'; exit 1
+            fi
+            if ! grep -Eq '^HTTP/[^ ]+ 404([[:space:]]|$)' presence.txt; then
+              grep -Eq '^gh: .*\(HTTP 404\)$' presence.err
+            fi
+          done
+          gh api --paginate "$api/releases?per_page=100" --jq '.[].tag_name' > existing-release-tags.txt
+          if grep -Fxq "$tag" existing-release-tags.txt; then echo 'Diagnostic release draft already exists'; exit 1; fi
+          python3 - <<'PY'
+          import json, os, pathlib
+          commit=os.environ['GITHUB_SHA']; pins=json.loads(pathlib.Path('qualified-pins.json').read_text())
+          body=("**Wi-Fi diagnostic only.** Diskless/volatile DWM Live. No installer. Not a normal release; Wi-Fi scan, association, and Internet are not qualified. Do not install from this image. Open Terminal and run `wifi-report`; share the inventory only, not a password.\n\n"
+                f"Current source: `{commit}`\nSHA-256: `{pins['sha256']}`\nImage bytes: {pins['bytes']}\nQualified: actual BIOS and UEFI QEMU graphical Terminal, no disk and no NIC; exact pinned firmware and license overlay.")
+          data={'tag_name':'wifi-diagnostic-v1-'+commit,'target_commitish':commit,'name':'Dunit Wi-Fi diagnostic (Live only) '+commit[:12],
+                'body':body,'draft':True,'prerelease':True,'make_latest':'false'}
+          pathlib.Path('draft.json').write_text(json.dumps(data))
+          PY
+          release_id=$(gh api -X POST "$api/releases" --input draft.json --jq .id)
+          [[ "$release_id" =~ ^[1-9][0-9]*$ ]]
+          gh release upload "$tag" qualified/media/dunit_dwm_wifi_diagnostic.iso --repo "$GITHUB_REPOSITORY"
+          gh api "$api/releases/$release_id" > observed-draft.json
+          python3 - <<'PY'
+          import json, os, pathlib
+          r=json.loads(pathlib.Path('observed-draft.json').read_text()); p=json.loads(pathlib.Path('qualified-pins.json').read_text()); commit=os.environ['GITHUB_SHA']; a=r['assets']
+          assert r['tag_name']=='wifi-diagnostic-v1-'+commit and r['target_commitish']==commit and r['draft'] is True and r['prerelease'] is True
+          assert len(a)==1 and a[0]['name']=='dunit_dwm_wifi_diagnostic.iso' and a[0]['size']==p['bytes'] and a[0]['state']=='uploaded' and a[0]['digest']=='sha256:'+p['sha256']
+          PY
+          test "$(gh api "$api/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          # A draft normally has no tag yet; if created concurrently, require exact source.
+          if gh api --include "$api/git/ref/tags/$tag" > tag-check.txt 2> tag-check.err; then
+            test "$(gh api "$api/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
+            test "$(gh api "$api/git/ref/tags/$tag" --jq .object.type)" = commit
+          elif ! grep -Eq '^HTTP/[^ ]+ 404([[:space:]]|$)' tag-check.txt; then
+            grep -Eq '^gh: .*\(HTTP 404\)$' tag-check.err
+          fi
+          printf '%s\n' '{"draft":false,"prerelease":true,"make_latest":"false"}' > publish.json
+          gh api -X PATCH "$api/releases/$release_id" --input publish.json > observed-published.json
+          python3 - <<'PY'
+          import json, os, pathlib
+          r=json.loads(pathlib.Path('observed-published.json').read_text()); p=json.loads(pathlib.Path('qualified-pins.json').read_text()); commit=os.environ['GITHUB_SHA']; a=r['assets']
+          assert r['tag_name']=='wifi-diagnostic-v1-'+commit and r['draft'] is False and r['prerelease'] is True and r['published_at']
+          assert len(a)==1 and a[0]['name']=='dunit_dwm_wifi_diagnostic.iso' and a[0]['size']==p['bytes'] and a[0]['state']=='uploaded' and a[0]['digest']=='sha256:'+p['sha256']
+          PY
+          test "$(gh api "$api/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh api "$api/git/ref/tags/$tag" --jq .object.type)" = commit
+          echo "Published diagnostic-only prerelease $tag with one verified ISO asset"

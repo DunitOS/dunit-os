@@ -58,3 +58,13 @@ pub(crate) fn aml_tables() -> Option<Vec<Vec<u8>>> {
 pub(crate) fn vfct() -> Option<Vec<u8>> {
     tables::find_table(rsdp_physical()?, b"VFCT", firmware_bytes)
 }
+
+/// Complete ACPI advertisement only, with positive exact firmware map
+/// coverage for every requested rounded page span. If any RSDP/root/child
+/// pointer is unavailable or malformed, return unknown without scanning RAM.
+pub(crate) fn wifi_dma_advertisement()->Option<(bool,bool)>{
+    tables::wifi_dma_advertised(rsdp_physical()?,|address,length|{
+        if !crate::memory::pmm::wifi_acpi_range_known(address,length){return None;}
+        firmware_bytes(address,length)
+    })
+}

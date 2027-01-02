@@ -49,6 +49,8 @@ mod context;
 mod firmware;
 #[path = "../kernel/src/drivers/wifi/gen2_mld_mac.rs"]
 mod mld_mac;
+#[path = "../kernel/src/drivers/wifi/gen2_pin.rs"]
+mod image_pin;
 
 use mld_mac::{Api77Family, AssociationId, Error, ManagedMacPlan, NicAckCapability, PinnedApi77};
 use std::path::PathBuf;
@@ -239,5 +241,30 @@ fn any_changed_image_loses_its_fallback_identity() {
         assert_eq!(PinnedApi77::select(&bytes[..size-1]).err(),Some(Error::UnsupportedFirmware));
         bytes.push(0);
         assert_eq!(PinnedApi77::select(&bytes).err(),Some(Error::UnsupportedFirmware));
+    }
+}
+
+#[test]
+fn native_probe_rejects_unbounded_length_before_hashing() {
+    assert!(image_pin::verify_selected("/wrong", &[0;88], |_| panic!("must not hash wrong length")).is_none());
+}
+
+#[test]
+#[ignore = "requires the four official hash-pinned Intel images"]
+fn native_probe_accepts_only_the_csr_selected_official_family() {
+    let dir = directory();
+    for (name, _, _) in IMAGES {
+        let mut bytes = std::fs::read(dir.join(name)).unwrap();
+        let path = format!("/system/firmware/intel/iwlwifi/{name}");
+        let matched = image_pin::verify_selected(&path, &bytes, entropy::sha256).unwrap();
+        assert_eq!(matched.firmware_path(), path);
+        for (other, _, _) in IMAGES {
+            if other != name {
+                let other_path = format!("/system/firmware/intel/iwlwifi/{other}");
+                assert!(image_pin::verify_selected(&other_path, &bytes, entropy::sha256).is_none());
+            }
+        }
+        bytes[88] ^= 1;
+        assert!(image_pin::verify_selected(&path, &bytes, entropy::sha256).is_none());
     }
 }

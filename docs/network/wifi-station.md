@@ -304,7 +304,9 @@ QCN9274) and mt76 MT7920/21/22/25. The 168c:0042 identifier is
 ambiguous in ath10k hardware-version definitions; the label is not a
 verified chip revision. All these entries remain transport=unavailable, with no CSR access,
 selected runtime or radio operation. MT7921 and RTL8852BE additionally
-report bounded candidate firmware containers as described below. The host
+report bounded candidate firmware containers as described below. The separate
+[Qualcomm PCI firmware diagnostic](wifi-qualcomm-diagnostic.md) inventories
+ath10k/11k/12k candidate files without hardware or board selection. The host
 fixture tests their precise vendor/device aliases, unknown IDs, and
 non-Intel refusal by the Gen2 transport; it also asserts unchanged Intel
 firmware matches and no register reads for the new families.
@@ -398,3 +400,24 @@ userspace host tests and 86 firmware/Gen2 host checks (one external-firmware
 check not run without the exact official blob). Source-built kernel BIOS
 and UEFI QEMU boots reported no matching PCI adapter and completed dufetch.
 These are protocol/descriptor/absence checks, not physical connectivity.
+
+### MT7921 / MT7922 read-only readiness candidate
+
+The exact MediaTek/ITTIM PCI family now selects its own WM and ROM patch
+paths; MT7920/MT7925 remain outside this transport. Firmware containers and
+pinned SHA-256 are reported independently, with `submitted=false`. MT7922
+uses a distinct encrypted linux-firmware 20250613 pair; never substitute
+an MT7961 image based only on the marketing family. Actual ASIC ID must
+match after verified ownership.
+
+The default-off `private-mt7921-native-adapter` compiles the bounded native
+Dunit-owned BAR0/WFDMA transport, including the distinct post-start MCU RX4
+ring and exact solicited read-only `GET_NIC_CAPAB` after fresh device READY.
+Its permanent MAC/PHY/6 GHz capability is observation, never country,
+channel, power or scan authorization. No RF, data/association or network
+queue registration is enabled. The adapter has no boot or public caller;
+it still requires a genuine exclusive verified BAR0 resource, prior stop,
+transaction drain and direct coherent DMA-domain provider. Existing PCI
+assigned BAR base or disabled bus mastering alone cannot manufacture this
+proof. No physical Wi-Fi readiness is claimed by host tests or no-chip
+QEMU boot. The corresponding kernel feature remains compile-only.

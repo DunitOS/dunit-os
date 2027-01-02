@@ -1,0 +1,1193 @@
+{
+  "schema": "dunit-wifi-diagnostic-firmware-review-v1",
+  "review_only": true,
+  "activation": false,
+  "installer": false,
+  "os_base": "a51541369e83b0cab0b00bce890effe4f3e37775",
+  "source_commits": [
+    "397a1b97fc3659ced2f46c7db9ad36c7dbc5ce37",
+    "12fe085fa4096dedd82a9af0901fb8721379011f"
+  ],
+  "groups": {
+    "firmware": {
+      "count": 52,
+      "bytes": 81196342,
+      "packed_bytes": 81199732
+    },
+    "license": {
+      "count": 21,
+      "bytes": 1430550,
+      "packed_bytes": 1432172
+    },
+    "provenance": {
+      "count": 2,
+      "bytes": 674346,
+      "packed_bytes": 674538
+    }
+  },
+  "total_entries": 75,
+  "total_payload_bytes": 83301238,
+  "total_packed_increment": 83306442,
+  "entries": [
+    {
+      "kind": "firmware",
+      "family": "intel-api77",
+      "source_relative": "iwlwifi-Qu-b0-hr-b0-77.ucode",
+      "commit": "397a1b97fc3659ced2f46c7db9ad36c7dbc5ce37",
+      "destination": "/system/firmware/intel/iwlwifi/iwlwifi-Qu-b0-hr-b0-77.ucode",
+      "bytes": 1406184,
+      "sha256": "fd8955013da5c5d1c283dfa80c3c6ac86d5281f7ea5c08c389c3c58210c80217",
+      "license_destinations": [
+        "/system/share/licenses/intel/LICENCE.iwlwifi_firmware"
+      ],
+      "whence": {
+        "file_line": 946,
+        "license_line": "Licence: Redistributable. See LICENCE.iwlwifi_firmware for details"
+      },
+      "staging_relative": "397a1b97fc3659ced2f46c7db9ad36c7dbc5ce37/iwlwifi-Qu-b0-hr-b0-77.ucode"
+    },
+    {
+      "kind": "firmware",
+      "family": "intel-api77",
+      "source_relative": "iwlwifi-Qu-c0-hr-b0-77.ucode",
+      "commit": "397a1b97fc3659ced2f46c7db9ad36c7dbc5ce37",
+      "destination": "/system/firmware/intel/iwlwifi/iwlwifi-Qu-c0-hr-b0-77.ucode",
+      "bytes": 1406200,
+      "sha256": "4c58c4b5f06edb55889342b85697e48c7b206e97a67b9cd0374b98f26eaf5f13",
+      "license_destinations": [
+        "/system/share/licenses/intel/LICENCE.iwlwifi_firmware"
+      ],
+      "whence": {
+        "file_line": 952,
+        "license_line": "Licence: Redistributable. See LICENCE.iwlwifi_firmware for details"
+      },
+      "staging_relative": "397a1b97fc3659ced2f46c7db9ad36c7dbc5ce37/iwlwifi-Qu-c0-hr-b0-77.ucode"
+    },
+    {
+      "kind": "firmware",
+      "family": "intel-api77",
+      "source_relative": "iwlwifi-QuZ-a0-hr-b0-77.ucode",
+      "commit": "397a1b97fc3659ced2f46c7db9ad36c7dbc5ce37",
+      "destination": "/system/firmware/intel/iwlwifi/iwlwifi-QuZ-a0-hr-b0-77.ucode",
+      "bytes": 1406320,
+      "sha256": "64daf4e67f107249d1353014d41f116cc8a48122db1a3d82b79fde292211dbdc",
+      "license_destinations": [
+        "/system/share/licenses/intel/LICENCE.iwlwifi_firmware"
+      ],
+      "whence": {
+        "file_line": 958,
+        "license_line": "Licence: Redistributable. See LICENCE.iwlwifi_firmware for details"
+      },
+      "staging_relative": "397a1b97fc3659ced2f46c7db9ad36c7dbc5ce37/iwlwifi-QuZ-a0-hr-b0-77.ucode"
+    },
+    {
+      "kind": "firmware",
+      "family": "intel-api77",
+      "source_relative": "iwlwifi-cc-a0-77.ucode",
+      "commit": "397a1b97fc3659ced2f46c7db9ad36c7dbc5ce37",
+      "destination": "/system/firmware/intel/iwlwifi/iwlwifi-cc-a0-77.ucode",
+      "bytes": 1367700,
+      "sha256": "10a1fe60f759a2c8349ba1da4ea82c7224539d5b192a4495b8086d232ab777a2",
+      "license_destinations": [
+        "/system/share/licenses/intel/LICENCE.iwlwifi_firmware"
+      ],
+      "whence": {
+        "file_line": 943,
+        "license_line": "Licence: Redistributable. See LICENCE.iwlwifi_firmware for details"
+      },
+      "staging_relative": "397a1b97fc3659ced2f46c7db9ad36c7dbc5ce37/iwlwifi-cc-a0-77.ucode"
+    },
+    {
+      "kind": "firmware",
+      "family": "intel-api89-pnvm",
+      "source_relative": "iwlwifi-so-a0-gf-a0-89.ucode",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/intel/iwlwifi/iwlwifi-so-a0-gf-a0-89.ucode",
+      "bytes": 1736028,
+      "sha256": "6124dc3d20953ae80a923b806800142e8bfbfa7c7d25a6c311dbac5882c1cc3b",
+      "license_destinations": [
+        "/system/share/licenses/intel/LICENCE.iwlwifi_firmware"
+      ],
+      "whence": {
+        "file_line": 1114,
+        "license_line": "Licence: Redistributable. See LICENCE.iwlwifi_firmware for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/iwlwifi-so-a0-gf-a0-89.ucode"
+    },
+    {
+      "kind": "firmware",
+      "family": "intel-api89-pnvm",
+      "source_relative": "iwlwifi-so-a0-gf-a0.pnvm",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/intel/iwlwifi/iwlwifi-so-a0-gf-a0.pnvm",
+      "bytes": 55208,
+      "sha256": "033fd2a1a83f75c38ccbfe81f207116aacb60619b4081bd6e5b82a7729d726a9",
+      "license_destinations": [
+        "/system/share/licenses/intel/LICENCE.iwlwifi_firmware"
+      ],
+      "whence": {
+        "file_line": 885,
+        "license_line": "Licence: Redistributable. See LICENCE.iwlwifi_firmware for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/iwlwifi-so-a0-gf-a0.pnvm"
+    },
+    {
+      "kind": "firmware",
+      "family": "intel-api89-pnvm",
+      "source_relative": "iwlwifi-so-a0-hr-b0-89.ucode",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/intel/iwlwifi/iwlwifi-so-a0-hr-b0-89.ucode",
+      "bytes": 1526824,
+      "sha256": "e4ca497ed9e6cd090b6bbdd51d47a42c153634ea7647ea5ab8ad1b15971c115e",
+      "license_destinations": [
+        "/system/share/licenses/intel/LICENCE.iwlwifi_firmware"
+      ],
+      "whence": {
+        "file_line": 1135,
+        "license_line": "Licence: Redistributable. See LICENCE.iwlwifi_firmware for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/iwlwifi-so-a0-hr-b0-89.ucode"
+    },
+    {
+      "kind": "firmware",
+      "family": "intel-api89-pnvm",
+      "source_relative": "iwlwifi-ty-a0-gf-a0-89.ucode",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/intel/iwlwifi/iwlwifi-ty-a0-gf-a0-89.ucode",
+      "bytes": 1677896,
+      "sha256": "b6b50d2957462cc8ad30690e2b1a75fb55fce9880f9832d992c715a5855cc3f8",
+      "license_destinations": [
+        "/system/share/licenses/intel/LICENCE.iwlwifi_firmware"
+      ],
+      "whence": {
+        "file_line": 1066,
+        "license_line": "Licence: Redistributable. See LICENCE.iwlwifi_firmware for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/iwlwifi-ty-a0-gf-a0-89.ucode"
+    },
+    {
+      "kind": "firmware",
+      "family": "intel-api89-pnvm",
+      "source_relative": "iwlwifi-ty-a0-gf-a0.pnvm",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/intel/iwlwifi/iwlwifi-ty-a0-gf-a0.pnvm",
+      "bytes": 55052,
+      "sha256": "60ebdaad5c5b532d51dab1be712911f1959478ba1618028af12ddaa7a9d6ac1c",
+      "license_destinations": [
+        "/system/share/licenses/intel/LICENCE.iwlwifi_firmware"
+      ],
+      "whence": {
+        "file_line": 1141,
+        "license_line": "Licence: Redistributable. See LICENCE.iwlwifi_firmware for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/iwlwifi-ty-a0-gf-a0.pnvm"
+    },
+    {
+      "kind": "firmware",
+      "family": "mediatek-mt7922",
+      "source_relative": "mediatek/WIFI_MT7922_patch_mcu_1_1_hdr.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/mediatek/WIFI_MT7922_patch_mcu_1_1_hdr.bin",
+      "bytes": 137632,
+      "sha256": "be18da572147c075a1951eb24d82f9c2d44de7cf3762b4b543fdba5565cb91e0",
+      "license_destinations": [
+        "/system/share/licenses/mediatek/LICENCE.mediatek"
+      ],
+      "whence": {
+        "file_line": 6208,
+        "license_line": "Licence: Redistributable. See LICENCE.mediatek for details."
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/mediatek/WIFI_MT7922_patch_mcu_1_1_hdr.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "mediatek-mt7921",
+      "source_relative": "mediatek/WIFI_MT7961_patch_mcu_1_2_hdr.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/mediatek/WIFI_MT7961_patch_mcu_1_2_hdr.bin",
+      "bytes": 92192,
+      "sha256": "a9e040e24797310c538f2ddf139f4c0e7ab066d37961ffc1d70be3cc28bb1ce1",
+      "license_destinations": [
+        "/system/share/licenses/mediatek/LICENCE.mediatek"
+      ],
+      "whence": {
+        "file_line": 6188,
+        "license_line": "Licence: Redistributable. See LICENCE.mediatek for details."
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/mediatek/WIFI_MT7961_patch_mcu_1_2_hdr.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "mediatek-mt7922",
+      "source_relative": "mediatek/WIFI_RAM_CODE_MT7922_1.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/mediatek/WIFI_RAM_CODE_MT7922_1.bin",
+      "bytes": 1018820,
+      "sha256": "a34ac1c76b7108b86735adf0056d994ee25a6162368a7df968a03e8b6f9d4ea6",
+      "license_destinations": [
+        "/system/share/licenses/mediatek/LICENCE.mediatek"
+      ],
+      "whence": {
+        "file_line": 6210,
+        "license_line": "Licence: Redistributable. See LICENCE.mediatek for details."
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/mediatek/WIFI_RAM_CODE_MT7922_1.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "mediatek-mt7921",
+      "source_relative": "mediatek/WIFI_RAM_CODE_MT7961_1.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/mediatek/WIFI_RAM_CODE_MT7961_1.bin",
+      "bytes": 791652,
+      "sha256": "09713a36b1645972cd7730beebf3f753c7ee649c9dac181053cc6c42cfd0c6d4",
+      "license_destinations": [
+        "/system/share/licenses/mediatek/LICENCE.mediatek"
+      ],
+      "whence": {
+        "file_line": 6190,
+        "license_line": "Licence: Redistributable. See LICENCE.mediatek for details."
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/mediatek/WIFI_RAM_CODE_MT7961_1.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath10k",
+      "source_relative": "ath10k/QCA6174/hw2.1/board-2.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath10k/QCA6174/hw2.1/board-2.bin",
+      "bytes": 263188,
+      "sha256": "fd5cab002d3533b674dfda6ec92d1d705c267c46d0e2e4dc8c917360e9e4913e",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath10k/QCA6174/hw2.1/notice_ath10k_firmware-5.txt"
+      ],
+      "whence": {
+        "file_line": 3797,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA6174/hw2.1/board-2.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath10k",
+      "source_relative": "ath10k/QCA6174/hw2.1/firmware-5.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath10k/QCA6174/hw2.1/firmware-5.bin",
+      "bytes": 498172,
+      "sha256": "cc77874b709e26ffcc1cd548a4813e4be8cd523329c1b3ba34e341417d2935c5",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath10k/QCA6174/hw2.1/notice_ath10k_firmware-5.txt"
+      ],
+      "whence": {
+        "file_line": 3798,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA6174/hw2.1/firmware-5.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath10k",
+      "source_relative": "ath10k/QCA6174/hw3.0/board-2.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath10k/QCA6174/hw3.0/board-2.bin",
+      "bytes": 740076,
+      "sha256": "66e83dde1c9af535df1fcd17c72971a96a263357300e921b358d35a353227d60",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath10k/QCA6174/hw3.0/notice_ath10k_firmware-6.txt"
+      ],
+      "whence": {
+        "file_line": 3802,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA6174/hw3.0/board-2.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath10k",
+      "source_relative": "ath10k/QCA6174/hw3.0/firmware-6.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath10k/QCA6174/hw3.0/firmware-6.bin",
+      "bytes": 706360,
+      "sha256": "04d3bad5efa3f9fbe3ba53fd3e25fa9b0585ed227eea8111303b4e08861f979d",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath10k/QCA6174/hw3.0/notice_ath10k_firmware-6.txt"
+      ],
+      "whence": {
+        "file_line": 3806,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA6174/hw3.0/firmware-6.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath10k",
+      "source_relative": "ath10k/QCA9377/hw1.0/board-2.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath10k/QCA9377/hw1.0/board-2.bin",
+      "bytes": 304308,
+      "sha256": "0fdcc7838f478da81704de88f7b33e28862110c6d5decf7818543f8e37e6cd98",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath10k/QCA9377/hw1.0/notice_ath10k_firmware-5.txt",
+        "/system/share/licenses/qualcomm/ath10k/QCA9377/hw1.0/notice_ath10k_firmware-6.txt"
+      ],
+      "whence": {
+        "file_line": 3813,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA9377/hw1.0/board-2.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath10k",
+      "source_relative": "ath10k/QCA9377/hw1.0/firmware-5.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath10k/QCA9377/hw1.0/firmware-5.bin",
+      "bytes": 783336,
+      "sha256": "95ed94c24795c31dbdf8c97ab7278dd3a107673ea7330dfe4d01b1c65965f7a8",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath10k/QCA9377/hw1.0/notice_ath10k_firmware-5.txt",
+        "/system/share/licenses/qualcomm/ath10k/QCA9377/hw1.0/notice_ath10k_firmware-6.txt"
+      ],
+      "whence": {
+        "file_line": 3814,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA9377/hw1.0/firmware-5.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath10k",
+      "source_relative": "ath10k/QCA9377/hw1.0/firmware-6.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath10k/QCA9377/hw1.0/firmware-6.bin",
+      "bytes": 751436,
+      "sha256": "8f8b002fccfe81d42238f27dd1f56d189604f180bd4772c7c8e75ae1fef16f01",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath10k/QCA9377/hw1.0/notice_ath10k_firmware-5.txt",
+        "/system/share/licenses/qualcomm/ath10k/QCA9377/hw1.0/notice_ath10k_firmware-6.txt"
+      ],
+      "whence": {
+        "file_line": 3840,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA9377/hw1.0/firmware-6.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath10k",
+      "source_relative": "ath10k/QCA9887/hw1.0/board.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath10k/QCA9887/hw1.0/board.bin",
+      "bytes": 1024,
+      "sha256": "cf4df099f6ee05c181f55ce17297a1d32c61d725eb96246fd315ad5587c42426",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath10k/QCA9887/hw1.0/notice_ath10k_firmware-5.txt"
+      ],
+      "whence": {
+        "file_line": 3828,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA9887/hw1.0/board.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath10k",
+      "source_relative": "ath10k/QCA9887/hw1.0/firmware-5.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath10k/QCA9887/hw1.0/firmware-5.bin",
+      "bytes": 238548,
+      "sha256": "18c3d42a22c584383000131d423d7473d44d654f88c3fccca9a950802db8b07e",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath10k/QCA9887/hw1.0/notice_ath10k_firmware-5.txt"
+      ],
+      "whence": {
+        "file_line": 3829,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA9887/hw1.0/firmware-5.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath10k",
+      "source_relative": "ath10k/QCA9888/hw2.0/board-2.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath10k/QCA9888/hw2.0/board-2.bin",
+      "bytes": 218596,
+      "sha256": "e2d2b04873844e304066d1c95032b96fda314eea5a497c6134f29f2f9676188e",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath10k/QCA9888/hw2.0/notice_ath10k_firmware-5.txt"
+      ],
+      "whence": {
+        "file_line": 3832,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA9888/hw2.0/board-2.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath10k",
+      "source_relative": "ath10k/QCA9888/hw2.0/firmware-5.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath10k/QCA9888/hw2.0/firmware-5.bin",
+      "bytes": 693700,
+      "sha256": "89d4488053035c645559e3160e71321807f439b3ac9a2268a2a227147f67ddf4",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath10k/QCA9888/hw2.0/notice_ath10k_firmware-5.txt"
+      ],
+      "whence": {
+        "file_line": 3833,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA9888/hw2.0/firmware-5.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath10k",
+      "source_relative": "ath10k/QCA988X/hw2.0/board.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath10k/QCA988X/hw2.0/board.bin",
+      "bytes": 2116,
+      "sha256": "5b5b380333c2dd3b6ce67f30e2f7008f4020bf594970d3b464fd8d4a80fcd880",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath10k/QCA988X/hw2.0/notice_ath10k_firmware-5.txt"
+      ],
+      "whence": {
+        "file_line": 3789,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA988X/hw2.0/board.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath10k",
+      "source_relative": "ath10k/QCA988X/hw2.0/firmware-5.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath10k/QCA988X/hw2.0/firmware-5.bin",
+      "bytes": 249044,
+      "sha256": "15867031c87f1d7408c1b25fb6419077a1b97de208f2aa58c3266b60e1f8daa2",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath10k/QCA988X/hw2.0/notice_ath10k_firmware-5.txt"
+      ],
+      "whence": {
+        "file_line": 3793,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA988X/hw2.0/firmware-5.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath10k",
+      "source_relative": "ath10k/QCA9984/hw1.0/board-2.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath10k/QCA9984/hw1.0/board-2.bin",
+      "bytes": 281312,
+      "sha256": "9a04d0c801c69db16399c47e5e65ef6311da2785918b26fa83b9392e83b81e64",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath10k/QCA9984/hw1.0/notice_ath10k_firmware-5.txt"
+      ],
+      "whence": {
+        "file_line": 3836,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA9984/hw1.0/board-2.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath10k",
+      "source_relative": "ath10k/QCA9984/hw1.0/firmware-5.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath10k/QCA9984/hw1.0/firmware-5.bin",
+      "bytes": 681672,
+      "sha256": "4a11cbb3f2838f6c003b85f3b6c7c5043f1efd2858f2ca52346523ec938460c3",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath10k/QCA9984/hw1.0/notice_ath10k_firmware-5.txt"
+      ],
+      "whence": {
+        "file_line": 3837,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA9984/hw1.0/firmware-5.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath10k",
+      "source_relative": "ath10k/QCA99X0/hw2.0/board-2.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath10k/QCA99X0/hw2.0/board-2.bin",
+      "bytes": 169824,
+      "sha256": "24148daa956ef4bebb903dbc77cbe458796f9db70adc0433023a0a0254c7d8e5",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath10k/QCA99X0/hw2.0/notice_ath10k_firmware-5.txt"
+      ],
+      "whence": {
+        "file_line": 3820,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA99X0/hw2.0/board-2.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath10k",
+      "source_relative": "ath10k/QCA99X0/hw2.0/firmware-5.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath10k/QCA99X0/hw2.0/firmware-5.bin",
+      "bytes": 479332,
+      "sha256": "5fbc2e717327e9482bce212497b2a34fe7f7c82607c94d49e39f95a46ca1b2a3",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath10k/QCA99X0/hw2.0/notice_ath10k_firmware-5.txt"
+      ],
+      "whence": {
+        "file_line": 3821,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA99X0/hw2.0/firmware-5.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath11k",
+      "source_relative": "ath11k/QCA2066/hw2.1/amss.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath11k/QCA2066/hw2.1/amss.bin",
+      "bytes": 5349376,
+      "sha256": "31a372effb79c862ea40d8bcc2d41bdfb065e4cfd0f294863cd7308bde653ef8",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath11k/QCA2066/hw2.1/Notice.txt"
+      ],
+      "whence": {
+        "file_line": 3952,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath11k/QCA2066/hw2.1/amss.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath11k",
+      "source_relative": "ath11k/QCA2066/hw2.1/board-2.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath11k/QCA2066/hw2.1/board-2.bin",
+      "bytes": 685144,
+      "sha256": "b52b38a382ce5b9324265e823328e9c0f749bb7c5c8a85db65499281098965fa",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath11k/QCA2066/hw2.1/Notice.txt"
+      ],
+      "whence": {
+        "file_line": 3951,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath11k/QCA2066/hw2.1/board-2.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath11k",
+      "source_relative": "ath11k/QCA2066/hw2.1/m3.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath11k/QCA2066/hw2.1/m3.bin",
+      "bytes": 266684,
+      "sha256": "ad0695237371978d20712e1e1e80d439fb47d4ffc4191233018496eed7944761",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath11k/QCA2066/hw2.1/Notice.txt"
+      ],
+      "whence": {
+        "file_line": 3953,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath11k/QCA2066/hw2.1/m3.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath11k",
+      "source_relative": "ath11k/QCA6390/hw2.0/amss.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath11k/QCA6390/hw2.0/amss.bin",
+      "bytes": 3628672,
+      "sha256": "8ab2a06422e3989012df423bb6a156fde2c3feb4cd5db4c5d3588f674dc872ff",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath11k/QCA6390/hw2.0/Notice.txt"
+      ],
+      "whence": {
+        "file_line": 3903,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath11k/QCA6390/hw2.0/amss.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath11k",
+      "source_relative": "ath11k/QCA6390/hw2.0/board-2.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath11k/QCA6390/hw2.0/board-2.bin",
+      "bytes": 173980,
+      "sha256": "dd865b73d172c224a6e8a998dd05342b0294883e5f8514fae663d357e9be7725",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath11k/QCA6390/hw2.0/Notice.txt"
+      ],
+      "whence": {
+        "file_line": 3902,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath11k/QCA6390/hw2.0/board-2.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath11k",
+      "source_relative": "ath11k/QCA6390/hw2.0/m3.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath11k/QCA6390/hw2.0/m3.bin",
+      "bytes": 266684,
+      "sha256": "1921d25edb52f90a7a0acc7275861e14399f904d579aae9f7ab1c4d28533fad6",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath11k/QCA6390/hw2.0/Notice.txt"
+      ],
+      "whence": {
+        "file_line": 3904,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath11k/QCA6390/hw2.0/m3.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath11k",
+      "source_relative": "ath11k/QCA6698AQ/hw2.1/amss.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath11k/QCA6698AQ/hw2.1/amss.bin",
+      "bytes": 5140480,
+      "sha256": "fb0ab6926a609976a0f1dcdbe2228009d1095a3a333a259c5915b171e3833559",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath11k/QCA6698AQ/hw2.1/Notice.txt"
+      ],
+      "whence": {
+        "file_line": 3957,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath11k/QCA6698AQ/hw2.1/amss.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath11k",
+      "source_relative": "ath11k/QCA6698AQ/hw2.1/board-2.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath11k/QCA6698AQ/hw2.1/board-2.bin",
+      "bytes": 986384,
+      "sha256": "046a2503bed7341092a22797e05c73701e76ab8be6ef55340c22686e81cf160e",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath11k/QCA6698AQ/hw2.1/Notice.txt"
+      ],
+      "whence": {
+        "file_line": 3956,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath11k/QCA6698AQ/hw2.1/board-2.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath11k",
+      "source_relative": "ath11k/QCA6698AQ/hw2.1/m3.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath11k/QCA6698AQ/hw2.1/m3.bin",
+      "bytes": 266684,
+      "sha256": "9be43a8d9dc9454a629d65368df7ccd532d8768a0ac1fd935f57bcd37cbefecd",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath11k/QCA6698AQ/hw2.1/Notice.txt"
+      ],
+      "whence": {
+        "file_line": 3958,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath11k/QCA6698AQ/hw2.1/m3.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath11k",
+      "source_relative": "ath11k/QCN9074/hw1.0/amss.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath11k/QCN9074/hw1.0/amss.bin",
+      "bytes": 4227408,
+      "sha256": "063b6adbc9fc66143a828d03b92ac16c2619d02507a945e663ce331cc1128608",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath11k/QCN9074/hw1.0/.notice",
+        "/system/share/licenses/qualcomm/ath11k/QCN9074/hw1.0/Notice.txt"
+      ],
+      "whence": {
+        "file_line": 3919,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath11k/QCN9074/hw1.0/amss.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath11k",
+      "source_relative": "ath11k/QCN9074/hw1.0/board-2.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath11k/QCN9074/hw1.0/board-2.bin",
+      "bytes": 786836,
+      "sha256": "dbf0ca14aa1229eccd48f26f1026901b9718b143bd30b51b8ea67c84ba6207f1",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath11k/QCN9074/hw1.0/.notice",
+        "/system/share/licenses/qualcomm/ath11k/QCN9074/hw1.0/Notice.txt"
+      ],
+      "whence": {
+        "file_line": 3917,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath11k/QCN9074/hw1.0/board-2.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath11k",
+      "source_relative": "ath11k/QCN9074/hw1.0/m3.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath11k/QCN9074/hw1.0/m3.bin",
+      "bytes": 340108,
+      "sha256": "3cf2cff8b014986edfd45c595f9702096157e8148d36b51f9a8f71e6c5fb37ba",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath11k/QCN9074/hw1.0/.notice",
+        "/system/share/licenses/qualcomm/ath11k/QCN9074/hw1.0/Notice.txt"
+      ],
+      "whence": {
+        "file_line": 3920,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath11k/QCN9074/hw1.0/m3.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath11k",
+      "source_relative": "ath11k/WCN6855/hw2.0/amss.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath11k/WCN6855/hw2.0/amss.bin",
+      "bytes": 4988928,
+      "sha256": "e12b23ddc4b8d2d2a10a651a5d6fdcd00f60fcae884d2cf5dad17627211fcdfd",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath11k/WCN6855/hw2.0/Notice.txt"
+      ],
+      "whence": {
+        "file_line": 3909,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath11k/WCN6855/hw2.0/amss.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath11k",
+      "source_relative": "ath11k/WCN6855/hw2.0/board-2.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath11k/WCN6855/hw2.0/board-2.bin",
+      "bytes": 6429240,
+      "sha256": "759a2bcb3249b39c1e9a595f2559e228a1a682786c15cd1643af4a1352eb24ec",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath11k/WCN6855/hw2.0/Notice.txt"
+      ],
+      "whence": {
+        "file_line": 3908,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath11k/WCN6855/hw2.0/board-2.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath11k",
+      "source_relative": "ath11k/WCN6855/hw2.0/m3.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath11k/WCN6855/hw2.0/m3.bin",
+      "bytes": 266684,
+      "sha256": "0c590881870d0e6e98fc7d393ce05690e09287933b1b535e935bf5d98b77713f",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath11k/WCN6855/hw2.0/Notice.txt"
+      ],
+      "whence": {
+        "file_line": 3910,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath11k/WCN6855/hw2.0/m3.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath11k",
+      "source_relative": "ath11k/WCN6855/hw2.0/regdb.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath11k/WCN6855/hw2.0/regdb.bin",
+      "bytes": 24310,
+      "sha256": "e1b774b1feda4cab01f5a26089124059539fc31544ac34129dce45c8ff26d645",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath11k/WCN6855/hw2.0/Notice.txt"
+      ],
+      "whence": {
+        "file_line": 3907,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath11k/WCN6855/hw2.0/regdb.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath12k",
+      "source_relative": "ath12k/QCN9274/hw2.0/board-2.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath12k/QCN9274/hw2.0/board-2.bin",
+      "bytes": 2626240,
+      "sha256": "dd555916722b633c22b1a458e8f2ba3010c5db658f7be55551a2df2206a4ff18",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath12k/QCN9274/hw2.0/Notice.txt"
+      ],
+      "whence": {
+        "file_line": 3980,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath12k/QCN9274/hw2.0/board-2.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath12k",
+      "source_relative": "ath12k/QCN9274/hw2.0/firmware-2.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath12k/QCN9274/hw2.0/firmware-2.bin",
+      "bytes": 15392824,
+      "sha256": "93e3838fc757dda14b6ca89344bfbe5fdb886654c746c9ee752a1b4e3f167458",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath12k/QCN9274/hw2.0/Notice.txt"
+      ],
+      "whence": {
+        "file_line": 3981,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath12k/QCN9274/hw2.0/firmware-2.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath12k",
+      "source_relative": "ath12k/WCN7850/hw2.0/amss.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath12k/WCN7850/hw2.0/amss.bin",
+      "bytes": 6078528,
+      "sha256": "8bc1952148d73c98dd620921e435668ec205b2548f1edfb86f8b8452b0807007",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath12k/WCN7850/hw2.0/Notice.txt"
+      ],
+      "whence": {
+        "file_line": 3976,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath12k/WCN7850/hw2.0/amss.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath12k",
+      "source_relative": "ath12k/WCN7850/hw2.0/board-2.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath12k/WCN7850/hw2.0/board-2.bin",
+      "bytes": 1986952,
+      "sha256": "cb313bf5940c9915d89285e53d4b7487c5d7e2daa7b90755856a73f2f8da7c5d",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath12k/WCN7850/hw2.0/Notice.txt"
+      ],
+      "whence": {
+        "file_line": 3975,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath12k/WCN7850/hw2.0/board-2.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "qualcomm-ath12k",
+      "source_relative": "ath12k/WCN7850/hw2.0/m3.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/qualcomm/ath12k/WCN7850/hw2.0/m3.bin",
+      "bytes": 299660,
+      "sha256": "ff40c57556c2fac552ac192c6e2ad59689fd8f50c9f9bcc997d13623c2bcee86",
+      "license_destinations": [
+        "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+        "/system/share/licenses/qualcomm/ath12k/WCN7850/hw2.0/Notice.txt"
+      ],
+      "whence": {
+        "file_line": 3977,
+        "license_line": "Licence: Redistributable. See LICENSE.QualcommAtheros_ath10k for details"
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath12k/WCN7850/hw2.0/m3.bin"
+    },
+    {
+      "kind": "firmware",
+      "family": "realtek-rtl8852be",
+      "source_relative": "rtw89/rtw8852b_fw-1.bin",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/firmware/realtek/rtw89/rtw8852b_fw-1.bin",
+      "bytes": 1244784,
+      "sha256": "81c146406dce47cfdf719f88d0fdb13b75cfb651226650722280ab81f7e331f2",
+      "license_destinations": [
+        "/system/share/licenses/realtek/LICENCE.rtlwifi_firmware.txt"
+      ],
+      "whence": {
+        "file_line": 3468,
+        "license_line": "Licence: Redistributable. See LICENCE.rtlwifi_firmware.txt for details."
+      },
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/rtw89/rtw8852b_fw-1.bin"
+    },
+    {
+      "kind": "license",
+      "family": "intel",
+      "source_relative": "LICENCE.iwlwifi_firmware",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/share/licenses/intel/LICENCE.iwlwifi_firmware",
+      "bytes": 2046,
+      "sha256": "16d5040c7cf851fc693b7542e20870935b99802533ea1bfd231c377a2305e5c5",
+      "also_identical_commit": "397a1b97fc3659ced2f46c7db9ad36c7dbc5ce37",
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/LICENCE.iwlwifi_firmware"
+    },
+    {
+      "kind": "license",
+      "family": "mediatek",
+      "source_relative": "LICENCE.mediatek",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/share/licenses/mediatek/LICENCE.mediatek",
+      "bytes": 561,
+      "sha256": "a90d3f66704d85889945fec5525ea77622549da83aced1aac99828383f8f1805",
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/LICENCE.mediatek"
+    },
+    {
+      "kind": "license",
+      "family": "qualcomm",
+      "source_relative": "LICENSE.QualcommAtheros_ath10k",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/share/licenses/qualcomm/LICENSE.QualcommAtheros_ath10k",
+      "bytes": 2713,
+      "sha256": "337a55102138d7baa143ee4a4c6c91693e0113fece35d380b2a12109e8c23b3f",
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/LICENSE.QualcommAtheros_ath10k"
+    },
+    {
+      "kind": "license",
+      "family": "qualcomm",
+      "source_relative": "ath10k/QCA6174/hw2.1/notice_ath10k_firmware-5.txt",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/share/licenses/qualcomm/ath10k/QCA6174/hw2.1/notice_ath10k_firmware-5.txt",
+      "bytes": 46087,
+      "sha256": "631065703055d11b099477c508508f20a80b202aad548a7726564bfa59a96c91",
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA6174/hw2.1/notice_ath10k_firmware-5.txt"
+    },
+    {
+      "kind": "license",
+      "family": "qualcomm",
+      "source_relative": "ath10k/QCA6174/hw3.0/notice_ath10k_firmware-6.txt",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/share/licenses/qualcomm/ath10k/QCA6174/hw3.0/notice_ath10k_firmware-6.txt",
+      "bytes": 53425,
+      "sha256": "8ce5c6ea0542bf4aac31fc3ae16a39792ad22d0eae4543063fac56fb3380f021",
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA6174/hw3.0/notice_ath10k_firmware-6.txt"
+    },
+    {
+      "kind": "license",
+      "family": "qualcomm",
+      "source_relative": "ath10k/QCA9377/hw1.0/notice_ath10k_firmware-5.txt",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/share/licenses/qualcomm/ath10k/QCA9377/hw1.0/notice_ath10k_firmware-5.txt",
+      "bytes": 46143,
+      "sha256": "7fef27f33c95ed680c21809edacdd90736ed3c903e6c224eb72f947c35e9856c",
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA9377/hw1.0/notice_ath10k_firmware-5.txt"
+    },
+    {
+      "kind": "license",
+      "family": "qualcomm",
+      "source_relative": "ath10k/QCA9377/hw1.0/notice_ath10k_firmware-6.txt",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/share/licenses/qualcomm/ath10k/QCA9377/hw1.0/notice_ath10k_firmware-6.txt",
+      "bytes": 53425,
+      "sha256": "8ce5c6ea0542bf4aac31fc3ae16a39792ad22d0eae4543063fac56fb3380f021",
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA9377/hw1.0/notice_ath10k_firmware-6.txt"
+    },
+    {
+      "kind": "license",
+      "family": "qualcomm",
+      "source_relative": "ath10k/QCA9887/hw1.0/notice_ath10k_firmware-5.txt",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/share/licenses/qualcomm/ath10k/QCA9887/hw1.0/notice_ath10k_firmware-5.txt",
+      "bytes": 15441,
+      "sha256": "98c0dc5559c1bf5934a29683fdc032e0df834c7197c38bcadd58aafb1a3ee443",
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA9887/hw1.0/notice_ath10k_firmware-5.txt"
+    },
+    {
+      "kind": "license",
+      "family": "qualcomm",
+      "source_relative": "ath10k/QCA9888/hw2.0/notice_ath10k_firmware-5.txt",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/share/licenses/qualcomm/ath10k/QCA9888/hw2.0/notice_ath10k_firmware-5.txt",
+      "bytes": 30479,
+      "sha256": "29b3bfc290b553a44616f00ddd7a85b26893cdf215597252c65674dc7e9ea2da",
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA9888/hw2.0/notice_ath10k_firmware-5.txt"
+    },
+    {
+      "kind": "license",
+      "family": "qualcomm",
+      "source_relative": "ath10k/QCA988X/hw2.0/notice_ath10k_firmware-5.txt",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/share/licenses/qualcomm/ath10k/QCA988X/hw2.0/notice_ath10k_firmware-5.txt",
+      "bytes": 15441,
+      "sha256": "98c0dc5559c1bf5934a29683fdc032e0df834c7197c38bcadd58aafb1a3ee443",
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA988X/hw2.0/notice_ath10k_firmware-5.txt"
+    },
+    {
+      "kind": "license",
+      "family": "qualcomm",
+      "source_relative": "ath10k/QCA9984/hw1.0/notice_ath10k_firmware-5.txt",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/share/licenses/qualcomm/ath10k/QCA9984/hw1.0/notice_ath10k_firmware-5.txt",
+      "bytes": 30479,
+      "sha256": "29b3bfc290b553a44616f00ddd7a85b26893cdf215597252c65674dc7e9ea2da",
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA9984/hw1.0/notice_ath10k_firmware-5.txt"
+    },
+    {
+      "kind": "license",
+      "family": "qualcomm",
+      "source_relative": "ath10k/QCA99X0/hw2.0/notice_ath10k_firmware-5.txt",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/share/licenses/qualcomm/ath10k/QCA99X0/hw2.0/notice_ath10k_firmware-5.txt",
+      "bytes": 29133,
+      "sha256": "874195144a7f1114fee287ad1112a4fc9c785e0bf16279bf2673644b8b440f4e",
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath10k/QCA99X0/hw2.0/notice_ath10k_firmware-5.txt"
+    },
+    {
+      "kind": "license",
+      "family": "qualcomm",
+      "source_relative": "ath11k/QCA2066/hw2.1/Notice.txt",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/share/licenses/qualcomm/ath11k/QCA2066/hw2.1/Notice.txt",
+      "bytes": 152394,
+      "sha256": "770720d03de70ff503c6d9bb6f6932fc7833d078647fe8352c6d5d49d44bbc5f",
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath11k/QCA2066/hw2.1/Notice.txt"
+    },
+    {
+      "kind": "license",
+      "family": "qualcomm",
+      "source_relative": "ath11k/QCA6390/hw2.0/Notice.txt",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/share/licenses/qualcomm/ath11k/QCA6390/hw2.0/Notice.txt",
+      "bytes": 189707,
+      "sha256": "2facd28901420b9b58248ec3c17d4ea4693165b72f36106d5537ea4bb9380f1b",
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath11k/QCA6390/hw2.0/Notice.txt"
+    },
+    {
+      "kind": "license",
+      "family": "qualcomm",
+      "source_relative": "ath11k/QCA6698AQ/hw2.1/Notice.txt",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/share/licenses/qualcomm/ath11k/QCA6698AQ/hw2.1/Notice.txt",
+      "bytes": 152394,
+      "sha256": "770720d03de70ff503c6d9bb6f6932fc7833d078647fe8352c6d5d49d44bbc5f",
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath11k/QCA6698AQ/hw2.1/Notice.txt"
+    },
+    {
+      "kind": "license",
+      "family": "qualcomm",
+      "source_relative": "ath11k/QCN9074/hw1.0/.notice",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/share/licenses/qualcomm/ath11k/QCN9074/hw1.0/.notice",
+      "bytes": 266,
+      "sha256": "9c03533e950d48b3ac09820f628699fb3bc431a4b13dbce793130e100c2c53b2",
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath11k/QCN9074/hw1.0/.notice"
+    },
+    {
+      "kind": "license",
+      "family": "qualcomm",
+      "source_relative": "ath11k/QCN9074/hw1.0/Notice.txt",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/share/licenses/qualcomm/ath11k/QCN9074/hw1.0/Notice.txt",
+      "bytes": 156458,
+      "sha256": "097ceeb6f03dad7e74a2de0f217b1dad149989e550681e8726908ef477c9d58f",
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath11k/QCN9074/hw1.0/Notice.txt"
+    },
+    {
+      "kind": "license",
+      "family": "qualcomm",
+      "source_relative": "ath11k/WCN6855/hw2.0/Notice.txt",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/share/licenses/qualcomm/ath11k/WCN6855/hw2.0/Notice.txt",
+      "bytes": 152394,
+      "sha256": "770720d03de70ff503c6d9bb6f6932fc7833d078647fe8352c6d5d49d44bbc5f",
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath11k/WCN6855/hw2.0/Notice.txt"
+    },
+    {
+      "kind": "license",
+      "family": "qualcomm",
+      "source_relative": "ath12k/QCN9274/hw2.0/Notice.txt",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/share/licenses/qualcomm/ath12k/QCN9274/hw2.0/Notice.txt",
+      "bytes": 156458,
+      "sha256": "097ceeb6f03dad7e74a2de0f217b1dad149989e550681e8726908ef477c9d58f",
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath12k/QCN9274/hw2.0/Notice.txt"
+    },
+    {
+      "kind": "license",
+      "family": "qualcomm",
+      "source_relative": "ath12k/WCN7850/hw2.0/Notice.txt",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/share/licenses/qualcomm/ath12k/WCN7850/hw2.0/Notice.txt",
+      "bytes": 142991,
+      "sha256": "515bf4c9d620a87458e4447fe01a0e9bc384d1c3e0037cc4c3d2037b1ff25525",
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/ath12k/WCN7850/hw2.0/Notice.txt"
+    },
+    {
+      "kind": "license",
+      "family": "realtek",
+      "source_relative": "LICENCE.rtlwifi_firmware.txt",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/share/licenses/realtek/LICENCE.rtlwifi_firmware.txt",
+      "bytes": 2115,
+      "sha256": "a61351665b4f264f6c631364f85b907d8f8f41f8b369533ef4021765f9f3b62e",
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/LICENCE.rtlwifi_firmware.txt"
+    },
+    {
+      "kind": "provenance",
+      "family": "all",
+      "source_relative": "WHENCE",
+      "commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+      "destination": "/system/share/licenses/wifi-firmware/WHENCE-12fe085fa4096dedd82a9af0901fb8721379011f.txt",
+      "bytes": 340038,
+      "sha256": "8f371310f6be812cf545544a26d51e9106b603f2469e7dea7a8484099a364774",
+      "staging_relative": "12fe085fa4096dedd82a9af0901fb8721379011f/WHENCE"
+    },
+    {
+      "kind": "provenance",
+      "family": "all",
+      "source_relative": "WHENCE",
+      "commit": "397a1b97fc3659ced2f46c7db9ad36c7dbc5ce37",
+      "destination": "/system/share/licenses/wifi-firmware/WHENCE-397a1b97fc3659ced2f46c7db9ad36c7dbc5ce37.txt",
+      "bytes": 334308,
+      "sha256": "c11eb0e44dddcab4e85fc594e8248253cfc6909a4eb7d6d1cf0edb16c798c8ae",
+      "staging_relative": "397a1b97fc3659ced2f46c7db9ad36c7dbc5ce37/WHENCE"
+    }
+  ],
+  "staging_layout": "stage/<commit>/<source_relative>; exact pinned content, no symlinks or extra nodes"
+}

@@ -27,6 +27,8 @@ fdt = "=0.1.5"
 
 [features]
 default = []
+# Compile-only private MT7921 hardware candidate; no activation/call site.
+private-mt7921-native-adapter = []
 boot-smoke-tests = []
 # Explicit developer-only scoped storage grant fixture, not a shipping profile.
 private-managed-storage-fixture = []

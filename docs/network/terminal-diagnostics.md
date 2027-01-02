@@ -9,6 +9,39 @@ nmcli diagnose
 This command reads local interface and route status. It does not configure
 networking, send a ping or a DNS query, or test Internet reachability.
 
+## Wireless adapter inventory from a Live image
+
+Boot the diagnostic image in Live mode; do not install or format a disk for
+this inventory. On an existing image without `wifi-report`, use `lspci` and
+`devs` in either the kernel terminal or DWM Terminal. The PCI `class=0x02
+subclass=0x80` row identifies a wireless/network-other candidate, and `devs`
+lists registered drivers separately. Older `lspci` output does not include
+subsystem IDs or PCI revision, so do not infer them from model names.
+
+On an image rebuilt with the new command, run this exact command in either
+terminal (no arguments):
+
+```text
+wifi-report
+```
+
+The report reads only the existing bounded PCI cache and rechecks the fixed
+identity registers of cached type-0 class `02:80` functions. It reports
+vendor:device, subsystem vendor:device, PCI revision, cached/verified/
+unavailable counts and whether the cache was truncated. An unavailable or
+truncated cache is not proof that hardware is absent. Registered network
+driver names are a separate inventory, not evidence of wireless association.
+No device rescan, BAR access, Wi-Fi scan, configuration change or connection
+is performed; the command does not print a MAC address, SSID or password.
+Share just this output and the Live release/image identity if volunteering a
+hardware report. Do not send Wi-Fi passwords.
+
+If available, `nmcli diagnose` may report missing status permission (`EACCES`)
+in an ordinary DWM session. This is not a network-down result. Current
+`nmcli device wifi list`, `rescan` and `connect` return exit 8 (`EOPNOTSUPP`):
+there is not yet a qualified managed-radio control path. Do not enter a password
+or interpret PCI identification as successful Wi-Fi association or Internet.
+
 ## What to expect on first boot
 
 DWM starts the supervised `/system/libexec/netd` automatically. On its first

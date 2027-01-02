@@ -31,6 +31,9 @@ struct Model {
     rx_copy:usize,
     bad_rx_init:bool,
     fail_rx_publish:bool,
+    start_on_alternate:bool,
+    alternate:Vec<Vec<u8>>,
+    cap_reply:bool,
 }
 
 impl Model {
@@ -39,7 +42,7 @@ impl Model {
             wm:[0;2],fw:[0;2],control:Vec::new(),payload:Vec::new(),staged_tx:None,
             desc:[[0;16];8],posted:[false;8],stage:[false;8],
             rx_buf:core::array::from_fn(|_|Vec::new()),rx_prod:0,rx_dma:0,rx_pub:0,rx_copy:0,
-            bad_rx_init:false,fail_rx_publish:false}
+            bad_rx_init:false,fail_rx_publish:false,start_on_alternate:false,alternate:Vec::new(),cap_reply:true}
     }
 
     fn ring(&mut self, q:tx::Queue)->&mut [u16;2] {match q{tx::Queue::Wm=>&mut self.wm,tx::Queue::Firmware=>&mut self.fw}}
@@ -55,6 +58,7 @@ impl Model {
     }
 
     fn cmd_reply(&mut self, seq:u8,cid:u8,body:&[u8]) {
+        if cid==0x8a {if self.cap_reply{self.alternate.push(super::super::capability::tests::fixture(seq));}return;}
         let (eid,status)=match cid {
             0x10 if body[0]==1=>(4,self.patch_acquire),
             0x10=>(4,self.patch_release),
@@ -62,7 +66,7 @@ impl Model {
             1|5|2=>(1,0),
             _=>panic!("unsupported fixture command"),
         };
-        self.inject(&event(eid,seq,status));
+        if cid==2&&self.start_on_alternate{self.alternate.push(event(eid,seq,status).to_vec());}else{self.inject(&event(eid,seq,status));}
     }
 }
 
@@ -94,9 +98,9 @@ impl TxIo for Model {
         let ring=self.ring(q);assert_eq!(producer,(ring[0]+1)%q.descriptors());
         ring[0]=producer;if !hold {ring[1]=producer;}
         if q==tx::Queue::Wm {
-            assert!(bytes.len()>=68 && bytes.len()<=76);
-            assert_eq!(bytes[37],0xa0);
             let cid=bytes[36];let seq=bytes[39];
+            if cid==0x8a{assert_eq!(bytes.len(),64);assert_eq!(bytes[38],1);}else{assert!(bytes.len()>=68 && bytes.len()<=76);}
+            assert_eq!(bytes[37],0xa0);
             if self.auto_reply {self.cmd_reply(seq,cid,&bytes[64..]);}
             self.control.push(bytes);
         } else {
@@ -143,6 +147,9 @@ impl BootIo for Model {
         assert_eq!(self.rx_buf[i].len(),out.len());
         out.copy_from_slice(&self.rx_buf[i]);self.rx_buf[i].clear();
         self.posted[i]=false;self.rx_copy+=1;Ok(())
+    }
+    fn poll_alternate_mcu(&mut self,out:&mut[u8;RX_BYTES])->Result<Option<usize>,Fault>{
+        if self.alternate.is_empty(){return Ok(None);}let b=self.alternate.remove(0);assert!(b.len()<=out.len());out[..b.len()].copy_from_slice(&b);Ok(Some(b.len()))
     }
     fn now_ms(&self)->u64{self.time}
     fn conn_on_misc(&mut self)->Result<u32,Fault>{self.ready_reads+=1;Ok(self.ready)}
@@ -393,4 +400,29 @@ pub(crate) fn exact_pair(patch:&[u8],wm:&[u8]) {
     assert_eq!(&m.payload[92032..],&wm[..702848]);
     assert_eq!(m.rx_copy,9);
     assert_eq!(m.rx_pub,10); // initial ring + 9 replies, wrap
+}
+
+#[test]
+fn actual_state_requires_ready_then_one_read_only_capability_request(){
+    let patch=super::super::tests::patch();let wm=super::super::tests::wm();let mut m=Model::new();m.start_on_alternate=true;
+    let mut b=boot(&patch,&wm,m);assert_eq!(b.request_capabilities(),Err(Error::State));b.initialize().unwrap();step_to_wait_ready(&mut b,1000);
+    assert_eq!(b.request_capabilities(),Err(Error::State));b.transport.backend().ready=3;assert_eq!(b.step(),Ok(Progress::ReadyObserved));
+    b.request_capabilities().unwrap();assert_eq!(b.request_capabilities(),Err(Error::State));let seq=b.cap_seq.unwrap();
+    assert_eq!(b.transport.backend().control.last().unwrap()[36],0x8a);assert_eq!(b.transport.backend().control.last().unwrap()[39],seq);
+    let cap=b.poll_capabilities().unwrap().unwrap();assert_eq!(cap.mac,[2,3,4,5,6,7]);assert!(cap.band_2g&&cap.band_5g&&cap.band_6g);assert_eq!(b.poll_capabilities(),Err(Error::State));let m=close(b);assert!(m.alternate.is_empty());
+}
+#[test]
+fn capability_timeout_or_ready_loss_quarantines_and_never_retries(){
+    let patch=super::super::tests::patch();let wm=super::super::tests::wm();
+    for lose in [false,true]{let mut m=Model::new();m.cap_reply=false;let mut b=boot(&patch,&wm,m);b.initialize().unwrap();step_to_wait_ready(&mut b,1000);b.transport.backend().ready=3;assert_eq!(b.step(),Ok(Progress::ReadyObserved));b.request_capabilities().unwrap();
+        if lose{b.transport.backend().ready=0;assert_eq!(b.poll_capabilities(),Err(Error::StaleReady));}
+        else{assert_eq!(b.poll_capabilities(),Ok(None));b.transport.backend().time+=PHASE_MS;assert_eq!(b.poll_capabilities(),Err(Error::Timeout));}
+        assert_eq!(b.request_capabilities(),Err(Error::State));assert_eq!(b.poll_capabilities(),Err(Error::State));let m=close(b);assert_eq!(m.control.iter().filter(|x|x[36]==0x8a).count(),1);
+    }
+}
+
+/// Exact official 7922 image bytes with explicit synthetic transport; no real ASIC proof.
+pub(crate) fn exact_7922_pair(patch:&[u8],wm:&[u8]){
+    let mut m=Model::new();m.start_on_alternate=true;let mut b=boot(patch,wm,m);b.initialize().unwrap();step_to_wait_ready(&mut b,500);assert_eq!(b.step(),Ok(Progress::Waiting));b.transport.backend().ready=3;assert_eq!(b.step(),Ok(Progress::ReadyObserved));b.request_capabilities().unwrap();assert!(b.poll_capabilities().unwrap().is_some());let m=close(b);
+    assert_eq!(m.control.iter().map(|b|b[36]).collect::<Vec<_>>(),[0x10,5,7,0x10,1,1,1,1,1,2,0x8a]);assert_eq!(m.control.iter().map(|b|b[39]).collect::<Vec<_>>(),(1..=11).collect::<Vec<_>>());assert_eq!(m.control[9][64..72],[1,0,0,0,0,0xb0,0x91,0]);assert_eq!(m.control[10].len(),64);assert_eq!(m.payload.len(),908496);assert_eq!(&m.payload[..137472],&patch[160..137632]);assert_eq!(&m.payload[137472..],&wm[..771024]);assert!(m.alternate.is_empty());
 }

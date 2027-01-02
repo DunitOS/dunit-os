@@ -8,10 +8,18 @@ pub(super) mod firmware;
 mod intel_csr;
 #[path = "wifi/profiles.rs"]
 mod profiles;
+#[path = "wifi/qualcomm_firmware.rs"]
+mod qualcomm_firmware;
 #[path = "wifi/mt7921_firmware.rs"]
 pub(super) mod mt7921_firmware;
 #[path = "wifi/rtw89_firmware.rs"]
 mod rtw89_firmware;
+#[path = "wifi/rtw89_resource.rs"]
+mod rtw89_resource;
+
+pub(super) fn report_family(vendor:u16,device:u16,subvendor:u16,subdevice:u16)->&'static str{
+    profiles::lookup(vendor,device,subvendor,subdevice).map_or("unknown",|p|p.name)
+}
 
 const INTEL: u16 = 0x8086;
 const AX200: u16 = 0x2723;
@@ -138,12 +146,18 @@ pub(super) fn init() {
         });
 
         if device.vendor_id == 0x10ec && matches!(device.device_id, 0xb852 | 0xb85b) {
+            report_rtl8852be_resource(device);
             report_rtl8852be_firmware(archive);
             return;
         }
 
-        if mt7921_firmware::matches_pci(device.vendor_id, device.device_id) {
-            report_mt7921_firmware(archive);
+        if let Some(chip)=mt7921_firmware::Chip::from_pci(device.vendor_id,device.device_id) {
+            report_mt7921_firmware(archive,chip);
+            return;
+        }
+
+        if let Some(candidate) = qualcomm_firmware::lookup(device.vendor_id, device.device_id) {
+            report_qualcomm_firmware(archive, candidate);
             return;
         }
 
@@ -211,6 +225,22 @@ fn report_firmware(
                         "layout=valid api={} build={:08x} runtime-sections={} init-sections={} paging-bytes={}\r\n",
                         info.api, info.build, info.runtime_sections, info.init_sections, info.paging_bytes
                     );
+                    if info.api == 89 {
+                        match info.iml_bytes {
+                            Some(bytes) => { let _ = write!(log, "[WIFI] Intel Gen3 IML candidate bytes={bytes} transport=unavailable\r\n"); }
+                            None => { let _ = write!(log, "[WIFI] Intel Gen3 IML missing transport=unavailable\r\n"); }
+                        }
+                        if let Some((path,ty)) = spec.pnvm_companion() {
+                            let _ = write!(log, "[WIFI] Intel Gen3 PNVM {path} ");
+                            match archive.ok_or(ArchiveError::Missing).and_then(|a| firmware_bytes(a,path)) {
+                                Ok(bytes) => match firmware::inspect_gf_pnvm(bytes,ty) {
+                                    Ok(info) => { let _ = write!(log, "catalogue=bounded blocks={} sections={} bytes={} selection=unresolved transport=unavailable\r\n", info.blocks,info.sections,info.payload_bytes); }
+                                    Err(error) => { let _ = write!(log, "catalogue=invalid reason={error:?} transport=unavailable\r\n"); }
+                                },
+                                Err(error) => { let _ = write!(log, "catalogue={error:?} transport=unavailable\r\n"); }
+                            }
+                        }
+                    }
                 }
                 Err(error) => {
                     let _ = write!(log, "layout=invalid reason={error:?}\r\n");
@@ -226,30 +256,42 @@ fn report_firmware(
     });
 }
 
-fn report_mt7921_firmware(archive: Option<&initrd::Initrd>) {
-    use mt7921_firmware::{inspect_patch, inspect_wm, transfer::Plan, PATCH_PATH, WM_PATH};
+#[cfg(not(test))]
+fn mt_firmware_pin(pin:mt7921_firmware::ImagePin,bytes:&[u8])->&'static str{
+    if bytes.len()!=pin.bytes{"length-mismatch"}else if crate::entropy::sha256(bytes)==pin.sha256{"exact"}else{"unrecognized"}
+}
+#[cfg(test)]
+fn mt_firmware_pin(pin:mt7921_firmware::ImagePin,bytes:&[u8])->&'static str{
+    // Host inventory fixtures do not claim firmware digest verification;
+    // the official pinned-file runner independently checks SHA256.
+    let _=pin.sha256;if bytes.len()!=pin.bytes{"length-mismatch"}else{"not-tested"}
+}
+
+fn report_mt7921_firmware(archive: Option<&initrd::Initrd>,chip:mt7921_firmware::Chip) {
+    use mt7921_firmware::{inspect_patch, inspect_wm, transfer::Plan};
+    let pair=chip.pair();let patch_path=pair.patch.path;let wm_path=pair.wm.path;let name=chip.name();
     let read = |path| archive.ok_or(ArchiveError::Missing)
         .and_then(|archive| firmware_bytes(archive, path));
     serial::write_record(|log| {
-        let _ = write!(log, "[WIFI] MT7921 ROM patch {PATCH_PATH} ");
-        match read(PATCH_PATH) {
+        let _ = write!(log, "[WIFI] {name} ROM patch {patch_path} ");
+        match read(patch_path) {
             Ok(bytes) => match inspect_patch(bytes).and_then(|info|Plan::patch(bytes).map(|p|(info,p))) {
                 Ok((info,plan)) => {
                     let (chunks,patch_init,encrypted)=plan.summary();
-                    let _ = write!(log, "container=bounded regions={} download-bytes={} hw-sw-ver={:08x} scatter-plan-chunks={chunks} patch-init={patch_init} encrypted-regions={encrypted} submitted=false\r\n",
-                    info.regions,info.download_bytes,info.hw_sw_version); }
+                    let _ = write!(log, "container=bounded regions={} download-bytes={} hw-sw-ver={:08x} scatter-plan-chunks={chunks} patch-init={patch_init} encrypted-regions={encrypted} submitted=false pin={}\r\n",
+                    info.regions,info.download_bytes,info.hw_sw_version,mt_firmware_pin(pair.patch,bytes)); }
                 Err(error) => { let _ = write!(log, "container=invalid reason={error:?}\r\n"); }
             },
             Err(ArchiveError::Missing) => { let _ = write!(log, "container=missing\r\n"); }
             Err(ArchiveError::Duplicate) => { let _ = write!(log, "container=duplicate\r\n"); }
         }
-        let _ = write!(log, "[WIFI] MT7921 WM {WM_PATH} ");
-        match read(WM_PATH) {
+        let _ = write!(log, "[WIFI] {name} WM {wm_path} ");
+        match read(wm_path) {
             Ok(bytes) => match inspect_wm(bytes).and_then(|info|Plan::wm(bytes).map(|p|(info,p))) {
                 Ok((info,plan)) => {
                     let (chunks,patch_init,encrypted)=plan.summary();
-                    let _ = write!(log, "container=bounded regions={} downloadable={} download-bytes={} unparsed-tail-bytes={} chip={:02x} format={} scatter-plan-chunks={chunks} patch-init={patch_init} encrypted-regions={encrypted} wm-override={:?} submitted=false\r\n",
-                        info.regions,info.downloadable,info.download_bytes,info.unparsed_tail_bytes,info.chip_id,info.format_version,plan.wm_override); }
+                    let _ = write!(log, "container=bounded regions={} downloadable={} download-bytes={} unparsed-tail-bytes={} chip={:02x} format={} scatter-plan-chunks={chunks} patch-init={patch_init} encrypted-regions={encrypted} wm-override={:?} submitted=false pin={}\r\n",
+                        info.regions,info.downloadable,info.download_bytes,info.unparsed_tail_bytes,info.chip_id,info.format_version,plan.wm_override,mt_firmware_pin(pair.wm,bytes)); }
                 Err(error) => { let _ = write!(log, "container=invalid reason={error:?}\r\n"); }
             },
             Err(ArchiveError::Missing) => { let _ = write!(log, "container=missing\r\n"); }
@@ -291,6 +333,54 @@ fn report_rtl8852be_firmware(archive: Option<&initrd::Initrd>) {
             },
             Err(ArchiveError::Missing) => { let _ = write!(log, "catalogue=missing\r\n"); }
             Err(ArchiveError::Duplicate) => { let _ = write!(log, "catalogue=duplicate\r\n"); }
+        }
+    });
+}
+
+fn report_qualcomm_firmware(archive: Option<&initrd::Initrd>, candidate: qualcomm_firmware::Candidate) {
+    use qualcomm_firmware::{inspect, Detail};
+    serial::write_record(|log| {
+        let _ = write!(log, "[WIFI] {} family={} BAR=0 stream-dma-bits={} coherent-dma-bits=32 stepping=unresolved board=unresolved selection=unresolved transport=unavailable mmio=false dma=false\r\n",
+            candidate.label, candidate.family.name(), candidate.family.streaming_dma_bits());
+    });
+    for file in candidate.files {
+        serial::write_record(|log| {
+            let _ = write!(log, "[WIFI] Qualcomm candidate {} ", file.path);
+            match archive.ok_or(ArchiveError::Missing).and_then(|a| firmware_bytes(a, file.path)) {
+                Ok(bytes) => match inspect(bytes, file.format) {
+                    Ok(Detail::Boards { objects, names, extra_objects, extra_names }) => {
+                        let _ = write!(log, "container=bounded bytes={} boards={objects} names={names} extra-objects={extra_objects} extra-names={extra_names}\r\n", bytes.len());
+                    }
+                    Ok(Detail::Firmware { primary, secondary, extra }) => {
+                        let _ = write!(log, "container=bounded bytes={} primary={primary} secondary={secondary} extra={extra}\r\n", bytes.len());
+                    }
+                    Ok(Detail::Opaque) => { let _ = write!(log, "container=opaque-present bytes={}\r\n", bytes.len()); }
+                    Err(error) => { let _ = write!(log, "container=invalid reason={error:?}\r\n"); }
+                },
+                Err(ArchiveError::Missing) => { let _ = write!(log, "container=missing\r\n"); }
+                Err(ArchiveError::Duplicate) => { let _ = write!(log, "container=duplicate\r\n"); }
+            }
+        });
+    }
+}
+
+fn report_rtl8852be_resource(device: pci::PciDevice) {
+    use rtw89_resource::{inspect, AssignedBar};
+    let read = |offset| pci::read_config(device.bus, device.device, device.function, offset);
+    let assigned = || match pci::read_assigned_memory_bar(device, 2)? {
+        pci::PciBar::Memory32(base) => Some(AssignedBar { base: u64::from(base), wide: false }),
+        pci::PciBar::Memory64(base) => Some(AssignedBar { base, wide: true }),
+        _ => None,
+    };
+    let result = inspect(device.vendor_id, device.device_id, read, assigned);
+    serial::write_record(|log| match result {
+        Ok(info) => {
+            let _ = write!(log,
+                "[WIFI] RTL8852BE PCI {:04x}:{:04x} class={:04x} header={:02x} D0 BAR2={:x} wide={} extent=unknown owner=unresolved mapped=false transport=unavailable\r\n",
+                info.vendor, info.device, info.class, info.header_type, info.bar2.base, info.bar2.wide);
+        }
+        Err(error) => {
+            let _ = write!(log, "[WIFI] RTL8852BE resource preflight refused reason={error:?} mapped=false transport=unavailable\r\n");
         }
     });
 }

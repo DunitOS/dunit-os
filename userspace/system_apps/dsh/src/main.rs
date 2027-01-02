@@ -161,6 +161,8 @@ fn run(line: &str) {
         // touch PCI/AHCI/block itself, so these are rendered by the kernel (the
         // owner of those drivers) via the `terminal_diag` gateway and printed
         // verbatim — identical output to kernel Terminal Mode, one source of truth.
+        "wifi-report" if rest.is_empty() => run_diag("wifi-report"),
+        "wifi-report" => out("Usage: wifi-report\n"),
         "lspci" | "usb" | "blk" | "lsblk" | "ahci" | "devs" | "blkread" | "blkwrite"
         | "mkfs.dunit" | "mount.dunit" | "install.dunit" | "audio" => run_diag(line),
         "exit" => process::exit(0),
@@ -181,7 +183,7 @@ fn cmd_help() {
     out("filesystem: ls [path]  cd [path]  pwd  mkdir <dir>  touch <file>  cat <file>  rm <path>  tree [path]\n");
     out("text:       echo <text> [> file | >> file]\n");
     out("system:     uname [-a]  whoami  date  uptime  free  ps  top  dufetch\n");
-    out("hardware:   lspci  usb  devs  blk  lsblk  ahci  blkread  blkwrite  audio [test|play /file.pcm]\n");
+    out("hardware:   lspci  wifi-report  usb  devs  blk  lsblk  ahci  blkread  blkwrite  audio [test|play /file.pcm]\n");
     out("input:      touchpad [poll] (alias i2c)\n");
     out("disk/fs:    mkfs.dunit  mount.dunit  install.dunit\n");
     out("control:    clear  help  exit\n");

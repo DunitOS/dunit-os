@@ -13,7 +13,6 @@ const INTEL: u16 = 0x8086;
 const MEDIATEK: u16 = 0x14c3;
 const REALTEK: u16 = 0x10ec;
 const ATHEROS: u16 = 0x168c;
-const QUALCOMM: u16 = 0x17cb;
 const ITTIM: u16 = 0x0b48;
 
 pub(super) struct FirmwareSpec {
@@ -34,6 +33,8 @@ pub(super) enum CsrProfile {
     Qu,
     QuZ,
     So,
+    SoGf,
+    TyGf,
     UnspecifiedCnvi,
 }
 
@@ -65,14 +66,20 @@ impl CsrProfile {
             (Self::Qu, 0x338) => &FIRMWARE_QU_C,
             (Self::Qu | Self::QuZ, 0x354) => &FIRMWARE_QUZ,
             (Self::So, 0x370) => &FIRMWARE_SO,
+            // Linux maps both So and So-F with GF and 160 MHz/no CDB
+            // to so-a0-gf-a0. OpenBSD identifies the discrete Ty MAC 0x42.
+            (Self::SoGf, _) if matches!(raw_revision & 0xfff0, 0x370 | 0x430) => &FIRMWARE_SO_GF,
+            (Self::TyGf, 0x420) => &FIRMWARE_TY_GF,
             _ => return Err(MatchError::UnsupportedRevision),
         };
-        // The subsystem is already pinned to AX201. A reported HR2 radio
-        // also distinguishes it from HR1, JF, and the other CNVi companions.
+        // The PCI profile and the actual radio type must both match. Do not
+        // confuse a GF/HR radio with HR1, JF, GF4 or dual-band-concurrent AX411.
         const RF_TYPE_HR2: u32 = 0x10a;
+        const RF_TYPE_GF: u32 = 0x10d;
         const DUAL_BAND_CONCURRENT: u32 = 1 << 28;
         let rf_id = rf_id.ok_or(MatchError::MissingRfId)?;
-        if rf_id & (RF_TYPE_MASK | DUAL_BAND_CONCURRENT) != RF_TYPE_HR2 << 12 {
+        let required = if matches!(self, Self::SoGf | Self::TyGf) { RF_TYPE_GF } else { RF_TYPE_HR2 };
+        if rf_id & (RF_TYPE_MASK | DUAL_BAND_CONCURRENT) != required << 12 {
             return Err(MatchError::UnexpectedRfId);
         }
         Ok(Some(firmware))
@@ -110,8 +117,32 @@ const FIRMWARE_SO: FirmwareSpec = FirmwareSpec {
     layout: Layout::Unified,
 };
 
+const FIRMWARE_SO_GF: FirmwareSpec = FirmwareSpec {
+    path: "/system/firmware/intel/iwlwifi/iwlwifi-so-a0-gf-a0-89.ucode",
+    api: 89,
+    layout: Layout::Unified,
+};
+const FIRMWARE_TY_GF: FirmwareSpec = FirmwareSpec {
+    path: "/system/firmware/intel/iwlwifi/iwlwifi-ty-a0-gf-a0-89.ucode",
+    api: 89,
+    layout: Layout::Unified,
+};
+
+impl FirmwareSpec {
+    pub(super) fn pnvm_companion(&self) -> Option<(&'static str, bool)> {
+        if self.path == FIRMWARE_SO_GF.path {
+            Some(("/system/firmware/intel/iwlwifi/iwlwifi-so-a0-gf-a0.pnvm", false))
+        } else if self.path == FIRMWARE_TY_GF.path {
+            Some(("/system/firmware/intel/iwlwifi/iwlwifi-ty-a0-gf-a0.pnvm", true))
+        } else { None }
+    }
+}
+
 pub(super) fn lookup(vendor: u16, device: u16, subvendor: u16, subdevice: u16) -> Option<Profile> {
-    use CsrProfile::{Qu, QuZ, RevisionOnly, So, UnspecifiedCnvi};
+    use CsrProfile::{Qu, QuZ, RevisionOnly, So, SoGf, TyGf, UnspecifiedCnvi};
+    if let Some(candidate) = super::qualcomm_firmware::lookup(vendor, device) {
+        return Some(Profile { name: candidate.label, firmware: &[], csr: None });
+    }
 
     let (name, firmware, csr): (&str, &[FirmwareSpec], Option<CsrProfile>) =
         match (vendor, device, subvendor, subdevice) {
@@ -126,7 +157,18 @@ pub(super) fn lookup(vendor: u16, device: u16, subvendor: u16, subdevice: u16) -
                 Some(Qu),
             ),
             (INTEL, 0x51f0, INTEL, 0x0074) => ("Intel AX201 So", &[FIRMWARE_SO], Some(So)),
-            (INTEL, 0x02f0 | 0xa0f0 | 0x51f0 | 0x51f1, _, _) => {
+            // Exact Linux v6.15 and OpenBSD iwx TY-GF PCI/subsystem rows.
+            (INTEL, 0x2725, INTEL, 0x0020 | 0x2020 | 0x0024 | 0x0310 | 0x0510 | 0x0a10
+                | 0xe020 | 0xe024 | 0x4020 | 0x6020 | 0x6024 | 0x1673 | 0x1674) =>
+                ("Intel AX210 Ty GF candidate", &[FIRMWARE_TY_GF], Some(TyGf)),
+            // Explicit So-GF rows and the observed 51f0/51f1:0094 160 MHz
+            // candidate. The latter requires stable So/So-F + GF/no-CDB CSR
+            // evidence (Linux dynamic matcher), never merely a PCI ID.
+            (INTEL, 0x2725, INTEL, 0x0090) |
+            (INTEL, 0x51f0 | 0x51f1 | 0x54f0, INTEL, 0x0094 | 0x1671 | 0x1672) |
+            (INTEL, 0x7a70 | 0x7af0, INTEL, 0x0090 | 0x0098 | 0x0310 | 0x0510 | 0x0a10 | 0x1671 | 0x1672) =>
+                ("Intel AX211 So GF candidate", &[FIRMWARE_SO_GF], Some(SoGf)),
+            (INTEL, 0x2725 | 0x02f0 | 0xa0f0 | 0x51f0 | 0x51f1 | 0x54f0 | 0x7a70 | 0x7af0, _, _) => {
                 ("Intel CNVi", &[], Some(UnspecifiedCnvi))
             }
             // Exact upstream PCI aliases only. Firmware/CSR ownership is
@@ -142,17 +184,6 @@ pub(super) fn lookup(vendor: u16, device: u16, subvendor: u16, subdevice: u16) -
             (ATHEROS, 0x0032, _, _) => ("Qualcomm Atheros AR9485", &[], None),
             (ATHEROS, 0x0033, _, _) => ("Qualcomm Atheros AR9580", &[], None),
             (ATHEROS, 0x0034, _, _) => ("Qualcomm Atheros AR9462", &[], None),
-            (ATHEROS, 0x003c, _, _) => ("Qualcomm Atheros QCA988X", &[], None),
-            (ATHEROS, 0x003e, _, _) => ("Qualcomm Atheros QCA6174", &[], None),
-            (ATHEROS, 0x0041, _, _) => ("Qualcomm Atheros QCA6164", &[], None),
-            // ath10k's PCI table uses 0042 for QCA9377; hw.h also names
-            // this value QCA6174_3_2. The PCI label is not a chip revision.
-            (ATHEROS, 0x0042, _, _) => ("Qualcomm Atheros QCA9377 candidate", &[], None),
-            (QUALCOMM, 0x1101, _, _) => ("Qualcomm QCA6390", &[], None),
-            (QUALCOMM, 0x1103, _, _) => ("Qualcomm WCN6855", &[], None),
-            (QUALCOMM, 0x1104, _, _) => ("Qualcomm QCN9074", &[], None),
-            (QUALCOMM, 0x1107, _, _) => ("Qualcomm WCN7850", &[], None),
-            (QUALCOMM, 0x1109, _, _) => ("Qualcomm QCN9274", &[], None),
             (MEDIATEK, 0x0608 | 0x7961, _, _) => ("MediaTek MT7921", &[], None),
             (MEDIATEK, 0x0616 | 0x7922, _, _) | (ITTIM, 0x7922, _, _) => ("MediaTek MT7922", &[], None),
             (MEDIATEK, 0x7920, _, _) => ("MediaTek MT7920", &[], None),

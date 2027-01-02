@@ -78,7 +78,7 @@ impl<'a> Plan<'a> {
 }
 
 /// WM-ring init command fields. seq is for the outer MCU TXD, not the body.
-#[cfg(test)]
+#[cfg(any(test, feature = "private-mt7921-native-adapter"))]
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct Request {
     pub(crate) command: u8,
@@ -87,20 +87,20 @@ pub(crate) struct Request {
 }
 
 /// Prepared but not queued on the WM ring.
-#[cfg(test)]
+#[cfg(any(test, feature = "private-mt7921-native-adapter"))]
 pub(crate) struct InitCommand<'a> {
     region: Region<'a>,
     sequence: u8,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "private-mt7921-native-adapter"))]
 impl<'a> Region<'a> {
     pub(crate) fn begin(self, sequence: u8) -> Option<InitCommand<'a>> {
         (1..=15).contains(&sequence).then_some(InitCommand { region: self, sequence })
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "private-mt7921-native-adapter"))]
 impl<'a> InitCommand<'a> {
     fn request(&self) -> Request {
         let r = self.region;
@@ -123,13 +123,13 @@ impl<'a> InitCommand<'a> {
 
 /// One queued init in an already serialized MCU session. The transport owns
 /// that session and must reject stale or unrelated traffic before dispatch.
-#[cfg(test)]
+#[cfg(any(test, feature = "private-mt7921-native-adapter"))]
 pub(crate) struct PendingInit<'a> {
     region: Region<'a>,
     sequence: u8,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "private-mt7921-native-adapter"))]
 impl<'a> PendingInit<'a> {
     /// Input is the sequence of a previously demultiplexed *solicited* MCU
     /// init response from this session, not a byte from an arbitrary RX frame.
@@ -141,10 +141,10 @@ impl<'a> PendingInit<'a> {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "private-mt7921-native-adapter"))]
 pub(crate) struct Scatter<'a> { remaining: &'a [u8] }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "private-mt7921-native-adapter"))]
 impl Scatter<'_> {
     /// Submit one raw FWDL-ring payload (no MCU TXD, no per-chunk MCU ACK).
     /// The callback must copy into queue-owned storage before returning Ok;

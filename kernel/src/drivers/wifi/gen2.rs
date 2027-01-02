@@ -24,6 +24,8 @@ mod nvm;
 mod pci_io;
 #[path = "gen2_phy.rs"]
 mod phy;
+#[path = "gen2_pin.rs"]
+mod image_pin;
 #[path = "gen2_radio.rs"]
 mod radio;
 #[path = "gen2_registers.rs"]
@@ -109,6 +111,7 @@ enum Error {
     Identity,
     Archive(wifi::ArchiveError),
     Image(firmware::Error),
+    FirmwarePin,
     ScanFirmware,
     NoMemory,
     Context(context::Error),
@@ -131,6 +134,7 @@ impl fmt::Display for Error {
             Self::Identity => f.write_str("identity=unresolved"),
             Self::Archive(error) => write!(f, "archive={error:?}"),
             Self::Image(error) => write!(f, "firmware={error:?}"),
+            Self::FirmwarePin => f.write_str("firmware=wrong-official-api77-image"),
             Self::ScanFirmware => f.write_str("firmware=unsupported-scan-profile"),
             Self::NoMemory => f.write_str("dma=allocation-failed"),
             Self::Context(error) => write!(f, "context={error:?}"),
@@ -222,9 +226,14 @@ fn probe_device(
         .resolve(|offset| io.read32(offset))
         .ok_or(Error::Identity)?;
     let image = wifi::firmware_bytes(archive, path).map_err(Error::Archive)?;
+    // Strict official image identity before firmware reset, context DMA or
+    // any RF operation. The same API may have incompatible command layouts.
+    let family = image_pin::verify_selected(path, image, crate::entropy::sha256)
+        .ok_or(Error::FirmwarePin)?;
     let sections = firmware::gen2_sections(image, API).map_err(Error::Image)?;
     // Metadata only: do not infer an association/TX body or issue a command.
     serial::write_record(|log| {
+        let _ = write!(log, "[WIFI] Gen2 pinned firmware family={family:?} api={API}\r\n");
         let _ = write!(log, "[WIFI] Gen2 station version witnesses:");
         for (name, witness) in sections.station_versions() {
             let _ = write!(log, " {name}={witness:?}");

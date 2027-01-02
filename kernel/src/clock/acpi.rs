@@ -1,6 +1,8 @@
 //! Bounded, checksum-validated ACPI discovery. Physical reads are supplied by
 //! the boot mapper, so no firmware pointer becomes a static Rust reference.
 use alloc::vec::Vec;
+#[path = "pci_dma_advertisement.rs"]
+mod dma_advertisement;
 const HEADER: usize = 36;
 const TABLE_LIMIT: usize = 2 * 1024 * 1024;
 const MAX_AML_TABLES: usize = 64;
@@ -34,7 +36,7 @@ fn table(read: &mut impl FnMut(u64, usize) -> Option<Vec<u8>>, addr: u64) -> Opt
 fn root_table_entries(
     rsdp: u64,
     read: &mut impl FnMut(u64, usize) -> Option<Vec<u8>>,
-) -> Option<(Vec<u8>, usize)> {
+) -> Option<(u64, Vec<u8>, usize)> {
     let base = read(rsdp, 20)?;
     if base.get(..8)? != b"RSD PTR " || !checksum(&base) {
         return None;
@@ -60,13 +62,27 @@ fn root_table_entries(
     if root == 0 {
         return None;
     }
-    let root = table(read, root)?;
+    let root_address=root;
+    let root = table(read, root_address)?;
     if &root[..4] != if stride == 8 { b"XSDT" } else { b"RSDT" }
         || (root.len() - HEADER) % stride != 0
     {
         return None;
     }
-    Some((root, stride))
+    Some((root_address, root, stride))
+}
+
+/// A complete stable validated ACPI root/child inventory only. Caller
+/// supplies a positive firmware-range reader, not a general memory access.
+/// DMAR/IVRS presence or absence remains advertisement, never DMA proof.
+pub(super) fn wifi_dma_advertised(rsdp:u64,mut read:impl FnMut(u64,usize)->Option<Vec<u8>>)->Option<(bool,bool)>{
+    let (address,root,_)=root_table_entries(rsdp,&mut read)?;
+    let (again_addr,again,_)=root_table_entries(rsdp,&mut read)?;
+    if address!=again_addr||root!=again{return None;}
+    let ad=dma_advertisement::observe(address,&root,&mut read).ok()?;
+    // Runtime domain is deliberately Unknown in this inventory model.
+    let dma_advertisement::RuntimeDomain::Unknown=ad.domain();
+    Some((ad.dmar_tables!=0,ad.ivrs_tables!=0))
 }
 
 fn entry_addr(pointer: &[u8], stride: usize) -> Option<u64> {
@@ -83,7 +99,7 @@ pub(super) fn find_table(
     signature: &[u8; 4],
     mut read: impl FnMut(u64, usize) -> Option<Vec<u8>>,
 ) -> Option<Vec<u8>> {
-    let (root, stride) = root_table_entries(rsdp, &mut read)?;
+    let (_, root, stride) = root_table_entries(rsdp, &mut read)?;
     for pointer in root[HEADER..].chunks_exact(stride) {
         let addr = entry_addr(pointer, stride)?;
         let Some(header) = read(addr, HEADER) else {
@@ -103,7 +119,7 @@ pub(super) fn aml_tables(
     rsdp: u64,
     mut read: impl FnMut(u64, usize) -> Option<Vec<u8>>,
 ) -> Option<Vec<Vec<u8>>> {
-    let (root, stride) = root_table_entries(rsdp, &mut read)?;
+    let (_, root, stride) = root_table_entries(rsdp, &mut read)?;
     let count = (root.len() - HEADER) / stride;
     if count > MAX_ROOT_TABLE_ENTRIES {
         return None;

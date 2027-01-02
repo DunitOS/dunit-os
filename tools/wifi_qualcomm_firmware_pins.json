@@ -1,0 +1,157 @@
+{
+  "linux_firmware_commit": "12fe085fa4096dedd82a9af0901fb8721379011f",
+  "files": {
+    "ath10k/QCA6174/hw2.1/board-2.bin": {
+      "bytes": 263188,
+      "sha256": "fd5cab002d3533b674dfda6ec92d1d705c267c46d0e2e4dc8c917360e9e4913e"
+    },
+    "ath10k/QCA6174/hw2.1/firmware-5.bin": {
+      "bytes": 498172,
+      "sha256": "cc77874b709e26ffcc1cd548a4813e4be8cd523329c1b3ba34e341417d2935c5"
+    },
+    "ath10k/QCA6174/hw3.0/board-2.bin": {
+      "bytes": 740076,
+      "sha256": "66e83dde1c9af535df1fcd17c72971a96a263357300e921b358d35a353227d60"
+    },
+    "ath10k/QCA6174/hw3.0/firmware-6.bin": {
+      "bytes": 706360,
+      "sha256": "04d3bad5efa3f9fbe3ba53fd3e25fa9b0585ed227eea8111303b4e08861f979d"
+    },
+    "ath10k/QCA9377/hw1.0/board-2.bin": {
+      "bytes": 304308,
+      "sha256": "0fdcc7838f478da81704de88f7b33e28862110c6d5decf7818543f8e37e6cd98"
+    },
+    "ath10k/QCA9377/hw1.0/firmware-5.bin": {
+      "bytes": 783336,
+      "sha256": "95ed94c24795c31dbdf8c97ab7278dd3a107673ea7330dfe4d01b1c65965f7a8"
+    },
+    "ath10k/QCA9377/hw1.0/firmware-6.bin": {
+      "bytes": 751436,
+      "sha256": "8f8b002fccfe81d42238f27dd1f56d189604f180bd4772c7c8e75ae1fef16f01"
+    },
+    "ath10k/QCA9887/hw1.0/board.bin": {
+      "bytes": 1024,
+      "sha256": "cf4df099f6ee05c181f55ce17297a1d32c61d725eb96246fd315ad5587c42426"
+    },
+    "ath10k/QCA9887/hw1.0/firmware-5.bin": {
+      "bytes": 238548,
+      "sha256": "18c3d42a22c584383000131d423d7473d44d654f88c3fccca9a950802db8b07e"
+    },
+    "ath10k/QCA9888/hw2.0/board-2.bin": {
+      "bytes": 218596,
+      "sha256": "e2d2b04873844e304066d1c95032b96fda314eea5a497c6134f29f2f9676188e"
+    },
+    "ath10k/QCA9888/hw2.0/firmware-5.bin": {
+      "bytes": 693700,
+      "sha256": "89d4488053035c645559e3160e71321807f439b3ac9a2268a2a227147f67ddf4"
+    },
+    "ath10k/QCA988X/hw2.0/board.bin": {
+      "bytes": 2116,
+      "sha256": "5b5b380333c2dd3b6ce67f30e2f7008f4020bf594970d3b464fd8d4a80fcd880"
+    },
+    "ath10k/QCA988X/hw2.0/firmware-5.bin": {
+      "bytes": 249044,
+      "sha256": "15867031c87f1d7408c1b25fb6419077a1b97de208f2aa58c3266b60e1f8daa2"
+    },
+    "ath10k/QCA9984/hw1.0/board-2.bin": {
+      "bytes": 281312,
+      "sha256": "9a04d0c801c69db16399c47e5e65ef6311da2785918b26fa83b9392e83b81e64"
+    },
+    "ath10k/QCA9984/hw1.0/firmware-5.bin": {
+      "bytes": 681672,
+      "sha256": "4a11cbb3f2838f6c003b85f3b6c7c5043f1efd2858f2ca52346523ec938460c3"
+    },
+    "ath10k/QCA99X0/hw2.0/board-2.bin": {
+      "bytes": 169824,
+      "sha256": "24148daa956ef4bebb903dbc77cbe458796f9db70adc0433023a0a0254c7d8e5"
+    },
+    "ath10k/QCA99X0/hw2.0/firmware-5.bin": {
+      "bytes": 479332,
+      "sha256": "5fbc2e717327e9482bce212497b2a34fe7f7c82607c94d49e39f95a46ca1b2a3"
+    },
+    "ath11k/QCA2066/hw2.1/amss.bin": {
+      "bytes": 5349376,
+      "sha256": "31a372effb79c862ea40d8bcc2d41bdfb065e4cfd0f294863cd7308bde653ef8"
+    },
+    "ath11k/QCA2066/hw2.1/board-2.bin": {
+      "bytes": 685144,
+      "sha256": "b52b38a382ce5b9324265e823328e9c0f749bb7c5c8a85db65499281098965fa"
+    },
+    "ath11k/QCA2066/hw2.1/m3.bin": {
+      "bytes": 266684,
+      "sha256": "ad0695237371978d20712e1e1e80d439fb47d4ffc4191233018496eed7944761"
+    },
+    "ath11k/QCA6390/hw2.0/amss.bin": {
+      "bytes": 3628672,
+      "sha256": "8ab2a06422e3989012df423bb6a156fde2c3feb4cd5db4c5d3588f674dc872ff"
+    },
+    "ath11k/QCA6390/hw2.0/board-2.bin": {
+      "bytes": 173980,
+      "sha256": "dd865b73d172c224a6e8a998dd05342b0294883e5f8514fae663d357e9be7725"
+    },
+    "ath11k/QCA6390/hw2.0/m3.bin": {
+      "bytes": 266684,
+      "sha256": "1921d25edb52f90a7a0acc7275861e14399f904d579aae9f7ab1c4d28533fad6"
+    },
+    "ath11k/QCA6698AQ/hw2.1/amss.bin": {
+      "bytes": 5140480,
+      "sha256": "fb0ab6926a609976a0f1dcdbe2228009d1095a3a333a259c5915b171e3833559"
+    },
+    "ath11k/QCA6698AQ/hw2.1/board-2.bin": {
+      "bytes": 986384,
+      "sha256": "046a2503bed7341092a22797e05c73701e76ab8be6ef55340c22686e81cf160e"
+    },
+    "ath11k/QCA6698AQ/hw2.1/m3.bin": {
+      "bytes": 266684,
+      "sha256": "9be43a8d9dc9454a629d65368df7ccd532d8768a0ac1fd935f57bcd37cbefecd"
+    },
+    "ath11k/QCN9074/hw1.0/amss.bin": {
+      "bytes": 4227408,
+      "sha256": "063b6adbc9fc66143a828d03b92ac16c2619d02507a945e663ce331cc1128608"
+    },
+    "ath11k/QCN9074/hw1.0/board-2.bin": {
+      "bytes": 786836,
+      "sha256": "dbf0ca14aa1229eccd48f26f1026901b9718b143bd30b51b8ea67c84ba6207f1"
+    },
+    "ath11k/QCN9074/hw1.0/m3.bin": {
+      "bytes": 340108,
+      "sha256": "3cf2cff8b014986edfd45c595f9702096157e8148d36b51f9a8f71e6c5fb37ba"
+    },
+    "ath11k/WCN6855/hw2.0/amss.bin": {
+      "bytes": 4988928,
+      "sha256": "e12b23ddc4b8d2d2a10a651a5d6fdcd00f60fcae884d2cf5dad17627211fcdfd"
+    },
+    "ath11k/WCN6855/hw2.0/board-2.bin": {
+      "bytes": 6429240,
+      "sha256": "759a2bcb3249b39c1e9a595f2559e228a1a682786c15cd1643af4a1352eb24ec"
+    },
+    "ath11k/WCN6855/hw2.0/m3.bin": {
+      "bytes": 266684,
+      "sha256": "0c590881870d0e6e98fc7d393ce05690e09287933b1b535e935bf5d98b77713f"
+    },
+    "ath11k/WCN6855/hw2.0/regdb.bin": {
+      "bytes": 24310,
+      "sha256": "e1b774b1feda4cab01f5a26089124059539fc31544ac34129dce45c8ff26d645"
+    },
+    "ath12k/QCN9274/hw2.0/board-2.bin": {
+      "bytes": 2626240,
+      "sha256": "dd555916722b633c22b1a458e8f2ba3010c5db658f7be55551a2df2206a4ff18"
+    },
+    "ath12k/QCN9274/hw2.0/firmware-2.bin": {
+      "bytes": 15392824,
+      "sha256": "93e3838fc757dda14b6ca89344bfbe5fdb886654c746c9ee752a1b4e3f167458"
+    },
+    "ath12k/WCN7850/hw2.0/amss.bin": {
+      "bytes": 6078528,
+      "sha256": "8bc1952148d73c98dd620921e435668ec205b2548f1edfb86f8b8452b0807007"
+    },
+    "ath12k/WCN7850/hw2.0/board-2.bin": {
+      "bytes": 1986952,
+      "sha256": "cb313bf5940c9915d89285e53d4b7487c5d7e2daa7b90755856a73f2f8da7c5d"
+    },
+    "ath12k/WCN7850/hw2.0/m3.bin": {
+      "bytes": 299660,
+      "sha256": "ff40c57556c2fac552ac192c6e2ad59689fd8f50c9f9bcc997d13623c2bcee86"
+    }
+  }
+}

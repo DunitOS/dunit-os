@@ -59,6 +59,10 @@ pub(crate) trait BootIo: TxIo {
     /// Copy the exact already completed bytes from the owned buffer. The
     /// descriptor's device-supplied pointer is never used for addressing.
     fn copy_rx(&mut self, index: u8, out: &mut [u8]) -> Result<(),Self::Error>;
+    /// Consume one actual completed event from the separately owned
+    /// post-firmware MCU RX ring 4. Never alias boot ring 0 pages or invent
+    /// a capability/ack; no data RX is exposed through this interface.
+    fn poll_alternate_mcu(&mut self,out:&mut[u8;RX_BYTES])->Result<Option<usize>,Self::Error>;
     /// Monotonic time for the bounded firmware-control phases.
     fn now_ms(&self) -> u64;
     /// Read MT_CONN_ON_MISC from the currently owned mapped device; never
