@@ -1,7 +1,7 @@
 //! Private userspace request grammar for the installed PBC operator shell.
 pub const MAX_REQUEST:usize=512;
 #[derive(Debug,PartialEq,Eq)]
-pub enum Request<'a>{Init,InstallBinary,InstallSource,RunBzip2Help,RunSelected{package:&'a str,head:&'a str,help:bool},Stage{input:&'a str,leaf:&'a str,pin:&'a str},Select{leaf:&'a str,pin:&'a str,head:&'a str},Rollback{leaf:&'a str,pin:&'a str,head:&'a str},Current{head:&'a str},Reconcile{before:&'a str,after:&'a str}}
+pub enum Request<'a>{Init,InstallBinary,InstallSource,InstallZlibSource,RunBzip2Help,RunSelected{package:&'a str,head:&'a str,help:bool},Stage{input:&'a str,leaf:&'a str,pin:&'a str},Select{leaf:&'a str,pin:&'a str,head:&'a str},Rollback{leaf:&'a str,pin:&'a str,head:&'a str},Current{head:&'a str},Reconcile{before:&'a str,after:&'a str}}
 fn name(v:&str)->bool{!v.is_empty()&&v.len()<=48&&v.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||matches!(b,b'-'|b'_'))}
 fn stage(v:&str)->bool{v.len()<=48&&v.strip_prefix("pbc-stage-").is_some_and(name)}
 fn pin(v:&str)->bool{v.len()==64&&v.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))&&v.bytes().any(|b|b!=b'0')}
@@ -18,6 +18,7 @@ pub fn parse(raw:&[u8])->Result<Request<'_>,&'static str>{
         ("init",[])=>Request::Init,
         ("-i",["bzip2","--binary"])=>Request::InstallBinary,
         ("-i",["bzip2"])=>Request::InstallSource,
+        ("-i",["zlib"])=>Request::InstallZlibSource,
         ("run",["bzip2","-h"])=>Request::RunBzip2Help,
         ("run",[package,"--head",h]) if name(package)&&pin(h)=>Request::RunSelected{package,head:h,help:false},
         ("run",[package,"-h","--head",h]) if name(package)&&pin(h)=>Request::RunSelected{package,head:h,help:true},
@@ -37,6 +38,8 @@ mod tests{
         assert_eq!(parse(b"init"),Ok(Request::Init));
         assert_eq!(parse(b"-i bzip2 --binary"),Ok(Request::InstallBinary));
         assert_eq!(parse(b"-i bzip2"),Ok(Request::InstallSource));
+        assert_eq!(parse(b"-i zlib"),Ok(Request::InstallZlibSource));
+        assert!(parse(b"-i zlib --binary").is_err());
         assert_eq!(parse(b"run bzip2 -h"),Ok(Request::RunBzip2Help));
         let run=format!("run zlib-proof --head {PIN}");
         assert_eq!(parse(run.as_bytes()),Ok(Request::RunSelected{package:"zlib-proof",head:PIN,help:false}));

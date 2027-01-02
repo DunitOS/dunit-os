@@ -185,6 +185,10 @@ pub extern "C" fn _start(argc: usize, argv: d::RawArgv, envp: d::RawEnvp) -> ! {
         let result=if command=="--check-installed-source" {source_installed::check()} else {source_installed::prepare()};
         match result{Ok(())=>d::exit(0),Err(e)=>{d::println(&format!("[PBC-INSTALLED-SOURCE] refused: {}",e));d::exit(1)}}
     }
+    if let Some(command @ ("--check-installed-zlib-source" | "--prepare-installed-zlib-source")) = d::arg(1) {
+        let result=if command=="--check-installed-zlib-source" {source_zlib_live::check_installed()} else {source_zlib_live::prepare_installed()};
+        match result{Ok(())=>d::exit(0),Err(e)=>{d::println(&format!("[PBC-INSTALLED-ZLIB] refused: {}",e));d::exit(1)}}
+    }
     if d::arg(1)==Some("--prepare-network-bundle") {
         match network_bundle::prepare(){Ok(())=>d::exit(0),Err(e)=>{d::println(&format!("[PBC-NET] refused: {}",e));d::exit(1)}}
     }

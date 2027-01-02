@@ -82,9 +82,13 @@ def disk_fences(disk):
                 'system_sha256':digest(f,spans[1][0],spans[1][1]-spans[1][0]+1)}
 
 def build_disk(work,stock,capsule,review,restore,builder,compact_builder,fixture,tamper_context=False):
+    compact,execs=compact_context(stock,capsule,review,restore,builder,compact_builder)
+    disk,fences=build_disk_from_context(work,compact,execs,fixture,SOURCE_POLICY,tamper_context)
+    return disk,fences,compact[CONTEXT+'/review.json']
+
+def build_disk_from_context(work,compact,execs,fixture,expected_policy,tamper_context=False):
     work.mkdir(parents=True,exist_ok=False);disk=work/'fresh.img'
     if disk.resolve().is_relative_to('/dev'):raise RuntimeError('regular image only')
-    compact,execs=compact_context(stock,capsule,review,restore,builder,compact_builder)
     if tamper_context:
         name=CONTEXT+'/clang-sdk/include/stdio.h'
         body=compact[name]
@@ -94,7 +98,7 @@ def build_disk(work,stock,capsule,review,restore,builder,compact_builder,fixture
     service=(ROOT/'images/minimal/installed-network-v1/pbc-fetcher.toml').read_bytes()
     if service!=FETCHER_POLICY:raise RuntimeError('fetcher policy changed')
     policy=read_regular(fixture/'pbc-fetch.v1',1024);roots=read_regular(fixture/'roots.dcrt',16*1024)
-    if policy!=SOURCE_POLICY or not roots.startswith(b'DCRT'):raise RuntimeError('invalid private source fixture')
+    if policy!=expected_policy or not roots.startswith(b'DCRT'):raise RuntimeError('invalid private source fixture')
     network={'/system/libexec/pbc_fetcher':_read_program(ROOT,'build/userspace/pbc_fetcher',4*MIB),
         '/system/boot-services/pbc-fetcher.toml':service,'/system/boot-services/pbc-fetch.v1':policy,
         '/system/boot-services/pbc-roots.dcrt':roots,
@@ -128,7 +132,7 @@ def build_disk(work,stock,capsule,review,restore,builder,compact_builder,fixture
     _verify_packaged_esp(disk,spans[0][0],spans[0][1]-spans[0][0],fat,ROOT)
     fences=disk_fences(disk);(work/'before.json').write_text(json.dumps({**fences,'nodes':len(nodes),'payload_blocks':payload,'remaining_bytes':(geom['total_blocks']-geom['data_start']-payload)*512},sort_keys=True,indent=2)+'\n')
     assert read_pbc_hashes(disk)[0]=={}
-    return disk,fences,compact[CONTEXT+'/review.json']
+    return disk,fences
 
 def run(work,disk,mode,fixture,accel):
     lane=work/mode;lane.mkdir()

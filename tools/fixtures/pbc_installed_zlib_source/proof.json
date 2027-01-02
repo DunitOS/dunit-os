@@ -1,0 +1,386 @@
+{
+  "scope": "actual closed installed zlib source generation on disposable regular UEFI NVMe TCG profile, no default installer/public trust/OS activation",
+  "kernel": {
+    "bytes": 5178168,
+    "sha256": "a889761ad2b5888c58e255eaa0c6950fdba1e002e45997755a0125eebfa96b92"
+  },
+  "programs": {
+    "pbc": {
+      "bytes": 288296,
+      "sha256": "d060f2bb6b06e6d69c14a449c58bb5a9e3257adcf04df223ede313fb1c16f52c"
+    },
+    "pbc_fetcher": {
+      "bytes": 285912,
+      "sha256": "af215719a57ea53aa1f486070402819cf3716720e058272cdd13d3bc506b1ffd"
+    },
+    "init": {
+      "bytes": 123984,
+      "sha256": "a5e718f3bdb17c296f271a08e59b3affd9f2d4b5c5f63c7a05083cf021ed4035"
+    },
+    "netd": {
+      "bytes": 380760,
+      "sha256": "289119b43553c13d1a20f2cf63f0e457e445ae6d2282159c4fcfd6d8f2cf1586"
+    },
+    "dsh": {
+      "bytes": 142048,
+      "sha256": "1ee122a2c935affde9f05e5cc2486de643dd969692bfd430ed1959eb0c29e38b"
+    }
+  },
+  "inputs": {
+    "archive": {
+      "bytes": 1569180,
+      "sha256": "b19d5724a253e50dee58620937ed1ca4e1fa2e6305baa18375afd56f2a2b9355"
+    },
+    "source_review": {
+      "bytes": 3584,
+      "sha256": "9910e77f3e7788eb2fe4beb90262b3f039762217e1cf47d6eb8db69e421dc4aa"
+    },
+    "native_review": {
+      "bytes": 1062,
+      "sha256": "a7cd265be4021cd8eaed90f96cc57889b10fd71fff5624efe8fdf86e1c675026"
+    },
+    "installed_builder": {
+      "bytes": 60728,
+      "sha256": "95f538060f3b048479af4146bc645cbfbcaa50c4f54fdaca3120610289c99c2f"
+    },
+    "builder_source": {
+      "bytes": 8798,
+      "sha256": "edca30565a5751fa1f7145f8795b61ac75b9894078b978c3f1729c28253322a8"
+    },
+    "replay_builder": {
+      "bytes": 60728,
+      "sha256": "95f538060f3b048479af4146bc645cbfbcaa50c4f54fdaca3120610289c99c2f"
+    }
+  },
+  "host_tests": {
+    "request_grammar": 2,
+    "manifest": 4,
+    "zlib_tar": 7
+  },
+  "fences": {
+    "good_seed": {
+      "esp_sha256": "f995ba3009d559befc54a6b6b2f4e1425ef77685e4d8b4dac75d19cc08f59a13",
+      "gpt_sha256": "9f030962644e708f7315bed10286d7e5f40f5e548632e2ab476f012c7eea4e74",
+      "nodes": 635,
+      "payload_blocks": 272036,
+      "remaining_bytes": 27882496,
+      "system_sha256": "399d18c91e8349da7d3789f6360f0b4f593f2ae9adf9301a00cdf50d2c5765c9"
+    },
+    "changed_sdk_seed": {
+      "esp_sha256": "623945a5a064697792d1e1464bb615de6086eb1228570a219c0fb90d7211da60",
+      "gpt_sha256": "9f030962644e708f7315bed10286d7e5f40f5e548632e2ab476f012c7eea4e74",
+      "nodes": 635,
+      "payload_blocks": 272036,
+      "remaining_bytes": 27882496,
+      "system_sha256": "dedd507a9740ade5ed2dde9ce7663c6fd5dab1be0f0aa5d0cacc50d23102bce1"
+    }
+  },
+  "installed": {
+    "good": {
+      "passed": true,
+      "command_count": 11,
+      "result": {
+        "bytes": 62483,
+        "sha256": "35438bba46297203b54475e8b0f423316cdacddc16e52732aef4772f21be4ea2"
+      },
+      "serial": {
+        "bytes": 51675,
+        "sha256": "c4adcc475791dbfdae6a10f4556c0ffe483475790340019e6ff628ea654858aa"
+      },
+      "fences_unchanged": true,
+      "data_sha256": "fb50b09e6e88a050c8d520df824fa467ae120fb0f7ec7f914d038f0f77af7fc4",
+      "data_generation": 51,
+      "protected_files": {
+        "var/pbc/pbc-stage-zlib/packages/zlib/system/include/zconf.h": "7e5944546a1bdd0b1a447e7fea51c9b808b6db8de9aaa22787de8c09f40e8f2d",
+        "var/pbc/pbc-stage-zlib/packages/zlib/system/include/zlib.h": "2c404dcaa08709c2a129aea18f3dad4fb5acc5cb52ef12b6223bf8e78c195801",
+        "var/pbc/pbc-stage-zlib/packages/zlib/system/lib/libz.a": "de82c1d64ad69c61b1dfb038cef15c1bc7a0476c28bd3383a68e78f012dad072",
+        "var/pbc/pbc-stage-zlib/packages/zlib/system/lib/pkgconfig/zlib.pc": "19efb0a412bc821426b6e50e94f5a2001011aa7c0ddce9b9fb3aa2ff717f4794",
+        "var/pbc/pbc-stage-zlib/packages/zlib/system/share/licenses/zlib/LICENSE": "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2",
+        "var/pbc/pbc-stage-zlib/review.json": "a7cd265be4021cd8eaed90f96cc57889b10fd71fff5624efe8fdf86e1c675026",
+        "var/pbc/pbc-generations-main/commit-000001": "de38c7da5f94e8730a6ac0d07583ea32cbeff9b8cbc5db3736146fb63d1bbdbc"
+      },
+      "https": {
+        "passed": true,
+        "http_response_bytes": 1569243,
+        "peer_log": {
+          "bytes": 462,
+          "sha256": "da856cf681f797a01ee906444d6eabd273f2fc92654c9ec698b23337807bcdf2"
+        }
+      }
+    },
+    "cold": {
+      "passed": true,
+      "command_count": 6,
+      "result": {
+        "bytes": 31096,
+        "sha256": "34ed4fe62e7063efc82c02f83f4de51276d17cc58c820107f30a6b8885f760b3"
+      },
+      "serial": {
+        "bytes": 23934,
+        "sha256": "da3491723c2740c842cf4a93ca6243488d869a4648443a0885642d4ffbce816f"
+      },
+      "fences_unchanged": true,
+      "data_sha256": "fb50b09e6e88a050c8d520df824fa467ae120fb0f7ec7f914d038f0f77af7fc4",
+      "data_generation": 51,
+      "protected_files": {
+        "var/pbc/pbc-stage-zlib/packages/zlib/system/include/zconf.h": "7e5944546a1bdd0b1a447e7fea51c9b808b6db8de9aaa22787de8c09f40e8f2d",
+        "var/pbc/pbc-stage-zlib/packages/zlib/system/include/zlib.h": "2c404dcaa08709c2a129aea18f3dad4fb5acc5cb52ef12b6223bf8e78c195801",
+        "var/pbc/pbc-stage-zlib/packages/zlib/system/lib/libz.a": "de82c1d64ad69c61b1dfb038cef15c1bc7a0476c28bd3383a68e78f012dad072",
+        "var/pbc/pbc-stage-zlib/packages/zlib/system/lib/pkgconfig/zlib.pc": "19efb0a412bc821426b6e50e94f5a2001011aa7c0ddce9b9fb3aa2ff717f4794",
+        "var/pbc/pbc-stage-zlib/packages/zlib/system/share/licenses/zlib/LICENSE": "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2",
+        "var/pbc/pbc-stage-zlib/review.json": "a7cd265be4021cd8eaed90f96cc57889b10fd71fff5624efe8fdf86e1c675026",
+        "var/pbc/pbc-generations-main/commit-000001": "de38c7da5f94e8730a6ac0d07583ea32cbeff9b8cbc5db3736146fb63d1bbdbc"
+      }
+    },
+    "corrupt": {
+      "passed": true,
+      "command_count": 9,
+      "result": {
+        "bytes": 23117,
+        "sha256": "883f08e83013e3385db2a5adeff6b9f2b7c7ef74548c1686d820e0685b601890"
+      },
+      "serial": {
+        "bytes": 16677,
+        "sha256": "67e212e2a31bb240120705f11f39df30314913655046c2c69fe5d38a07df3343"
+      },
+      "fences_unchanged": true,
+      "data_sha256": "49a22d31ab16c331cfeb727e44e67a524124e53d28b6eb5fbf7bddcc0e2181e2",
+      "data_generation": 25,
+      "protected_files": {},
+      "https": {
+        "passed": true,
+        "http_response_bytes": 1569243,
+        "peer_log": {
+          "bytes": 470,
+          "sha256": "cd7640c1718aa6688842484ccbba8cb4e29be4cd699eab8ec0ace39ed66e9383"
+        }
+      }
+    },
+    "no-link": {
+      "passed": true,
+      "command_count": 9,
+      "result": {
+        "bytes": 22362,
+        "sha256": "53bcc48fc995250b0c8caf3cd46bf4287f091a69e4aceea9c1e0d5e1e19db51f"
+      },
+      "serial": {
+        "bytes": 16305,
+        "sha256": "73fce2e6b9d48bf5fa3804e83a54e912730dd3158373986a1748159a7293cc8e"
+      },
+      "fences_unchanged": true,
+      "data_sha256": "2f7b968735010791d53a3ab70b471513e2c64282a640d9cb8838d1bae53921da",
+      "data_generation": 13,
+      "protected_files": {}
+    },
+    "context-corrupt": {
+      "passed": true,
+      "command_count": 8,
+      "result": {
+        "bytes": 20624,
+        "sha256": "cfc72c79059981f662691adda8e618064fc125f25afe71b4e6b57dc8b2ef79ce"
+      },
+      "serial": {
+        "bytes": 15050,
+        "sha256": "b4c07cf80b58ba084cc685a45a7e5ec79feaab9f27eadd1904c3067644a8bc9e"
+      },
+      "fences_unchanged": true,
+      "data_sha256": "e0a62e85f9e736ea1fe5ebb3438f08a5429984f56c89fcd3c7bf1e9ba985812c",
+      "data_generation": 13,
+      "protected_files": {}
+    }
+  },
+  "regressions": {
+    "installed_bzip2_source_good": {
+      "passed": true,
+      "command_count": 8,
+      "result": {
+        "bytes": 36568,
+        "sha256": "d96e9eab22eb713b2014b531199c35a146447361db37de81a4d8c0a5f6d978f1"
+      },
+      "serial": {
+        "bytes": 30360,
+        "sha256": "6afe47bc8b497272216b045a9cfd5ead6af0854cf8ea4ca90ef93261f2a2f5b2"
+      }
+    },
+    "installed_bzip2_source_cold": {
+      "passed": true,
+      "command_count": 5,
+      "result": {
+        "bytes": 17863,
+        "sha256": "ce513fc0aeb19c6df9fd5940d60a75cdff35959e420113d38237ab39c5b455d4"
+      },
+      "serial": {
+        "bytes": 13899,
+        "sha256": "89a60d594143eb62aafe8970e65c64240dab26b5072737f3933abbb2ba8f4b79"
+      }
+    },
+    "installed_binary_apply": {
+      "passed": true,
+      "command_count": 2,
+      "result": {
+        "bytes": 6725,
+        "sha256": "2d5f4611311d599c3b476c9aa024e8141c4f458259046490ee8e8bf199ab8dc6"
+      },
+      "serial": {
+        "bytes": 5559,
+        "sha256": "5e78ba136e47484150add1026775025fc2b7ebec5ff4a3a90a1059385d254f82"
+      }
+    },
+    "installed_binary_no-request": {
+      "passed": true,
+      "command_count": 3,
+      "result": {
+        "bytes": 10840,
+        "sha256": "bac1f2a69a779f9b439b747e73db140cd72b8d9026406ae28348871d14f7cf38"
+      },
+      "serial": {
+        "bytes": 8605,
+        "sha256": "8a01c22eef3ae48c579aec16560ac615eb18dcb38a5b89c12b52fd5a50e11b01"
+      }
+    },
+    "installed_binary_no-link": {
+      "passed": true,
+      "command_count": 4,
+      "result": {
+        "bytes": 13686,
+        "sha256": "3fd596ce074f405476b7009539c0f520bd2efd754c35767c42fe501637c528a1"
+      },
+      "serial": {
+        "bytes": 10590,
+        "sha256": "ad4e77da4f976120a144bc9ead5ce9bcfeadfcbb23aa87100c594724daa01fd0"
+      }
+    },
+    "installed_binary_corrupt": {
+      "passed": true,
+      "command_count": 4,
+      "result": {
+        "bytes": 14982,
+        "sha256": "247f280d9fdc9512000e8e8cade37c9411ba423cb1d7d82ddf30c3c561338a3c"
+      },
+      "serial": {
+        "bytes": 11639,
+        "sha256": "8cb7c78f6b4afb4581cdd93f8cf79ddf9465811f48bd2e1db0218418a2fcd401"
+      }
+    },
+    "installed_binary_good": {
+      "passed": true,
+      "command_count": 6,
+      "result": {
+        "bytes": 20783,
+        "sha256": "20fe5e5e04b79b74aff313e930587d735f623417897e544c96acfc480f4a2f13"
+      },
+      "serial": {
+        "bytes": 16283,
+        "sha256": "f55a362b4fb7df41726997e2787769a5222998b5a1969027ba12255df5029282"
+      }
+    },
+    "installed_binary_cold": {
+      "passed": true,
+      "command_count": 5,
+      "result": {
+        "bytes": 22219,
+        "sha256": "5a0fd6335f1e2417f69905ea5e9b4d94383e77e9db2f71876d72f5f62d76bc4b"
+      },
+      "serial": {
+        "bytes": 17456,
+        "sha256": "01f9b8ef0c9bc631ac6c0e6ca9bd4665e37837f7c0f18232601eeefff76eeae7"
+      }
+    },
+    "installed_binary_final_disk": {
+      "protected_files": {
+        "var/pbc/pbc-stage-bzip2/packages/bzip2/app/bzip2": "aa6ee6210c6ee5e7102cd8ee37a481facb2917238dab9c01e08835bf416634c7",
+        "var/pbc/pbc-stage-bzip2/packages/bzip2/system/include/bzlib.h": "6ac62e811669598ee30c9e1c379b9e627f6ff17a5a3dc1e0b4fa8b8ea75e580d",
+        "var/pbc/pbc-stage-bzip2/packages/bzip2/system/lib/libbz2.a": "fce610ddd3d1c3a470e7bbbc2f8018ad2c6ee228d5603a540f16b65f1ec4915d",
+        "var/pbc/pbc-stage-bzip2/packages/bzip2/system/share/licenses/bzip2/LICENSE": "c6dbbf828498be844a89eaa3b84adbab3199e342eb5cb2ed2f0d4ba7ec0f38a3",
+        "var/pbc/pbc-stage-bzip2/review.json": "efbed50f87a571fcf3f87874c0819d7c0c328f51d861765ddebb02879b699aac",
+        "var/pbc/pbc-generations-main/commit-000001": "861ff850f8ed34b2ab382197079696df0dc5e1ec00558ae8295eba5d80e05653"
+      },
+      "data_sha256": "1f19f8fa5efd780ec65817e10ba8eb18c0da665e594bd6cd89024c6fa356b2cf",
+      "data_generation": 49
+    },
+    "legacy_live_zlib_bios": {
+      "passed": true,
+      "command_count": 5,
+      "result": {
+        "bytes": 29353,
+        "sha256": "863a3db982483cf90fd6a25a2d2eaf96b74b53c300f1a8e6f1302532709bb87a"
+      },
+      "serial": {
+        "bytes": 27326,
+        "sha256": "11ec819243cb2e5ee4e97a46d62e3b375dfdda5e0812061c06d2f3580359f213"
+      }
+    },
+    "sealed_live_zlib_control": {
+      "passed": true,
+      "command_count": 0,
+      "result": {
+        "bytes": 6527,
+        "sha256": "34f32fa21b54d9c66941169b8d24391a12fa9562080be46d5564c78aeac9a552"
+      },
+      "serial": {
+        "bytes": 5708,
+        "sha256": "b6f0a7bb9fb937a375ec573637afe15922e325e98a7750d607ad88b8052ec49e"
+      }
+    },
+    "sealed_live_zlib_good": {
+      "passed": true,
+      "command_count": 0,
+      "result": {
+        "bytes": 31687,
+        "sha256": "4c7554b34cd0489eed32e256a29f162655b440fced2a7946b9296c10ce40bd99"
+      },
+      "serial": {
+        "bytes": 29825,
+        "sha256": "958af7ee0ec64d0c79e4e314353c566441d7ab0a59d6f8f110373a9196d7772f"
+      }
+    },
+    "sealed_live_disk_receipt": {
+      "mode": "good",
+      "disk_bytes": 134217728,
+      "disk_sha256": "254bcc3fc4f27172636df4bf32de9f107f620d559b20d760197e452b97453917",
+      "qmp_boot_control": {
+        "device": {
+          "wr_operations": 1,
+          "wr_bytes": 4096,
+          "wr_highest_offset": 4096,
+          "unmap_operations": 0,
+          "unmap_bytes": 0
+        },
+        "parent": {
+          "wr_operations": 0,
+          "wr_bytes": 0,
+          "wr_highest_offset": 4096,
+          "unmap_operations": 0,
+          "unmap_bytes": 0
+        }
+      },
+      "qmp_actual": {
+        "device": {
+          "wr_operations": 1,
+          "wr_bytes": 4096,
+          "wr_highest_offset": 4096,
+          "unmap_operations": 0,
+          "unmap_bytes": 0
+        },
+        "parent": {
+          "wr_operations": 0,
+          "wr_bytes": 0,
+          "wr_highest_offset": 4096,
+          "unmap_operations": 0,
+          "unmap_bytes": 0
+        }
+      },
+      "additional_write_operations": 0,
+      "additional_write_bytes": 0,
+      "passed": true
+    },
+    "stock_minimal_repacked": {
+      "bytes": 179684,
+      "sha256": "f6ca1c35dc1c16ff61a1dbca5b332cc7db903e7f0594d5c3dc12f484bdeb528c"
+    }
+  },
+  "host_setup_retries": [
+    "binary regression initial stock archive was stale after dsh rebuild; existing stock matcher refused before boot, fresh exact collect/pack then all six actual tests passed.",
+    "Live regression baseline CLI initially supplied receipt rather than directory; corrected before actual QEMU run, control verifier remained unchanged."
+  ]
+}

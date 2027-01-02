@@ -15,7 +15,9 @@ const CONFIG_BYTES:&[u8]=b"name = \"pbc\"\nexec = \"/system/bin/pbc\"\nroot = \"
 const RW:u32=d::RIGHT_READ|d::RIGHT_WRITE;const RT:u32=d::RIGHT_READ|d::RIGHT_TRANSFER;
 struct Handle(u32);impl Drop for Handle{fn drop(&mut self){d::handle_close(self.0);}}
 struct Fd(u32);impl Drop for Fd{fn drop(&mut self){d::close(self.0 as usize);}}
-pub(crate) struct Broker{root:Handle,network:Option<crate::installed_network::Network>,source_only:bool,ordinary_stuck:Option<u32>,managed_stuck:Option<u32>}
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum SourceProfile{None,Bzip2,Zlib}
+pub(crate) struct Broker{root:Handle,network:Option<crate::installed_network::Network>,source_profile:SourceProfile,ordinary_stuck:Option<u32>,managed_stuck:Option<u32>}
 fn handle(raw:isize)->Result<Handle,&'static str>{u32::try_from(raw).ok().filter(|h|*h!=0).map(Handle).ok_or("file capability unavailable")}
 fn pid(raw:isize)->Result<u32,&'static str>{u32::try_from(raw).ok().filter(|h|*h!=0).ok_or("spawn failed")}
 fn ensure(ok:bool,reason:&'static str)->Result<(),&'static str>{if ok{Ok(())}else{Err(reason)}}
@@ -35,24 +37,34 @@ pub(crate) fn from_boot()->Result<Option<Broker>,&'static str>{
     let raw=c::open(ROOT,RW);if raw>=0{drop(handle(raw)?);return Err("PBC root is ambient writable")};
     ensure(raw==d::EACCES,"PBC protection unavailable")?;
     let network=crate::installed_network::Network::from_boot()?;
-    let source_only=match dunit::fs::read_bounded(source_profile::MARKER_PATH,64){
-        Ok(raw) if raw.as_slice()==source_profile::MARKER=>true,
-        Err(e) if e.raw_os_error()==d::ENOENT=>false,
-        _=>return Err("invalid installed source policy"),
+    fn marked(path:&str,expected:&[u8])->Result<bool,&'static str>{
+        match dunit::fs::read_bounded(path,64){
+            Ok(raw) if raw.as_slice()==expected=>Ok(true),
+            Err(e) if e.raw_os_error()==d::ENOENT=>Ok(false),
+            _=>Err("invalid installed source policy"),
+        }
+    }
+    let source_profile=match (marked(source_profile::MARKER_PATH,source_profile::MARKER)?,
+                              marked(source_profile::ZLIB_MARKER_PATH,source_profile::ZLIB_MARKER)?){
+        (false,false)=>SourceProfile::None,
+        (true,false)=>SourceProfile::Bzip2,
+        (false,true)=>SourceProfile::Zlib,
+        (true,true)=>return Err("ambiguous installed source policy"),
     };
-    if source_only{
+    if source_profile!=SourceProfile::None{
         if !network.as_ref().is_some_and(|n|n.request_fetch_available()){
             return Err("installed source requires one-shot HTTPS policy")
         }
-        // The fetcher independently validates the exact URL, size and digest.
-        // Reject a binary policy before using its sole request.
         let raw=dunit::fs::read_bounded("/system/boot-services/pbc-fetch.v1",1024)
             .map_err(|_|"missing installed source fetch policy")?;
-        if !raw.starts_with(b"DUNIT-PBC-SOURCE-FETCH-V1\n"){
-            return Err("installed source requires source fetch policy")
-        }
+        let valid=match source_profile{
+            SourceProfile::Bzip2=>raw.starts_with(b"DUNIT-PBC-SOURCE-FETCH-V1\n"),
+            SourceProfile::Zlib=>raw.as_slice()==include_bytes!("../../pbc_zlib_fetch.policy"),
+            SourceProfile::None=>false,
+        };
+        if !valid{return Err("installed source requires source fetch policy")}
     }
-    Ok(Some(Broker{root,network,source_only,ordinary_stuck:None,managed_stuck:None}))
+    Ok(Some(Broker{root,network,source_profile,ordinary_stuck:None,managed_stuck:None}))
 }
 fn send_grant(child:u32,h:&Handle,rights:u32,tag:&[u8;8])->Result<(),&'static str>{let mut b=[0u8;12];b[..8].copy_from_slice(tag);ensure(d::ipc_send_handle(child,h.0,rights,&b,8)==12,"worker grant refused")}
 impl Broker {
@@ -137,7 +149,7 @@ impl Broker {
     }
  }
  fn install_binary(&mut self)->Result<(),&'static str>{
-    if self.source_only{return Err("source-only installed profile has no binary fallback")}
+    if self.source_profile!=SourceProfile::None{return Err("source-only installed profile has no binary fallback")}
     // First reviewed package only, never silently replace a selected graph.
     let raw=c::open_child(self.root.0,CTRL,d::RIGHT_READ);
     let fresh=raw==d::ENOENT;
@@ -154,25 +166,32 @@ impl Broker {
     self.worker(&["--activate",CTRL,BZIP2_STAGE,BZIP2_PIN,"none"],None)?;
     super::emit("PBC: reviewed bzip2 package generation selected; no OS activation");Ok(())
  }
- fn install_source(&mut self)->Result<(),&'static str>{
-    if !self.source_only{return Err("installed source compiler context not provisioned; no binary fallback")}
+ fn install_source(&mut self,profile:SourceProfile)->Result<(),&'static str>{
+    if self.source_profile!=profile{return Err("installed source compiler context not provisioned; no binary fallback")}
+    let (stage,pin,build,review_path,check,prepare,message)=match profile{
+        SourceProfile::Bzip2=>(BZIP2_STAGE,source_profile::REVIEW_PIN,source_profile::BUILD,source_profile::REVIEW_PATH,
+            "--check-installed-source","--prepare-installed-source","PBC: reviewed native source bzip2 package generation selected; no OS activation"),
+        SourceProfile::Zlib=>("pbc-stage-zlib",source_profile::ZLIB_REVIEW_PIN,source_profile::ZLIB_BUILD,source_profile::ZLIB_REVIEW_PATH,
+            "--check-installed-zlib-source","--prepare-installed-zlib-source","PBC: reviewed native source zlib package generation selected; no OS activation"),
+        SourceProfile::None=>return Err("missing installed source profile"),
+    };
     let raw=c::open_child(self.root.0,CTRL,d::RIGHT_READ);
     let fresh=raw==d::ENOENT;
     if !fresh{drop(handle(raw)?);self.ordinary(PBC,&["pbc","--managed-current",ROOT,CTRL,"none"],&[])?;}
-    let old=c::open_child(self.root.0,BZIP2_STAGE,d::RIGHT_READ);
+    let old=c::open_child(self.root.0,stage,d::RIGHT_READ);
     if old!=d::ENOENT{if old>=0{drop(handle(old)?);}return Err("source generation candidate already exists or unavailable")}
-    // The full compact context must pass before starting the sole HTTPS request.
-    self.ordinary_timeout(PBC,&["pbc","--check-installed-source"],&[],180)?;
+    // Ordinary context verification precedes the broker's sole HTTPS request.
+    self.ordinary_timeout(PBC,&["pbc",check],&[],180)?;
     self.network.as_mut().ok_or("source network unavailable")?.fetch_for_install()?;
     // The ordinary worker rechecks exact source/tool/output pins and builds
     // only in /tmp. No protected transaction begins before this succeeds.
-    self.ordinary_timeout(PBC,&["pbc","--prepare-installed-source"],&[],660)?;
+    self.ordinary_timeout(PBC,&["pbc",prepare],&[],660)?;
     if fresh{self.worker(&["--init-generations",CTRL],None)?;}
-    let source=handle(c::open(source_profile::BUILD,RT))?;
-    let review=handle(c::open(source_profile::REVIEW_PATH,RT))?;
-    self.worker(&["--stage",BZIP2_STAGE,source_profile::REVIEW_PIN],Some((&source,&review)))?;
-    self.worker(&["--activate",CTRL,BZIP2_STAGE,source_profile::REVIEW_PIN,"none"],None)?;
-    super::emit("PBC: reviewed native source bzip2 package generation selected; no OS activation");Ok(())
+    let source=handle(c::open(build,RT))?;
+    let review=handle(c::open(review_path,RT))?;
+    self.worker(&["--stage",stage,pin],Some((&source,&review)))?;
+    self.worker(&["--activate",CTRL,stage,pin,"none"],None)?;
+    super::emit(message);Ok(())
  }
  fn run_selected(&mut self,package:&str,head:&str,help:bool)->Result<(),&'static str>{
     // PBC reopens the exact protected selection and launches unprivileged.
@@ -185,8 +204,9 @@ impl Broker {
     match req {
     Request::Init=>self.worker(&["--init-generations",CTRL],None),
     Request::InstallBinary=>self.install_binary(),
-    Request::InstallSource=>self.install_source(),
-    Request::RunBzip2Help=>self.run_selected("bzip2",if self.source_only{source_profile::HEAD}else{BZIP2_HEAD},true),
+    Request::InstallSource=>self.install_source(SourceProfile::Bzip2),
+    Request::InstallZlibSource=>self.install_source(SourceProfile::Zlib),
+    Request::RunBzip2Help=>self.run_selected("bzip2",if self.source_profile==SourceProfile::Bzip2{source_profile::HEAD}else{BZIP2_HEAD},true),
     Request::RunSelected{package,head,help}=>self.run_selected(package,head,help),
     Request::Stage{input,leaf,pin}=>{
       let base=format!("/persist/var/pbc-inbox/{}",input);
