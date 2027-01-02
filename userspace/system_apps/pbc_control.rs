@@ -6,12 +6,19 @@ fn name(v:&str)->bool{!v.is_empty()&&v.len()<=48&&v.bytes().all(|b|b.is_ascii_lo
 fn stage(v:&str)->bool{v.len()<=48&&v.strip_prefix("pbc-stage-").is_some_and(name)}
 fn pin(v:&str)->bool{v.len()==64&&v.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))&&v.bytes().any(|b|b!=b'0')}
 fn head(v:&str)->bool{v=="none"||pin(v)}
+/// Only these explicit command verbs belong to the private operator grammar.
+/// Discovery, ordinary read-only verification and unknown CLI flags never
+/// acquire this request channel just because the shell happens to hold it.
+pub fn operator_verb(v:&str)->bool{
+    matches!(v,"init"|"-i"|"run"|"stage"|"select"|"rollback"|"current"|"reconcile")
+}
 pub fn parse(raw:&[u8])->Result<Request<'_>,&'static str>{
     if raw.is_empty()||raw.len()>MAX_REQUEST{return Err("request length");}
     let t=core::str::from_utf8(raw).map_err(|_|"request encoding")?;
     if !t.bytes().all(|b|matches!(b,b' '..=b'~')){return Err("request encoding");}
     let mut args=t.split(' ');
     let cmd=args.next().ok_or("missing operation")?;
+    if !operator_verb(cmd){return Err("unknown or invalid PBC request");}
     let mut parts=["";4];let mut len=0;
     for arg in args.by_ref(){if len==parts.len()||arg.is_empty(){return Err("invalid request arguments");}parts[len]=arg;len+=1;}
     let req=match (cmd,&parts[..len]){
@@ -34,6 +41,16 @@ pub fn parse(raw:&[u8])->Result<Request<'_>,&'static str>{
 mod tests{
     use super::*;
     const PIN:&str="1111111111111111111111111111111111111111111111111111111111111111";
+    #[test]fn ordinary_cli_is_not_an_operator_request(){
+        for verb in ["-s","--search","--help","--verify-source","--fetch-source","--managed-once","-u",""]{
+            assert!(!operator_verb(verb),"{verb}");
+        }
+        for verb in ["init","-i","run","stage","select","rollback","current","reconcile"] {
+            assert!(operator_verb(verb),"{verb}");
+        }
+        assert!(parse(b"-s bzip2").is_err());
+        assert!(parse(b"--search bzip2").is_err());
+    }
     #[test]fn authorized_grammar(){
         assert_eq!(parse(b"init"),Ok(Request::Init));
         assert_eq!(parse(b"-i bzip2 --binary"),Ok(Request::InstallBinary));

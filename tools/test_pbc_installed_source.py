@@ -25,6 +25,7 @@ from fixtures.preserve_install.check_fixture import load_gpt,digest
 from pbc_network_fixture import generate_source,SOURCE_POLICY,SOURCE_SIZE
 from test_pbc_real_generations import read_pbc_hashes
 from test_pbc_installed_package import CTRL,DENY,DENIED,FSCK,CLEAN,STOP,EXIT,DONE,data_paths
+from pbc_protected_discovery import DISCOVERY_COMMANDS,DISCOVERY_WAITS,DISCOVERY_MARKERS,verify_discovery
 
 SDK='10cd7e3b53c34959f69727e8323ef6db16a2eb1a11c2389dbf637fe0733e5f4b'
 SOURCE='864a38714bcbc3bd96c2bb4e19aeb8682fad0da1a8b1e7abd52149a6f7b5420c'
@@ -158,6 +159,10 @@ def run(work,disk,mode,fixture,accel):
         required += [BINARY_REFUSE,CHECKED,REQUEST,BAD_FETCH,repeat]
         forbidden += [FETCH,EXTRACT,BUILT,SELECTED,'[PBC-GEN] new empty control','[PBC-NATIVE-BUILD]']
         if mode=='corrupt':required += ['[PBC-FETCH] response identity, size or digest refused']
+    if mode in ('good','cold'):
+        commands=DISCOVERY_COMMANDS+commands
+        waits=DISCOVERY_WAITS|waits
+        required+=DISCOVERY_MARKERS
     data={'run':{'ready_marker':READY,'cmd':commands,'command_actions':{c:[{'wait_marker':m,'timeout':660 if c==INSTALL else 60} for m in waits[c]] for c in commands}},'required':required,'forbidden':forbidden}
     if mode in ('good','corrupt'):data['run']['net_pbc_https']={'fixture':str(fixture),'mode':'source' if mode=='good' else 'source-corrupt'}
     markers=lane/'markers.json';markers.write_text(json.dumps(data,indent=2)+'\n')
@@ -166,6 +171,7 @@ def run(work,disk,mode,fixture,accel):
     with (lane/'result.json').open('w') as result,(lane/'stderr.log').open('w') as err:subprocess.run(args,cwd=ROOT,stdout=result,stderr=err,check=True)
     d=json.loads((lane/'result.json').read_text());assert d['ok']
     serial=(lane/'qemu-serial.full.log').read_text(errors='replace')
+    if mode in ('good','cold'):verify_discovery(serial)
     if mode not in ('cold','context-corrupt'):assert serial.count(REQUEST)==1 and serial.index(BINARY_REFUSE)<serial.index(CHECKED)<serial.index(REQUEST)
     if mode=='good':assert serial.index(FETCH)<serial.index(EXTRACT)<serial.index(BUILT)<serial.index(SELECTED)
     if mode in ('good','corrupt'):

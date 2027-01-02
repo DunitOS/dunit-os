@@ -4,6 +4,13 @@ use core::sync::atomic::{AtomicU32,Ordering};
 use super::{command_line,out,pbc_control};
 static FD:AtomicU32=AtomicU32::new(u32::MAX);
 pub(super) fn available()->bool{FD.load(Ordering::Relaxed)!=u32::MAX}
+/// Use the same decoded first word as ordinary shell execution. Quoting or
+/// spacing a search flag must not convert discovery into a broker request.
+pub(super) fn should_dispatch(rest:&str)->bool{
+    available() && command_line::words(rest).ok()
+        .and_then(|words|words.first().map(|verb|pbc_control::operator_verb(verb)))
+        .unwrap_or(false)
+}
 pub(super) fn start(){
     if libdunit::argc()!=2{return;}
     let Some(fd)=libdunit::arg(1).and_then(|v|v.strip_prefix("--pbc-control-fd=")).and_then(|v|v.parse::<u32>().ok()).filter(|v|*v>=3&&*v<1024) else{return;};

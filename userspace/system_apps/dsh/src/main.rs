@@ -164,7 +164,7 @@ fn run(line: &str) {
         "lspci" | "usb" | "blk" | "lsblk" | "ahci" | "devs" | "blkread" | "blkwrite"
         | "mkfs.dunit" | "mount.dunit" | "install.dunit" | "audio" => run_diag(line),
         "exit" => process::exit(0),
-        "pbc" if pbc_commands::available() && !rest.starts_with("--") => pbc_commands::command(rest),
+        "pbc" if pbc_commands::should_dispatch(rest) => pbc_commands::command(rest),
         "exec" => {
             run_external(rest);
         }
