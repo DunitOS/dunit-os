@@ -22,6 +22,9 @@
 //! owns the screen. Every lifecycle event is logged with an `[INIT]` prefix so
 //! tools/qemu_test.py can assert the behaviour from the serial log.
 
+#[cfg(all(feature="private-wing-audio-fixture",feature="private-wing-dwm-web-replacement",not(feature="private-wing-scoped-pair-audio")))]
+compile_error!("choose private-wing-scoped-pair-audio explicitly; single-peer audio must not be mixed with replacement");
+
 use core::panic::PanicInfo;
 
 extern crate alloc;
@@ -53,6 +56,8 @@ mod cohort_supervisor;
 mod cohort_dwm_policy;
 #[cfg(feature = "private-wing-dwm-cohort-fixture")]
 mod cohort_graceful_policy;
+#[cfg(feature="private-wing-dwm-web-replacement")]
+mod cohort_replacement_policy;
 
 const SERVICES_DIR: &str = "/system/services";
 const BOOT_SERVICES_DIR: &str = "/system/boot-services";
