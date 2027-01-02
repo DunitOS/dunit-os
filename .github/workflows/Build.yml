@@ -125,6 +125,8 @@ jobs:
           /tmp/dunit-gpt-test
           rustc --edition=2021 --test -D warnings kernel/src/storage/installer_verify.rs -o /tmp/dunit-installer-verify-test
           /tmp/dunit-installer-verify-test
+          rustc --edition 2021 --test -Dwarnings userspace/system_apps/gui_welcome/src/apply_wait.rs -o /tmp/dunit-welcome-apply-host
+          /tmp/dunit-welcome-apply-host
           rustc --edition=2021 --test -D warnings tools/test_preserve_plan_host.rs -o /tmp/dunit-preserve-plan-test
           /tmp/dunit-preserve-plan-test
           rustc --edition=2021 --crate-type rlib --crate-name dunit_file_cap_abi abi/file-cap/src/lib.rs -o /tmp/libdunit_file_cap_abi.rlib
@@ -380,12 +382,12 @@ jobs:
         run: python3 tools/test_sdk_window_resize.py --accel tcg
 
       - name: Build DWM and Minimal ISOs
-        run: bash build_iso.sh
+        run: PBC_GITHUB_SOURCE_FETCH_V1=1 bash build_iso.sh
 
       - name: Verify release image contents
         run: |
-          python3 tools/check_image_profile.py build/dunit_dwm.iso dwm
-          python3 tools/check_image_profile.py build/dunit_minimal.iso minimal
+          python3 tools/check_image_profile.py build/dunit_dwm.iso dwm --pbc-github-source-fetch-v1
+          python3 tools/check_image_profile.py build/dunit_minimal.iso minimal --pbc-github-source-fetch-v1
           sha256sum build/dunit_dwm.iso build/dunit_minimal.iso > build/release-image-pins.txt
 
       - name: Verify native offline package discovery in both release images
@@ -402,8 +404,30 @@ jobs:
           build/pbc-github-policy-host
           rustc --edition 2021 --test -Dwarnings userspace/system_apps/pbc_fetcher/src/github_redirect.rs -o build/pbc-github-redirect-host
           build/pbc-github-redirect-host
-          python3 tools/test_pbc_release.py --iso build/dunit_minimal.iso --profile minimal --workdir build/pbc-release-minimal
-          python3 tools/test_pbc_release.py --iso build/dunit_dwm.iso --profile dwm --workdir build/pbc-release-dwm
+          python3 tools/test_pbc_release.py --iso build/dunit_minimal.iso --profile minimal --pbc-github-source-fetch-v1 --workdir build/pbc-release-minimal
+          python3 tools/test_pbc_release.py --iso build/dunit_dwm.iso --profile dwm --pbc-github-source-fetch-v1 --workdir build/pbc-release-dwm
+
+      # These are the exact stock opt-in artifacts already pinned above, not
+      # a separately rebuilt test image. Both actual public gates must pass.
+      - name: Native public PBC HTTPS on both release ISOs
+        timeout-minutes: 25
+        run: |
+          python3 tools/test_pbc_release_public_host.py
+          status=0
+          python3 tools/test_pbc_release_public.py --iso build/dunit_minimal.iso --profile minimal --pins build/release-image-pins.txt --workdir build/pbc-public-minimal || status=1
+          python3 tools/test_pbc_release_public.py --iso build/dunit_dwm.iso --profile dwm --pins build/release-image-pins.txt --workdir build/pbc-public-dwm || status=1
+          exit "$status"
+
+      - name: Retain safe native public PBC receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-public-pbc-release
+          path: |
+            build/pbc-public-minimal/
+            build/pbc-public-dwm/
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Boot Minimal normal release image
         run: |
@@ -562,10 +586,41 @@ jobs:
             --post-boot-delay 3 --settle 1.5
 
       - name: Verify publish artifacts still match the qualified images
-        run: sha256sum --check build/release-image-pins.txt
+        run: |
+          sha256sum --check build/release-image-pins.txt
+          PYTHONPATH=tools python3 -c 'from pathlib import Path; from test_pbc_release_public import verify_release_receipts; verify_release_receipts(Path("build/release-image-pins.txt")); print("Both actual public source gate receipts bind to the unchanged publish ISOs.")'
+
+      # Keep the exact, fully qualified images even if GitHub rejects release
+      # publication or a newer main commit supersedes this runner.
+      - name: Retain qualified release images
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qualified-dunit-images-${{ github.run_number }}-${{ github.sha }}
+          path: |
+            build/dunit_dwm.iso
+            build/dunit_minimal.iso
+            build/release-image-pins.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Check release target is still current main
+        id: release_head
+        if: github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          head=$(git ls-remote --exit-code origin refs/heads/main)
+          expected=$(printf '%s\trefs/heads/main' "$GITHUB_SHA")
+          if [[ "$head" == "$expected" ]]; then
+            echo 'current=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'current=false' >> "$GITHUB_OUTPUT"
+            echo 'A newer main commit superseded this qualified build; keeping its artifact without publishing a stale release.'
+          fi
 
       - name: Create Release
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && steps.release_head.outputs.current == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}-${{ github.sha }}
@@ -584,7 +639,7 @@ jobs:
           prerelease: true
 
       - name: Publish complete two-image release
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && steps.release_head.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: build-${{ github.run_number }}-${{ github.sha }}

@@ -95,6 +95,133 @@ class ImageProfiles(unittest.TestCase):
         self.assertIn("/system/boot-services/netd.toml", entries)
         self.assertIn("/system/share/network/defaults.toml", entries)
 
+    def test_pbc_github_source_profile_is_explicit_and_never_ambient(self):
+        from image_profile import ROOT
+        from pbc_github_source_profile import source_fetch_files, ROOTS, GLOBAL_BROWSER_ROOTS
+        Opt = {"pbc_github_source_fetch_v1": True}
+        sealed = source_fetch_files(ROOT)
+        self.assertEqual(len(sealed), 3)
+        self.assertEqual(len(sealed[ROOTS]), 1451)
+        self.write("apps/pbc_fetcher", self.program)
+        for profile in ("minimal", "dwm"):
+            with self.subTest(profile=profile):
+                self.args.profile = profile
+                self.args.config = load_profile(profile)["boot_config"]
+                self.args.pbc_github_source_fetch_v1 = False
+                if profile == "dwm":
+                    self.build_loader()
+                    stock = self.dwm_release_entries()
+                else:
+                    stock = dict(collect(self.args))
+                verify_entries(stock, profile)
+                self.assertFalse(sealed.keys() & stock.keys())
+                self.assertNotIn("/system/libexec/pbc_fetcher", stock)
+                self.args.pbc_github_source_fetch_v1 = True
+                active = dict(collect(self.args))
+                verify_entries(active, profile, **Opt)
+                verify_entries(read_archive(pack(sorted(active.items()))), profile, **Opt)
+                self.assertEqual(set(active)-set(stock), set(sealed) | {"/system/libexec/pbc_fetcher"})
+                for path, data in stock.items():
+                    if path != "/system/share/dunit-image.json":
+                        self.assertEqual(active[path], data)
+                meta=json.loads(active["/system/share/dunit-image.json"])
+                ordinary=json.loads(stock["/system/share/dunit-image.json"])
+                self.assertEqual(meta, {**ordinary, "pbc_github_source_fetch_v1": True,
+                                       "libexec": ordinary["libexec"] + ["pbc_fetcher"]})
+                with self.assertRaises(ValueError):
+                    verify_entries(active, profile)
+                with self.assertRaises(ValueError):
+                    verify_entries(stock, profile, **Opt)
+                for path, data in sealed.items():
+                    for bad in (b"", data[:-1] + bytes([data[-1] ^ 1])):
+                        invalid=dict(active);invalid[path]=bad
+                        with self.assertRaisesRegex(ValueError, "immutable PBC source-fetch"):
+                            verify_entries(invalid,profile,**Opt)
+                    incomplete=dict(active);del incomplete[path]
+                    with self.assertRaises(ValueError):
+                        verify_entries(incomplete,profile,**Opt)
+                for path in (GLOBAL_BROWSER_ROOTS, "/system/boot-services/pbc-fetcher.toml",
+                             "/app/pbc_fetcher", "/system/libexec/browser_netd"):
+                    with self.assertRaises(ValueError):
+                        verify_entries({**active,path: self.program},profile,**Opt)
+                incomplete=dict(active);del incomplete["/system/libexec/pbc_fetcher"]
+                with self.assertRaises(ValueError):
+                    verify_entries(incomplete,profile,**Opt)
+
+    def test_pbc_github_source_profile_refuses_wrong_mode(self):
+        with self.assertRaisesRegex(ValueError, "x86_64 Minimal/DWM"):
+            load_profile("full", pbc_github_source_fetch_v1=True)
+        with self.assertRaisesRegex(ValueError, "x86_64 Minimal/DWM"):
+            load_profile("minimal", "aarch64", pbc_github_source_fetch_v1=True)
+        self.args.pbc_github_source_fetch_v1=True
+        self.args.config="limine_minimal.conf"
+        with self.assertRaisesRegex(RuntimeError, "ordinary release"):
+            collect(self.args)
+        self.args.config="limine_minimal_live.conf"
+        self.args.overlay_dir=self.root/"overlay"
+        with self.assertRaisesRegex(RuntimeError,"no overlay"):
+            collect(self.args)
+        self.args.overlay_dir=None
+        self.args.services_dir=None
+        with self.assertRaisesRegex(RuntimeError,"ordinary release"):
+            collect(self.args)
+
+    def test_pbc_github_source_profile_never_uses_changed_host_trust(self):
+        from image_profile import ROOT
+        from pbc_github_source_profile import source_fetch_files
+        store=("images/pbc-github-source-v1/isrg-root-x1.pem",
+               "images/minimal/installed-network-v1/pbc-fetcher.toml",
+               "userspace/system_apps/pbc_bzip2_fetch.github.policy")
+        for path in store:
+            self.write(path,(ROOT/path).read_bytes())
+        self.assertEqual(source_fetch_files(self.root),source_fetch_files(ROOT))
+        for path in store:
+            self.write(path,b"foreign input")
+            with self.assertRaises(ValueError):
+                source_fetch_files(self.root)
+            self.write(path,(ROOT/path).read_bytes())
+
+    def test_pbc_github_source_make_keeps_ordinary_stage_and_exact_features(self):
+        from image_profile import ROOT
+        base=["make","-n","userspace","IMAGE_PROFILE=minimal"]
+        plain=subprocess.check_output(base,cwd=ROOT,text=True)
+        active=subprocess.check_output(base+["PBC_GITHUB_SOURCE_FETCH_V1=1"],cwd=ROOT,text=True)
+        self.assertIn("for app in dsh dufetch calc fsck_dunit pbc init netd;",plain)
+        self.assertIn("rm -f build/userspace/*",plain)
+        self.assertIn('if [ "0" = "1" ]',plain)
+        self.assertIn("for app in dsh dufetch calc fsck_dunit pbc init netd pbc_fetcher;",active)
+        self.assertIn("rm -f build/userspace-pbc-github-source-v1/*",active)
+        self.assertIn('if [ "$app" = "pbc" ]',active)
+        self.assertIn('case "$app" in pbc)',active)
+        for flags in ("release-discovery,github-release-fetch","p384-certs,github-release-fetch",
+                      "init) app_flags=\"--features github-release-fetch\"",
+                      "--locked $app_flags"):
+            self.assertIn(flags,active)
+        for extra in (["LIMINE_CONFIG=limine_minimal.conf"],["INSTALLED_PBC_V1=1"],
+                      ["INITRD_OVERLAY=unreviewed"]):
+            result=subprocess.run(base+["PBC_GITHUB_SOURCE_FETCH_V1=1",*extra],
+                                  cwd=ROOT,capture_output=True)
+            self.assertNotEqual(result.returncode,0)
+        for goal in ("disk-image", "pbc-managed", "installed-native-c"):
+            result=subprocess.run(["make","-n",goal,"IMAGE_PROFILE=minimal","PBC_GITHUB_SOURCE_FETCH_V1=1"],
+                                  cwd=ROOT,capture_output=True)
+            self.assertNotEqual(result.returncode,0)
+
+    def test_pbc_github_source_installer_refuses_direct_or_mixed_modes(self):
+        from image_profile import ROOT
+        from install_disk import userspace_stage
+        self.assertEqual(userspace_stage(ROOT,False),ROOT/"build/userspace")
+        self.assertEqual(userspace_stage(ROOT,True),ROOT/"build/userspace-pbc-github-source-v1")
+        target=self.root/"never-created.img"
+        for flags in ([],["--esp-image-only","--disk-root"],["--esp-image-only","--installed-pbc-v1"],
+                      ["--esp-image-only","--initrd-overlay",str(self.root)],
+                      ["--esp-image-only","--config","limine_minimal.conf"]):
+            result=subprocess.run(["python3",str(ROOT/"tools/install_disk.py"),str(target),"--profile","minimal",
+                                   "--pbc-github-source-fetch-v1","--no-build",
+                                   "--yes-i-know-this-erases-the-disk",*flags],capture_output=True)
+            self.assertNotEqual(result.returncode,0)
+            self.assertFalse(target.exists())
+
     def test_pbc_release_entry_is_required_and_no_private_worker_is_packed(self):
         # Even with a separately staged protected executable, a missing public
         # client must fail, not fall back to the mutation-capable artifact.

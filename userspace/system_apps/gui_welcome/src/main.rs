@@ -5,9 +5,13 @@
 extern crate alloc;
 use alloc::{format,string::String,sync::Arc,vec,vec::Vec};
 use dunit::ui::{Component,ComponentWindow,InputOptions,RasterImage,View};
-use dunit::{time::Duration,window::WindowEvent};
+use dunit::{time::{Duration,Instant},window::WindowEvent};
 use dunit_install_ui as wire;
 use wire::{Kind,Request};
+mod apply_wait;
+// The whole disk transaction has per-I/O bounds but no absolute broker
+// reply deadline. A lost/expired response is uncertain, never cancellation.
+const APPLY_WAIT:Duration=Duration::from_secs(600);
 
 const STYLE:&str=r#"
 Column#main { padding: 22; gap: 12; background: $window-bg; }
@@ -42,7 +46,7 @@ enum Message{
 }
 struct Model{
  fd:u32,logo:Option<Arc<RasterImage>>,page:Page,mode:Mode,device:String,
- size:String,partition:String,confirm:String,token:Option<u32>,busy:bool,finished:bool,
+ size:String,partition:String,confirm:String,token:Option<u32>,pending_apply:Option<u32>,busy:bool,finished:bool,
  details:String,status:String,disks:Vec<(String,u64)>,unknown:bool,
 }
 impl Model{
@@ -68,7 +72,7 @@ impl Model{
     RasterImage::new(56,56,px).map(Arc::new)
   });
   Self{fd,logo,page:Page::Home,mode:Mode::Free,device:String::new(),size:"10240".into(),partition:String::new(),
-   confirm:String::new(),token:None,busy:false,finished:false,details:String::new(),status:String::new(),disks:Vec::new(),unknown:false}
+   confirm:String::new(),token:None,pending_apply:None,busy:false,finished:false,details:String::new(),status:String::new(),disks:Vec::new(),unknown:false}
  }
  fn send(&mut self,req:Request<'_>){
   let bytes=wire::encode(req);let n=libdunit::write(self.fd as usize,bytes.as_bytes());
@@ -165,21 +169,25 @@ impl Component for Model{
     };self.send(req);
    }
    Message::Confirm if !self.busy&&self.confirm==self.expected()=>{
-    if let Some(token)=self.token.take(){self.send(Request::Apply(token));}
+    if let Some(token)=self.token.take(){
+     // Dispatching this input also redraws the busy frame. The private
+     // synchronous installer must not start until that draw has succeeded.
+     self.pending_apply=Some(token);self.busy=true;self.status="Working…".into();
+    }
    }
    Message::Cancel if !self.busy=>{self.token=None;self.send(Request::Cancel);}
    Message::Reply(kind,token,body)=>{
-    self.busy=false;
+    self.busy=false;self.pending_apply=None;
     match kind{
      Kind::List=>{self.details=body;self.parse_disks();let _=dunit::println!("[WELCOME] disks loaded count={}",self.disks.len());self.status=if self.disks.is_empty(){"No supported disk found.".into()}else{"Select a disk and installation mode.".into()};}
      Kind::Plan=>{let _=dunit::println!("[WELCOME] exact plan preview received token={}",token);self.details=body;self.token=Some(token);self.confirm.clear();self.page=Page::Review;self.status="No changes have been made.".into();}
-     Kind::Success=>{let _=dunit::println!("[WELCOME] installation success rendered");self.details=body;self.page=Page::Done;self.unknown=false;self.status="Installation completed. Restart and select the installed disk in firmware.".into();}
+     Kind::Success=>{self.details=body;self.page=Page::Done;self.unknown=false;self.status="Installation completed. Restart and select the installed disk in firmware.".into();}
      Kind::Unknown=>{let _=dunit::println!("[WELCOME] installation outcome uncertain");self.details=body;self.page=Page::Done;self.unknown=true;self.status="The installation outcome could not be verified. Do not retry blindly.".into();}
      Kind::Error=>{self.status=body;if self.page==Page::Review&&self.token.is_none(){self.page=Page::Done;self.unknown=true;self.details=self.status.clone();}}
      Kind::Cancelled=>{let _=dunit::println!("[WELCOME] installer plan cancelled");self.page=Page::Disk;self.token=None;self.confirm.clear();self.send(Request::List);}
     }
    }
-   Message::Lost=>{self.busy=false;self.token=None;self.page=Page::Done;self.unknown=true;self.status="Installer connection lost. Inspect the disk before retrying.".into();}
+   Message::Lost=>{self.busy=false;self.pending_apply=None;self.token=None;self.page=Page::Done;self.unknown=true;self.status="The installer response is unavailable or timed out. Inspect the disk before retrying.".into();}
    _=>{}
   }
  }
@@ -224,11 +232,47 @@ fn main()->dunit::Result<()>{
  dunit::println!("[WELCOME] native SDK window presented; direct installer denied")?;
  let mut buf=[0u8;wire::MAX_PACKET];
  loop{
+  if let Some(token)=ui.component().pending_apply{
+   // next_event returned only after presenting the disabled busy controls.
+   // The broker's terminal diagnostic is synchronous: drawing or polling
+   // window transactions during APPLY can exhaust the SDK's compositor
+   // deadline and permanently fail the window before the real result arrives.
+   // Send exactly once, then wait on only this inherited private endpoint.
+   let deadline=Instant::now().ok().and_then(|now|now.checked_add(APPLY_WAIT));
+   let reply=deadline.and_then(|deadline|apply_wait::once(
+    ||Instant::now().is_ok_and(|now|now<deadline),
+    ||{let bytes=wire::encode(Request::Apply(token));
+       libdunit::write(fd as usize,bytes.as_bytes())==bytes.len() as isize},
+    ||{
+     let n=libdunit::read(fd as usize,&mut buf);
+     if n==libdunit::EAGAIN{return apply_wait::Poll::Pending;}
+     if n<=0||n as usize>buf.len(){return apply_wait::Poll::Lost;}
+     match wire::parse_reply(&buf[..n as usize]){
+      Some((kind,received,body)) if matches!(kind,Kind::Success|Kind::Unknown|Kind::Error)
+       && (received==token||(kind==Kind::Error&&received==0))=>
+       apply_wait::Poll::Reply(Message::Reply(kind,received,body.into())),
+      _=>apply_wait::Poll::Lost,
+     }
+    },
+    ||{
+     let Ok(now)=Instant::now() else{return false;};
+     let remaining=deadline.saturating_duration_since(now);
+     !remaining.is_zero()&&dunit::time::sleep(remaining.min(Duration::from_millis(40))).is_ok()
+    },
+   )).unwrap_or(Message::Lost);
+   let success=matches!(&reply,Message::Reply(Kind::Success,_,_));
+   ui.update(reply)?;
+   // This strict marker describes the successful redraw, not merely a
+   // received result or a disk transaction that might have committed.
+   if success{dunit::println!("[WELCOME] installation success rendered")?;}
+   continue;
+  }
   match ui.next_event(Duration::from_millis(40))?{
    Some(WindowEvent::CloseRequested) if !ui.component().busy=>break,
    _=>{}
   }
   if ui.component().finished{break;}
+  if ui.component().pending_apply.is_some(){continue;}
   if ui.component().busy{
    let n=libdunit::read(fd as usize,&mut buf);
    if n>0&&n as usize<=buf.len(){

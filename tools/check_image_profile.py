@@ -10,6 +10,7 @@ import tempfile
 import tomllib
 from check_userspace_elf import InvalidElf, MACHINES, check as check_elf
 from image_profile import ROOT, load_profile
+from pbc_github_source_profile import source_fetch_files, GLOBAL_BROWSER_ROOTS
 from boot_image_validation import EFI, extract_fat, extract_iso, verify_efi_media
 from check_kernel_elf import validate_bytes as check_kernel
 
@@ -166,8 +167,10 @@ def verify_link_inputs(entries: dict[str, bytes], architecture: str) -> None:
             raise ValueError(f"{path}: {error}") from error
 
 
-def verify_entries(entries: dict[str, bytes], name: str, architecture: str = "x86_64") -> None:
-    profile = load_profile(name, architecture)
+def verify_entries(entries: dict[str, bytes], name: str, architecture: str = "x86_64", *,
+                   pbc_github_source_fetch_v1: bool = False) -> None:
+    profile = load_profile(name, architecture,
+                           pbc_github_source_fetch_v1=pbc_github_source_fetch_v1)
     if json.loads(entries["/system/share/dunit-image.json"]) != profile:
         raise ValueError("image metadata does not match the selected profile")
     expected = {f"/app/{app}" for app in profile["apps"] + profile.get("c_apps", [])}
@@ -178,8 +181,15 @@ def verify_entries(entries: dict[str, bytes], name: str, architecture: str = "x8
     if services != {f"/system/services/{service}" for service in profile["services"]}:
         raise ValueError("service manifests do not match the profile")
     boot_services = {path for path in entries if path.startswith("/system/boot-services/")}
-    if boot_services != {f"/system/boot-services/{service}" for service in profile.get("boot_services", [])}:
-        raise ValueError("boot service manifests do not match the profile")
+    boot_manifests = {f"/system/boot-services/{service}" for service in profile.get("boot_services", [])}
+    sealed = source_fetch_files(ROOT) if pbc_github_source_fetch_v1 else {}
+    if boot_services != boot_manifests | sealed.keys():
+        raise ValueError("boot service manifests/source data do not match the profile")
+    if pbc_github_source_fetch_v1:
+        if GLOBAL_BROWSER_ROOTS in entries:
+            raise ValueError("PBC trust must not activate a global/browser CA store")
+        if any(entries[path] != expected for path, expected in sealed.items()):
+            raise ValueError("immutable PBC source-fetch data mismatch")
     libexec = {path for path in entries if path.startswith("/system/libexec/")}
     if libexec != {f"/system/libexec/{name}" for name in profile.get("libexec", [])}:
         raise ValueError("boot service executables do not match the profile")
@@ -216,7 +226,8 @@ def verify_entries(entries: dict[str, bytes], name: str, architecture: str = "x8
             executable = app.get("exec", f"/app/{app_id}")
             if executable not in entries:
                 raise ValueError(f"configured desktop application missing: {executable}")
-    for path in services | boot_services:
+    # Sealed DCRT/route bytes are not TOML service manifests.
+    for path in services | boot_manifests:
         for line in entries[path].decode().splitlines():
             if line.strip().startswith("exec ="):
                 executable = line.split("=", 1)[1].strip().strip('"')
@@ -236,7 +247,7 @@ def verify_installer(esp: Path, live: bytes, kernel: bytes, loader: bytes, archi
             raise ValueError(f"Live and installed image payloads differ: {path}")
 
 
-def check_iso(iso: Path, profile: str) -> None:
+def check_iso(iso: Path, profile: str, *, pbc_github_source_fetch_v1: bool = False) -> None:
     # Production releases are still x86_64 only. ARM bootstrap validation
     # is intentionally separate, and never treats an early kernel as a release.
     with tempfile.TemporaryDirectory(prefix="dunit-image-") as folder:
@@ -246,7 +257,7 @@ def check_iso(iso: Path, profile: str) -> None:
         config = extract_iso(iso, "/boot/limine/limine.conf", dest / "limine.conf")
         extract_iso(iso, "/boot/installer-esp.img", dest / "installer.img")
         entries = read_archive(live)
-        verify_entries(entries, profile)
+        verify_entries(entries, profile, pbc_github_source_fetch_v1=pbc_github_source_fetch_v1)
         check_kernel(kernel)
         if config != (ROOT / load_profile(profile)["boot_config"]).read_bytes():
             raise ValueError("release boot configuration mismatch")
@@ -260,5 +271,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("iso", type=Path)
     parser.add_argument("profile", choices=("dwm", "minimal"))
+    parser.add_argument("--pbc-github-source-fetch-v1", action="store_true")
     args = parser.parse_args()
-    check_iso(args.iso, args.profile)
+    check_iso(args.iso, args.profile, pbc_github_source_fetch_v1=args.pbc_github_source_fetch_v1)

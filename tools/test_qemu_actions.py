@@ -79,6 +79,24 @@ class DwmReleaseMarkerTests(unittest.TestCase):
         self.assertTrue(all(text in serial for text in required))
         self.assertEqual(qemu_test.forbidden_marker_hits(serial, forbidden), [marker])
 
+class CanonicalPathMarkerTests(unittest.TestCase):
+    def test_realpath_retains_global_failures_and_post_ready_faults(self):
+        manifest = qemu_test.REPO_ROOT / "tools/m6_musl_realpath_markers.json"
+        required, forbidden, _ = qemu_test.load_markers(str(manifest), None, None)
+        ready = "[TERM-007] Starting main loop"
+        boot = "[USER-FAULT] intentional boot probe\n[VM-TEST] OK\n"
+        result = "\n".join(required) + "\n"
+        self.assertEqual(required.count(ready), 1)
+        self.assertEqual(qemu_test.forbidden_marker_hits(boot + result, forbidden), [])
+        self.assertEqual(qemu_test.forbidden_marker_hits(boot + ready + "\n[USER-FAULT] after ready\n" + result, forbidden), ["[USER-FAULT]"])
+        self.assertEqual(qemu_test.forbidden_marker_hits(boot + result + "[USER-FAULT] after realpath\n", forbidden), ["[USER-FAULT]"])
+        for marker in ("[PANIC]", "[MUSL-REALPATH] FAIL", "[PROCESS-RUN] VFS handles leaked"):
+            with self.subTest(marker=marker):
+                self.assertEqual(qemu_test.forbidden_marker_hits(marker + "\n" + boot + result, forbidden), [marker])
+        # Ordinary non-smoke builds can still opt into the stricter full-log guard.
+        _, strict, _ = qemu_test.load_markers(str(manifest), None, ["[USER-FAULT]"])
+        self.assertEqual(qemu_test.forbidden_marker_hits(boot + result, strict), ["[USER-FAULT]"])
+
 class DeveloperImageBuildTests(unittest.TestCase):
     def test_profile_and_overlay_reach_the_existing_make_build(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -24,6 +24,38 @@ LIMINE_CONFIG ?= $(shell python3 tools/image_profile.py $(IMAGE_PROFILE) --field
 # Release names are stable; microkernel.iso remains the internal test artifact.
 IMAGE_PROFILE ?= full
 ISO_PATH ?= build/microkernel.iso
+# Explicit, x86_64 release-only source acquisition. Never default-enable trust.
+PBC_GITHUB_SOURCE_FETCH_V1 ?= 0
+ifneq ($(PBC_GITHUB_SOURCE_FETCH_V1),0)
+ifneq ($(PBC_GITHUB_SOURCE_FETCH_V1),1)
+$(error PBC_GITHUB_SOURCE_FETCH_V1 must be 0 or 1)
+endif
+endif
+PBC_SOURCE_PROFILE_ARGS := $(if $(filter 1,$(PBC_GITHUB_SOURCE_FETCH_V1)),--pbc-github-source-fetch-v1,)
+ifeq ($(PBC_GITHUB_SOURCE_FETCH_V1),1)
+ifneq ($(strip $(filter 1,$(INSTALLED_SYSTEM_V1) $(INSTALLED_PBC_V1) $(INSTALLED_NETWORK_V1) $(INSTALLED_DWM_V1)) $(INITRD_OVERLAY)),)
+$(error source-fetch release cannot combine with protected installed/overlay modes)
+endif
+ifneq ($(filter disk-image pbc-managed installed-native-c,$(MAKECMDGOALS)),)
+$(error source-fetch is an explicit release ISO profile, not a direct disk/private worker mode)
+endif
+ifeq ($(IMAGE_PROFILE),full)
+# The top-level wrappers recurse with IMAGE_PROFILE=dwm/minimal.
+ifeq ($(strip $(MAKECMDGOALS)),)
+$(error source-fetch requires Minimal or DWM release profile)
+endif
+ifneq ($(filter-out iso-release iso-dwm iso-minimal,$(MAKECMDGOALS)),)
+$(error source-fetch requires Minimal or DWM release profile)
+endif
+else
+ifneq ($(filter $(IMAGE_PROFILE),minimal dwm),$(IMAGE_PROFILE))
+$(error source-fetch requires Minimal or DWM release profile)
+endif
+ifneq ($(notdir $(LIMINE_CONFIG)),$(shell python3 tools/image_profile.py $(IMAGE_PROFILE) --field boot_config))
+$(error source-fetch requires the ordinary release boot config)
+endif
+endif
+endif
 WITH_DESKTOP := $(shell python3 tools/image_profile.py $(IMAGE_PROFILE) --field desktop)
 WITH_TOOLCHAIN := $(shell python3 tools/image_profile.py $(IMAGE_PROFILE) --field toolchain)
 
@@ -33,6 +65,10 @@ USERSPACE_DIR = userspace
 BUILD_DIR = build
 ISO_DIR = $(BUILD_DIR)/iso
 USERSPACE_BUILD_DIR = $(BUILD_DIR)/userspace
+ifeq ($(PBC_GITHUB_SOURCE_FETCH_V1),1)
+# Do not reuse stale ordinary or protected package executables in this profile.
+USERSPACE_BUILD_DIR = $(BUILD_DIR)/userspace-pbc-github-source-v1
+endif
 
 # Dunit musl port (M6): the x86_64-dunit libc fork lives in the submodule
 # toolchains/dunit-musl. build-libc.sh produces a static libc.a + crt objects
@@ -74,7 +110,7 @@ USERSPACE_APPS = pointer_queue_test pointer_queue_denied pty_args_test pty_termi
 	preempt_child preempt_test kill_target thread_test wait_test waitset_test waitset_pty_peer sdk_api_test sdk_catalog_test vm_test vm_peer vm_guard_fault vm_protect_fault tls_test futex_test handle_test gpu_scanout_test gui_server gui_shbuf_peer gui_client gui_demo gui_calc gui_stat gui_files gui_browser gui_editor gui_image gui_reader rock pty_echo pty_test dsh_calc_test dsh dufetch dnet gui_terminal gui_settings setup init init_probe fsck_dunit abi_test svg_test net_packet_test dsh_backpressure_test netd netd_fixture browser_netd net_socket_test net_dns_test net_listen_test net_reno_test net_http_test net_https_test net_ipv6_test net_acceptance_test net_browser_test
 USERSPACE_APPS += nmcli pbc
 ifneq ($(IMAGE_PROFILE),full)
-USERSPACE_APPS := $(shell python3 tools/image_profile.py $(IMAGE_PROFILE) --field programs)
+USERSPACE_APPS := $(shell python3 tools/image_profile.py $(IMAGE_PROFILE) --field programs $(PBC_SOURCE_PROFILE_ARGS))
 ifeq ($(IMAGE_PROFILE):$(INSTALLED_SYSTEM_V1),minimal:1)
 # init and netd are already declared by the scoped Minimal Live profile.
 ifeq ($(INSTALLED_PBC_V1),1)
@@ -95,6 +131,9 @@ endif
 
 USERSPACE_CARGO_FLAGS = --release --target ../../../userspace/x86_64-unknown-none.json \
 	-Z build-std=core,alloc -Z build-std-features=compiler-builtins-mem -Z json-target-spec
+ifeq ($(PBC_GITHUB_SOURCE_FETCH_V1),1)
+USERSPACE_CARGO_FLAGS += --locked
+endif
 
 KERNEL_FEATURES =
 ifneq ($(filter limine_test_terminal.conf limine_test_gui.conf,$(notdir $(LIMINE_CONFIG))),)
@@ -186,6 +225,11 @@ userspace:
 	@set -e; for app in $(USERSPACE_APPS); do \
 		echo "[USERSPACE] building $$app"; \
 		app_flags=; if [ "$$app" = "pbc" ] && [ "$(IMAGE_PROFILE)" != "full" ]; then app_flags="--features release-discovery"; fi; \
+		if [ "$(PBC_GITHUB_SOURCE_FETCH_V1)" = "1" ]; then \
+			case "$$app" in pbc) app_flags="--features release-discovery,github-release-fetch";; \
+			init) app_flags="--features github-release-fetch";; \
+			pbc_fetcher) app_flags="--features p384-certs,github-release-fetch";; esac; \
+		fi; \
 		(cd $(USERSPACE_DIR)/system_apps/$$app && $(CARGO) build $(USERSPACE_CARGO_FLAGS) $$app_flags); \
 		cp $(USERSPACE_DIR)/system_apps/$$app/target/x86_64-unknown-none/release/$$app $(USERSPACE_BUILD_DIR)/$$app; \
 	done
@@ -315,7 +359,7 @@ iso: $(BUILD_DIR)/kernel.elf userspace
 		echo "[ISO] building Limine host tool"; \
 		$(CC) -O2 -o limine/limine limine/limine.c; \
 	fi
-	python3 tools/install_disk.py $(BUILD_DIR)/installer-esp.img --esp-image-only --no-build --config $(LIMINE_CONFIG) --profile $(IMAGE_PROFILE) $(if $(INITRD_OVERLAY),--initrd-overlay "$(INITRD_OVERLAY)",) --yes-i-know-this-erases-the-disk
+	python3 tools/install_disk.py $(BUILD_DIR)/installer-esp.img --esp-image-only --no-build --config $(LIMINE_CONFIG) --profile $(IMAGE_PROFILE) $(PBC_SOURCE_PROFILE_ARGS) $(if $(INITRD_OVERLAY),--initrd-overlay "$(INITRD_OVERLAY)",) --yes-i-know-this-erases-the-disk
 	rm -rf $(ISO_DIR)
 	mkdir -p $(ISO_DIR)/boot/limine
 	cp $(BUILD_DIR)/kernel.elf $(ISO_DIR)/boot/

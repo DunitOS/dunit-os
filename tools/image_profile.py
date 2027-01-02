@@ -13,7 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 PROFILES = ("full", "minimal", "dwm")
 
 
-def load_profile(name: str = "full", architecture: str = "x86_64") -> dict:
+def load_profile(name: str = "full", architecture: str = "x86_64", *,
+                 pbc_github_source_fetch_v1: bool = False) -> dict:
+    if pbc_github_source_fetch_v1 and (name not in ("minimal", "dwm") or architecture != "x86_64"):
+        raise ValueError("PBC GitHub source fetch requires x86_64 Minimal/DWM release profile")
     if name not in PROFILES:
         raise ValueError(f"unknown image profile: {name}")
     if architecture not in ("x86_64", "aarch64") or (architecture == "aarch64" and name != "minimal"):
@@ -57,6 +60,11 @@ def load_profile(name: str = "full", architecture: str = "x86_64") -> dict:
         data.pop("libexec", None)
         data.pop("boot_services", None)
         data["boot_config"] = "limine_minimal.conf"
+    if pbc_github_source_fetch_v1:
+        # Ordinary app and service manifests are unchanged; the immutable
+        # source route/policy/trust data is not a generic service catalog.
+        data["pbc_github_source_fetch_v1"] = True
+        data["libexec"] = [*data.get("libexec", []), "pbc_fetcher"]
     return data
 
 
@@ -65,8 +73,10 @@ def main() -> None:
     parser.add_argument("profile", choices=PROFILES)
     parser.add_argument("--field", choices=("apps", "programs", "toolchain", "desktop", "boot_config"))
     parser.add_argument("--architecture", choices=("x86_64", "aarch64"), default="x86_64")
+    parser.add_argument("--pbc-github-source-fetch-v1", action="store_true")
     args = parser.parse_args()
-    profile = load_profile(args.profile, args.architecture)
+    profile = load_profile(args.profile, args.architecture,
+                           pbc_github_source_fetch_v1=args.pbc_github_source_fetch_v1)
     if args.field == "programs":
         value = profile["apps"] + profile.get("libexec", []) if profile["apps"] is not None else None
     else:

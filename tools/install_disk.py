@@ -110,7 +110,7 @@ def prepare_target(path: Path, size_mib: int, block_device: bool, *, exclusive: 
         image.truncate(size_mib * 1024 * 1024)
 
 
-def validate_payload(root: Path, config: Path) -> None:
+def validate_payload(root: Path, config: Path, *, pbc_github_source_fetch_v1: bool = False) -> None:
     required = [
         root / "limine/limine",
         root / "limine/BOOTX64.EFI",
@@ -119,14 +119,19 @@ def validate_payload(root: Path, config: Path) -> None:
         config,
     ]
     missing = [str(path) for path in required if not path.is_file()]
-    userspace = root / "build/userspace"
+    userspace = userspace_stage(root, pbc_github_source_fetch_v1)
     if not userspace.is_dir() or not any(path.is_file() for path in userspace.iterdir()):
         missing.append(str(userspace))
     if missing:
         raise RuntimeError(f"missing install payload: {', '.join(missing)}")
 
 
-def build_initrd(root: Path, config: Path, profile: str = "full", overlay: Path | None = None) -> Path:
+def userspace_stage(root: Path, pbc_github_source_fetch_v1: bool) -> Path:
+    return root / ("build/userspace-pbc-github-source-v1" if pbc_github_source_fetch_v1 else "build/userspace")
+
+
+def build_initrd(root: Path, config: Path, profile: str = "full", overlay: Path | None = None,
+                 *, pbc_github_source_fetch_v1: bool = False) -> Path:
     """Pack userspace ELFs + assets + DWM config into build/initrd.img.
 
     The kernel embeds no application binaries or desktop assets; they ship in
@@ -141,7 +146,7 @@ def build_initrd(root: Path, config: Path, profile: str = "full", overlay: Path 
         str(root / "tools/pack_initrd.py"),
         "--out", str(out),
         "--profile", profile,
-        "--userspace-dir", str(root / "build/userspace"),
+        "--userspace-dir", str(userspace_stage(root, pbc_github_source_fetch_v1)),
         "--assets-dir", str(root / "assets"),
         "--services-dir", str(root / "services"),
         "--config", str(config),
@@ -154,7 +159,11 @@ def build_initrd(root: Path, config: Path, profile: str = "full", overlay: Path 
         "--lua-config", str(root / "config/lua.h"),
         "--lua-build-rsp", str(root / "build/lua-build.rsp"),
         "--exclude", "gui/boot_blur.bmp",
-    ] + (["--overlay-dir", str(overlay)] if overlay is not None else []))
+    ] + (["--overlay-dir", str(overlay)] if overlay is not None else [])
+      + (["--pbc-github-source-fetch-v1"] if pbc_github_source_fetch_v1 else []))
+    if pbc_github_source_fetch_v1:
+        from check_image_profile import read_archive, verify_entries
+        verify_entries(read_archive(out.read_bytes()), profile, pbc_github_source_fetch_v1=True)
     return out
 
 
@@ -775,6 +784,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--image-size-mib", type=int, default=256)
     parser.add_argument("--config", type=Path, default=None)
     parser.add_argument("--profile", choices=("full", "dwm", "minimal"), default="full")
+    parser.add_argument("--pbc-github-source-fetch-v1", action="store_true",
+                        help="explicit stock release ESP-only payload with exact reviewed PBC source route")
     parser.add_argument("--initrd-overlay", type=Path)
     parser.add_argument("--no-build", action="store_true")
     parser.add_argument("--esp-image-only", action="store_true")
@@ -832,6 +843,14 @@ def main() -> int:
         raise RuntimeError("--installed-pbc-v1 requires fresh stock installed Minimal, System v2, Data v3, no other add-ons")
     selected_config = args.config or Path(load_profile(args.profile)["boot_config"])
     config = selected_config if selected_config.is_absolute() else root / selected_config
+    if args.pbc_github_source_fetch_v1:
+        if (args.profile not in ("minimal", "dwm") or not args.esp_image_only
+                or args.disk_root or args.installed_system_v1 or args.installed_dwm_v1
+                or args.installed_pbc_v1 or args.installed_native_c_v1 or args.expanded_system_v1
+                or args.initrd_overlay is not None or target.is_symlink()
+                or target.resolve().is_relative_to("/dev")
+                or config.resolve() != (root / load_profile(args.profile)["boot_config"]).resolve()):
+            raise RuntimeError("PBC GitHub source fetch requires explicit stock release ESP-only regular image, no overlay/installed options")
     if args.installed_native_c_v1 and not (args.disk_root and args.installed_system_v1
                                           and args.profile == "minimal"):
         raise RuntimeError("--installed-native-c-v1 requires --profile minimal --disk-root --installed-system-v1")
@@ -887,8 +906,10 @@ def main() -> int:
             build_command.append("INSTALLED_PBC_V1=1")
         if args.installed_dwm_v1:
             build_command.append("INSTALLED_DWM_V1=1")
+        if args.pbc_github_source_fetch_v1:
+            build_command.append("PBC_GITHUB_SOURCE_FETCH_V1=1")
         subprocess.run(build_command, cwd=root, check=True)
-    validate_payload(root, config)
+    validate_payload(root, config, pbc_github_source_fetch_v1=args.pbc_github_source_fetch_v1)
     session = None
     if args.installed_system_v1:
         system_end = _installed_system_end_mib(args.expanded_system_v1)
@@ -899,7 +920,8 @@ def main() -> int:
                    load_installed_system(root, limit, native_c_v1=args.installed_native_c_v1, pbc_v1=args.installed_pbc_v1))
         _dunitfs_payload_blocks(geom, system_nodes(session.system_files, session.system_directories))
     else:
-        archive = build_initrd(root, config, args.profile, args.initrd_overlay)
+        archive = build_initrd(root, config, args.profile, args.initrd_overlay,
+                               pbc_github_source_fetch_v1=args.pbc_github_source_fetch_v1)
     if args.esp_image_only:
         if block_device:
             raise RuntimeError("ESP payload target must be a regular image file")

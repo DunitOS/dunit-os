@@ -23,7 +23,8 @@ from __future__ import annotations
 
 import argparse
 import json
-from image_profile import load_profile
+from image_profile import load_profile, ROOT as IMAGE_ROOT
+from pbc_github_source_profile import source_fetch_files
 import os
 from pathlib import Path
 import struct
@@ -48,11 +49,16 @@ def dwm_default_source(assets_dir: Path, config: str | None) -> Path:
 
 def collect(args: argparse.Namespace) -> list[tuple[str, bytes]]:
     entries: dict[str, bytes] = {}
-    profile = load_profile(getattr(args, "profile", "full"))
+    source_fetch = getattr(args, "pbc_github_source_fetch_v1", False)
+    profile = load_profile(getattr(args, "profile", "full"),
+                           pbc_github_source_fetch_v1=source_fetch)
     # Welcome owns a modal installer window for the stock Live desktop.
     # An SDK/smoke DWM image may also carry an installer module, but manually
     # launching its compositor must not start this unrelated client.
     config = os.path.basename(args.config) if args.config is not None else profile["boot_config"]
+    if source_fetch and (config != profile["boot_config"] or args.services_dir is None
+                         or getattr(args, "overlay_dir", None) is not None):
+        raise RuntimeError("PBC GitHub source fetch requires an ordinary release config/services, no overlay")
     if profile["name"] == "dwm" and config != profile["boot_config"]:
         profile = {**profile, "boot_services": [
             name for name in profile.get("boot_services", []) if name != "live-welcome.policy"
@@ -139,6 +145,14 @@ def collect(args: argparse.Namespace) -> list[tuple[str, bytes]]:
             if test_dir.is_dir():
                 for host_path in sorted(test_dir.glob("*.toml")):
                     add(f"/system/services/{host_path.name}", host_path)
+
+    if source_fetch:
+        # Only the on-request fetcher reads this trust. The browser/global
+        # certificate store and the ordinary service catalog remain unchanged.
+        sealed = source_fetch_files(IMAGE_ROOT)
+        if entries.keys() & sealed.keys():
+            raise RuntimeError("PBC source-fetch policy overlaps existing archive data")
+        entries.update(sealed)
 
     if profile["toolchain"]:
         # Dunit sysroot for the on-device C toolchain (tcc). Headers + libc.a + crt
@@ -242,6 +256,8 @@ def pack(entries: list[tuple[str, bytes]]) -> bytes:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=("full", "dwm", "minimal"), default="full")
+    parser.add_argument("--pbc-github-source-fetch-v1", action="store_true",
+                        help="include only the reviewed GitHub bzip2 source acquisition policy")
     parser.add_argument("--overlay-dir", type=Path, help="explicit VFS file additions/replacements")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--userspace-dir", type=Path, required=True)
