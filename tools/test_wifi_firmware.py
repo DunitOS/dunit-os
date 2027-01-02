@@ -27,6 +27,8 @@ def main():
                         help="validate the exact linux-firmware 20250613 MT7921 pair")
     parser.add_argument("--gen2-phy-firmware-dir", type=Path,
                         help="validate the four exact Intel API 77 PHY/RLC, TX and MLD layout witnesses")
+    parser.add_argument("--rtw89-firmware-dir", type=Path,
+                        help="validate the exact linux-firmware 20250613 RTL8852BE MFW")
     args = parser.parse_args()
     if args.firmware_dir is not None and not args.firmware_dir.is_dir():
         parser.error("--firmware-dir must name a directory")
@@ -34,6 +36,8 @@ def main():
         parser.error("--mt7921-firmware-dir must name a directory")
     if args.gen2_phy_firmware_dir is not None and not args.gen2_phy_firmware_dir.is_dir():
         parser.error("--gen2-phy-firmware-dir must name a directory")
+    if args.rtw89_firmware_dir is not None and not args.rtw89_firmware_dir.is_dir():
+        parser.error("--rtw89-firmware-dir must name a directory")
     tools = Path(__file__).resolve().parent
     rustc = os.environ.get("RUSTC", "rustc")
     fixtures = (
@@ -43,6 +47,7 @@ def main():
         "test_wifi_gen2_nvm_host",
         "test_wifi_gen2_pci_host",
         "test_wifi_rtw89_firmware_host",
+        "test_wifi_rtw89_fwdl_host",
         "test_wifi_gen2_phy_host",
         "test_wifi_gen2_tx_complete_host",
         "test_wifi_gen2_mld_mac_host",
@@ -78,6 +83,22 @@ def main():
                  "validates_mt7921_firmware_20250613", "--nocapture"],
                 check=True, env=env, timeout=30,
             )
+
+        if args.rtw89_firmware_dir is not None:
+            fingerprints = {
+                "rtw8852b_fw-1.bin": (1244784, "81c146406dce47cfdf719f88d0fdb13b75cfb651226650722280ab81f7e331f2"),
+            }
+            verify_pinned(args.rtw89_firmware_dir, fingerprints, "linux-firmware 20250613")
+            env = {**os.environ, "DUNIT_TEST_RTW89_FIRMWARE_FILE": str(
+                (args.rtw89_firmware_dir / "rtw8852b_fw-1.bin").resolve())}
+            for fixture, test in (
+                ("test_wifi_rtw89_firmware_host", "pinned_rtl8852be_mfw_catalogue"),
+                ("test_wifi_rtw89_fwdl_host", "pinned_ce_images_have_exact_geometry_and_ordered_packet_bytes"),
+            ):
+                subprocess.run(
+                    [str(directory / fixture), "--ignored", "--exact", test, "--nocapture"],
+                    check=True, env=env, timeout=30,
+                )
 
         if args.gen2_phy_firmware_dir is not None:
             fingerprints = {
