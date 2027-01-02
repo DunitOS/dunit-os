@@ -93,6 +93,8 @@ timeout_ms = 3000
 corner = 1
 
 [scripts]
+# Sample motion once, independently of the tiling worker.
+motion = "/assets/dwm/scripts/motion/desktop.lua"
 enabled = true
 runner = "/app/dwm_lua"
 layout = "/assets/dwm/scripts/frost.lua"

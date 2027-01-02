@@ -162,7 +162,9 @@ static int sdk_animate(lua_State *L)
     lua_pop(L, 1);
     if (strcmp(a.property, "none") && strcmp(a.effect, "fade"))
         return luaL_error(L, "scalar properties require fade effect");
-    if (!a.window && (!strcmp(a.property, "none") || a.target < 1 || a.target > 2048))
+    /* Only geometry templates accept non-scalar descriptors. */
+    int geometry = r->event && !strcmp(r->event, "reload") && (a.target == 518 || a.target == 519 || a.target == 525);
+    if (!a.window && ((!geometry && !strcmp(a.property, "none")) || a.target < 1 || a.target > 2048))
         return luaL_error(L, "component animations require a scalar property and a component target");
     field(L, record, "easing");
     int function = lua_isfunction(L, -1);
@@ -338,6 +340,16 @@ static void sdk_open(lua_State *L, struct sdk_request *r)
     lua_pushcclosure(L, sdk_widget_set, 1); lua_setfield(L, -2, "set");
     lua_setfield(L, -2, "widget");
     lua_newtable(L);lua_pushinteger(L,513);lua_setfield(L,-2,"launcher");lua_pushinteger(L,514);lua_setfield(L,-2,"workspace");lua_pushinteger(L,515);lua_setfield(L,-2,"notifications");lua_setfield(L,-2,"targets");
+    /* Private template IDs, matched by gui_server's lua_motion module. */
+    const char *const slots[] = {"open", "close", "minimize", "maximize",
+                                 "launcher_open", "launcher_close", "workspace",
+                                 "dock_enter", "dock_leave", "genie_tail"};
+    lua_newtable(L);
+    for (unsigned i = 0; i < sizeof slots / sizeof slots[0]; i++) {
+        lua_pushinteger(L, 516 + i);
+        lua_setfield(L, -2, slots[i]);
+    }
+    lua_setfield(L, -2, "motion");
     lua_pushinteger(L, 2); lua_setfield(L, -2, "api_version");
     lua_pushcfunction(L, sdk_on); lua_setfield(L, -2, "on");
     lua_pushlightuserdata(L, r);

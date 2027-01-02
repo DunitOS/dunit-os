@@ -191,6 +191,8 @@ count = 5
 
 # Optional Lua tiling worker, isolated with a deadline.
 [scripts]
+# Sample motion once, independently of the tiling worker.
+motion = "/assets/dwm/scripts/motion/desktop.lua"
 enabled = false
 runner = "/app/dwm_lua"
 layout = "/assets/dwm/scripts/columns.lua"

@@ -893,6 +893,7 @@ pub struct Scripts {
     pub runner: ConfigStr,
     pub layout: ConfigStr,
     pub events: ConfigStr,
+    pub motion: ConfigStr,
     pub timeout_ms: u32,
 }
 
@@ -903,6 +904,7 @@ impl Scripts {
             runner: ConfigStr::new("/app/dwm_lua"),
             layout: ConfigStr::new("/assets/dwm/scripts/columns.lua"),
             events: ConfigStr::new(""),
+            motion: ConfigStr::new(""),
             timeout_ms: 500,
         }
     }
@@ -916,6 +918,7 @@ impl Scripts {
             "runner" => self.runner.set(value),
             "layout" => self.layout.set(value),
             "events" => self.events.set(value),
+            "motion" => self.motion.set(value),
             "timeout_ms" => {
                 if let Ok(v) = value.parse::<u32>() {
                     self.timeout_ms = v.clamp(50, 5000);

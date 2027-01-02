@@ -205,6 +205,7 @@ pub fn to_toml(s: &Settings) -> String {
     push_string(&mut out, "runner", s.scripts.runner.as_str());
     push_string(&mut out, "layout", s.scripts.layout.as_str());
     push_string(&mut out, "events", s.scripts.events.as_str());
+    push_string(&mut out, "motion", s.scripts.motion.as_str());
     push_int(&mut out, "timeout_ms", s.scripts.timeout_ms as i64);
 
     out

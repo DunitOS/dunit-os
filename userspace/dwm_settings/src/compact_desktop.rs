@@ -41,7 +41,8 @@ pub fn validate(text: &str) -> Result<Config, ConfigError> {
         || apps.startup.as_slice() != [0, 1] || apps.self_test
         || desktop.font.as_str() != FONT || desktop.sdk_theme.as_str() != PROFILE
         || desktop.wallpaper.as_str() != WALLPAPER || desktop.logo.as_str() != CAPTION_LOGO
-        || conf.settings.scripts.enabled || conf.settings.session.restore || conf.settings.widgets.enabled
+        || conf.settings.scripts.enabled || !conf.settings.scripts.motion.as_str().is_empty()
+        || conf.settings.session.restore || conf.settings.widgets.enabled
         || conf.shell.explicit || !conf.shell.stylesheet.is_empty()
     {
         return Err(invalid());

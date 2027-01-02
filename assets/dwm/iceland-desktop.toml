@@ -211,6 +211,8 @@ count = 5
 
 # Optional Lua tiling worker, isolated with a deadline.
 [scripts]
+# Sample motion once, independently of the tiling worker.
+motion = "/assets/dwm/scripts/motion/desktop.lua"
 enabled = false
 
 # Deadline for clipboard materialization, accepted drops and recipient completion.

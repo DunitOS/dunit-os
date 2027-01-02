@@ -150,6 +150,8 @@ fn shell_rejects_broken_trees_and_out_of_range_configuration() {
         "[panels.a]\nchildren=[\"a\"]\n[components.a]\nkind=\"app_group\"\nentries=[\"missing\"]",
         "[shell]\nstylesheet=\"relative.dss\"",
         "[scripts]\nevents=\"/assets/../bad.lua\"",
+        "[scripts]\nmotion=\"/assets/../bad.lua\"",
+        "[scripts]\nmotion=\"relative.lua\"",
     ];
     for text in cases { assert!(validate(text).is_err(), "{text}"); }
 }
@@ -405,6 +407,10 @@ fn bundled_compact_profiles_are_valid_and_start_without_widgets() {
         assert!(!config.settings.widgets.enabled);
         let path=config.settings.desktop.wallpaper.as_str();
         assert!(path.ends_with(".jpg") && std::path::Path::new(&format!("{root}{path}")).is_file());
+        assert_eq!(config.settings.scripts.motion.as_str(), "/assets/dwm/scripts/motion/desktop.lua");
+        assert!(!config.settings.scripts.enabled);
+        let saved = dwm_settings::to_toml(&config.settings);
+        assert!(config.settings.same_values(&dwm_settings::validate_document(&saved).unwrap().settings));
         profiles.push(config.settings);
     }
     assert!(profiles[0].same_values(&profiles[1]));
@@ -437,6 +443,7 @@ fn bundled_iceland_profile_has_six_widgets_without_search() {
     let config=dwm_settings::validate_document(&source).unwrap();
     assert!(config.settings.widgets.enabled);
     assert!(!config.settings.scripts.enabled);
+    assert_eq!(config.settings.scripts.motion.as_str(), "/assets/dwm/scripts/motion/desktop.lua");
     let path=config.settings.widgets.directory.as_str();
     assert_eq!(path,"/assets/dwm/profiles/iceland/widgets");
     let mut names=fs::read_dir(root.join(path.trim_start_matches('/'))).unwrap()

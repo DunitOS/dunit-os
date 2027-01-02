@@ -88,3 +88,33 @@ for record in 'SNAP 2\nVIEW 21 calc 3 30 40 315 225\nEVENT keybind 0 3 reject' '
  test ! -s "$tmp/rejected"
 done
 echo 'Lua floating geometry and WM-owned directional gesture regressions passed'
+
+# Motion is a single, grant-free reload. Keep the SDK and DWM slot IDs in sync.
+DWM_LUA_EVENT=reload DWM_LUA_WINDOW=0 DWM_LUA_TARGET=0 \
+    "$tmp/runner" assets/dwm/scripts/motion/desktop.lua 1 1 0 >"$tmp/motion"
+python3 - "$tmp/motion" <<'PY'
+import sys
+from pathlib import Path
+lines = Path(sys.argv[1]).read_text().splitlines()
+assert lines[0] == "DWM_EVENT 2 reload 0 17"
+assert lines[-1] == "END"
+slots = {}
+for line in lines[1:-1]:
+    verb, window, slot, effect, duration, prop, start, end, *values = line.split()
+    assert verb == "ANIMATE" and window == "0" and 0 < int(duration) <= 2000
+    curve = list(map(int, values))
+    assert len(curve) == 33 and curve[0] == 0 and curve[-1] == 65535
+    assert (int(slot), prop) not in slots
+    slots[int(slot), prop] = (effect, int(start), int(end), curve)
+assert slots[518, 'none'][0] == slots[525, 'none'][0] == 'genie'
+lead, tail = slots[518, 'none'][3], slots[525, 'none'][3]
+assert all(a >= b for a,b in zip(lead, tail)) and lead[16] > tail[16]
+assert slots[519, 'none'][0] == 'scale'
+assert max(slots[516, 'scale'][3]) > 65535
+for slot in (516, 520, 522):
+    assert slots[slot, 'opacity'][2] == 65535
+for slot in (517, 521):
+    assert slots[slot, 'opacity'][2] == 0
+assert slots[522, 'translation_x'][2] == 0
+assert slots[523, 'scale'][2] == slots[524, 'scale'][1] > 65535
+PY

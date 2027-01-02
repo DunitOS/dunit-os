@@ -11,7 +11,7 @@ local function minimize(event)
     }
 end
 dwm.on('window_minimize', minimize)
-dwm.on('window_restore', minimize)
+-- The snapshot reverses automatically. A restore from maximized has no dock trip.
 dwm.on('window_open', function(event)
     dwm.animate {
         window = event.window.id, effect = 'scale', duration_ms = 180,

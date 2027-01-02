@@ -33,10 +33,10 @@ def actions(folder, scene="windows", *, resolution=(1920, 1080)):
             if remainder:
                 steps.append({"relative_motion": {axis: remainder, "interval": 0.025}})
 
-    def button(down):
+    def button(down, settle_ms=200):
         steps.append({"execute": "input-send-event", "arguments": {
             "events": [{"type": "btn", "data": {"button": "left", "down": down}}]}})
-        steps.append({"delay_ms": 200})
+        steps.append({"delay_ms": settle_ms})
 
     def click(x, y):
         go(x, y)
@@ -79,6 +79,51 @@ def actions(folder, scene="windows", *, resolution=(1920, 1080)):
         shot("quicksettings-dismissed")
 
     wait("gui_server: desktop ready")
+    if scene == "motion":
+        # Use the packaged shortcuts and hit boxes. Time sampling varies by
+        # accelerator, so require rendered pixels rather than a fixed frame.
+        def burst(name):
+            for i in range(7):
+                steps.append({"delay_ms": 65})
+                steps.append({"execute": "screendump", "arguments": {
+                    "filename": str(folder / f"{name}-{i}.ppm")}})
+        wait("gui_server: Lua motion ready")
+        terminal = (resolution[0] // 2 + 90, resolution[1] - 46)
+        go(*terminal)
+        shot("hover")
+        button(True)
+        button(False)
+        wait("gui_terminal: surface presented OK")
+        shot("open")
+        key("meta_l", "m")
+        wait("gui_terminal: reconfigured OK")
+        shot("zoom")
+        key("meta_l", "m")
+        wait("gui_terminal: reconfigured OK", 2)
+        shot("back")
+        go(135, 43)
+        button(True, 5)
+        wait("gui_server: genie rendered pid=")
+        burst("genie")
+        button(False)
+        shot("min")
+        go(*terminal)
+        button(True, 5)
+        wait("gui_server: restored pid=")
+        burst("restore")
+        button(False)
+        shot("restored")
+        key("meta_l", "spc")
+        shot("launcher")
+        key("esc")
+        key("meta_l", "2")
+        shot("second")
+        key("meta_l", "1")
+        shot("first")
+        key("meta_l", "q")
+        wait("gui_server: reaped client pid=")
+        shot("closed")
+        return steps
     if scene == "cadence":
         # Leave a complete settled-boot window before injecting input.
         wait("[PERF-CADENCE] seq=1 frames=")
@@ -225,7 +270,7 @@ def main():
     parser.add_argument("--run-dir", type=Path, default=ROOT / "build/dwm-window-actions")
     parser.add_argument("--accel", choices=("tcg", "kvm", "auto"), default="tcg")
     parser.add_argument("--cpus", type=int, default=4)
-    parser.add_argument("--scene", choices=("windows", "lifecycle", "quicksettings", "boot"), default="windows")
+    parser.add_argument("--scene", choices=("windows", "lifecycle", "quicksettings", "boot", "motion"), default="windows")
     parser.add_argument("--uefi", action="store_true")
     parser.add_argument("--reuse-image", action="store_true")
     args = parser.parse_args()
@@ -238,6 +283,10 @@ def main():
     if args.scene in ("windows", "lifecycle"):
         required += ["gui_calc: surface presented OK", "[GUI-PRESENT] app=gui_files",
                      "[GUI-PRESENT] app=gui_terminal"]
+    if args.scene == "motion":
+        required += ["gui_server: Lua motion ready", "gui_terminal: surface presented OK",
+                     "gui_server: genie rendered pid=", "gui_server: restored pid=",
+                     "gui_server: reaped client pid="]
     if args.scene == "lifecycle":
         required += ["DWM_CLOSE_REOPEN_OK", "CPU unavailable (no usage counter)"]
     contract = {

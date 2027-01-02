@@ -278,6 +278,52 @@ Fixed Limine/GOP behavior remains. Framebuffer aliases preserve boot PAT/cache
 selection, translating huge-page PAT to 4 KiB leaves; register MMIO is uncached.
 Treating framebuffer VRAM as uncached registers would slow full-frame copies.
 
+## Stock desktop motion
+
+Dark, Light, Night, Iceland and the Frost preset select
+`/assets/dwm/scripts/motion/desktop.lua` through `[scripts] motion`. Palette overlays
+inherit the desktop selection. Existing complete user profiles keep their
+own settings. Set `motion = ""` to use the native fallback or
+`[effects] anim = false` to disable transitions. The sealed compact
+installation keeps its separate, script-free inventory.
+
+Motion is independent of `scripts.enabled`, which controls layout and
+persistent event handlers. A nonempty motion path requests one isolated
+`config::reloaded` event from the configured runner at startup and during
+reload preflight. It receives no window grants. Use `dwm.animate` with
+`window=0` and the following `dwm.motion` targets. The normal 33-sample
+curve, duration and batch limits apply. DWM validates the complete batch,
+reaps the worker, and plays the cached tracks at the input timestamp.
+Commands, widget writes, live window IDs and duplicate properties reject
+the batch. Startup can fall back to native motion. Invalid reloads retain
+the current desktop.
+
+| Target | Track |
+| --- | --- |
+| `open`, `close` | Centred `scale` and `opacity`, with independent curves |
+| `minimize` | Window effect such as `genie`, reversed for dock restore |
+| `genie_tail` | Optional second Genie curve for the far edge. Use the same duration and keep it behind the leading edge |
+| `maximize` | `scale` between actual window rectangles in either direction |
+| `launcher_open`, `launcher_close` | `opacity`, `translation_x`, `translation_y` |
+| `dock_enter`, `dock_leave` | Paired scale and vertical lift rotated to the dock edge |
+| `workspace` | Same as launcher, with horizontal travel mirrored for previous desktops |
+
+Opening and workspace tracks finish at identity. Launcher pairs must
+cover the same properties. The panel owning an icon determines the Genie
+axis. The compositor maps a detached surface one scanline at a time.
+Opening and zoom geometry never commit intermediate client sizes.
+
+Desktops with declarative widgets can reuse a complete wallpaper and
+widget layer (up to 16 MiB) beneath moving windows. Widget data, pointer
+and layout changes invalidate it. Scene reloads and blur toggles also
+invalidate the cached pixels. Partial background strips and legacy cards
+with live statistics bypass this cache.
+
+Run `python3 tools/test_dwm_window_actions.py --scene motion` to exercise
+the stock desktop with pointer clicks, shortcuts and a sequence of QMP
+screenshots. The test checks that Genie painted pixels, the dock restored
+the client and the compositor reaped it after close.
+
 ## Lua layout
 
 `userspace/system_apps/dwm_lua/main.c` embeds official vendored Lua 5.5.1 as a
@@ -290,6 +336,7 @@ enabled = false
 runner = "/app/dwm_lua"
 layout = "/assets/dwm/scripts/columns.lua"
 events = ""
+motion = "/assets/dwm/scripts/motion/desktop.lua"
 timeout_ms = 500
 ```
 

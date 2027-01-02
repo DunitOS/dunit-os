@@ -177,9 +177,9 @@ fn validate_mode(text: &str, base: &crate::Applications, references_required: bo
                 if crate::Desktop::valid_sdk_theme_path(path) { Ok(()) }
                 else { Err("SDK theme path must be absolute without traversal") }
             })
-        } else if section == "scripts" && matches!(key, "runner" | "layout" | "events") {
+        } else if section == "scripts" && matches!(key, "runner" | "layout" | "events" | "motion") {
             config_string(input).and_then(|path| {
-                if (path.is_empty() && key == "events") || (path.starts_with('/') && !path.split('/').any(|part| part == "..")) { Ok(()) }
+                if (path.is_empty() && matches!(key, "events" | "motion")) || (path.starts_with('/') && !path.split('/').any(|part| part == "..")) { Ok(()) }
                 else { Err("script path must be absolute without traversal") }
             })
         } else if field == "meta.schema_version" {
