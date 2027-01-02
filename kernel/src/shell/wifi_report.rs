@@ -1,6 +1,6 @@
 //! One bounded, inventory-only formatter for the kernel and DSH terminals.
 use super::{ShellSink, SinkWriter};
-use crate::drivers::{pci, registry};
+use crate::drivers::{pci, registry, wifi_report_family};
 use core::fmt::Write;
 
 pub(super) fn run(out: &mut dyn ShellSink) {
@@ -8,7 +8,7 @@ pub(super) fn run(out: &mut dyn ShellSink) {
     let mut registrations = [None; 32];
     let count = registry::snapshot(&mut registrations);
     render(out, cached.as_ref(), pci::read_wifi_report_identity,
-        pci::read_wifi_report_resources, pci::wifi_report_family,
+        pci::read_wifi_report_resources, wifi_report_family,
         crate::acpi::wifi_dma_advertisement, &registrations[..count]);
 }
 
@@ -36,7 +36,7 @@ fn render(
         let _ = writeln!(w, "PCI cache: total={} stored={} truncated={}", snapshot.total_devices, stored, yn(truncated));
         let (mut candidates, mut verified) = (0usize, 0usize);
         for dev in snapshot.devices[..stored].iter().flatten().copied() {
-            if !pci::is_wireless_function(dev) { continue; }
+            if !pci::wifi_report::is_wireless_function(dev) { continue; }
             candidates += 1;
             if let Some(id) = identity(dev) {
                 verified += 1;

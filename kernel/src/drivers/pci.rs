@@ -4,8 +4,8 @@ use crate::sync::SpinLock;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 #[path = "pci/wifi_report.rs"]
-mod wifi_report;
-pub(crate) use wifi_report::{is_wireless_function, WirelessIdentity};
+pub(crate) mod wifi_report;
+pub(crate) use wifi_report::WirelessIdentity;
 #[path = "pci/pci_ea.rs"]
 mod pci_ea;
 #[path = "pci/wifi_resource.rs"]
@@ -180,8 +180,6 @@ pub(crate) fn read_wifi_report_resources(dev:PciDevice,id:WirelessIdentity)->Opt
     if assignment(&mut config)!=before || wifi_report::read_identity(dev,|o|config.read(dev.bus,dev.device,dev.function,o))!=Some(id){return None;}
     Some(observed)
 }
-
-pub(crate) fn wifi_report_family(id:WirelessIdentity)->&'static str{super::wifi::report_family(id.vendor,id.device,id.subvendor,id.subdevice)}
 
 pub fn refresh_cache() {
     let snapshot = scan_raw_into_snapshot();

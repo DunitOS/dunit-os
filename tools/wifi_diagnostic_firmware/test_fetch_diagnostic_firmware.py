@@ -3,11 +3,15 @@ import base64
 import hashlib
 import io
 import time
+from pathlib import Path
+import tempfile
+from datetime import datetime, timezone
+from email.utils import format_datetime
 import unittest
 import urllib.error
 from unittest.mock import patch
 from email.message import Message
-from fetch_diagnostic_firmware import NoRedirect, fetch_entry, fetch_pinned_with_retry, official_url
+from fetch_diagnostic_firmware import NoRedirect, fetch_entry, fetch_pinned_with_retry, official_url, stage_verified, retry_after_seconds
 
 A = "397a1b97fc3659ced2f46c7db9ad36c7dbc5ce37"
 ENTRY = {"commit": A, "source_relative": "iwlwifi-cc-a0-77.ucode",
@@ -83,6 +87,56 @@ class FetchGate(unittest.TestCase):
                 with self.assertRaises(type(exc)):
                     fetch_pinned_with_retry(ENTRY, object(), time.monotonic()+120)
                 fetch.assert_called_once()
+
+    def test_rate_limit_with_no_header_uses_conservative_backoff(self):
+        errors = [urllib.error.HTTPError(official_url(ENTRY), 429, "rate limit", Message(), None) for _ in range(3)]
+        with patch("fetch_diagnostic_firmware.fetch_entry", side_effect=[*errors, b"abc"]) as fetch:
+            with patch("fetch_diagnostic_firmware.time.sleep") as sleep:
+                self.assertEqual(fetch_pinned_with_retry(ENTRY, object(), time.monotonic()+900), b"abc")
+                self.assertEqual([x.args[0] for x in sleep.call_args_list], [60, 120, 240])
+                self.assertEqual(fetch.call_count, 4)
+                self.assertTrue(all(c == fetch.call_args_list[0] for c in fetch.call_args_list))
+
+    def test_rate_limit_honors_numeric_and_http_date(self):
+        for value, expected in (("90",90),("7",60),("Thu, 01 Jan 1970 00:01:40 GMT",100)):
+            with self.subTest(value=value):
+                headers=Message();headers["Retry-After"]=value
+                error=urllib.error.HTTPError(official_url(ENTRY),429,"rate limit",headers,None)
+                with patch("fetch_diagnostic_firmware.time.time", return_value=0), patch("fetch_diagnostic_firmware.fetch_entry",side_effect=[error,b"abc"]) as fetch, patch("fetch_diagnostic_firmware.time.sleep") as sleep:
+                    self.assertEqual(fetch_pinned_with_retry(ENTRY,object(),time.monotonic()+900),b"abc")
+                    sleep.assert_called_once_with(expected);self.assertEqual(fetch.call_args_list[0],fetch.call_args_list[1])
+
+    def test_rate_limit_invalid_or_excessive_header_refused(self):
+        for value in ("invalid", "-1", "301", "999999999999999999999", "Thu, 01 Jan 1970 00:10:00 GMT", "Thu, 01 Jan 1970 00:01:40"):
+            with self.subTest(value=value):
+                headers=Message();headers["Retry-After"]=value
+                error=urllib.error.HTTPError(official_url(ENTRY),429,"rate limit",headers,None)
+                with patch("fetch_diagnostic_firmware.time.time",return_value=0), patch("fetch_diagnostic_firmware.fetch_entry",side_effect=error) as fetch, patch("fetch_diagnostic_firmware.time.sleep") as sleep:
+                    with self.assertRaises(urllib.error.HTTPError): fetch_pinned_with_retry(ENTRY,object(),time.monotonic()+900)
+                    fetch.assert_called_once();sleep.assert_not_called()
+
+    def test_rate_limit_global_deadline_and_retry_budget(self):
+        def error(): return urllib.error.HTTPError(official_url(ENTRY),429,"rate limit",Message(),None)
+        with patch("fetch_diagnostic_firmware.fetch_entry",side_effect=error()) as fetch, patch("fetch_diagnostic_firmware.time.sleep") as sleep:
+            with self.assertRaises(TimeoutError): fetch_pinned_with_retry(ENTRY,object(),time.monotonic()+10)
+            fetch.assert_called_once();sleep.assert_not_called()
+        with patch("fetch_diagnostic_firmware.fetch_entry",side_effect=[error() for _ in range(4)]) as fetch, patch("fetch_diagnostic_firmware.time.sleep") as sleep:
+            with self.assertRaises(urllib.error.HTTPError): fetch_pinned_with_retry(ENTRY,object(),time.monotonic()+900)
+            self.assertEqual(fetch.call_count,4);self.assertEqual([x.args[0] for x in sleep.call_args_list],[60,120,240])
+
+    def test_stage_sequential_pacing_without_refetching_verified_files(self):
+        second={**ENTRY,"source_relative":"LICENCE.test","staging_relative":A+"/LICENCE.test"}
+        review={"entries":[ENTRY,second]}
+        with tempfile.TemporaryDirectory() as d:
+            target=Path(d)/"fresh"
+            def fetch(entry, opener, deadline):
+                if entry==second: self.assertEqual((target/ENTRY["staging_relative"]).read_bytes(),b"abc")
+                return b"abc"
+            with patch("fetch_diagnostic_firmware.load_manifest",return_value=review), patch("fetch_diagnostic_firmware.official_opener",return_value=object()), patch("fetch_diagnostic_firmware.fetch_pinned_with_retry",side_effect=fetch) as fetched, patch("fetch_diagnostic_firmware.verify_stage",return_value={"ok":True}) as verify, patch("fetch_diagnostic_firmware.time.sleep") as sleep:
+                self.assertEqual(stage_verified(target),{"ok":True})
+                self.assertEqual([c.args[0] for c in fetched.call_args_list],[ENTRY,second]);sleep.assert_called_once_with(2)
+                verify.assert_called_once_with(target,review)
+                self.assertEqual((target/second["staging_relative"]).read_bytes(),b"abc")
 
     def test_expired_deadline(self):
         with self.assertRaises(TimeoutError):

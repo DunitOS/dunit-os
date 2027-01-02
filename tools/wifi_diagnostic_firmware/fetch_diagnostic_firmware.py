@@ -3,8 +3,10 @@
 import argparse
 import base64
 import binascii
+from email.utils import parsedate_to_datetime
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import ssl
@@ -21,6 +23,8 @@ ORIGIN = "https://kernel.googlesource.com/pub/scm/linux/kernel/git/firmware/linu
 SOCKET_TIMEOUT = 30
 FILE_TIMEOUT = 90
 TOTAL_TIMEOUT = 900
+REQUEST_INTERVAL = 2
+MAX_RETRY_AFTER = 300
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -85,28 +89,58 @@ def fetch_entry(entry, opener, deadline):
     return data
 
 
+def retry_after_seconds(value):
+    """Honor a finite server delay; never shorten an excessive/invalid limit."""
+    value = value.strip()
+    if value.isascii() and value.isdigit() and len(value) <= 6:
+        delay = int(value)
+    else:
+        try:
+            date = parsedate_to_datetime(value)
+            if date.tzinfo is None:
+                raise ValueError("Retry-After date has no timezone")
+            delay = max(0, math.ceil(date.timestamp() - time.time()))
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise ValueError("invalid upstream Retry-After") from exc
+    if delay > MAX_RETRY_AFTER:
+        raise ValueError("upstream Retry-After exceeds this finite acquisition window")
+    return delay
+
+
+def wait_with_deadline(delay, deadline):
+    if time.monotonic() + delay >= deadline:
+        raise TimeoutError("diagnostic fetch deadline before wait")
+    time.sleep(delay)
+
+
 def fetch_pinned_with_retry(entry, opener, deadline):
     # Retry only temporary HTTP transport status at the same immutable URL.
     # Never retry a redirect, authentication failure, bad TLS, or bad bytes.
-    for delay in (5, 15, None):
+    # HTTP 429 may omit Retry-After; in that case wait conservatively (one,
+    # two, four minutes), never change endpoint or client identity. The same
+    # global acquisition deadline includes all waiting and download attempts.
+    temporary_backoffs = (5, 15, 30)
+    rate_limit_backoffs = (60, 120, 240)
+    for attempt in range(len(temporary_backoffs) + 1):
+        if time.monotonic() >= deadline:
+            raise TimeoutError("diagnostic fetch deadline before request")
         try:
             return fetch_entry(entry, opener, deadline)
         except urllib.error.HTTPError as error:
             retry_after = error.headers.get("Retry-After") if error.headers else None
             status = error.code
             error.close()
-            if delay is None or status not in (429, 502, 503, 504):
+            if attempt == len(temporary_backoffs) or status not in (429, 502, 503, 504):
                 raise
+            delay = (rate_limit_backoffs if status == 429 else temporary_backoffs)[attempt]
             if retry_after is not None:
-                if not retry_after.isascii() or not retry_after.isdigit() or int(retry_after) > 30:
-                    raise
-                delay = max(delay, int(retry_after))
-            elif status == 429:
-                raise  # do not invent a rate-limit wait or bypass a server limit
-            if time.monotonic() + delay >= deadline:
-                raise TimeoutError("diagnostic fetch deadline before retry") from error
+                try:
+                    delay = max(delay, retry_after_seconds(retry_after))
+                except ValueError:
+                    # No guessing around a server's explicit invalid or long delay.
+                    raise error
             print(f"Temporary upstream HTTP {status}; retrying exact pinned URL in {delay}s", flush=True)
-            time.sleep(delay)
+            wait_with_deadline(delay, deadline)
     raise AssertionError("unreachable retry loop")
 
 
@@ -123,13 +157,18 @@ def stage_verified(stage):
     stage.mkdir(mode=0o700, exist_ok=False)
     opener = official_opener()
     deadline = time.monotonic() + TOTAL_TIMEOUT
-    for entry in review["entries"]:
+    for index, entry in enumerate(review["entries"]):
         data = fetch_pinned_with_retry(entry, opener, deadline)
         output = stage / entry["staging_relative"]
         output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with output.open("xb") as stream:
             stream.write(data)
         print(f"Verified {entry['commit']}/{entry['source_relative']} ({len(data)} bytes)", flush=True)
+        # Respect the official mirror: sequential requests with a finite gap,
+        # even when every response is small and fast. Already verified files
+        # stay staged while retrying the next exact entry.
+        if index + 1 < len(review["entries"]):
+            wait_with_deadline(REQUEST_INTERVAL, deadline)
     return verify_stage(stage, review)
 
 

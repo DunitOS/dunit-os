@@ -17,7 +17,7 @@ pub struct PciSnapshot {
 }
 
 #[path = "../kernel/src/drivers/pci/wifi_report.rs"]
-mod wifi_report;
+pub(crate) mod wifi_report;
 use wifi_report as pci_identity;
 #[path = "../kernel/src/drivers/pci/pci_ea.rs"] mod pci_ea;
 #[path = "../kernel/src/drivers/pci/wifi_resource.rs"] mod pci_resource;
@@ -35,11 +35,12 @@ struct Output(String);
 impl ShellSink for Output { fn write_str(&mut self, s: &str) { self.0.push_str(s); } }
 
 mod drivers {
+    pub(crate) fn wifi_report_family(_id:pci::WirelessIdentity)->&'static str {"Qualcomm Atheros QCA9377 candidate"}
     pub mod pci {
         pub(crate) use crate::{PciDevice, PciSnapshot};
-        pub(crate) use crate::pci_identity::{is_wireless_function, WirelessIdentity};
+        pub(crate) use crate::pci_identity as wifi_report;
+        pub(crate) use wifi_report::WirelessIdentity;
         pub(crate) use crate::pci_resource::WirelessResources;
-        pub(crate) fn wifi_report_family(_id:WirelessIdentity)->&'static str {"Qualcomm Atheros QCA9377 candidate"}
         pub(crate) fn read_wifi_report_resources(dev:PciDevice,id:WirelessIdentity)->Option<WirelessResources>{
             crate::STATE.with(|s|s.borrow_mut().resource_calls.push((dev.bus,dev.device,dev.function)));
             let cfg=crate::resource_config(dev,id,true);
@@ -49,7 +50,7 @@ mod drivers {
         pub(crate) fn read_wifi_report_identity(dev: PciDevice) -> Option<WirelessIdentity> {
             crate::STATE.with(|s| {
                 let mut s=s.borrow_mut();
-                assert!(is_wireless_function(dev), "read attempted for non-wireless or non-type0 function");
+                assert!(wifi_report::is_wireless_function(dev), "read attempted for non-wireless or non-type0 function");
                 s.calls.push((dev.bus,dev.device,dev.function));
                 if dev.device == 3 { return None; }
                 Some(WirelessIdentity {vendor:dev.vendor_id,device:dev.device_id,subvendor:0x8086,subdevice:0x0064,revision:0x1a})

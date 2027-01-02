@@ -19,6 +19,11 @@ mod wifi;
 #[path = "wifi/gen2.rs"]
 mod wifi_gen2;
 
+/// Inventory labels belong to the wireless driver profiles, not generic PCI.
+pub(crate) fn wifi_report_family(id: pci::WirelessIdentity) -> &'static str {
+    wifi::report_family(id.vendor, id.device, id.subvendor, id.subdevice)
+}
+
 pub fn init() {
     registry::register("fb0", registry::DeviceClass::Framebuffer, "framebuffer");
     i8042::init();
