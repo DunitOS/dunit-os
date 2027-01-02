@@ -89,7 +89,8 @@ class InstalledSystemImageTest(unittest.TestCase):
         self.staged = None
         for path in (MANIFEST, MANIFEST.with_suffix("") / "dunit-layout.v1",
                      MANIFEST.with_suffix("") / "terminal.toml", Path("assets/exec-path"),
-                     Path("limine_minimal.conf"), Path("manifests/installed-modules.txt")):
+                     Path("limine_minimal.conf"), Path("limine_minimal_live.conf"),
+                     Path("manifests/installed-modules.txt")):
             self.write(path, (ROOT / path).read_bytes())
         for name in PROGRAMS.values():
             self.write(f"build/userspace/{name}", static_elf(name))
