@@ -34,6 +34,8 @@ pub(super) enum Error {
     CommandTimeout(CommandId),
     InitCompleteTimeout,
     NotificationWaitBusy,
+    #[cfg(test)]
+    ContextOwnerUsed,
     NoNotificationWait,
     Nvm(nvm::Error),
     ThermalKill,
@@ -53,6 +55,8 @@ impl fmt::Display for Error {
             }
             Self::InitCompleteTimeout => f.write_str("init-complete=timeout"),
             Self::NotificationWaitBusy => f.write_str("notification-wait=busy"),
+            #[cfg(test)]
+            Self::ContextOwnerUsed => f.write_str("firmware=context-owner-used"),
             Self::NoNotificationWait => f.write_str("notification-wait=inactive"),
             Self::Nvm(error) => write!(f, "nvm={error:?}"),
             Self::ThermalKill => f.write_str("firmware=thermal-kill"),
@@ -68,6 +72,8 @@ pub(super) struct Session<'a, R> {
     payload: [u8; alive::BUFFER_BYTES],
     init_complete: bool,
     waiting_notification: bool,
+    #[cfg(test)]
+    context_owner_claimed: bool,
     poisoned: bool,
 }
 
@@ -86,6 +92,8 @@ impl<'a, R: Registers> Session<'a, R> {
             payload: [0; alive::BUFFER_BYTES],
             init_complete: false,
             waiting_notification: false,
+            #[cfg(test)]
+            context_owner_claimed: false,
             poisoned: false,
         })
     }
@@ -121,6 +129,26 @@ impl<'a, R: Registers> Session<'a, R> {
 
     fn ensure_healthy(&self) -> Result<(), Error> {
         if self.poisoned { Err(Error::Poisoned) } else { Ok(()) }
+    }
+
+    /// A new private protocol owner may take this session only at an idle
+    /// command/notification boundary. It must keep exclusive ownership.
+    #[cfg(test)]
+    pub(super) fn claim_context_owner(&mut self) -> Result<(), Error> {
+        self.ensure_healthy()?;
+        if let Some(id) = self.queue.pending_id() {
+            return Err(Error::Command(id, command::Error::Busy));
+        }
+        if self.waiting_notification {
+            return Err(Error::NotificationWaitBusy);
+        }
+        // One qualification lifecycle per ALIVE session, even after a clean
+        // removal: do not permit stale context replies across incarnations.
+        if self.context_owner_claimed {
+            return Err(Error::ContextOwnerUsed);
+        }
+        self.context_owner_claimed = true;
+        Ok(())
     }
 
     /// Publish once. Busy never changes the outstanding command's deadline

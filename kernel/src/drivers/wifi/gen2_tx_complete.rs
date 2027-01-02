@@ -161,6 +161,12 @@ impl Ledger {
         self.poisoned = true;
     }
 
+    /// Adoption into a context owner is allowed only for a newly allocated,
+    /// unused ledger. A poisoned or previously used queue cannot be recycled.
+    pub(super) fn ready_for_adoption(&self) -> bool {
+        !self.poisoned && self.pinned.is_none() && self.published == 0
+    }
+
     pub(super) fn pinned_index(&self) -> Option<u8> {
         self.pinned
     }

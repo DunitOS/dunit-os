@@ -168,7 +168,10 @@ impl Card<'_> {
         }
         assert!(wire.len() >= 8);
         assert_eq!(wire[2..4], [index as u8, 0]);
-        assert_eq!(wire[6..8], [0, 0]);
+        // RLC_CONFIG v2 uses wide header version 2 (Linux phy-ctxt.c).
+        // Existing init/scan commands continue to require version 0.
+        let expected_version = if wire[..2] == [0x08, 0x05] { 2 } else { 0 };
+        assert_eq!(wire[6..8], [0, expected_version]);
         assert_eq!(
             wire.len(),
             8 + usize::from(u16::from_le_bytes([wire[4], wire[5]]))
@@ -848,3 +851,6 @@ fn unresolved_scan_uid_cannot_be_reused_after_timeout_or_malformed_completion() 
         assert_eq!(commands.len(),12);
     }
 }
+
+#[path = "test_wifi_gen2_mld_lifecycle_host.rs"]
+mod mld_lifecycle_tests;

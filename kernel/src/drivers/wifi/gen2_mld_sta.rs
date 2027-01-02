@@ -58,6 +58,14 @@ impl<'l, 'm, 'fw> PeerPlan<'l, 'm, 'fw> {
         Ok(Self { link, sta_id, bssid })
     }
 
+    pub(super) fn link_plan(&self) -> &LinkPlan<'m, 'fw> {
+        self.link
+    }
+
+    pub(super) fn identity(&self) -> (u8, [u8; 6]) {
+        (self.sta_id, self.bssid)
+    }
+
     /// Firmware peer configuration before association: AID=0 and no
     /// security/authentication state changes. Later runtime must own the
     /// unallocated station ID, use the same selected BSS and wait for ACK.

@@ -9,6 +9,13 @@ pub(crate) mod transfer;
 #[cfg(test)]
 #[path = "mt7921_tx.rs"]
 pub(crate) mod tx;
+#[cfg(test)]
+#[path = "mt7921_rx.rs"]
+pub(crate) mod rx;
+#[cfg(test)]
+#[path = "mt7921_boot.rs"]
+pub(crate) mod boot;
+
 
 const MAX_BYTES:usize=8*1024*1024;
 const MAX_REGIONS:usize=32;

@@ -109,6 +109,12 @@ def main():
                 [str(directory / "test_wifi_gen2_mld_link_sta_host"), "--ignored", "--nocapture"],
                 check=True, env=env, timeout=30,
             )
+            env = {**os.environ, "DUNIT_TEST_MLD_LIFECYCLE_FIRMWARE_DIR": str(args.gen2_phy_firmware_dir.resolve())}
+            subprocess.run(
+                [str(directory / "test_wifi_gen2_context_host"), "--ignored",
+                 "mld_lifecycle_tests::", "--nocapture"],
+                check=True, env=env, timeout=60,
+            )
 
 
 if __name__ == "__main__":

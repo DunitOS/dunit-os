@@ -150,7 +150,7 @@ impl BeaconTiming {
 /// Constructing this plan never changes the hardware or data-port state.
 pub(super) struct LinkPlan<'m, 'fw> {
     mac: &'m ManagedMacPlan<'fw>,
-    phy_id: u8,
+    phy: SurveyPlan,
     link_id: u8,
     rates: AckRates,
     options: LegacyOptions,
@@ -167,7 +167,7 @@ impl<'m, 'fw> LinkPlan<'m, 'fw> {
         if link_id >= LINK_COUNT {
             return Err(Error::InvalidLinkId);
         }
-        let (key, channel) = phy.identity();
+        let (_, channel) = phy.identity();
         if channel > 14
             && (options.short_preamble || !options.short_slot || options.erp_cts_protection)
         {
@@ -175,7 +175,7 @@ impl<'m, 'fw> LinkPlan<'m, 'fw> {
         }
         Ok(Self {
             mac,
-            phy_id: key.id,
+            phy,
             link_id,
             rates: ack_rates(channel, rates)?,
             options,
@@ -188,10 +188,25 @@ impl<'m, 'fw> LinkPlan<'m, 'fw> {
         (self.link_id, self.mac.identity().1)
     }
 
+    pub(super) fn mac_plan(&self) -> &ManagedMacPlan<'fw> {
+        self.mac
+    }
+
+    pub(super) fn phy_plan(&self) -> SurveyPlan {
+        self.phy
+    }
+
     /// Linux adds the link before binding a PHY. No active bit or modification
     /// mask is set, and PHY_INVALID is the documented placeholder.
     pub(super) fn add_inactive(&self) -> [u8; LINK_BYTES] {
         self.common(ACTION_ADD, INVALID_PHY)
+    }
+
+    /// Linux v6.15 iwl_mvm_mld_assign_vif_chanctx sends the PHY identity
+    /// first with zero modification mask and active=false; its ACK must
+    /// precede the subsequent ACTIVE|RATES modification.
+    pub(super) fn bind_phy(&self) -> [u8; LINK_BYTES] {
+        self.modify(0, false)
     }
 
     /// Bind the already-ACKed PHY and configure the response rates when
@@ -244,7 +259,7 @@ impl<'m, 'fw> LinkPlan<'m, 'fw> {
     }
 
     fn modify(&self, mask: u32, active: bool) -> [u8; LINK_BYTES] {
-        let mut body = self.common(ACTION_MODIFY, u32::from(self.phy_id));
+        let mut body = self.common(ACTION_MODIFY, u32::from(self.phy.identity().0.id));
         put32(&mut body, 24, mask);
         put32(&mut body, 28, u32::from(active));
         put32(&mut body, 36, u32::from(self.rates.cck));

@@ -1,5 +1,56 @@
 //! Host validation of the Intel Gen2 context, registers and command exchange.
 
+// Exact kernel hash host glue mirrors the existing MLD MAC fixture.
+use std::cell::Cell;
+mod sync {
+    use std::sync::{Mutex, MutexGuard};
+    pub struct SpinLock<T>(Mutex<T>);
+    impl<T> SpinLock<T> {
+        pub const fn new(value: T) -> Self { Self(Mutex::new(value)) }
+        pub fn lock(&self) -> MutexGuard<'_, T> { self.0.lock().unwrap() }
+        pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> { self.0.try_lock().ok() }
+    }
+}
+mod clock {
+    pub fn monotonic_ns() -> u64 { 100 }
+    pub fn realtime() -> Option<(u64,u64)> { Some((1798300000, 0)) }
+}
+mod memory { pub fn serial_write(_: &str) {} }
+struct FmtBuf(String);
+impl FmtBuf {
+    fn new() -> Self { Self(String::new()) }
+    fn push_str(&mut self, s: &str) { self.0.push_str(s); }
+    fn push_u64(&mut self, x: u64) { self.0.push_str(&x.to_string()); }
+    fn as_str(&self) -> &str { &self.0 }
+}
+thread_local! { static AVAILABLE: Cell<usize> = const { Cell::new(0) }; }
+mod drivers {
+    pub mod virtio_rng {
+        pub fn try_fill_bytes(out: &mut [u8]) -> usize {
+            let n = crate::AVAILABLE.with(|a| a.get()).min(out.len());
+            out[..n].fill(0x5a);
+            n
+        }
+    }
+}
+#[path = "../kernel/src/entropy.rs"]
+mod entropy;
+
+
+
+#[path = "../kernel/src/drivers/wifi/gen2_phy.rs"]
+mod phy;
+#[path = "../kernel/src/drivers/wifi/gen2_mld_mac.rs"]
+mod mld_mac;
+#[path = "../kernel/src/drivers/wifi/gen2_mld_link.rs"]
+mod mld_link;
+#[path = "../kernel/src/drivers/wifi/gen2_mld_sta.rs"]
+mod mld_sta;
+#[path = "../kernel/src/drivers/wifi/gen2_tx_complete.rs"]
+mod tx_complete;
+#[path = "../kernel/src/drivers/wifi/gen2_mld_lifecycle.rs"]
+mod mld_lifecycle;
+
 #[path = "../kernel/src/drivers/wifi/gen2_alive.rs"]
 mod alive;
 #[path = "test_wifi_gen2_command_host.rs"]

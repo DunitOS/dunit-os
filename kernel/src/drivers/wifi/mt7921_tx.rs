@@ -23,13 +23,13 @@ impl Queue {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Span {
+pub(super) struct Span {
     start: u64,
     end: u64,
 }
 
 impl Span {
-    fn new(start: u64, size: u64) -> Option<Self> {
+    pub(super) fn new(start: u64, size: u64) -> Option<Self> {
         // Conservative allocator contract: page-aligned, nonzero, wholly below
         // 4 GiB. Never truncate a high address into a 32-bit descriptor.
         let end = start.checked_add(size)?;
@@ -37,7 +37,7 @@ impl Span {
             .then_some(Self { start, end })
     }
 
-    fn overlaps(self, other: Self) -> bool {
+    pub(super) fn overlaps(self, other: Self) -> bool {
         self.start < other.end && other.start < self.end
     }
 }
@@ -96,6 +96,11 @@ impl Layout {
 
     pub(crate) fn ring(&self, queue: Queue) -> &RingLayout {
         match queue { Queue::Firmware => &self.fw, Queue::Wm => &self.wm }
+    }
+
+    pub(super) fn overlaps(&self, span: Span) -> bool {
+        [self.fw.descriptors,self.fw.buffers,self.wm.descriptors,self.wm.buffers]
+            .iter().any(|other| other.overlaps(span))
     }
 }
 
@@ -216,9 +221,13 @@ impl<B: TxIo> Transport<B> {
         Ok(())
     }
 
-    fn backend(&mut self) -> &mut B {
+    pub(super) fn backend(&mut self) -> &mut B {
         // The adapter is taken only by into_retired(), which consumes self.
         self.io.as_mut().expect("owned TX adapter")
+    }
+
+    pub(super) fn quarantine(&mut self) {
+        if self.state != State::Retired { self.state = State::Quarantined; }
     }
 
     fn running<E>(&self) -> Result<(), Error<E>> {
