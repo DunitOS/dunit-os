@@ -47,4 +47,4 @@ def install(sysroot):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--sysroot',type=Path,required=True)
-    args=parser.parse_args();os.environ['RUSTUP_TOOLCHAIN']='nightly';install(args.sysroot)
+    args=parser.parse_args();os.environ.setdefault('RUSTUP_TOOLCHAIN','nightly');install(args.sysroot)

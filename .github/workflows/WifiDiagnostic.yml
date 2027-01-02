@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/WifiDiagnostic.yml'
       - 'tools/pack_wifi_diagnostic.py'
+      - 'tools/ensure_c_ui.py'
       - 'tools/test_wifi_diagnostic_host.py'
       - 'tools/test_wifi_diagnostic_live.py'
       - 'tools/wifi_diagnostic_firmware/**'
@@ -219,9 +220,9 @@ jobs:
           python3 - <<'PY'
           import json, os, pathlib
           commit=os.environ['GITHUB_SHA']; pins=json.loads(pathlib.Path('qualified-pins.json').read_text())
-          body=("**Wi-Fi diagnostic only.** Diskless/volatile DWM Live. No installer. Not a normal release; Wi-Fi scan, association, and Internet are not qualified. Do not install from this image. Open Terminal and run `wifi-report`; share the inventory only, not a password.\n\n"
+          body=("**Experimental / NON-CHECKED on physical hardware. Wi-Fi diagnostic only.** Diskless/volatile DWM Live. No installer. Not a normal release; Wi-Fi scan, association, and Internet are not qualified. Do not install from this image. Open Terminal and run `wifi-report`; share the inventory only, not a password.\n\n"
                 f"Current source: `{commit}`\nSHA-256: `{pins['sha256']}`\nImage bytes: {pins['bytes']}\nQualified: actual BIOS and UEFI QEMU graphical Terminal, no disk and no NIC; exact pinned firmware and license overlay.")
-          data={'tag_name':'wifi-diagnostic-v1-'+commit,'target_commitish':commit,'name':'Dunit Wi-Fi diagnostic (Live only) '+commit[:12],
+          data={'tag_name':'wifi-diagnostic-v1-'+commit,'target_commitish':commit,'name':'Dunit Wi-Fi diagnostic (Live only, NON-CHECKED hardware) '+commit[:12],
                 'body':body,'draft':True,'prerelease':True,'make_latest':'false'}
           pathlib.Path('draft.json').write_text(json.dumps(data))
           PY
