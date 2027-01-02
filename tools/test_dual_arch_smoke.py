@@ -17,10 +17,10 @@ class DualArchSmoke(unittest.TestCase):
                 self.assertEqual("--uefi" in command, case.firmware == "UEFI")
                 if case.architecture == "aarch64":
                     self.assertIn(str(ROOT / "tools/arm64_boot_markers.json"), command)
-                    self.assertIn("[Green Tea] DUNITRD1 archive validated; files=6", command)
-                    self.assertIn("[ARM-INITRD] shared immutable store: files=6 payload=", command)
-                    self.assertIn("[ARM-MEMFS] common root backend: files=6 payload=", command)
-                    self.assertIn("[Green Tea] AArch64 archive ELF map/copy/permissions/destroy: images=4", command)
+                    self.assertIn("[Green Tea] DUNITRD1 archive validated; files=7", command)
+                    self.assertIn("[ARM-INITRD] shared immutable store: files=7 payload=", command)
+                    self.assertIn("[ARM-MEMFS] common root backend: files=7 payload=", command)
+                    self.assertIn("[Green Tea] AArch64 archive ELF map/copy/permissions/destroy: images=5", command)
                     self.assertNotIn(str(ROOT / "tools/minimal_markers.json"), command)
                     self.assertIn(f"--qemu-arg=gic-version={case.gic_version}", command)
                     self.assertIn(f"[Green Tea] ARM IRQ armed: GICv{case.gic_version}", command)
@@ -45,14 +45,14 @@ class DualArchSmoke(unittest.TestCase):
         image = ROOT / "build/private.iso"
         report = {"ok": True, "booted": True, "markers_checked": True, "exit_code": 0,
                   "missing_markers": [], "forbidden_hits": [], "iso": str(image),
-                  "boot_serial": "[Green Tea] DUNITRD1 archive validated; files=6\n"
-                                 "[Green Tea] AArch64 archive ELF map/copy/permissions/destroy: images=4\n"}
+                  "boot_serial": "[Green Tea] DUNITRD1 archive validated; files=7\n"
+                                 "[Green Tea] AArch64 archive ELF map/copy/permissions/destroy: images=5\n"}
         case = BOOT_CASES[2]
         verify_result(report, case, image)
         with self.assertRaises(RuntimeError):
-            verify_result({**report, "boot_serial": report["boot_serial"].replace("6", "60")}, case, image)
+            verify_result({**report, "boot_serial": report["boot_serial"].replace("files=7", "files=70")}, case, image)
         with self.assertRaises(RuntimeError):
-            verify_result({**report, "boot_serial": report["boot_serial"].replace("images=4", "images=40")}, case, image)
+            verify_result({**report, "boot_serial": report["boot_serial"].replace("images=5", "images=50")}, case, image)
 
     def test_pinned_input_rejects_replaced_or_missing_binary(self):
         with tempfile.TemporaryDirectory() as temporary:
