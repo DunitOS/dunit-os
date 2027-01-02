@@ -41,6 +41,7 @@ mod installed_policy;
 mod installed_network;
 mod package_fetch;
 mod live_package_fetch;
+mod live_terminal;
 mod pbc_dispatch;
 #[path="../../pbc_control.rs"] mod pbc_control;
 #[cfg(feature = "private-wing-cohort-fixture")]
@@ -590,6 +591,9 @@ pub extern "C" fn _start(argc: usize, argv: libdunit::RawArgv, envp: libdunit::R
     if libdunit::arg(1) == Some(installed_policy::ARG) {
         installed::run();
     }
+    if libdunit::arg(1) == Some(live_terminal::ARG) {
+        live_terminal::run();
+    }
     log("start: PID 1 userspace service manager");
     provision();
 
@@ -648,7 +652,7 @@ pub extern "C" fn _start(argc: usize, argv: libdunit::RawArgv, envp: libdunit::R
         for svc in &mut boot_services {
             step(svc);
         }
-        if let Some(fetch)=&mut live_fetch{fetch.tick();}
+        if let Some(fetch)=&mut live_fetch{fetch.tick(None);}
         #[cfg(feature = "private-wing-cohort-fixture")]
         if let Some(cohort) = wing_cohort.as_mut() { cohort.step(); }
         let _ = time::sleep(Duration::from_millis(POLL_INTERVAL_MS));

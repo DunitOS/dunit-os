@@ -2,6 +2,7 @@
 """Exercise offline release PBC from the real DWM Terminal and Minimal shell."""
 import argparse
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -22,7 +23,7 @@ CASES=(
 
 
 def manifest(profile,work):
-    m=json.loads((ROOT/"tools"/("dwm_release_markers.json" if profile=="dwm" else "minimal_markers.json")).read_text())
+    m=json.loads((ROOT/"tools"/("dwm_release_markers.json" if profile=="dwm" else "minimal_live_markers.json")).read_text())
     m["required"] += [marker for _,marker in CASES]
     m["forbidden"] += ["[PBC-FETCH]", "[PBC-SOURCE] requesting sealed HTTPS fetcher", "[PBC-LIVE] binary installed", "[PBC] PANIC", "dsh: command not found: pbc"]
     if profile=="dwm":
@@ -36,12 +37,42 @@ def manifest(profile,work):
             actions += [{"type_text":cmd,"key_interval_ms":90},{"wait_marker":marker,"timeout":60},{"delay_ms":650}]
         m["run"]={"actions":actions}
     else:
-        for i,(command,marker) in enumerate(CASES):
-            cmd="exec /app/"+command
-            m["run"]["cmd"].append(cmd)
-            m["run"]["command_actions"][cmd]=[{"wait_marker": marker,"timeout":60},
-                                               {"wait_marker":f"/app/pbc returned code={int(i>=3)}","timeout":60}]
+        for command,marker in CASES:
+            m["run"]["actions"] += [{"type_text":command,"key_interval_ms":90},
+                                    {"wait_marker":marker,"timeout":60},{"delay_ms":650}]
     return m
+
+
+def verify_minimal_command_outcomes(serial: str) -> None:
+    # DSH redraws the partial command on each keystroke. The submit line is
+    # distinguished by disabling bracketed paste (not by a fixed prompt/PID).
+    # Match the exact submitted command, then require its unique child spawn,
+    # completion, native wait/reap and expected output in that command interval.
+    lines = serial.splitlines()
+    submissions = [i for i,line in enumerate(lines) if line.startswith("[STDOUT] \x1b[?2004l")]
+    previous = -1
+    for index,(command,marker) in enumerate(CASES):
+        matches = [i for i in submissions if lines[i].endswith(command)]
+        if len(matches) != 1 or matches[0] <= previous:
+            raise RuntimeError(f"missing, repeated or out-of-order PBC command submission: {command}")
+        start = matches[0]
+        end = next((i for i in submissions if i > start), len(lines))
+        segment = "\n".join(lines[start+1:end])
+        expected = int(index >= 3)
+        pids = re.findall(r"(?m)^\[SPAWN\] ready pid=(\d+)$", segment)
+        if len(pids) != 1:
+            raise RuntimeError(f"PBC command does not have one observed native child: {command}")
+        pid = pids[0]
+        spawn = segment.index(f"[SPAWN] ready pid={pid}")
+        exits = re.findall(rf"(?m)^\[PROCESS-RUN\] exited pid={pid} code=(-?\d+)$", segment)
+        waits = re.findall(rf"(?m)^\[WAIT\] pid={pid} kind=(\d+) code=(-?\d+)$", segment)
+        if exits != [str(expected)] or waits != [("0",str(expected))]:
+            raise RuntimeError(f"PBC {command} unexpected exit/wait status: {exits}/{waits}")
+        exit_at = segment.index(f"[PROCESS-RUN] exited pid={pid} code={expected}")
+        wait_at = segment.index(f"[WAIT] pid={pid} kind=0 code={expected}")
+        if not (spawn < exit_at < wait_at and marker in segment[spawn:wait_at]):
+            raise RuntimeError(f"PBC {command} output or lifecycle ordering not proved")
+        previous = start
 
 
 if __name__=="__main__":
@@ -61,4 +92,6 @@ if __name__=="__main__":
         proc=subprocess.run(cmd,cwd=ROOT,stdout=out,stderr=err,timeout=450)
     if proc.returncode:raise SystemExit(proc.returncode)
     if json.loads((work/"result.json").read_text()).get("ok") is not True:raise RuntimeError("harness did not pass")
+    if a.profile == "minimal":
+        verify_minimal_command_outcomes((work/"qemu-serial.log").read_text(errors="replace"))
     print(f"{a.profile} offline PBC release commands passed")

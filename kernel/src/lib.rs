@@ -178,6 +178,8 @@ fn load_terminal_theme() -> &'static term_theme::TermTheme {
     term_theme::DEFAULT
 }
 
+mod live_terminal_input;
+
 struct TerminalInput<'a> {
     console: &'a mut terminal::Console,
 }
@@ -843,6 +845,19 @@ pub extern "C" fn kernel_main(
             if let Some(mut console) = terminal::console() {
                 screen_log("[ OK ] Console instance obtained", false);
 
+                if crate::hal::installed_root_mode() == crate::hal::InstalledRootMode::LiveTerminal {
+                    console.clear_top_area(48);
+                    console.write_str("Dunit Minimal Live (volatile)\n");
+                    serial_write("[LIVE-TERMINAL] launching archive init\r\n");
+                    // Input must not block scheduler dispatch while netd is active.
+                    let mut input = live_terminal_input::LiveTerminalInput;
+                    let _ = command::run_live_terminal_supervisor(&mut input);
+                    console.write_str("Live session stopped. Reboot or choose the terminal installer.\n");
+                    loop {
+                        interrupts::service_deferred();
+                        unsafe { arch::local_irq::halt(); }
+                    }
+                }
                 if let Some(session) = installed_session {
                     console.clear_top_area(48);
                     serial_write("[TERM-007] Starting main loop\r\n");

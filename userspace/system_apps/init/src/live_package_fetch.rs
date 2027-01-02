@@ -28,23 +28,43 @@ impl LiveFetch{
             let fetch=svc.name=="pbc-fetcher"||svc.exec=="/system/libexec/pbc_fetcher";
             conflict|=fetch;!fetch
         });
-        let result=(||{
-            let source=dunit::fs::read_bounded(SOURCE,1024).ok()?;
-            if conflict||policy.ok()?.as_slice()!=package_fetch::POLICY||
-                !(source.as_slice()==include_bytes!("../../pbc_bzip2_fetch.public.policy") ||
-                  source.as_slice()==include_bytes!("../../pbc_bzip2_fetch.policy") ||
-                  source.as_slice()==include_bytes!("../../pbc_zlib_fetch.policy")){
-                return None
-            }
-            let manifest=core::str::from_utf8(package_fetch::POLICY).ok()?;
-            let service=super::parse_service(manifest,true)?;
-            let fetcher=Fetcher::from_service(service,false).ok()?;
-            Some(Self{fetcher,request:None,reported:false})
-        })();
+        let result = if conflict { None } else {
+            policy.ok().and_then(|raw| Self::from_policy(&raw).ok())
+        };
         if result.is_none(){super::log("pbc-fetcher: invalid/conflicting Live request policy; no grant");}
         result
     }
-    pub(super) fn tick(&mut self){
+
+    /// The scoped console supervisor accepts this same immutable one-shot
+    /// contract, independent of the legacy desktop's service catalog.
+    pub(super) fn open_on_request()->Result<Option<Self>, &'static str>{
+        match dunit::fs::read_bounded(POLICY_PATH,1024){
+            Err(e) if e.raw_os_error()==d::ENOENT=>Ok(None),
+            Ok(raw)=>Self::from_policy(&raw).map(Some),
+            Err(_)=>Err("Live request policy unavailable"),
+        }
+    }
+
+    fn from_policy(policy:&[u8])->Result<Self,&'static str>{
+        let source=dunit::fs::read_bounded(SOURCE,1024).map_err(|_|"Live source policy unavailable")?;
+        if policy!=package_fetch::POLICY||
+            !(source.as_slice()==include_bytes!("../../pbc_bzip2_fetch.public.policy") ||
+              source.as_slice()==include_bytes!("../../pbc_bzip2_fetch.policy") ||
+              source.as_slice()==include_bytes!("../../pbc_zlib_fetch.policy")){
+            return Err("unsupported Live request policy")
+        }
+        let manifest=core::str::from_utf8(package_fetch::POLICY).map_err(|_|"invalid package fetch manifest")?;
+        let service=super::parse_service(manifest,true).ok_or("invalid package fetch manifest")?;
+        let fetcher=Fetcher::from_service(service,false)?;
+        Ok(Self{fetcher,request:None,reported:false})
+    }
+
+    pub(super) fn shutdown(&mut self)->Result<(),&'static str>{
+        self.reported=true;
+        self.fetcher.shutdown()
+    }
+
+    pub(super) fn tick(&mut self,root:Option<u32>){
         if self.request.is_none(){
             let Some(handle)=Handle::new(cap::open(REQUEST,d::RIGHT_READ|d::RIGHT_WRITE)) else{return};
             let mut stat=d::FileStat::default();
@@ -55,7 +75,7 @@ impl LiveFetch{
             if self.fetcher.request().is_err(){self.reported=true;return}
             super::log("pbc-fetcher: Live source requested");
         }
-        self.fetcher.tick(None);
+        self.fetcher.tick(root);
         if self.reported{return}
         let result=match self.fetcher.outcome(){
             Outcome::Pending=>return,

@@ -17,6 +17,9 @@ def build(stock,capsule,review,restore,builder,fixture,kernel,out,proxy_fixture=
     if expect_request_failure and not on_request:
         raise RuntimeError('request failure requires on-request fixture')
     entries,extras=source_entries(stock,capsule,review,restore,builder,network=True)
+    for path in ("/app/init", "/system/libexec/netd", "/system/boot-services/netd.toml",
+                 "/system/share/network/defaults.toml"):
+        del entries[path]
     if sealed_builder is not None:
         # Same exact reviewed context and SDK pins, relocated into the
         # already sealed archive-backed libexec namespace. Never add an

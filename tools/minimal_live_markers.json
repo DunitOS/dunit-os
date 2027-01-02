@@ -1,0 +1,25 @@
+{
+  "description": "Boot production Minimal's scoped ordinary DSH, with its disk-independent archive supervisor. Legacy recovery retains a separate gate.",
+  "run": {
+    "ready_marker": "[INIT] live-terminal: shell ready",
+    "actions": [
+      {"type_text": "dufetch", "key_interval_ms": 90},
+      {"wait_marker": "Memory\u001b[0m:", "timeout": 60},
+      {"delay_ms": 650},
+      {"type_text": "blkread nvme0n1 0", "key_interval_ms": 90},
+      {"wait_marker": "dsh: blkread nvme0n1 0: diagnostic unavailable (err -1)", "timeout": 60},
+      {"delay_ms": 650}
+    ]
+  },
+  "required": [
+    "[DUNIT-ROOT] live-terminal persist=volatile; no disk mount",
+    "[BOOT] Starting terminal mode",
+    "[LIVE-TERMINAL] launching archive init",
+    "[INIT] live-terminal: shell ready",
+    "Memory\u001b[0m:",
+    "dsh: blkread nvme0n1 0: diagnostic unavailable (err -1)"
+  ],
+  "forbidden": ["[PANIC]", "[USER-FAULT]", "[BOOT-GPT] candidate",
+      "Persistent filesystem mounted at /persist", "[GUI] launching /app/init",
+      "gui_server: desktop ready", "[WELCOME]", "[WELCOME-INSTALLER]"]
+}

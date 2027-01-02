@@ -392,9 +392,19 @@ jobs:
           python3 tools/test_pbc_release.py --iso build/dunit_minimal.iso --profile minimal --workdir build/pbc-release-minimal
           python3 tools/test_pbc_release.py --iso build/dunit_dwm.iso --profile dwm --workdir build/pbc-release-dwm
 
-      - name: Boot Minimal release image
+      - name: Boot Minimal normal release image
         run: |
           python3 tools/qemu_test.py --iso build/dunit_minimal.iso \
+            --markers-file tools/minimal_live_markers.json --accel tcg \
+            --boot-timeout 180 --cmd-timeout 60 --timeout 300
+
+      # The release's second, unchanged Terminal entry is the explicit
+      # installer/admin route. Exercise it deterministically without typing
+      # boot-menu selections in the harness.
+      - name: Build and verify dedicated Minimal terminal installer entry
+        run: |
+          make iso IMAGE_PROFILE=minimal LIMINE_CONFIG=limine_minimal.conf ISO_PATH=build/minimal-rescue-test.iso
+          python3 tools/qemu_test.py --iso build/minimal-rescue-test.iso \
             --markers-file tools/minimal_markers.json --accel tcg \
             --require-marker '[BOOT-GPT] unavailable reason=no-boot-gpt' \
             --forbid-marker '[BOOT-GPT] candidate' \
@@ -402,7 +412,7 @@ jobs:
 
       - name: Type into Minimal with an xHCI USB keyboard
         run: |
-          python3 tools/qemu_test.py --iso build/dunit_minimal.iso \
+          python3 tools/qemu_test.py --iso build/minimal-rescue-test.iso \
             --markers-file tools/usb_keyboard_markers.json --accel tcg --cpus 4 \
             --qemu-arg=-machine --qemu-arg=i8042=off \
             --qemu-arg=-device --qemu-arg=qemu-xhci,id=xhci \
@@ -410,13 +420,13 @@ jobs:
             --boot-timeout 180 --timeout 250 --linger 2
 
       - name: Verify AHCI completion and permanent offline behavior on disposable media
-        run: python3 tools/test_ahci_completion.py --iso build/dunit_minimal.iso
+        run: python3 tools/test_ahci_completion.py --iso build/minimal-rescue-test.iso
 
       - name: Verify NVMe block I/O in the Minimal release
-        run: python3 tools/test_nvme.py --reuse-image
+        run: python3 tools/test_nvme.py --reuse-image --iso build/minimal-rescue-test.iso
 
       - name: Verify preserving 10 GiB UEFI NVMe installation and cold boot
-        run: python3 tools/test_preserve_install.py --iso build/dunit_minimal.iso --accel tcg
+        run: python3 tools/test_preserve_install.py --iso build/minimal-rescue-test.iso --accel tcg
 
       - name: Verify native protected System/Data installer
         run: |
@@ -438,9 +448,7 @@ jobs:
       - name: Boot both release images with UEFI
         run: |
           python3 tools/qemu_test.py --iso build/dunit_minimal.iso --uefi \
-            --markers-file tools/minimal_markers.json --accel tcg \
-            --require-marker '[BOOT-GPT] unavailable reason=no-boot-gpt' \
-            --forbid-marker '[BOOT-GPT] candidate' \
+            --markers-file tools/minimal_live_markers.json --accel tcg \
             --boot-timeout 180 --cmd-timeout 60 --timeout 300
           python3 tools/qemu_test.py --iso build/dunit_dwm.iso --uefi \
             --markers-file tools/dwm_release_markers.json --accel tcg \
@@ -468,12 +476,12 @@ jobs:
 
       - name: Verify guest reset through ACPI and CF9
         run: |
-          python3 tools/qemu_test.py --iso build/dunit_minimal.iso \
+          python3 tools/qemu_test.py --iso build/minimal-rescue-test.iso \
             --markers-file tools/m6_reboot_markers.json --accel tcg --cpus 4 \
             --require-marker '[POWER] reboot method=acpi-reset-reg' \
             --forbid-marker '[POWER] reboot method=legacy-cf9' \
             --boot-timeout 145 --timeout 230
-          python3 tools/qemu_test.py --iso build/dunit_minimal.iso \
+          python3 tools/qemu_test.py --iso build/minimal-rescue-test.iso \
             --markers-file tools/m6_reboot_markers.json --accel tcg --cpus 4 \
             --qemu-arg=-machine --qemu-arg=acpi=off \
             --require-marker '[POWER] reboot method=legacy-cf9' \

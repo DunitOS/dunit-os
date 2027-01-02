@@ -167,7 +167,7 @@ def verify_link_inputs(entries: dict[str, bytes], architecture: str) -> None:
 
 
 def verify_entries(entries: dict[str, bytes], name: str, architecture: str = "x86_64") -> None:
-    profile = load_profile(name)
+    profile = load_profile(name, architecture)
     if json.loads(entries["/system/share/dunit-image.json"]) != profile:
         raise ValueError("image metadata does not match the selected profile")
     expected = {f"/app/{app}" for app in profile["apps"] + profile.get("c_apps", [])}
@@ -184,7 +184,9 @@ def verify_entries(entries: dict[str, bytes], name: str, architecture: str = "x8
     if libexec != {f"/system/libexec/{name}" for name in profile.get("libexec", [])}:
         raise ValueError("boot service executables do not match the profile")
     if not profile["desktop"]:
-        allowed = expected | {"/assets/exec-path", "/system/share/dunit-image.json"}
+        allowed = expected | libexec | boot_services | {"/assets/exec-path", "/system/share/dunit-image.json"}
+        if boot_services:
+            allowed.add("/system/share/network/defaults.toml")
         if set(entries) != allowed:
             raise ValueError(f"unexpected Minimal payload: {set(entries)-allowed}")
     else:

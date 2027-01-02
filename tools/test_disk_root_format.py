@@ -318,6 +318,30 @@ class DiskRootFormatTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, error):
                     archive_entries(self.archive)
 
+    def test_scoped_live_catalog_never_seeds_legacy_system_authority(self):
+        import json
+        from image_profile import load_profile
+        metadata = (json.dumps(load_profile("minimal"), sort_keys=True) + "\n").encode()
+        entries = [
+            ("/app/dsh", b"ordinary"),
+            ("/app/init", b"boot-only"),
+            ("/system/libexec/netd", b"boot-only"),
+            ("/system/boot-services/netd.toml", b"boot-only"),
+            ("/system/share/dunit-image.json", metadata),
+        ]
+        self.archive.write_bytes(pack(entries))
+        self.assertEqual(archive_entries(self.archive), {
+            "/app/dsh": b"ordinary", "/system/share/dunit-image.json": metadata,
+        })
+        for bad in (
+            entries + [("/system/libexec/other", b"x")],
+            entries[:-1] + [("/system/share/dunit-image.json", b"{}")],
+            entries[:2] + entries[3:],
+        ):
+            self.archive.write_bytes(pack(bad))
+            with self.assertRaisesRegex(RuntimeError, "boot-authority"):
+                archive_entries(self.archive)
+
     def test_rejects_truncated_and_trailing_archive_bytes(self):
         clean = pack([("/app/probe", b"a")])
         for bad in (clean[:-1], clean + b"x", clean[:18]):

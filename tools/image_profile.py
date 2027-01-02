@@ -13,9 +13,11 @@ ROOT = Path(__file__).resolve().parents[1]
 PROFILES = ("full", "minimal", "dwm")
 
 
-def load_profile(name: str = "full") -> dict:
+def load_profile(name: str = "full", architecture: str = "x86_64") -> dict:
     if name not in PROFILES:
         raise ValueError(f"unknown image profile: {name}")
+    if architecture not in ("x86_64", "aarch64") or (architecture == "aarch64" and name != "minimal"):
+        raise ValueError(f"unsupported image profile architecture: {name}/{architecture}")
     if name == "full":
         return {"name": name, "boot_config": "limine.conf", "apps": None, "assets": ["**/*"],
                 "desktop": True, "toolchain": True, "services": None,
@@ -46,6 +48,15 @@ def load_profile(name: str = "full") -> dict:
     size = data["installer_esp_mib"]
     if type(size) is not int or not 64 <= size <= 128:
         raise ValueError(f"invalid installer FAT32 size: {name}")
+    if architecture == "aarch64":
+        # The ARM bootstrap remains the independently qualified ordinary-EL0
+        # utility set; it has no x86 physical console/network supervisor.
+        # Do not place unqualified boot roles in its archive or execute them
+        # as bootstrap command witnesses.
+        data["apps"] = [app for app in data["apps"] if app != "init"]
+        data.pop("libexec", None)
+        data.pop("boot_services", None)
+        data["boot_config"] = "limine_minimal.conf"
     return data
 
 
@@ -53,8 +64,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", choices=PROFILES)
     parser.add_argument("--field", choices=("apps", "programs", "toolchain", "desktop", "boot_config"))
+    parser.add_argument("--architecture", choices=("x86_64", "aarch64"), default="x86_64")
     args = parser.parse_args()
-    profile = load_profile(args.profile)
+    profile = load_profile(args.profile, args.architecture)
     if args.field == "programs":
         value = profile["apps"] + profile.get("libexec", []) if profile["apps"] is not None else None
     else:

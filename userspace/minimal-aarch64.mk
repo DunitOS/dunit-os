@@ -3,7 +3,7 @@
 # applications or installed-system init as though they already ran at EL0.
 AARCH64_USERSPACE_TARGET := aarch64-unknown-none-softfloat
 AARCH64_USERSPACE_ROOT := $(BUILD_DIR)/architectures/aarch64
-AARCH64_USERSPACE_PROGRAMS := $(shell python3 tools/image_profile.py minimal --field programs)
+AARCH64_USERSPACE_PROGRAMS := $(shell python3 tools/image_profile.py minimal --architecture aarch64 --field programs)
 
 .PHONY: userspace-aarch64-minimal
 userspace-aarch64-minimal:

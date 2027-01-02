@@ -19,6 +19,7 @@ pub trait ExecInput {
 
 pub enum ExecInputResult {
     Provided,
+    Pending,
     Interrupted,
     Unsupported,
 }
@@ -100,7 +101,7 @@ pub fn run_foreground_exec(
     sink: ProcessOutputSink,
     input: &mut impl ExecInput,
 ) -> Result<(String, ProcessExit), ExecRunError> {
-    run_foreground(cwd, command_line, sink, input, false)
+    run_foreground(cwd, command_line, sink, input, None)
 }
 
 /// Only the kernel's initial supervisor launch uses archive bytes and
@@ -115,7 +116,19 @@ pub(crate) fn run_boot_supervisor(
     if !crate::hal::installed_root_mode().uses_live_seat() {
         return Err(ExecRunError::Vfs(String::from(path), VfsError::PermissionDenied));
     }
-    run_foreground("/", path, ProcessOutputSink::SerialOnly, input, true)
+    run_foreground("/", path, ProcessOutputSink::SerialOnly, input, Some(""))
+}
+
+/// The distinct, disk-independent Minimal path has no legacy seat access.
+/// Only boot may load the initial executable from archive bytes with NetRoot.
+pub(crate) fn run_live_terminal_supervisor(input: &mut impl ExecInput)
+    -> Result<(String, ProcessExit), ExecRunError>
+{
+    const PATH: &str = "/app/init";
+    if crate::hal::installed_root_mode() != crate::hal::InstalledRootMode::LiveTerminal {
+        return Err(ExecRunError::Vfs(String::from(PATH), VfsError::PermissionDenied));
+    }
+    run_foreground("/", PATH, ProcessOutputSink::Terminal, input, Some("--live-terminal-v1"))
 }
 
 fn run_foreground(
@@ -123,12 +136,15 @@ fn run_foreground(
     command_line: &str,
     sink: ProcessOutputSink,
     input: &mut impl ExecInput,
-    boot_supervisor: bool,
+    boot_mode: Option<&str>,
 ) -> Result<(String, ProcessExit), ExecRunError> {
-    let (normalized, argv) = if boot_supervisor {
+    let boot_supervisor = boot_mode.is_some();
+    let (normalized, argv) = if let Some(mode) = boot_mode {
         let name = command_line.rsplit('/').next().filter(|name| !name.is_empty())
             .ok_or(ExecRunError::MissingPath)?;
-        (String::from(command_line), alloc::vec![String::from(name)])
+        let mut argv = alloc::vec![String::from(name)];
+        if !mode.is_empty() { argv.push(String::from(mode)); }
+        (String::from(command_line), argv)
     } else {
         parse_exec_argv(command_line, cwd)?
     };
@@ -216,11 +232,13 @@ pub(crate) fn run_prepared_foreground(
             Err(ProcessError::SchedulerUnavailable)
                 if process::is_pid_waiting_for_dispatch(pid) =>
             {
+                let mut pending = false;
                 if let Some(waiting) = process::terminal_stdin_waiting_pid() {
                     // Only the foreground tree can request this input. A child
                     // may be waiting while its parent is blocked in waitpid.
                     match input.collect_stdin(waiting) {
                         ExecInputResult::Provided => {}
+                        ExecInputResult::Pending => pending = true,
                         ExecInputResult::Interrupted => {
                             process::set_foreground_process(None, ProcessOutputSink::SerialOnly);
                             let _ = process::autoreap_process(pid, "exec-interrupted");
@@ -236,7 +254,8 @@ pub(crate) fn run_prepared_foreground(
                 process::scheduler::halt_if(|| {
                     process::is_pid_waiting_for_dispatch(pid)
                         && !process::foreground_has_exited(pid)
-                        && process::terminal_stdin_waiting_pid().is_none()
+                        && (process::terminal_stdin_waiting_pid().is_none()
+                            || (pending && !crate::drivers::keyboard::scancode_pending()))
                         && !process::scheduler::has_ready_tasks()
                 });
             }

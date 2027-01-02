@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from esp_fat32 import capture_gpt, require_regular, verify_fat32_image, verify_stage3
 from image_profile import load_profile
 from installed_system import InstalledSystem, load_compact_dwm, load_installed_system
@@ -438,6 +439,8 @@ def copy_boot_files(root: Path, fat_image: str, config: Path, profile: str = "fu
                         else root / "build/installed-limine.conf")
     # Keep the installed ESP's existing archive path. The Live ISO uses a
     # distinct filename for Ventoy compatibility.
+    if profile == "minimal" and config.name == "limine_minimal_live.conf":
+        config = root / "limine_minimal.conf"
     config_lines = config.read_text(encoding="utf-8").splitlines(keepends=True)
     installed_lines = (
         line.replace("boot():/boot/root-archive.bin", "boot():/boot/initrd.img")
@@ -558,13 +561,24 @@ def archive_entries(file: Path) -> dict[str, bytes]:
             raise RuntimeError("invalid root archive path encoding") from error
         if not path.startswith(("/app/", "/assets/", "/system/")) or path in entries:
             raise RuntimeError(f"unexpected or duplicate root archive path: {path!r}")
-        if (path == "/app/init" or path.split("/")[1:3] in
-                (["system", "boot-services"], ["system", "libexec"])):
-            raise RuntimeError(f"boot-authority path cannot be seeded on System: {path!r}")
         entries[path] = data[offset + path_size:end]
         offset = end
     if offset != len(data):
         raise RuntimeError("trailing bytes in root archive")
+    authority = {path for path in entries if path == "/app/init" or path.split("/")[1:3] in
+                 (["system", "boot-services"], ["system", "libexec"])}
+    if authority:
+        # The scoped Minimal Live catalog is deliberately not copied to the
+        # legacy installed System. Other authority-bearing archives remain
+        # rejected; even recognized boot files are never seeded.
+        minimal = load_profile("minimal")
+        allowed = {"/app/init"} | {f"/system/libexec/{name}" for name in minimal["libexec"]} | {
+            f"/system/boot-services/{name}" for name in minimal["boot_services"]}
+        metadata = (json.dumps(minimal, sort_keys=True) + "\n").encode()
+        if authority != allowed or entries.get("/system/share/dunit-image.json") != metadata:
+            raise RuntimeError("boot-authority path cannot be seeded on System")
+        for path in authority:
+            del entries[path]
     if not any(path.startswith("/app/") and value for path, value in entries.items()):
         raise RuntimeError("root archive contains no runnable application payload")
     return entries

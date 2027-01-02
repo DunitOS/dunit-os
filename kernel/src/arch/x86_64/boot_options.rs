@@ -61,9 +61,13 @@ impl BootOptions {
     pub fn parse(line: &[u8]) -> Self {
         let token = |value: &[u8]| cmdline_has_token(line, value);
         Self {
-            installed_root: if token(b"dunit.root=recovery") || (token(b"dunit.root=live-volatile") &&
-                [b"dunit.root=dwm-v1".as_slice(), b"dunit.root=session-v1", b"dunit.root=installed"].into_iter().any(token)) {
+            installed_root: if token(b"dunit.root=recovery")
+                || ((token(b"dunit.root=live-volatile") || token(b"dunit.root=live-terminal"))
+                    && [b"dunit.root=dwm-v1".as_slice(), b"dunit.root=session-v1", b"dunit.root=installed"].into_iter().any(token))
+                || (token(b"dunit.root=live-terminal") && token(b"dunit.root=live-volatile")) {
                 2
+            } else if token(b"dunit.root=live-terminal") {
+                6
             } else if token(b"dunit.root=live-volatile") {
                 5
             } else if token(b"dunit.root=dwm-v1") {
@@ -230,6 +234,16 @@ mod tests {
             assert_eq!(BootOptions::parse(line).installed_root,2);
         }
         unsafe{assert!(!live.terminal_mode(core::ptr::null()));assert!(live.terminal_mode(b"mode=terminal\0".as_ptr()));}
+        let terminal = BootOptions::parse(b"dunit.root=live-terminal");
+        assert_eq!(terminal.installed_root, 6);
+        assert_eq!(BootOptions::from_bits(terminal.bits()), terminal);
+        unsafe { assert!(terminal.terminal_mode(core::ptr::null())); }
+        for conflict in [b"dunit.root=live-volatile".as_slice(), b"dunit.root=installed",
+                         b"dunit.root=dwm-v1", b"dunit.root=session-v1", b"dunit.root=recovery"] {
+            let mut line = b"dunit.root=live-terminal ".to_vec();
+            line.extend_from_slice(conflict);
+            assert_eq!(BootOptions::parse(&line).installed_root, 2);
+        }
         let plain = BootOptions::parse(b"dunit.root=installed-extra");
         assert_eq!(plain.installed_root, 0);
         unsafe {

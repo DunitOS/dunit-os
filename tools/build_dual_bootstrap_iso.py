@@ -21,11 +21,12 @@ from pack_initrd import pack
 
 
 def native_arm_archive(directory: Path, x86_archive: bytes) -> bytes:
-    profile = load_profile("minimal")
+    profile = load_profile("minimal", "aarch64")
     source = read_archive(x86_archive)
-    # Copy only architecture-neutral Minimal metadata/assets. Never carry the
-    # source architecture's binaries, and never invoke host strip for ARM.
-    result = {key: source[key] for key in ("/assets/exec-path", "/system/share/dunit-image.json")}
+    # Do not label ARM's ordinary payload with the x86-only supervisor
+    # catalog. The architecture-neutral asset alone is copied unchanged.
+    result = {"/assets/exec-path": source["/assets/exec-path"],
+              "/system/share/dunit-image.json": (json.dumps(profile, sort_keys=True) + "\n").encode()}
     for name in profile["apps"]:
         path = directory / name
         if path.is_symlink() or not path.is_file():

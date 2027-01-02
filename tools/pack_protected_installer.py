@@ -189,7 +189,7 @@ def build(root: Path, stock_archive: Path, target: Path, *, network_v1:bool=Fals
 
 def make_live_iso(root: Path, bundle: Path) -> Path:
     """Pack a dedicated UEFI-only installer without a legacy BIOS payload."""
-    config = root/load_profile('minimal')['boot_config']
+    config = root/'limine_minimal.conf'  # installer entry, never volatile Live init
     require_tools(['xorriso'])
     result = bundle/'protected-live.iso'
     if result.exists() or result.is_symlink():

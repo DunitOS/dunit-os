@@ -52,6 +52,7 @@ pub(crate) enum InstalledRootMode {
     SessionV1,
     DwmV1,
     LiveVolatile,
+    LiveTerminal,
 }
 
 impl InstalledRootMode {
@@ -68,6 +69,7 @@ pub(crate) fn installed_root_mode() -> InstalledRootMode {
         3 => InstalledRootMode::SessionV1,
         4 => InstalledRootMode::DwmV1,
         5 => InstalledRootMode::LiveVolatile,
+        6 => InstalledRootMode::LiveTerminal,
         _ => InstalledRootMode::Default,
     }
 }

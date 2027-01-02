@@ -90,7 +90,10 @@ class ImageProfiles(unittest.TestCase):
         self.assertNotIn(LIBC_SO, entries)
         self.assertNotIn(MUSL_INTERPRETER, entries)
         self.assertNotIn("/assets/fonts/font.ttf", entries)
-        self.assertNotIn("/system/share/network/defaults.toml", entries)
+        self.assertIn("/app/init", entries)
+        self.assertIn("/system/libexec/netd", entries)
+        self.assertIn("/system/boot-services/netd.toml", entries)
+        self.assertIn("/system/share/network/defaults.toml", entries)
 
     def test_pbc_release_entry_is_required_and_no_private_worker_is_packed(self):
         # Even with a separately staged protected executable, a missing public
@@ -323,8 +326,14 @@ class ImageProfiles(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "invalid native x86_64 program"):
                 verify_entries(entries, "minimal")
         entries = dict(collect(self.args))
-        with self.assertRaisesRegex(ValueError, "invalid native aarch64 program"):
+        with self.assertRaisesRegex(ValueError, "image metadata does not match"):
             verify_entries(entries, "minimal", "aarch64")
+        arm = load_profile("minimal", "aarch64")
+        arm_entries = {f"/app/{name}": entries[f"/app/{name}"] for name in arm["apps"]}
+        arm_entries["/assets/exec-path"] = entries["/assets/exec-path"]
+        arm_entries["/system/share/dunit-image.json"] = (json.dumps(arm, sort_keys=True) + "\n").encode()
+        with self.assertRaisesRegex(ValueError, "invalid native aarch64 program"):
+            verify_entries(arm_entries, "minimal", "aarch64")
         wrong = bytearray(entries["/app/dsh"])
         struct.pack_into("<H", wrong, 18, 183)
         entries["/app/dsh"] = bytes(wrong)
@@ -339,6 +348,14 @@ class ImageProfiles(unittest.TestCase):
             verify_static_library(data, "aarch64")
         with self.assertRaises(ValueError):
             verify_static_library(data[:80], "x86_64")
+
+    def test_arm_bootstrap_keeps_only_qualified_ordinary_utilities(self):
+        arm = load_profile("minimal", "aarch64")
+        self.assertEqual(arm["apps"], ["dsh", "dufetch", "calc", "fsck_dunit", "pbc"])
+        self.assertEqual(arm.get("libexec", []), [])
+        self.assertEqual(arm.get("boot_services", []), [])
+        self.assertEqual(arm["boot_config"], "limine_minimal.conf")
+        self.assertIn("init", load_profile("minimal")["apps"])
 
     def test_dual_packer_rejects_x86_as_arm(self):
         from build_dual_bootstrap_iso import native_arm_archive

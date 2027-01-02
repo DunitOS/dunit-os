@@ -398,7 +398,7 @@ def build_static_job(root, out, evidence):
     run_logged([sys.executable, str(root / "tools/fixtures/arm64_static_app/make_job.py"),
                 "--apps-root", str(apps), "--out-dir", str(job), "--with-vm-fault"],
                 root, evidence / "build-static-job.log")
-    programs = load_profile("minimal")["apps"]
+    programs = load_profile("minimal", "aarch64")["apps"]
     expected = {f"/app/{program}": (apps / program).read_bytes() for program in programs}
     for elf in expected.values():
         check(elf, architecture="aarch64")
@@ -430,7 +430,7 @@ def build_fsck_job(root, out, evidence, version, variant):
     run_logged([sys.executable, str(root / "tools/fixtures/arm64_fsck_app/make_job.py"),
                 "--apps-root", str(apps), "--out-dir", str(job), "--version", str(version), "--variant", variant],
                 root, evidence / f"build-{name}.log")
-    programs = load_profile("minimal")["apps"]
+    programs = load_profile("minimal", "aarch64")["apps"]
     expected = {f"/app/{program}": (apps / program).read_bytes() for program in programs}
     for elf in expected.values():
         check(elf, architecture="aarch64")
@@ -487,7 +487,7 @@ def source_state(root: Path) -> dict:
     for fixture in ALL_FIXTURES:
         files.update(p for p in fixture.manifest(root).parent.rglob("*")
                      if p.is_file() and not p.is_symlink() and "target" not in p.relative_to(root).parts)
-    for program in load_profile("minimal")["apps"]:
+    for program in load_profile("minimal", "aarch64")["apps"]:
         files.update(p for p in (root / "userspace/system_apps" / program).rglob("*") if p.is_file() and not p.is_symlink() and "target" not in p.relative_to(root).parts)
     files.update(root / name for name in ("kernel/Cargo.toml", "kernel/Cargo.lock", "kernel/linker.ld",
                  "kernel/.cargo/config.toml", "userspace/libdunit/Cargo.toml", "tools/arm64_el0_evidence.py",

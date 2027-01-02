@@ -76,11 +76,10 @@ USERSPACE_APPS += nmcli pbc
 ifneq ($(IMAGE_PROFILE),full)
 USERSPACE_APPS := $(shell python3 tools/image_profile.py $(IMAGE_PROFILE) --field programs)
 ifeq ($(IMAGE_PROFILE):$(INSTALLED_SYSTEM_V1),minimal:1)
-# Build disk-backed init without adding it to the Minimal Live archive.
-USERSPACE_APPS += init
+# init and netd are already declared by the scoped Minimal Live profile.
 ifeq ($(INSTALLED_PBC_V1),1)
 ifeq ($(INSTALLED_NETWORK_V1),1)
-USERSPACE_APPS += netd pbc_fetcher
+USERSPACE_APPS += pbc_fetcher
 endif
 endif
 ifeq ($(INSTALLED_DWM_V1),1)

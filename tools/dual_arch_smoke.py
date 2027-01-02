@@ -87,7 +87,7 @@ class BootCase:
         if self.firmware == "UEFI":
             command.append("--uefi")
         if self.architecture == "aarch64":
-            images = len(load_profile("minimal")["apps"])
+            images = len(load_profile("minimal", "aarch64")["apps"])
             count = images + 2
             command += ["--markers-file", str(root / "tools/arm64_boot_markers.json"),
                         "--require-marker", f"[Green Tea] DUNITRD1 archive validated; files={count}",
@@ -125,7 +125,7 @@ def verify_result(report: dict, case: BootCase, iso: Path) -> None:
             or not report.get("iso") or Path(report["iso"]).resolve() != iso.resolve()):
         raise RuntimeError(f"{case.label}: no successful matching ISO marker proof")
     if case.architecture == "aarch64":
-        images = len(load_profile("minimal")["apps"])
+        images = len(load_profile("minimal", "aarch64")["apps"])
         count = images + 2
         lines = report.get("boot_serial", "").splitlines()
         if f"[Green Tea] DUNITRD1 archive validated; files={count}" not in lines:
@@ -169,7 +169,7 @@ def run(args) -> None:
     prepare_limine(root)
     if not args.reuse_build:
         source_iso = x86 / "minimal.iso"
-        subprocess.run(["make", "iso", "IMAGE_PROFILE=minimal", "LIMINE_CONFIG=limine_minimal.conf",
+        subprocess.run(["make", "iso", "IMAGE_PROFILE=minimal", "LIMINE_CONFIG=limine_minimal_live.conf",
                         f"ISO_PATH={source_iso.relative_to(root)}"], cwd=root, check=True)
         for target in ("kernel-aarch64-early", "userspace-aarch64-minimal"):
             subprocess.run(["make", target], cwd=root, check=True)
@@ -187,7 +187,7 @@ def run(args) -> None:
     shutil.copyfile(arm_kernel, arm / "kernel.elf")
     arm_userspace = arm / "userspace"
     arm_userspace.mkdir()
-    for name in load_profile("minimal")["apps"]:
+    for name in load_profile("minimal", "aarch64")["apps"]:
         source = arm_source / name
         if not source.is_file() or source.is_symlink():
             raise ValueError(f"missing regular ARM utility: {name}")

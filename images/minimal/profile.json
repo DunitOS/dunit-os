@@ -1,12 +1,13 @@
 {
   "name": "minimal",
-  "boot_config": "limine_minimal.conf",
+  "boot_config": "limine_minimal_live.conf",
   "apps": [
     "dsh",
     "dufetch",
     "calc",
     "fsck_dunit",
-    "pbc"
+    "pbc",
+    "init"
   ],
   "assets": [
     "exec-path"
@@ -14,5 +15,11 @@
   "desktop": false,
   "toolchain": false,
   "services": [],
-  "installer_esp_mib": 64
+  "installer_esp_mib": 64,
+  "libexec": [
+    "netd"
+  ],
+  "boot_services": [
+    "netd.toml"
+  ]
 }

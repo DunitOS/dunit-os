@@ -1258,7 +1258,8 @@ fn sys_fsck(out: *mut UserFsckReport) -> i64 {
             | crate::hal::InstalledRootMode::DwmV1 => {
                 crate::fs::dunitfs::installed_data_partition()
             },
-            crate::hal::InstalledRootMode::Recovery | crate::hal::InstalledRootMode::LiveVolatile => None,
+            crate::hal::InstalledRootMode::Recovery | crate::hal::InstalledRootMode::LiveVolatile
+            | crate::hal::InstalledRootMode::LiveTerminal => None,
         };
         let (device, start, blocks) = target.ok_or(ENOENT)?;
         crate::fs::dunitfs::fsck(device, start, blocks).map_err(native_fsck::checker_errno)

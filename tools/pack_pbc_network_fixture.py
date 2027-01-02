@@ -23,7 +23,10 @@ def build(stock,fixture,out,negative=False,volatile=False,desktop_archive=None,k
     if out.exists() or out.is_symlink() or out.resolve().is_relative_to('/dev'):
         raise RuntimeError('fresh regular fixture ISO required')
     entries=read_archive(read_regular(stock,32*1024*1024));verify_entries(entries,'minimal')
-    del entries["/app/pbc"]  # Replace the verified stock discovery client only in this test image.
+    # The fixture supplies independent exact boot executables and policies.
+    for path in ("/app/pbc", "/app/init", "/system/libexec/netd",
+                 "/system/boot-services/netd.toml", "/system/share/network/defaults.toml"):
+        del entries[path]
     if desktop_archive is not None:
         if not volatile:raise RuntimeError('desktop network fixture requires volatile mode')
         raw=read_regular(desktop_archive,64*1024*1024)
@@ -52,7 +55,7 @@ def build(stock,fixture,out,negative=False,volatile=False,desktop_archive=None,k
     if negative:extras['/assets/pbc-live/expect-refusal']=b'REFUSE\n'
     make_fixture_iso(entries,extras,out,volatile,kernel)
 
-def make_fixture_iso(entries,extras,out,volatile=False,kernel=None):
+def make_fixture_iso(entries,extras,out,volatile=False,kernel=None,*,console=None):
     if out.exists() or out.is_symlink() or out.resolve().is_relative_to('/dev'):
         raise RuntimeError('fresh regular fixture ISO required')
     if entries.keys()&extras.keys():raise RuntimeError('fixture payload overlap')
@@ -73,7 +76,11 @@ def make_fixture_iso(entries,extras,out,volatile=False,kernel=None):
             if config.count(line)!=1:raise RuntimeError('unexpected stock config')
             config=config.replace(line,'')
         if config.count('cmdline: mode=terminal\n')!=1:raise RuntimeError('unexpected boot mode')
-        config=config.replace('cmdline: mode=terminal\n','cmdline: mode=gui'+(' dunit.root=live-volatile' if volatile else '')+'\n')
+        if console not in (None, 'live-terminal', 'recovery'):
+            raise RuntimeError('invalid console fixture mode')
+        mode=('mode=terminal dunit.root='+console if console else
+              'mode=gui'+(' dunit.root=live-volatile' if volatile else ''))
+        config=config.replace('cmdline: mode=terminal\n','cmdline: '+mode+'\n')
         config=config.replace('interface_branding: Dunit Minimal','interface_branding: Dunit ISOLATED TEST ONLY')
         (tree/'boot/limine/limine.conf').write_text(config)
         staged=work/'fixture.iso'
