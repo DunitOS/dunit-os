@@ -156,7 +156,10 @@ class DiskRootFormatTest(unittest.TestCase):
 
     def test_v3_partition_bounds_before_allocation(self):
         cases = [
-            (0, 2**24 + 1, None, "8 GiB"),
+            # Current shared kernel/host v3 maximum is 16 GiB (2**25
+            # 512-byte blocks). One additional block must fail before
+            # creating a bitmap or inspecting the short regular image.
+            (0, 2**25 + 1, None, "16 GiB"),
             (0, 1028, None, "too small"),
             (-1, 1029, None, "too small"),
             (0, 1029, {"/app/probe": b"a" * 513}, "capacity"),
@@ -176,7 +179,8 @@ class DiskRootFormatTest(unittest.TestCase):
             format_dunitfs(link, 0, 1029, version=3)
         self.assertEqual(self.image.read_bytes(), self.disk_bytes)
 
-    def test_v3_accepts_exact_8_gib_partition_in_sparse_image(self):
+    def test_v3_accepts_8_gib_partition_in_sparse_image(self):
+        # Preserve the old supported geometry as a separate regression.
         with self.image.open("wb") as disk:
             disk.truncate(8 * 1024**3)
         format_dunitfs(self.image, 0, 2**24, version=3)
@@ -188,6 +192,21 @@ class DiskRootFormatTest(unittest.TestCase):
             self.assertEqual(struct.unpack_from("<3Q", header, 64), (2, 4610, 9218))
             self.assertEqual(disk.read(512), header)
         self.assertEqual(self.image.stat().st_size, 8 * 1024**3)
+
+    def test_v3_accepts_exact_16_gib_partition_in_sparse_image(self):
+        # Sparse fixture allocates only formatter metadata. Do not read the
+        # whole 16 GiB file or weaken the exact geometry assertions.
+        with self.image.open("wb") as disk:
+            disk.truncate(16 * 1024**3)
+        format_dunitfs(self.image, 0, 2**25, version=3)
+        with self.image.open("rb") as disk:
+            header = disk.read(512)
+            self.assertEqual(header[:8], b"DUNITFS3")
+            self.assertEqual(struct.unpack_from("<Q", header, 16), (2**25,))
+            self.assertEqual(struct.unpack_from("<II", header, 44), (8192, 8704))
+            self.assertEqual(struct.unpack_from("<3Q", header, 64), (2, 8706, 17410))
+            self.assertEqual(disk.read(512), header)
+        self.assertEqual(self.image.stat().st_size, 16 * 1024**3)
 
     def test_v3_format_oom_does_not_write(self):
         size = 1029 * 512  # Minimum possible volume; one usable data block.
@@ -209,7 +228,9 @@ class DiskRootFormatTest(unittest.TestCase):
              "stock Minimal"),
             (["--disk-root", "--profile", "minimal", "--config", "config"], "stock Minimal"),
             (["--disk-root", "--profile", "minimal", "--image-size-mib", "191"], "192 MiB"),
-            (["--disk-root", "--profile", "minimal", "--image-size-mib", "8370"], "8 GiB"),
+            # 177 MiB fixed prefix plus 16 GiB data cap = 16561 MiB.
+            # The first unsupported whole-MiB size must fail before build.
+            (["--disk-root", "--profile", "minimal", "--image-size-mib", "16562"], "16 GiB"),
         ]
         for flags, message in cases:
             with self.subTest(flags=flags):
@@ -226,6 +247,21 @@ class DiskRootFormatTest(unittest.TestCase):
             self.assertEqual(error.exception.code, 2)
         self.assertEqual(self.image.read_bytes(), self.disk_bytes)
 
+    def test_v3_cli_accepts_exact_supported_whole_mib_boundary_before_tools(self):
+        argv = ["install_disk.py", str(self.image), "--yes-i-know-this-erases-the-disk",
+                "--data-fs-version", "3", "--disk-root", "--profile", "minimal",
+                "--image-size-mib", "16561", "--no-build"]
+        # Stop exactly at the external-tools gate. No huge image is staged
+        # and no toolchain runs, but the boundary must pass argument checks.
+        with patch("sys.argv", argv), patch("install_disk.require_tools",
+                                             side_effect=RuntimeError("reached tools gate")) as tools, \
+                patch("install_disk.subprocess.run") as build:
+            with self.assertRaisesRegex(RuntimeError, "^reached tools gate$"):
+                main()
+            tools.assert_called_once()
+            build.assert_not_called()
+        self.assertEqual(self.image.read_bytes(), self.disk_bytes)
+
     @contextmanager
     def staged_cli(self, version, ranges=None):
         """Fake only external installer tools; use real publication/format writes."""
@@ -235,8 +271,11 @@ class DiskRootFormatTest(unittest.TestCase):
         if version == 3:
             argv += ["--data-fs-version", "3"]
 
-        def inspect_staged(staged, disk_root):
+        def inspect_staged(staged, disk_root, *, expanded_system):
             self.assertTrue(disk_root)
+            # Original legacy CLI cases may not silently ingest the newer
+            # expanded-System partition layout.
+            self.assertIs(expanded_system, False)
             self.assertTrue(staged.is_file())
             self.assertEqual(staged.parent.parent, self.image.parent)
             self.assertEqual(self.image.read_bytes(), self.disk_bytes)
