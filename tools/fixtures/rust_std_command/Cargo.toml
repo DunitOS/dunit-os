@@ -1,0 +1,6 @@
+[package]
+name = "rust_std_command"
+version = "0.1.0"
+edition = "2024"
+[profile.release]
+panic = "abort"

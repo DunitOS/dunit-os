@@ -1,0 +1,232 @@
+{
+  "scope": "host-crossed experimental Dunit restricted_std inherited-stdio process spawning, actual native posix_spawn and waitpid in volatile x86_64 TCG guest; no native rustc/Cargo or full std",
+  "kernel": {
+    "source_commit": "ac6b3c935fb59c85c7b45c8036ebd7e1afb62ae0",
+    "bytes": 5178168,
+    "sha256": "a889761ad2b5888c58e255eaa0c6950fdba1e002e45997755a0125eebfa96b92"
+  },
+  "rustc_commit": "6f5af70d544a37fcfaffeca6e18b7dd13ba9deaf",
+  "overlay9": {
+    "library/std/src/sys/process/dunit.rs": {
+      "bytes": 13578,
+      "sha256": "a5b3dfa99147eababa4cdc1bf7086c7814d28b12b49efc8bf19fbda550366692"
+    },
+    "library/std/src/sys/process/mod.rs": {
+      "bytes": 2766,
+      "sha256": "f7845e34a4ff09644d12c55d2023dc7469defbf2e5bd448a8ded6125d7ec729c"
+    }
+  },
+  "overlay9_replay": "exact byte-identical selectors and source",
+  "c_abi": {
+    "spawn_actions_size": 80,
+    "align": 8,
+    "actions_offset": 8,
+    "pid_t_size": 4,
+    "wnohang": 1,
+    "failed_spawn_no_waitable_child": 6
+  },
+  "programs": {
+    "native-command-witness": {
+      "original": {
+        "bytes": 61360,
+        "sha256": "d7cbd383405cadda8c2ec2a62b1a12211211e9bc5c18bfcc83790aa736fb1997",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 61360,
+        "sha256": "d7cbd383405cadda8c2ec2a62b1a12211211e9bc5c18bfcc83790aa736fb1997",
+        "static_non_wx": true
+      }
+    },
+    "native-env-witness": {
+      "original": {
+        "bytes": 56344,
+        "sha256": "8a6d357e711996cbd6928bd399efedef60548bcf64860470be134808d1fe6948",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 56344,
+        "sha256": "8a6d357e711996cbd6928bd399efedef60548bcf64860470be134808d1fe6948",
+        "static_non_wx": true
+      }
+    },
+    "native-fs-witness": {
+      "original": {
+        "bytes": 51368,
+        "sha256": "a82df91cbddc4b0c7a4ed87bd69d7173013268963f518b06a8e66be66eda211e",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 51368,
+        "sha256": "a82df91cbddc4b0c7a4ed87bd69d7173013268963f518b06a8e66be66eda211e",
+        "static_non_wx": true
+      }
+    },
+    "rust_std_command": {
+      "original": {
+        "bytes": 258000,
+        "sha256": "bd7b0f62625e0885ed145db5ad21575269d89acce2d6d15cdac8918e5aa2e517",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 257976,
+        "sha256": "be66e7fa6366a08639d110939981e53627b9fd6112b13a69bfa2195252286043",
+        "static_non_wx": true
+      }
+    },
+    "rust_std_env": {
+      "original": {
+        "bytes": 203472,
+        "sha256": "6944ac28deeffe5d5d0f4db464a1a8fdd4846628c6ab164d7778c287d371944b",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 203464,
+        "sha256": "096d83e3eb2c0a808af418071470a2471a153db416f2c495fbc7eaa3903a5273",
+        "static_non_wx": true
+      }
+    },
+    "rust_std_fs": {
+      "original": {
+        "bytes": 182888,
+        "sha256": "8d657ac8b520986fab56f4b5d7238510d9928b4e5f4e22ecbc6e43627797cc2c",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 182872,
+        "sha256": "9a0f0c25eb3900fa1317856098c4227befeeecf867b706d1c624aecbb3963147",
+        "static_non_wx": true
+      }
+    },
+    "rust_std_public": {
+      "original": {
+        "bytes": 170416,
+        "sha256": "2db2e8a69909b64196921bb764a50cd4b70e633c12cb3ae18d800766e6a85ecb",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 170416,
+        "sha256": "3e13fc48248dae880276fdfc220631612e9d3e5bba1efe076c2af1bad1ca2aa9",
+        "static_non_wx": true
+      }
+    },
+    "sync_public": {
+      "original": {
+        "bytes": 132304,
+        "sha256": "ee600affad49f9d1db08882e80a386eaf27dff4ce29e109d8ae684696be2c604",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 132304,
+        "sha256": "d23cc85fda75108bd9e549bd4aef4b33fce8544462a7c883ad5dfdafc903127d",
+        "static_non_wx": true
+      }
+    },
+    "threads_public": {
+      "original": {
+        "bytes": 206040,
+        "sha256": "179a86951cc2d4b6613c9f52e79168f7a892b943bc68f1a81699c1adff3e8f91",
+        "static_non_wx": true
+      },
+      "replay": {
+        "bytes": 206064,
+        "sha256": "046a23b077039f60dbe357efa055519504b215c7ab397207a2e6efcd52ec2448",
+        "static_non_wx": true
+      }
+    }
+  },
+  "boots": {
+    "original-bios": {
+      "passed": true,
+      "program_count": 9,
+      "c_child_exits": [
+        37,
+        0
+      ],
+      "rust_child_exits": [
+        37,
+        0,
+        0,
+        0
+      ],
+      "result": {
+        "bytes": 11502,
+        "sha256": "6f597e4ad81f3490ac9132513c1748e3a43d6bd0c00b44ba12c9fb9ad407de0c"
+      },
+      "serial": {
+        "bytes": 9514,
+        "sha256": "b77862e8c2052726d132fff234f8cbe4c76c53a335c7b3479439855efb271491"
+      },
+      "vfs_clean_markers": 9
+    },
+    "original-uefi": {
+      "passed": true,
+      "program_count": 9,
+      "c_child_exits": [
+        37,
+        0
+      ],
+      "rust_child_exits": [
+        37,
+        0,
+        0,
+        0
+      ],
+      "result": {
+        "bytes": 11956,
+        "sha256": "f382af292182261e0a7702ff95026a0f1076b24fb3c4de415d21c939f20bec39"
+      },
+      "serial": {
+        "bytes": 9856,
+        "sha256": "9f3ba30a09b18aa299f9d15c4253d00024738e92d8d6abfdb5fb319b27bb03d6"
+      },
+      "vfs_clean_markers": 9
+    },
+    "replay-bios": {
+      "passed": true,
+      "program_count": 9,
+      "c_child_exits": [
+        37,
+        0
+      ],
+      "rust_child_exits": [
+        37,
+        0,
+        0,
+        0
+      ],
+      "result": {
+        "bytes": 11517,
+        "sha256": "14a47eaf3eeea95613839466b01293df2214dbb22fa5392c61a111bf9edcd7dd"
+      },
+      "serial": {
+        "bytes": 9514,
+        "sha256": "082af8d1ea89378a9e0a44e9091fe1b7a1cdba024f1e5ddeff1767b1cf57bd84"
+      },
+      "vfs_clean_markers": 9
+    },
+    "replay-uefi": {
+      "passed": true,
+      "program_count": 9,
+      "c_child_exits": [
+        37,
+        0
+      ],
+      "rust_child_exits": [
+        37,
+        0,
+        0,
+        0
+      ],
+      "result": {
+        "bytes": 11968,
+        "sha256": "b7b1eb7bf439c126c87786cf500c15496afda28f853c0273c57e1ab0a661a2dc"
+      },
+      "serial": {
+        "bytes": 9856,
+        "sha256": "6a467527f90f311e31d4f32f636c90783915c88d374e1d6a6d31f313bddfe317"
+      },
+      "vfs_clean_markers": 9
+    }
+  }
+}
