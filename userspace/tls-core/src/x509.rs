@@ -2,6 +2,8 @@
 use crate::{crypto::sha256, ecdsa_p256, rsa, TlsError};
 use alloc::{string::String, vec::Vec};
 
+#[cfg(feature = "rsa-sha384-certs")]
+const OID_RSA_SHA384: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0c];
 const OID_RSA_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
 #[cfg(feature = "p384-certs")]
 const OID_ECDSA_SHA384: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03];
@@ -22,6 +24,8 @@ const OID_EKU_ANY: &[u8] = &[0x55, 0x1d, 0x25, 0x00];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SigAlg {
     RsaSha256,
+    #[cfg(feature = "rsa-sha384-certs")]
+    RsaSha384,
     EcdsaP256Sha256,
     #[cfg(feature = "p384-certs")]
     EcdsaP384Sha384,
@@ -140,6 +144,15 @@ fn parse_sig_alg(der: &[u8]) -> Result<SigAlg, TlsError> {
         // RFC 5758: the ECDSA AlgorithmIdentifier parameters MUST be absent.
         if !r.is_empty() { return Err(TlsError::InvalidCertificate); }
         return Ok(SigAlg::EcdsaP384Sha384);
+    }
+    #[cfg(feature = "rsa-sha384-certs")]
+    if oid == OID_RSA_SHA384 {
+        // RFC 4055 §5: parameters MUST be NULL; interoperable verifiers
+        // accept absence too. Reject any other value or trailing DER.
+        if !r.is_empty() && (!r.read_tag(0x05)?.is_empty() || !r.is_empty()) {
+            return Err(TlsError::InvalidCertificate);
+        }
+        return Ok(SigAlg::RsaSha384);
     }
     if oid == OID_RSA_SHA256 {
         Ok(SigAlg::RsaSha256)
@@ -488,6 +501,9 @@ pub fn verify_signature(
 ) -> Result<(), TlsError> {
     let hash = sha256(msg);
     let ok = match (key, alg) {
+        #[cfg(feature = "rsa-sha384-certs")]
+        (PublicKey::Rsa { n, e }, SigAlg::RsaSha384) =>
+            crate::rsa_sha384::verify(n, e, msg, sig),
         (PublicKey::Rsa { n, e }, SigAlg::RsaSha256) => rsa::verify_pkcs1_sha256(n, e, &hash, sig),
         (PublicKey::EcdsaP256(pub_sec1), SigAlg::EcdsaP256Sha256) => {
             let (r, s) = parse_ecdsa_sig_der(sig)?;
@@ -697,5 +713,27 @@ mod p384_der_tests {
         spki.extend_from_slice(&[0x06,OID_P384.len() as u8]);spki.extend_from_slice(OID_P384);
         spki.extend_from_slice(&[3,98,0,4]);spki.extend_from_slice(&[0u8;96]);
         assert_eq!(parse_spki(&spki),Err(TlsError::InvalidCertificate));
+    }
+}
+
+#[cfg(all(test, feature = "rsa-sha384-certs"))]
+mod rsa_sha384_der_tests {
+    use super::*;
+    #[test]
+    fn rsa_sha384_algorithm_identifier_parameters() {
+        let mut alg=alloc::vec![0x06, OID_RSA_SHA384.len() as u8];
+        alg.extend_from_slice(OID_RSA_SHA384);
+        assert_eq!(parse_sig_alg(&alg),Ok(SigAlg::RsaSha384));
+        let mut null=alg.clone();
+        null.extend_from_slice(&[0x05,0]);
+        assert_eq!(parse_sig_alg(&null),Ok(SigAlg::RsaSha384));
+        null.push(0);
+        assert_eq!(parse_sig_alg(&null),Err(TlsError::InvalidCertificate));
+        alg.extend_from_slice(&[0x05,1,0]);
+        assert_eq!(parse_sig_alg(&alg),Err(TlsError::InvalidCertificate));
+        let mut wrong=alloc::vec![0x06, OID_RSA_SHA384.len() as u8];
+        wrong.extend_from_slice(OID_RSA_SHA384);
+        wrong.extend_from_slice(&[0x04,0]);
+        assert_eq!(parse_sig_alg(&wrong),Err(TlsError::InvalidCertificate));
     }
 }

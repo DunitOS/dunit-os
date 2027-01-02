@@ -60,7 +60,41 @@ def generate(stage,manifest,out):
     make_pki(out)
     print(f"Private local test fixture: {BUNDLE_SIZE} bytes, SHA-256 {BUNDLE_SHA}")
 
-def make_pki(out, *, p384=False):
+def make_rsa384_pki(out):
+    # A disposable root/intermediate signed with SHA384 and RSA leaf signed
+    # with SHA256. Reflect the algorithms observed in public Sectigo R46/R36
+    # issuance without using a public root or key in a controlled transport.
+    def ssl(*args):
+        subprocess.run(["openssl", *args], cwd=out, check=True)
+    ssl("genrsa","-out","ca.key","4096")
+    ssl("req","-new","-x509","-key","ca.key","-sha384","-days","3",
+        "-subj","/CN=Dunit PBC Local RSA384 Root",
+        "-addext","basicConstraints=critical,CA:TRUE,pathlen:1",
+        "-addext","keyUsage=critical,keyCertSign,cRLSign","-out","ca.pem")
+    ssl("genrsa","-out","intermediate.key","3072")
+    ssl("req","-new","-key","intermediate.key","-subj","/CN=Dunit PBC Local RSA384 Intermediate","-out","intermediate.csr")
+    (out/"intermediate.ext").write_text("basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\n")
+    ssl("x509","-req","-in","intermediate.csr","-CA","ca.pem","-CAkey","ca.key","-CAcreateserial",
+        "-days","2","-sha384","-extfile","intermediate.ext","-out","intermediate.pem")
+    ssl("genrsa","-out","server.key","4096")
+    ssl("req","-new","-key","server.key","-subj","/CN=https.du.net.test","-out","server.csr")
+    (out/"server.ext").write_text("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:https.du.net.test\n")
+    ssl("x509","-req","-in","server.csr","-CA","intermediate.pem","-CAkey","intermediate.key","-CAcreateserial",
+        "-days","2","-sha256","-extfile","server.ext","-out","server.pem")
+    ssl("verify","-CAfile","ca.pem","-untrusted","intermediate.pem","server.pem")
+    with (out/"server.pem").open("ab") as stream:
+        stream.write((out/"intermediate.pem").read_bytes())
+    ssl("x509","-in","ca.pem","-outform","DER","-out","ca.der")
+    raw=(out/'ca.der').read_bytes()
+    blob=b'DCRT'+struct.pack('<IIQI',1,1,1,1)+struct.pack('<I',len(raw))+raw
+    (out/'roots.dcrt').write_bytes(blob+hashlib.sha256(blob).digest())
+
+
+def make_pki(out, *, p384=False, rsa_sha384=False):
+    if p384 and rsa_sha384:
+        raise ValueError("one private certificate fixture per run")
+    if rsa_sha384:
+        return make_rsa384_pki(out)
     # Private TLS fixtures only. A P-384 leaf requires TLS scheme 0x0503;
     # the P-384 CA signs certificate TBS with SHA-384 as independently tested.
     curve="secp384r1" if p384 else "prime256v1"
@@ -78,13 +112,13 @@ def make_pki(out, *, p384=False):
     (out/'roots.dcrt').write_bytes(blob+hashlib.sha256(blob).digest())
 
 
-def generate_source(archive,out,*,p384=False):
+def generate_source(archive,out,*,p384=False,rsa_sha384=False):
     body=read_file(archive,SOURCE_SIZE)
     if len(body)!=SOURCE_SIZE or hashlib.sha256(body).hexdigest()!=SOURCE_SHA:raise ValueError("unreviewed upstream source archive")
     if out.exists() or out.is_symlink() or out.resolve().is_relative_to('/dev'):raise ValueError("fresh private source fixture directory required")
     out.mkdir(mode=0o700,parents=True)
     (out/'bzip2-source.tar.gz').write_bytes(body);(out/'pbc-fetch.v1').write_bytes(SOURCE_POLICY)
-    make_pki(out,p384=p384)
+    make_pki(out,p384=p384,rsa_sha384=rsa_sha384)
     print(f"Private local source test fixture: {SOURCE_SIZE} bytes, SHA-256 {SOURCE_SHA}")
 
 

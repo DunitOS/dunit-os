@@ -7,6 +7,11 @@ edition = "2021"
 # Verification uses RustCrypto, never custom curve arithmetic.
 [features]
 p384-certs = ["dep:p384"]
+rsa-sha384-certs = ["dep:rsa", "dep:sha2"]
 
 [dependencies]
 p384 = { version = "=0.13.1", default-features = false, features = ["ecdsa"], optional = true }
+
+# Verify public signatures only; private RSA operations are never called.
+rsa = { version = "=0.9.10", default-features = false, optional = true }
+sha2 = { version = "=0.10.9", default-features = false, features = ["oid"], optional = true }

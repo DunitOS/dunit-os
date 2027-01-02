@@ -1,0 +1,13 @@
+[package]
+name = "native_pbc_public_chain_witness"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+dunit = { path = "../../../../runtime/dunit" }
+dunit_tls_core = { path = "../../../../userspace/tls-core", features = ["p384-certs", "rsa-sha384-certs"] }
+
+[[bin]]
+name = "native_pbc_public_chain_witness"
+path = "src/main.rs"
+test = false

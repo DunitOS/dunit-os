@@ -6,6 +6,7 @@ edition = "2021"
 [features]
 p384-certs = ["dunit_tls_core/p384-certs"]
 github-release-fetch = []
+rsa-sha384-certs = ["dunit_tls_core/rsa-sha384-certs"]
 
 [dependencies]
 dunit = { path = "../../../runtime/dunit" }

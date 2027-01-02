@@ -209,6 +209,20 @@ if __name__ == '__main__':
             assert original.count(marker)==1
             added='[[package]]\nname = "dunit_p384_interop_probe"\nversion = "0.1.0"\ndependencies = [\n "dunit_tls_core",\n]\n\n'
             (project/'Cargo.lock').write_text(original.replace(marker,added+marker))
+            # The direct TLS library lock contains optional algorithms not
+            # selected by this P384-only dependency root. Cargo prunes those
+            # entries offline. Prove the resulting registry set is an exact
+            # subset (name/version/source/checksum) of the frozen TLS lock
+            # before building; never accept a re-resolved crate revision.
+            import tomllib
+            frozen=tomllib.loads(original)
+            subprocess.run([cargo,'metadata','--manifest-path',str(project/'Cargo.toml'),
+                            '--format-version','1','--offline'],stdout=subprocess.DEVNULL,check=True)
+            selected=tomllib.loads((project/'Cargo.lock').read_text())
+            def registry_pins(lock):
+                return {(p['name'],p['version'],p['source'],p['checksum'])
+                        for p in lock['package'] if p.get('source','').startswith('registry+')}
+            assert registry_pins(selected)<=registry_pins(frozen)
             subprocess.run([cargo,'build','--manifest-path',str(project/'Cargo.toml'),
                             '--target-dir',str(target),'--release','--locked'],check=True)
             run_openssl_interop(work,compiler,tls_lib,p384=True,

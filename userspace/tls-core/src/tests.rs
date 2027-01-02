@@ -194,9 +194,13 @@ fn p384_certificate_verify_vector_and_malformed_rejection() {
 #[test]
 fn advertise_exact_signature_schemes_for_feature() {
     let hello=build_client_hello("example.test",&[1;32],&[2;32]);
-    #[cfg(feature = "p384-certs")]
+    #[cfg(all(feature = "p384-certs", feature = "rsa-sha384-certs"))]
+    let expected=&[0,13,0,12,0,10,4,3,5,3,8,4,4,1,5,1];
+    #[cfg(all(feature = "p384-certs", not(feature = "rsa-sha384-certs")))]
     let expected=&[0,13,0,10,0,8,4,3,5,3,8,4,4,1];
-    #[cfg(not(feature = "p384-certs"))]
+    #[cfg(all(not(feature = "p384-certs"), feature = "rsa-sha384-certs"))]
+    let expected=&[0,13,0,10,0,8,4,3,8,4,4,1,5,1];
+    #[cfg(not(any(feature = "p384-certs", feature = "rsa-sha384-certs")))]
     let expected=&[0,13,0,8,0,6,4,3,8,4,4,1];
     assert_eq!(hello.windows(expected.len()).filter(|w|*w==expected).count(),1);
 }

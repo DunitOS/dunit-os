@@ -10,6 +10,8 @@ pub mod ecdsa_p256;
 #[cfg(feature = "p384-certs")]
 mod ecdsa_p384;
 pub mod rsa;
+#[cfg(feature = "rsa-sha384-certs")]
+mod rsa_sha384;
 pub mod x25519;
 pub mod x509;
 
@@ -482,14 +484,23 @@ fn build_client_hello(hostname: &str, random: &[u8; 32], x25519_pub: &[u8; 32]) 
     exts.extend_from_slice(&[0x00, 0x0a, 0x00, 0x04, 0x00, 0x02, 0x00, 0x1d]);
     // The certificate signature scheme is independent of the cipher-suite
     // transcript hash and X25519 key agreement. Advertise only implemented schemes.
-    #[cfg(not(feature = "p384-certs"))]
-    exts.extend_from_slice(&[
-        0x00, 0x0d, 0x00, 0x08, 0x00, 0x06, 0x04, 0x03, 0x08, 0x04, 0x04, 0x01,
-    ]);
-    #[cfg(feature = "p384-certs")]
-    exts.extend_from_slice(&[
-        0x00, 0x0d, 0x00, 0x0a, 0x00, 0x08, 0x04, 0x03, 0x05, 0x03, 0x08, 0x04, 0x04, 0x01,
-    ]);
+    let signature_schemes: &[u16] = &[
+        0x0403,
+        #[cfg(feature = "p384-certs")]
+        0x0503,
+        0x0804, 0x0401,
+        // RSA PKCS#1 SHA384 is for certificate signatures only, not the
+        // TLS 1.3 CertificateVerify message.
+        #[cfg(feature = "rsa-sha384-certs")]
+        0x0501,
+    ];
+    let signature_len = (2 * signature_schemes.len()) as u16;
+    exts.extend_from_slice(&0x000du16.to_be_bytes());
+    exts.extend_from_slice(&(signature_len + 2).to_be_bytes());
+    exts.extend_from_slice(&signature_len.to_be_bytes());
+    for scheme in signature_schemes {
+        exts.extend_from_slice(&scheme.to_be_bytes());
+    }
     // key_share (0x0033): client X25519 public key
     exts.extend_from_slice(&[0x00, 0x33, 0x00, 0x26, 0x00, 0x24, 0x00, 0x1d, 0x00, 0x20]);
     exts.extend_from_slice(x25519_pub);
