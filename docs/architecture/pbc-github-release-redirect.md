@@ -24,13 +24,18 @@ only for one of the previously verified content pins:
   closed package bundle; its separate full worker verifies the internal
   manifest and all four payloads. This does not activate or install the bundle.
 
-No new production policy file or package tag is defined here. The official
-[Dunit-PB repository API](https://api.github.com/repos/DunitOS/Dunit-PB)
-reports repository ID 1511547130. At this witness, the
-[official Releases API](https://api.github.com/repos/DunitOS/Dunit-PB/releases)
-returned no published releases; there is no real Package Base asset to claim.
-A future immutable policy must be generated from an actually reviewed asset
-and existing approved trust/activation chain.
+The official [Dunit-PB repository API](https://api.github.com/repos/DunitOS/Dunit-PB)
+reports repository ID 1511547130. On 2027-01-02, the separate Package Base
+workflow published the original source-only
+[bzip2 1.0.8 mirror](https://github.com/DunitOS/Dunit-PB/releases/tag/source-bzip2-1.0.8-ab5a0317)
+from commit `cc12ced75d2b86721da64d1b95fef417ef8d2bd8`. A fresh host HTTPS
+download matched all 810029 bytes and the reviewed SHA-256
+`ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269`.
+The original upstream license is intact. The exact candidate policy
+`userspace/system_apps/pbc_bzip2_fetch.github.policy` records this released
+asset and is tested as data only. It is not included in any stock boot
+profile. No public certificate store, native public route, binary package,
+or OS release signature has been qualified by this host evidence.
 
 ## One bounded redirect, two fresh TLS requests
 

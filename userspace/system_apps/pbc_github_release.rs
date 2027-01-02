@@ -39,6 +39,7 @@ mod tests{
     use super::*;
     const URL: &str="https://github.com/DunitOS/Dunit-PB/releases/download/reviewed-test/bzip2-1.0.8.tar.gz";
     #[test]fn exact_source_and_bundle_policy(){
+        assert!(policy(include_bytes!("pbc_bzip2_fetch.github.policy"),true));
         let source=include_str!("pbc_bzip2_fetch.public.policy").replacen(
             "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz",URL,1);
         assert!(policy(source.as_bytes(),true));
